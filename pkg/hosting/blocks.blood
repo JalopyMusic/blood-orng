@@ -1,0 +1,55 @@
+namespace orng.hosting
+
+/// A range of frames on the processing clock. The end belongs to the next call.
+@derive(Copy)
+pub struct Block {
+    pub start: u64
+    pub frames: u32
+    pub status: Status
+}
+
+@derive(Copy)
+pub enum Status { Ready, End, Invalid }
+
+/// Audio iterator only. End means no more audio. Handle stopped controls separately.
+pub fn block(rate: u32, maximum: u32, length: u64, cursor: u64) -> Block {
+    if rate == 0 || maximum == 0 || cursor > length {
+        return Block { start: cursor, frames: 0, status: .Invalid }
+    }
+    if cursor == length {
+        return Block { start: cursor, frames: 0, status: .End }
+    }
+    let left = length - cursor
+    let frames = if left < maximum.to_u64() { left.to_u32() } else { maximum }
+    Block { start: cursor, frames, status: .Ready }
+}
+
+/// Map a timestamp to this call only. Preserve caller order at equal timestamps.
+pub fn offset(b: Block, frame: u64) -> Option<u32> {
+    if !(b.status is .Ready) || frame < b.start { return .None }
+    let delta = frame - b.start
+    if delta >= b.frames.to_u64() { return .None }
+    .Some(delta.to_u32())
+}
+
+/// Input offset in the returned audio buffer, output position and number to copy.
+@derive(Copy)
+pub struct CopySpan {
+    pub skip: u32
+    pub position: u64
+    pub frames: u32
+}
+
+/// Run the processor through length + latency, padding its input with silence.
+/// A delayed bus has no output to keep until its reported latency has elapsed.
+pub fn compensated(b: Block, latency: u64, length: u64) -> Option<CopySpan> {
+    if !(b.status is .Ready) || b.frames == 0 { return .None }
+    let skip = if latency > b.start { latency - b.start } else { 0u64 }
+    if skip >= b.frames.to_u64() { return .None }
+    let position = if b.start > latency { b.start - latency } else { 0u64 }
+    if position >= length { return .None }
+    let available = b.frames - skip.to_u32()
+    let left = length - position
+    let frames = if left < available.to_u64() { left.to_u32() } else { available }
+    .Some(CopySpan { skip: skip.to_u32(), position, frames })
+}

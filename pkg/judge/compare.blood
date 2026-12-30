@@ -1,0 +1,446 @@
+/// Core offline audio null-comparison engine (`orng.judge`), independent of file parsing and I/O.
+///
+/// Compares two streams of finite `f64` samples in interleaved `(frame, channel)` order using
+/// fixed O(1) scalar state (`Comparator`). Supports mono, stereo, and arbitrary non-zero channel
+/// counts. Error messages can allocate. Compare offline only. The mono,
+/// interleaved and planar helpers use the same accumulator.
+namespace orng.judge
+
+/// Which side of a comparison raised an error.
+@derive(Copy, std.Eq)
+pub enum Side {
+    Before,
+    After,
+    Pair,
+}
+
+/// Stable lowercase label for `Side` used in diagnostics and machine-readable output.
+pub fn Side.as_str(s: Side) -> str {
+    match s {
+        .Before => "before",
+        .After => "after",
+        .Pair => "pair",
+    }
+}
+
+/// Error classes returned by the core comparison engine.
+@derive(Copy, std.Eq)
+pub enum CompareErrorKind {
+    InvalidSampleRate,
+    InvalidChannels,
+    LengthMismatch,
+    EmptyInput,
+    UnalignedSamples,
+    Overflow,
+    NonFiniteSample,
+    NonFiniteDelta,
+}
+
+/// Stable snake_case code for `CompareErrorKind`.
+pub fn CompareErrorKind.as_str(k: CompareErrorKind) -> str {
+    match k {
+        .InvalidSampleRate => "invalid_sample_rate",
+        .InvalidChannels => "invalid_channels",
+        .LengthMismatch => "length_mismatch",
+        .EmptyInput => "empty_input",
+        .UnalignedSamples => "unaligned_samples",
+        .Overflow => "overflow",
+        .NonFiniteSample => "nonfinite_sample",
+        .NonFiniteDelta => "nonfinite_delta",
+    }
+}
+
+/// Structured failure returned by `Comparator` and the channel-comparison helpers.
+@derive(std.Eq)
+pub struct CompareError {
+    pub kind: CompareErrorKind,
+    pub side: Side,
+    pub frame: Option<u64>,
+    pub channel: Option<u16>,
+    pub message: str,
+}
+
+/// Zero-based `(frame, channel)` location of a sample.
+@derive(Copy, std.Eq)
+pub struct SampleLoc {
+    pub frame: u64,
+    pub channel: u16,
+}
+
+/// First differing sample, including signed `delta = after - before`.
+@derive(Copy, std.Eq)
+pub struct DiffPoint {
+    pub frame: u64,
+    pub channel: u16,
+    pub before: f64,
+    pub after: f64,
+    pub delta: f64,
+}
+
+/// Final summary produced after comparing all interleaved `(frame, channel)` samples.
+///
+/// `first_diff`, `last_diff`, and `peak_location` are `.None` iff `identical` is `true`.
+/// `affected_frames` counts distinct frames where at least one channel differed;
+/// `differing_samples` counts individual `(frame, channel)` entries that differed.
+/// On ties for `peak_delta`, `peak_location` keeps the earliest `(frame, channel)`.
+@derive(std.Eq)
+pub struct CompareReport {
+    pub identical: bool,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frame_count: u64,
+    pub total_samples: u64,
+    pub first_diff: Option<DiffPoint>,
+    pub last_diff: Option<SampleLoc>,
+    pub affected_frames: u64,
+    pub differing_samples: u64,
+    pub peak_delta: f64,
+    pub peak_location: Option<SampleLoc>,
+    pub rms_delta: f64,
+}
+
+/// Fixed-size O(1) streaming comparator state.
+///
+/// Scale before squaring and compensate the sum. A result below f64 range
+/// can round to zero. Use first_diff to test exact equality.
+pub struct Comparator {
+    priv sample_rate: u32,
+    priv channels: u16,
+    priv cursor_frame: u64,
+    priv cursor_channel: u16,
+    priv frame_has_diff: bool,
+    priv total_samples: u64,
+    priv differing_samples: u64,
+    priv affected_frames: u64,
+    priv first_diff: Option<DiffPoint>,
+    priv last_diff: Option<SampleLoc>,
+    priv peak_delta: f64,
+    priv peak_location: Option<SampleLoc>,
+    priv rms_scale: f64,
+    priv rms_ssq: f64,
+    priv rms_comp: f64,
+}
+
+priv fn cmp_err(
+    kind: CompareErrorKind,
+    side: Side,
+    frame: Option<u64>,
+    channel: Option<u16>,
+    message: str,
+) -> CompareError {
+    CompareError { kind, side, frame, channel, message: message.clone() }
+}
+
+priv fn normalize_zero(x: f64) -> f64 {
+    if x == 0.0 { 0.0 } else { x }
+}
+
+/// Creates a new streaming comparator for `sample_rate` Hz and `channels` interleaved channels.
+pub fn Comparator.new(sample_rate: u32, channels: u16) -> Comparator fails { CompareError } {
+    if sample_rate == 0 {
+        fail cmp_err(
+            .InvalidSampleRate,
+            .Pair,
+            .None,
+            .None,
+            "sample rate must be greater than zero",
+        )
+    }
+    if channels == 0 {
+        fail cmp_err(
+            .InvalidChannels,
+            .Pair,
+            .None,
+            .None,
+            "channel count must be greater than zero",
+        )
+    }
+    Comparator {
+        sample_rate,
+        channels,
+        cursor_frame: 0,
+        cursor_channel: 0,
+        frame_has_diff: false,
+        total_samples: 0,
+        differing_samples: 0,
+        affected_frames: 0,
+        first_diff: .None,
+        last_diff: .None,
+        peak_delta: 0.0,
+        peak_location: .None,
+        rms_scale: 0.0,
+        rms_ssq: 0.0,
+        rms_comp: 0.0,
+    }
+}
+
+/// Configured sample rate in Hz.
+pub fn Comparator.sample_rate(c: Comparator) -> u32 {
+    c.sample_rate
+}
+
+/// Configured channel count.
+pub fn Comparator.channels(c: Comparator) -> u16 {
+    c.channels
+}
+
+/// Number of complete frames pushed so far.
+pub fn Comparator.frames_seen(c: Comparator) -> u64 {
+    c.cursor_frame
+}
+
+/// Feeds one sample pair `(before, after)` at the current `(frame, channel)` cursor.
+///
+/// Rejects NaN and infinite inputs, as well as finite inputs whose difference overflows `f64`.
+/// Treats `-0.0` and `+0.0` as numerically equal (difference `0.0`).
+pub fn Comparator.push_sample(mut c: Comparator, before: f64, after: f64) fails { CompareError } {
+    if c.total_samples == std.u64.MAX {
+        fail cmp_err(
+            .Overflow,
+            .Pair,
+            .Some(c.cursor_frame),
+            .Some(c.cursor_channel),
+            "sample count exceeded u64 limit",
+        )
+    }
+    let frame: u64 = c.cursor_frame
+    let channel: u16 = c.cursor_channel
+    if !std.f64.is_finite(before) {
+        fail cmp_err(
+            .NonFiniteSample,
+            .Before,
+            .Some(frame),
+            .Some(channel),
+            "non-finite sample in before at frame $frame channel $channel",
+        )
+    }
+    if !std.f64.is_finite(after) {
+        fail cmp_err(
+            .NonFiniteSample,
+            .After,
+            .Some(frame),
+            .Some(channel),
+            "non-finite sample in after at frame $frame channel $channel",
+        )
+    }
+    let diff: f64 = after - before
+    if !std.f64.is_finite(diff) {
+        fail cmp_err(
+            .NonFiniteDelta,
+            .Pair,
+            .Some(frame),
+            .Some(channel),
+            "sample delta overflowed f64 at frame $frame channel $channel",
+        )
+    }
+    let abs_diff: f64 = std.f64.abs(diff)
+    if abs_diff > 0.0 {
+        let loc: SampleLoc = SampleLoc { frame, channel }
+        if c.first_diff is .None {
+            c.first_diff = .Some(DiffPoint {
+                frame,
+                channel,
+                before,
+                after,
+                delta: normalize_zero(diff),
+            })
+        }
+        c.last_diff = .Some(loc)
+        c.differing_samples += 1
+        if !c.frame_has_diff {
+            c.frame_has_diff = true
+            c.affected_frames += 1
+        }
+        if c.peak_location is .None || abs_diff > c.peak_delta {
+            c.peak_delta = abs_diff
+            c.peak_location = .Some(loc)
+        }
+        update_rms(mut c, abs_diff)
+    }
+    c.total_samples += 1
+    let next_ch: u16 = channel + 1
+    if next_ch == c.channels {
+        c.cursor_channel = 0
+        c.frame_has_diff = false
+        c.cursor_frame += 1
+    } else {
+        c.cursor_channel = next_ch
+    }
+}
+
+priv fn update_rms(mut c: Comparator, abs_diff: f64) {
+    if c.rms_scale == 0.0 {
+        c.rms_scale = abs_diff
+        c.rms_ssq = 1.0
+        c.rms_comp = 0.0
+    } else if abs_diff > c.rms_scale {
+        let ratio: f64 = c.rms_scale / abs_diff
+        let r2: f64 = ratio * ratio
+        let scaled: f64 = (c.rms_ssq + c.rms_comp) * r2
+        c.rms_scale = abs_diff
+        let t: f64 = 1.0 + scaled
+        if 1.0 >= scaled {
+            c.rms_comp = (1.0 - t) + scaled
+        } else {
+            c.rms_comp = (scaled - t) + 1.0
+        }
+        c.rms_ssq = t
+    } else {
+        let ratio: f64 = abs_diff / c.rms_scale
+        let term: f64 = ratio * ratio
+        let t: f64 = c.rms_ssq + term
+        if c.rms_ssq >= term {
+            c.rms_comp += (c.rms_ssq - t) + term
+        } else {
+            c.rms_comp += (term - t) + c.rms_ssq
+        }
+        c.rms_ssq = t
+    }
+}
+
+/// Feeds equal-length interleaved sample slices into `c`.
+///
+/// If a sample fails, the valid prefix is consumed. Discard the comparison.
+/// Partial frames are allowed across consecutive calls as long as `finish()` lands at channel `0`.
+pub fn Comparator.push_interleaved(mut c: Comparator, before: [f64], after: [f64]) fails { CompareError } {
+    if before.len() != after.len() {
+        fail cmp_err(
+            .LengthMismatch,
+            .Pair,
+            .Some(c.cursor_frame),
+            .Some(c.cursor_channel),
+            "interleaved buffer length mismatch: before=${before.len()}, after=${after.len()}",
+        )
+    }
+    for i in 0..before.len() {
+        c.push_sample(before[i], after[i])?
+    }
+}
+
+/// Finalizes the comparison and rejects empty or mid-frame truncated streams.
+pub fn Comparator.finish(c: Comparator) -> CompareReport fails { CompareError } {
+    if c.cursor_channel != 0 {
+        fail cmp_err(
+            .UnalignedSamples,
+            .Pair,
+            .Some(c.cursor_frame),
+            .Some(c.cursor_channel),
+            "stream ended mid-frame at frame ${c.cursor_frame} channel ${c.cursor_channel} (expected ${c.channels} channels)",
+        )
+    }
+    if c.cursor_frame == 0 {
+        fail cmp_err(
+            .EmptyInput,
+            .Pair,
+            .None,
+            .None,
+            "input contains zero frames",
+        )
+    }
+    let rms_delta: f64 = if c.rms_scale == 0.0 {
+        0.0
+    } else {
+        let eff_ssq: f64 = c.rms_ssq + c.rms_comp
+        let clamped_ssq: f64 = if eff_ssq < 0.0 { 0.0 } else { eff_ssq }
+        normalize_zero(c.rms_scale * std.f64.sqrt(clamped_ssq / c.total_samples.to_f64()))
+    }
+    CompareReport {
+        identical: c.differing_samples == 0,
+        sample_rate: c.sample_rate,
+        channels: c.channels,
+        frame_count: c.cursor_frame,
+        total_samples: c.total_samples,
+        first_diff: c.first_diff,
+        last_diff: c.last_diff,
+        affected_frames: c.affected_frames,
+        differing_samples: c.differing_samples,
+        peak_delta: normalize_zero(c.peak_delta),
+        peak_location: c.peak_location,
+        rms_delta,
+    }
+}
+
+/// Compares two interleaved channel buffers directly without file parsing.
+pub fn compare_interleaved(
+    sample_rate: u32,
+    channels: u16,
+    before: [f64],
+    after: [f64],
+) -> CompareReport fails { CompareError } {
+    let cmp: Comparator = Comparator.new(sample_rate, channels)?
+    if before.len() != after.len() {
+        fail cmp_err(
+            .LengthMismatch,
+            .Pair,
+            .None,
+            .None,
+            "sample count mismatch: before=${before.len()}, after=${after.len()}",
+        )
+    }
+    let ch_u64: u64 = channels.to_u64()
+    if before.len() % ch_u64 != 0 {
+        fail cmp_err(
+            .UnalignedSamples,
+            .Pair,
+            .None,
+            .None,
+            "interleaved sample count ${before.len()} is not divisible by channels ($channels)",
+        )
+    }
+    cmp.push_interleaved(before, after)?
+    cmp.finish()?
+}
+
+/// Compares two mono channel buffers directly without file parsing.
+pub fn compare_mono(sample_rate: u32, before: [f64], after: [f64]) -> CompareReport fails { CompareError } {
+    compare_interleaved(sample_rate, 1, before, after)?
+}
+
+/// Compares two planar stereo `(left, right)` channel buffers directly without file parsing.
+pub fn compare_stereo(
+    sample_rate: u32,
+    before_left: [f64],
+    before_right: [f64],
+    after_left: [f64],
+    after_right: [f64],
+) -> CompareReport fails { CompareError } {
+    let cmp: Comparator = Comparator.new(sample_rate, 2)?
+    if before_left.len() != before_right.len() {
+        fail cmp_err(
+            .UnalignedSamples,
+            .Before,
+            .None,
+            .None,
+            "before stereo channel length mismatch: left=${before_left.len()}, right=${before_right.len()}",
+        )
+    }
+    if after_left.len() != after_right.len() {
+        fail cmp_err(
+            .UnalignedSamples,
+            .After,
+            .None,
+            .None,
+            "after stereo channel length mismatch: left=${after_left.len()}, right=${after_right.len()}",
+        )
+    }
+    if before_left.len() != after_left.len() {
+        fail cmp_err(
+            .LengthMismatch,
+            .Pair,
+            .None,
+            .None,
+            "stereo frame count mismatch: before=${before_left.len()}, after=${after_left.len()}",
+        )
+    }
+    for i in 0..before_left.len() {
+        cmp.push_sample(before_left[i], after_left[i])?
+        cmp.push_sample(before_right[i], after_right[i])?
+    }
+    cmp.finish()?
+}
+
+/// Strict decision for a successful comparison. A caller can substitute
+/// any function with this signature, keeping the measurements unchanged.
+pub fn exact(report: CompareReport) -> bool {
+    report.identical
+}

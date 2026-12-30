@@ -1,0 +1,18 @@
+namespace fader
+
+// Chase a moving cutoff in octaves. Faster down than up.
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let a = orng.sound.Rate.new(44100)?
+    let b = orng.sound.Rate.new(96000)?
+    let track = orng.sound.Slew.new(0.0)
+    for i in 0..4410 {
+        let v = track.step(a, 3.0 + i.to_f64()/4410.0, 10.0, 40.0)
+        if !(std.f64.abs(v - (i+1).to_f64()/4410.0) <= 2.0e-16) { return 1 }
+    }
+    for _ in 0..2400 { let _ = track.step(b, -1.0, 10.0, 40.0) }
+    if !(std.f64.abs(track.value()) < 1.0e-16) { return 1 }
+    track.snap(2.0)
+    if track.step(a, 0.0, 10.0, 0.0) != 2.0 { return 1 }
+    if track.step(a, 2.00001, 10.0, 0.0) != 2.00001 { return 1 }
+    0
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "harddrive"
+    entry: "harddrive.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

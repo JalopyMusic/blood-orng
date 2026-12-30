@@ -1,0 +1,7 @@
+Package {
+    name: "bandreturn"
+    entry: "bandreturn.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

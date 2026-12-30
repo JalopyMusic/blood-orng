@@ -1,0 +1,54 @@
+namespace orng.midi
+
+test "endpoint and stream configuration fields round trip independently" {
+    let count = 0u64
+    for bits in 0..32 {
+        for blocks in 0..34 {
+            let e = Endpoint {
+                blocks: blocks.to_u8(), fixed: bits >= 16,
+                midi1: (bits & 1) != 0, midi2: (bits & 2) != 0,
+                transmit_jr: (bits & 4) != 0, receive_jr: (bits & 8) != 0
+            }
+            if blocks == 33 || (bits & 3) == 0 {
+                assert endpoint_info(e) is .None
+                continue
+            }
+            let p = endpoint_info(e) ?? fail FileError.State
+            assert ump_group(p) is .None && stream_control(p) == .Info(e)
+            let midi = if e.midi1 { 1u8 } else { 2u8 }
+            let base = Protocol { midi }
+            for f in 0..8 {
+                let want = Protocol {
+                    midi: (f / 4 + 1).to_u8(), receive_jr: (f & 2) != 0, transmit_jr: (f & 1) != 0
+                }
+                let query = stream_request(want) ?? fail FileError.State
+                assert stream_control(query) == .Request(want)
+                let response = answer_stream(e, base, query) ?? fail FileError.State
+                let yes = (bits & (1 + f / 4)) != 0 && ((bits / 4) & (f & 3)) == (f & 3)
+                assert stream_control(response) == .Report(if yes { want } else { base })
+                assert answer_stream(e, base, response) is .None
+                count += 1
+            }
+        }
+    }
+    assert count == 6336
+}
+
+test "endpoint product identity and ten bit discovery status" {
+    let id = Identity { maker: [0, 32, 41], family: 373, model: 128, revision: [1, 2, 3, 4] }
+    let device = endpoint_identity(id) ?? fail FileError.State
+    assert device.words == [0xf0020000u32, 0x00002029, 0x75020001, 0x01020304]
+    assert stream_control(device) == .Device(id)
+    for i in 5..16 {
+        let invalid = device
+        put_octet(mut invalid, i, 128)
+        assert stream_control(invalid) == .Device(id)
+    }
+    assert stream_control(Ump { words: [0xf1000101, 17, 0, 0] }) == .Other
+    assert stream_control(Ump { words: [0xf4000101, 17, 0, 0] }) == .Invalid
+    assert stream_control(Ump { words: [0xf0000100, 17, 0, 0] }) == .Invalid
+    assert stream_control(Ump { words: [0xf0000102, 255, 4, 0] }) == .Query(31)
+    assert stream_control(Ump { words: [0xf0010101, 0xa1000100, 0, 0] }) == .Invalid
+    assert stream_control(Ump { words: [0xf0060000, 0, 0, 0] }) == .Invalid
+    assert endpoint_query(32) is .None && stream_request(Protocol { midi: 3 }) is .None
+}

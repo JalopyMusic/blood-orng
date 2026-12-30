@@ -1,0 +1,30 @@
+namespace drive
+
+pub fn main() -> u8 {
+    let sat = orng.sound.Drive.new()
+    let center = 0.0
+    let location = 0u64
+    for i in 0..300 {
+        let x = sat.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        if std.f64.abs(x) > center {
+            center = std.f64.abs(x)
+            location = i
+        }
+    }
+    if location != sat.latency() || center < 0.9 { return 1 }
+    sat.clear()
+    // The 3rd harmonic of 9 kHz lands at 27 kHz, aliasing to 21 kHz at 1x.
+    let fundamental = 0.0
+    let fold = 0.0
+    for i in 0..12288 {
+        let angle = std.f64.TAU * (i % 16).to_f64() / 16.0
+        let x = std.f64.sin(3.0 * angle)
+        let y = sat.step(x, 2.0)
+        if i >= 4096 {
+            let p = std.f64.TAU * ((i - sat.latency()) % 16).to_f64() / 16.0
+            fundamental += y * std.f64.sin(3.0 * p)
+            fold += y * std.f64.sin(7.0 * p)
+        }
+    }
+    if fundamental > 3000.0 && std.f64.abs(fold / fundamental) < 0.0001 { 0 } else { 1 }
+}

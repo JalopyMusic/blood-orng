@@ -1,0 +1,337 @@
+// Kernel: Four independent notes share vector instructions and a mono decimator.
+// Reference: pkg/fm/voice.blood#Voice.step
+// Test: pkg/fm/bank_tests.blood#dense bank follows independent voices through pedal and retrigger
+namespace orng.fm
+
+/// 32 independent slots on one patch. Split the output at each event.
+/// Slot indices are zero based. The caller owns the pedals and output gain.
+pub struct Bank {
+    priv slots: [Note; 32]
+    priv groups: [Group; 8]
+    priv mask: u64
+    priv filter: Decimator
+}
+
+pub fn Bank.new(hz: u32, patch: Patch) -> Bank fails { InvalidRate } {
+    let note = Note.new(hz, patch)?
+    Bank { slots: [note; 32], groups: [empty_group(); 8], mask: 0, filter: Decimator.new() }
+}
+
+pub fn Bank.active(b: Bank, k: u64) -> bool { k < 32 && b.slots[k].active() }
+
+pub fn Bank.on(mut b: Bank, k: u64, hz: f64, velocity: f64) {
+    if k < 32 {
+        sync_slot(mut b, k)
+        b.slots[k].on(hz, velocity)
+    }
+}
+
+pub fn Bank.off(mut b: Bank, k: u64) {
+    if k < 32 {
+        sync_slot(mut b, k)
+        b.slots[k].off()
+    }
+}
+
+pub fn Bank.perform(mut b: Bank, k: u64, expression: f64, index: f64, ms: f64) {
+    if k < 32 {
+        sync_slot(mut b, k)
+        b.slots[k].perform(expression, index, ms)
+    }
+}
+
+pub fn Bank.pitch_to(mut b: Bank, k: u64, hz: f64, ms: f64) {
+    if k < 32 {
+        sync_slot(mut b, k)
+        b.slots[k].pitch_to(hz, ms)
+    }
+}
+
+// Keep transitions in the original scalar engine, including the exact tick
+// at which the envelope changes stage or a ramp snaps to its target.
+priv fn before_edge(left: u64, limit: u64) -> u64 {
+    if left == 0 || left > limit * 4 { limit } else { (left - 1) / 4 }
+}
+
+priv fn steady(v: Note, limit: u64) -> u64 {
+    let n = if !v.held && v.tail < limit { v.tail } else { limit }
+    n = before_edge(v.pitch.left, n)
+    n = before_edge(v.expression.left, n)
+    n = before_edge(v.index.left, n)
+    for i in 0..6 { n = before_edge(v.lanes[i].level.left, n) }
+    n
+}
+
+priv fn scalar(mut v: Note, mut bus: [f64], start: u64, frames: u64) {
+    for i in start..start + frames {
+        if !v.active() { break }
+        for j in 0..4 { bus[4 * i + j] += synth(mut v) }
+        if !v.held { v.tail -= 1 }
+    }
+}
+
+priv fn wide(x: f64) -> simd<f64, 4> { std.simd.f64x4.splat(x) }
+
+// Same reduction and polynomial as oscillator. The floor is lane-wise.
+// min(max(r, -pi-r), pi-r) folds both ends without a per-note branch.
+@inline(always)
+priv fn sine4(angle: simd<f64, 4>) -> simd<f64, 4> {
+    let t = std.simd.f64x4.to_array(angle * wide(1.0 / std.f64.TAU) + wide(0.5))
+    let turn = std.simd.f64x4.from_array([t[0].floor(), t[1].floor(), t[2].floor(), t[3].floor()])
+    let r = angle - turn * wide(std.f64.TAU)
+    let lo = wide(-std.f64.PI) - r
+    let hi = wide(std.f64.PI) - r
+    let x = std.simd.f64x4.select(r > hi, hi, std.simd.f64x4.select(r < lo, lo, r))
+    let z = x * x
+    let z2 = z * z
+    let z4 = z2 * z2
+    let a = z * wide(1.0 / 120.0) - wide(1.0 / 6.0)
+    let b = z * wide(1.0 / 362880.0) - wide(1.0 / 5040.0)
+    let c = z * wide(1.0 / 6227020800.0) - wide(1.0 / 39916800.0)
+    let d = z * wide(1.0 / 355687428096000.0) - wide(1.0 / 1307674368000.0)
+    x * (wide(1.0) + z * ((a + b * z2) + z4 * (c + d * z2)))
+}
+
+@derive(Copy)
+priv struct Four {
+    phase: simd<f64, 4>
+    last: simd<f64, 4>
+    older: simd<f64, 4>
+    amp: simd<f64, 4>
+    slope: simd<f64, 4>
+    factor: simd<f64, 4>
+}
+
+priv fn pack(notes: [Note], ids: [u64; 4], op: u64) -> Four {
+    let phase = [0.0f64; 4]
+    let last = phase
+    let older = phase
+    let amp = phase
+    let slope = phase
+    let factor = phase
+    for j in 0..4 {
+        let lane = notes[ids[j]].lanes[op]
+        phase[j] = lane.phase
+        last[j] = lane.last
+        older[j] = lane.older
+        amp[j] = lane.level.value
+        slope[j] = if lane.level.left > 0 { lane.level.slope } else { 0.0 }
+        factor[j] = lane.level.factor
+    }
+    Four {
+        phase: std.simd.f64x4.from_array(phase), last: std.simd.f64x4.from_array(last),
+        older: std.simd.f64x4.from_array(older), amp: std.simd.f64x4.from_array(amp),
+        slope: std.simd.f64x4.from_array(slope), factor: std.simd.f64x4.from_array(factor)
+    }
+}
+
+priv fn restore(mut lane: Lane, p: Four, j: u64, ticks: u64) {
+    lane.phase = std.simd.f64x4.to_array(p.phase)[j]
+    lane.last = std.simd.f64x4.to_array(p.last)[j]
+    lane.older = std.simd.f64x4.to_array(p.older)[j]
+    if lane.level.left > 0 {
+        lane.level.left -= ticks
+        lane.level.value = std.simd.f64x4.to_array(p.amp)[j]
+        lane.level.slope = std.simd.f64x4.to_array(p.slope)[j]
+    }
+}
+
+priv fn increment(r: Ramp) -> f64 { if r.left > 0 { r.increment } else { 0.0 } }
+
+priv fn advance(mut r: Ramp, x: f64, ticks: u64) {
+    if r.left > 0 {
+        r.value = x
+        r.left -= ticks
+    }
+}
+
+// While done > 0 this is the authoritative state for these active slots.
+// No group crosses a transition or drain. Thus active() always agrees with
+// the scalar slot even when its phase and counters have not been unpacked.
+@derive(Copy)
+priv struct Group {
+    ids: [u64; 4]
+    done: u64
+    left: u64
+    hz: simd<f64, 4>
+    expression: simd<f64, 4>
+    index: simd<f64, 4>
+    dp: simd<f64, 4>
+    dg: simd<f64, 4>
+    dd: simd<f64, 4>
+    lanes: [Four; 6]
+}
+
+priv fn empty_group() -> Group {
+    let z = wide(0.0)
+    let lane = Four { phase: z, last: z, older: z, amp: z, slope: z, factor: z }
+    Group {
+        ids: [0; 4], done: 0, left: 0, hz: z, expression: z, index: z,
+        dp: z, dg: z, dd: z, lanes: [lane; 6]
+    }
+}
+
+priv fn gather(mut g: Group, notes: [Note], ids: [u64; 4], count: u64) {
+    g.ids = ids
+    g.left = count
+    let pitch = [0.0f64; 4]
+    let dp = pitch
+    let gain = pitch
+    let dg = pitch
+    let depth = pitch
+    let dd = pitch
+    for j in 0..4 {
+        let k = ids[j]
+        pitch[j] = notes[k].pitch.value
+        dp[j] = increment(notes[k].pitch)
+        gain[j] = notes[k].expression.value
+        dg[j] = increment(notes[k].expression)
+        depth[j] = notes[k].index.value
+        dd[j] = increment(notes[k].index)
+    }
+    g.hz = std.simd.f64x4.from_array(pitch)
+    g.expression = std.simd.f64x4.from_array(gain)
+    g.index = std.simd.f64x4.from_array(depth)
+    g.dp = std.simd.f64x4.from_array(dp)
+    g.dg = std.simd.f64x4.from_array(dg)
+    g.dd = std.simd.f64x4.from_array(dd)
+    for i in 0..6 { g.lanes[i] = pack(notes, ids, i) }
+}
+
+priv fn span(mut g: Group, patch: Patch, mut bus: [f64], frames: u64) {
+    for t in 0..4 * frames {
+        g.hz += g.dp
+        g.expression += g.dg
+        g.index += g.dd
+        let signals = [wide(0.0); 6]
+        let mix = wide(0.0)
+        for i in 0..6 {
+            // Construction fixes one immutable patch for the entire bank.
+            let op = patch.ops[i]
+            if op.amount == 0.0 { continue }
+            let pm = wide(0.0)
+            for j in 0..i { pm += signals[j] * wide(op.inputs[j]) }
+            let feedback = (g.lanes[i].last + g.lanes[i].older) * wide(0.5 * op.feedback)
+            g.lanes[i].amp += g.lanes[i].slope
+            g.lanes[i].slope *= g.lanes[i].factor
+            let y = g.lanes[i].amp * sine4(g.lanes[i].phase + pm * g.index + feedback)
+            let step = g.hz * wide(op.ratio) + wide(op.offset_hz)
+            let phase = g.lanes[i].phase + std.simd.f64x4.clamp(step, 0.0, 0.45 * std.f64.TAU)
+            let tau = wide(std.f64.TAU)
+            g.lanes[i].phase = std.simd.f64x4.select(phase >= tau, phase - tau, phase)
+            g.lanes[i].older = g.lanes[i].last
+            g.lanes[i].last = y
+            signals[i] = y
+            mix += y * wide(op.output)
+        }
+        if g.ids[2] == g.ids[3] {
+            let values = std.simd.f64x4.to_array(mix * g.expression)
+            bus[t] += values[0]
+            bus[t] += values[1]
+            bus[t] += values[2]
+        } else {
+            bus[t] += std.simd.f64x4.reduce_add(mix * g.expression)
+        }
+    }
+    g.done += frames
+    g.left -= frames
+}
+
+priv fn unpack(mut notes: [Note], mut g: Group) {
+    let frames = g.done
+    if frames == 0 { return }
+    let ticks = 4 * frames
+    g.done = 0
+    g.left = 0
+    for j in 0..width(g.ids) {
+        let k = g.ids[j]
+        advance(mut notes[k].pitch, std.simd.f64x4.to_array(g.hz)[j], ticks)
+        advance(mut notes[k].expression, std.simd.f64x4.to_array(g.expression)[j], ticks)
+        advance(mut notes[k].index, std.simd.f64x4.to_array(g.index)[j], ticks)
+        for i in 0..6 { restore(mut notes[k].lanes[i], g.lanes[i], j, ticks) }
+        if !notes[k].held { notes[k].tail -= frames }
+    }
+}
+
+// A gesture changes only the group containing its slot. Groups have
+// disjoint sorted ranges. A new key in a gap can safely unpack its range.
+priv fn sync_slot(mut b: Bank, k: u64) {
+    for i in 0..8 {
+        if b.groups[i].done > 0 && b.groups[i].ids[0] <= k && k <= b.groups[i].ids[3] {
+            unpack(mut b.slots, mut b.groups[i])
+            return
+        }
+    }
+}
+
+// A three-note remainder repeats the last id only for vector loads.
+// Never mix, tick or restore the padding lane a second time.
+priv fn width(ids: [u64; 4]) -> u64 { if ids[2] == ids[3] { 3 } else { 4 } }
+
+priv fn group(mut notes: [Note], mut g: Group, ids: [u64; 4], mut bus: [f64], frames: u64) {
+    let pos = 0u64
+    while pos < frames {
+        if g.left == 0 {
+            // Bound the counter even for a key held indefinitely.
+            let count = 1048576u64
+            for j in 0..width(ids) {
+                let k = ids[j]
+                if !notes[k].active() {
+                    for q in 0..width(ids) { scalar(mut notes[ids[q]], mut bus, pos, frames - pos) }
+                    return
+                }
+                count = steady(notes[k], count)
+            }
+            if count == 0 {
+                for j in 0..width(ids) { scalar(mut notes[ids[j]], mut bus, pos, 1) }
+                pos += 1
+                continue
+            }
+            gather(mut g, notes, ids, count)
+        }
+        let n = if g.left < frames - pos { g.left } else { frames - pos }
+        span(mut g, notes[0].patch, mut bus[4 * pos..4 * (pos + n)], n)
+        pos += n
+        if g.left == 0 { unpack(mut notes, mut g) }
+    }
+}
+
+/// Overwrite any number of consecutive mono frames. No normalization.
+/// Linearity lets all slots share the same 33/161 tap filter after summing.
+pub fn Bank.render(mut b: Bank, mut out: [f64]) {
+    let offset = 0u64
+    while offset < out.len() {
+        let frames = out.len() - offset
+        if frames > 128 { frames = 128 }
+        let bus = [0.0f64; 512]
+        // Changing the active set can shift every later note into a
+        // different group. Restore the old order before packing the new.
+        let mask = 0u64
+        let order = [0u64; 32]
+        let n = 0u64
+        for k in 0..32 {
+            if b.slots[k].active() {
+                mask |= 1u64 << k
+                order[n] = k
+                n += 1
+            }
+        }
+        if b.mask != mask {
+            for i in 0..8 { unpack(mut b.slots, mut b.groups[i]) }
+            b.mask = mask
+        }
+        let j = 0u64
+        while j + 3 <= n {
+            let last = if j + 3 == n { j + 2 } else { j + 3 }
+            let ids = [order[j], order[j+1], order[j+2], order[last]]
+            group(mut b.slots, mut b.groups[j / 4], ids, mut bus, frames)
+            j = last + 1
+        }
+        for k in j..n { scalar(mut b.slots[order[k]], mut bus, 0, frames) }
+        for i in 0..frames {
+            let t = 4 * i
+            out[offset + i] = b.filter.reduce([bus[t], bus[t+1], bus[t+2], bus[t+3]])
+        }
+        offset += frames
+    }
+}

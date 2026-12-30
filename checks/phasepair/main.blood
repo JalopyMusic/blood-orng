@@ -1,0 +1,42 @@
+namespace phasepair
+
+// The direct sine of a sine at 64 times the output rate, integrated
+// over a period. Project all bins and retain only the pass band.
+fn expected(depth: f64, cm: f64, mm: f64) -> [f64;64] {
+    let spectrum = [0.0f64;64]
+    let data = [0.0f64;4096]
+    for j in 0..4096 {
+        let t = j.to_f64() / 4096.0
+        data[j] = std.f64.sin(std.f64.TAU*cm*t + depth*std.f64.sin(std.f64.TAU*mm*t))
+    }
+    for k in 1..32 {
+        let v = 0.0
+        for j in 0..4096 {
+            v += data[j]*std.f64.sin(std.f64.TAU*((j*k)%4096).to_f64()/4096.0)
+        }
+        let gain = std.f64.min(1.0, (32-k).to_f64()*40.0/64.0)
+        for j in 0..64 {
+            spectrum[j] += gain*v*std.f64.sin(std.f64.TAU*((j*k)%64).to_f64()/64.0)/2048.0
+        }
+    }
+    spectrum
+}
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let pair = orng.sound.PhasePair.new(0.0, 0.0, 0.0)
+    for beta in [0.0f64, 1.0e-5, 0.5, 2.404825557695773, 8.0, 16.0] {
+        pair.depth(beta)
+        for fm in [12.0f64, -11.0, 9.0] {
+            let target = expected(beta, 5.0, fm)
+            for hz in [8000u32,44100,48000,96000,384000] {
+                let rate = orng.sound.Rate.new(hz)?
+                let unit = hz.to_f64() / 64.0
+                for i in 0..64 {
+                    let x = pair.step(rate, 5.0*unit, fm*unit)
+                    if !(std.f64.abs(x-target[i]) < 1.0e-11) { return 1 }
+                }
+            }
+        }
+    }
+    0
+}

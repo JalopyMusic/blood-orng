@@ -1,0 +1,16 @@
+namespace partials
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(48000)?
+    let source = orng.sound.PartialOsc.new(0.0)
+    // 15 kHz has room for one partial. A naïve saw folds 30 kHz onto 18 kHz.
+    let signal = 0.0
+    let folded = 0.0
+    for i in 0..4096 {
+        let x = source.step(rate, 15000.0, .Saw)
+        let angle = std.f64.TAU * i.to_f64() / 16.0
+        signal += x * std.f64.sin(angle * 5.0)
+        folded += x * std.f64.sin(angle * 6.0)
+    }
+    if signal < -1200.0 && std.f64.abs(folded) < 0.000001 { 0 } else { 1 }
+}

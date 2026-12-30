@@ -1,0 +1,255 @@
+namespace orng.midi
+
+/// Source and target are persistent nonzero host IDs. Generation identifies
+/// one open subscription. Never reuse it after a reconnect or queue loss.
+@derive(Copy, Eq)
+pub struct Focus {
+    pub source: u64
+    pub generation: u64
+    pub target: u64
+}
+
+@derive(Copy, Eq)
+pub enum Response { Absolute, Pickup, Momentary, Toggle, Trigger, Twos, Offset, SignMagnitude }
+
+/// Travel from low to high. Invert a fader by swapping the endpoints.
+/// Step is in host units per relative encoder detent.
+@derive(Copy, Eq)
+pub struct Binding {
+    pub source: u64
+    pub target: u64
+    pub group: u8
+    pub channel: u8
+    pub cc: u8
+    pub mode: Response
+    pub low: u32 = 0
+    pub high: u32 = 0xffffffff
+    pub step: u32 = 0x02000000
+}
+
+@derive(Copy, Eq)
+pub enum Command { Skip, Waiting, Set(u32), Fire }
+
+/// One live owner. Persist Binding, never duplicate a gesture in flight.
+@derive(Copy)
+pub struct Mapping {
+    priv b: Binding
+    priv generation: u64
+    priv retired: bool = false
+    priv armed: bool = false
+    priv down: bool = false
+    priv previous: Option<u32> = .None
+    priv expected: u32 = 0
+    priv caught: bool = false
+}
+
+priv fn usable(b: Binding) -> bool {
+    b.source != 0 && b.target != 0 && b.channel < 16 && b.group < 16 &&
+        b.cc < 120 && b.cc != 88 && !compound_cc(b.cc) && b.cc != 96 && b.cc != 97 &&
+        b.low != b.high && b.step != 0
+}
+
+/// Teach a single CC. Exclude bank, velocity prefix, parameter, increment and mode controls.
+pub fn learn_cc(f: Focus, group: u8, mode: Response, m: Message) -> Option<Binding> {
+    if f.generation == 0 || !valid_short(m) || m.status >> 4 != 11 { return .None }
+    let b = Binding { source: f.source, target: f.target, group, channel: m.status & 15, cc: m.a, mode }
+    if !usable(b) { return .None }
+    .Some(b)
+}
+
+/// New button mappings wait for the first low value. This prevents a held
+/// switch from retriggering on reconnect. If the host knows it is up,
+/// seed a matching zero CC before the first real event.
+pub fn mapping(b: Binding, generation: u64) -> Option<Mapping> {
+    if generation == 0 || !usable(b) { return .None }
+    .Some(Mapping { b, generation })
+}
+
+priv fn focused(k: Mapping, f: Focus) -> bool {
+    !k.retired && k.generation == f.generation && k.b.source == f.source && k.b.target == f.target
+}
+
+/// Call before detaching a binding. Release a held momentary exactly once.
+pub fn retire_mapping(mut k: Mapping, f: Focus, current: u32) -> Command {
+    if !focused(k, f) { return .Skip }
+    k.retired = true
+    if k.b.mode == .Momentary && k.down && current == k.b.high { return .Set(k.b.low) }
+    .Skip
+}
+
+priv fn travel(b: Binding, value: u32) -> u32 {
+    let up = b.high > b.low
+    let distance = if up { b.high - b.low } else { b.low - b.high }
+    let delta = ((distance.to_u64() * value.to_u64() + 2147483647) / 4294967295).to_u32()
+    if up { b.low + delta } else { b.low - delta }
+}
+
+priv fn reachable(b: Binding, x: u32) -> u32 {
+    let bottom = if b.high > b.low { b.low } else { b.high }
+    let top = if b.high > b.low { b.high } else { b.low }
+    if x < bottom { bottom } else if x > top { top } else { x }
+}
+
+priv fn relative(b: Binding, raw: u8, current: u32) -> Command {
+    let back = raw >= 64
+    let count = match b.mode {
+        .Twos => if back { 128u8 - raw } else { raw }
+        .Offset => if back { raw - 64 } else { 64u8 - raw }
+        _ => raw & 63
+    }
+    if count == 0 { return .Skip }
+    let forward = if b.mode == .Offset { back } else { !back }
+    let pos = reachable(b, current)
+    let limit = if forward { b.high } else { b.low }
+    let shift = b.step.to_u64() * count.to_u64()
+    let distance = if pos <= limit { limit - pos } else { pos - limit }
+    if shift >= distance.to_u64() { return .Set(limit) }
+    if pos <= limit { .Set(pos + shift.to_u32()) } else { .Set(pos - shift.to_u32()) }
+}
+
+priv fn act(mut k: Mapping, value: u32, current: u32) -> Command {
+    let b = k.b
+    match b.mode {
+        .Absolute => .Set(travel(b, value))
+        .Pickup => {
+            let next = travel(b, value)
+            let seek = reachable(b, current)
+            if seek != current {
+                k.previous = .None
+                k.caught = false
+                return .Waiting
+            }
+            if k.expected != current {
+                k.previous = .None
+                k.caught = false
+            }
+            if k.previous is .Some(last) {
+                if (last < seek && next >= seek) || (last > seek && next <= seek) { k.caught = true }
+            }
+            k.previous = .Some(next)
+            if next == seek { k.caught = true }
+            k.expected = if k.caught { next } else { current }
+            if k.caught { .Set(next) } else { .Waiting }
+        }
+        .Twos | .Offset | .SignMagnitude => relative(b, (value >> 25).to_u8(), current)
+        _ => {
+            let pressed = value >= 0x80000000
+            if !k.armed {
+                if pressed { return .Waiting }
+                k.armed = true
+            }
+            if pressed == k.down { return .Skip }
+            k.down = pressed
+            if b.mode == .Momentary {
+                if pressed { return .Set(b.high) }
+                if current == b.high { return .Set(b.low) }
+                return .Skip
+            }
+            if !pressed { return .Skip }
+            if b.mode == .Trigger { return .Fire }
+            let mid = travel(b, 0x80000000)
+            let on = if b.high > b.low { current >= mid } else { current <= mid }
+            if on { .Set(b.low) } else { .Set(b.high) }
+        }
+    }
+}
+
+/// Re-arm after a patch load even if the new target value happens to match.
+/// Pass discarded pedal releases to the outgoing patch before replacement
+/// via retire_mapping when changing subscriptions.
+pub fn rearm_mapping(mut k: Mapping, f: Focus) -> bool {
+    if !focused(k, f) { return false }
+    k.down = false
+    k.armed = false
+    k.previous = .None
+    k.caught = false
+    true
+}
+
+/// Supply the current host value, including automation and the last applied
+/// Set. External changes rearm pickup without crossing a moving target.
+pub fn move_cc(mut k: Mapping, f: Focus, group: u8, m: Message, current: u32) -> Command {
+    if !focused(k, f) || k.b.group != group || !valid_short(m) { return .Skip }
+    if m.status == 0xff || m.status == 0xc0 + k.b.channel || (m.status == 0xb0 + k.b.channel && m.a == 121) {
+        let _ = rearm_mapping(mut k, f)
+        return .Skip
+    }
+    if m.status != 0xb0 + k.b.channel || m.a != k.b.cc { return .Skip }
+    act(mut k, widen7(m.b), current)
+}
+
+/// Native MIDI 2 CCs retain 32 bits. Relative encoders use MIDI 1 codes in
+/// the top seven bits. MIDI 2 relative RPNs are a different message family.
+pub fn move_ump(mut k: Mapping, f: Focus, p: Ump, current: u32) -> Command {
+    let group = ump_group(p) ?? return .Skip
+    if short_message(p, 0) is .Some(m) { return move_cc(mut k, f, group, m, current) }
+    let v = decode2(p) ?? return .Skip
+    if !focused(k, f) || k.b.group != group { return .Skip }
+    if v.status == 0xc0 + k.b.channel || (v.status == 0xb0 + k.b.channel && v.index == 121) {
+        let _ = rearm_mapping(mut k, f)
+        return .Skip
+    }
+    if v.status != 0xb0 + k.b.channel || v.index != k.b.cc { return .Skip }
+    act(mut k, v.value, current)
+}
+
+priv fn mode_tag(mode: Response) -> u8 {
+    match mode {
+        .Absolute => 0
+        .Pickup => 1
+        .Momentary => 2
+        .Toggle => 3
+        .Trigger => 4
+        .Twos => 5
+        .Offset => 6
+        .SignMagnitude => 7
+    }
+}
+
+/// Control thread. 40 bytes in network order including version and CRC32C.
+/// No session ID, latch state, controller history or host value is saved.
+pub fn save_binding(b: Binding) -> Option<Vec<u8>> {
+    if !usable(b) { return .None }
+    let w = Vec.with_capacity<u8>(0)
+    w.push_bytes(b"CCM1")
+    w.push_u64_be(b.source)
+    w.push_u64_be(b.target)
+    w.push(b.group)
+    w.push(b.channel)
+    w.push(b.cc)
+    w.push(mode_tag(b.mode))
+    w.push_u32_be(b.low)
+    w.push_u32_be(b.high)
+    w.push_u32_be(b.step)
+    let data = w
+    let checksum = std.hash.crc32c(data)
+    for i in 0..4 { data.push(((checksum >> ((3 - i) * 8).to_u8()) & 255).to_u8()) }
+    .Some(data)
+}
+
+pub fn load_binding(bytes: [u8]) -> Option<Binding> {
+    if bytes.len() != 40 || std.bytes.cmp(bytes[..4], b"CCM1") != .Equal { return .None }
+    let r = std.bytes.Reader.new(bytes[4..])
+    let source = r.u64_be() ?? return .None
+    let target = r.u64_be() ?? return .None
+    let mode: Response = match bytes[23] {
+        0 => .Absolute
+        1 => .Pickup
+        2 => .Momentary
+        3 => .Toggle
+        4 => .Trigger
+        5 => .Twos
+        6 => .Offset
+        7 => .SignMagnitude
+        _ => return .None
+    }
+    let t = std.bytes.Reader.new(bytes[24..])
+    let low = t.u32_be() ?? return .None
+    let high = t.u32_be() ?? return .None
+    let step = t.u32_be() ?? return .None
+    let checksum = t.u32_be() ?? return .None
+    if checksum != std.hash.crc32c(bytes[..36]) { return .None }
+    let b = Binding { source, target, group: bytes[20], channel: bytes[21], cc: bytes[22], mode, low, high, step }
+    if !usable(b) { return .None }
+    .Some(b)
+}

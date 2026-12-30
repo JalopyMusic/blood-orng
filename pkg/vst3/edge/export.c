@@ -1,3 +1,4 @@
+// The VST3 names, layouts and IDs follow Steinberg's VST 3.8 pluginterfaces. Keep STEINBERG-LICENSE.txt with this file.
 // VST3 factory for multi-parameter processors. Blood supplies the class pair, packet and sound.
 #include "abi.h"
 #include <stdbool.h>

@@ -1,0 +1,7 @@
+Package {
+    name: "glide"
+    entry: "glide.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

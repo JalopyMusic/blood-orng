@@ -1,0 +1,92 @@
+namespace orng.midi
+
+priv fn all_formats() -> Endpoint {
+    Endpoint { blocks: 0, fixed: false, midi1: true, midi2: true, receive_jr: true, transmit_jr: true }
+}
+
+priv fn mode_at(n: u64) -> Protocol {
+    Protocol { midi: (n / 4 + 1).to_u8(), receive_jr: (n & 2) != 0, transmit_jr: (n & 1) != 0 }
+}
+
+test "each possible switch, reversal, refusal and replayed delivery ticket" {
+    let changes = 0u64
+    for start in 0..8 {
+        let old = mode_at(start)
+        for goal in 0..8 {
+            let id = (start * 8 + goal) * 2
+            let a = stream_link(id + 1, all_formats(), all_formats(), old) ?? fail FileError.State
+            let b = stream_link(id + 2, all_formats(), all_formats(), opposite(old)) ?? fail FileError.State
+            let next = mode_at(goal)
+            if goal == start {
+                assert ask_stream(mut a, a.session, old) is .None
+                continue
+            }
+            let one = ask_stream(mut a, a.session, next) ?? fail FileError.State
+            let two = reply_stream(mut b, b.session, change_packet(one)) ?? fail FileError.State
+            assert current_stream(a) is .None && current_stream(b) is .None
+            assert !delivered(mut b, one) && !delivered(mut a, two)
+            assert delivered(mut a, one) && delivered(mut b, two)
+            assert current_stream(a) is .None && current_stream(b) == .Some(opposite(next))
+            assert observe_stream(mut a, a.session, change_packet(two)) == .Accepted
+            assert current_stream(a) == .Some(next)
+            assert observe_stream(mut a, a.session, change_packet(two)) == .Same
+            let back = ask_stream(mut b, b.session, opposite(old)) ?? fail FileError.State
+            let ok = reply_stream(mut a, a.session, change_packet(back)) ?? fail FileError.State
+            assert delivered(mut b, back) && delivered(mut a, ok)
+            assert observe_stream(mut b, b.session, change_packet(ok)) == .Accepted
+            let again = ask_stream(mut a, a.session, next) ?? fail FileError.State
+            assert !delivered(mut a, one) && delivered(mut a, again)
+            let no = stream_report(opposite(old)) ?? fail FileError.State
+            assert observe_stream(mut a, a.session, no) == .Declined
+            assert current_stream(a) is .None && current_stream(b) == .Some(opposite(old))
+            assert observe_stream(mut a, id + 1, change_packet(two)) == .Stale
+            changes += 1
+        }
+    }
+    assert changes == 56
+}
+
+test "retire on early, unsolicited, contradictory or malformed notifications" {
+    let old = mode_at(0)
+    let next = mode_at(7)
+    let yes = stream_report(opposite(next)) ?? fail FileError.State
+    let bad = Ump { words: [0xf0060300, 0, 0, 0] }
+    let unexpected = stream_report(mode_at(3)) ?? fail FileError.State
+    let episodes = 0u64
+    for i in 1..5 {
+        let a = stream_link(i, all_formats(), all_formats(), old) ?? fail FileError.State
+        if i == 1 {
+            assert observe_stream(mut a, i, yes) == .Retired
+        } else {
+            let c = ask_stream(mut a, i, next) ?? fail FileError.State
+            assert observe_stream(mut a, 99, yes) == .Stale
+            if i == 2 {
+                assert observe_stream(mut a, i, yes) == .Retired
+            } else {
+                assert delivered(mut a, c)
+                assert observe_stream(mut a, i, if i == 3 { bad } else { unexpected }) == .Retired
+            }
+            assert !delivered(mut a, c)
+        }
+        assert current_stream(a) is .None && !close_stream(mut a, i)
+        assert observe_stream(mut a, i, yes) == .Stale
+        episodes += 1
+    }
+    assert episodes == 4
+}
+
+test "disagreeing directions and crossing requests never silently commit" {
+    let old = mode_at(0)
+    let limited = Endpoint { transmit_jr: false, ..all_formats() }
+    assert stream_link(0, limited, limited, old) is .None
+    assert stream_link(1, limited, limited, mode_at(1)) is .None
+    let a = stream_link(2, all_formats(), limited, old) ?? fail FileError.State
+    assert ask_stream(mut a, 2, mode_at(2)) is .None
+    let req = stream_request(mode_at(2)) ?? fail FileError.State
+    let denied = reply_stream(mut a, 2, req) ?? fail FileError.State
+    assert stream_control(change_packet(denied)) == .Report(old)
+    assert delivered(mut a, denied) && current_stream(a) == .Some(old)
+    let valid = ask_stream(mut a, 2, mode_at(1)) ?? fail FileError.State
+    assert reply_stream(mut a, 2, req) is .None
+    assert !delivered(mut a, valid) && current_stream(a) is .None
+}

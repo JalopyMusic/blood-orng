@@ -1,0 +1,23 @@
+namespace crossbus
+
+// Split once, alter only the low band, and recombine without changing
+// dry phase. The same delay applies to every output and to cutoff edits.
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.SpanError } {
+    let rate = orng.sound.Rate.new(48000)?
+    let bus = orng.sound.Crossover.new(rate, 128)?
+    if bus.latency() != 128 { return 1 }
+    let above = 0.0
+    let below = 0.0
+    for i in 0..6144 {
+        let cutoff = if i < 3072 { 750.0 } else { 6000.0 }
+        let x = std.f64.cos(std.f64.TAU * (i%16).to_f64() / 16.0)
+        let y = bus.step(x, cutoff)
+        let expected = if i < 128 { 0.0 } else { x }
+        if !(std.f64.abs(y.low + y.high - expected) < 1.0e-12) || y.dry != expected {
+            return 1
+        }
+        if i >= 256 && i < 3200 { above += y.low*y.low }
+        if i >= 3200 { below += y.high*y.high }
+    }
+    if above < 1.0e-6 && below < 1.0e-6 { 0 } else { 1 }
+}

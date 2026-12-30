@@ -1,0 +1,76 @@
+namespace orng.midi
+
+test "one destination timeline covers setup, both zones and delayed releases" {
+    let s = zone_sender(5, Zones { lower: 1, upper: 1 }) ?? fail FileError.State
+    let o = outbox(2) ?? fail FileError.State
+    assert attach_output(mut o, 2, 5)
+    assert strike_finger(mut s, 5, 0, 60, 80, FingerAxes {}, 100) is .None
+    let begin = zone_setup(mut s, 100) ?? fail FileError.State
+    assert begin.count == 10
+    for i in 0..begin.count { assert enqueue(mut o, 5, begin.events[i]) == .Queued }
+    assert zone_setup(mut s, 101) is .None
+    assert strike_finger(mut s, 5, 0, 60, 80, FingerAxes {}, 99) is .None
+    let a = strike_finger(mut s, 5, 0, 60, 80, FingerAxes {}, 100) ?? fail FileError.State
+    let b = strike_finger(mut s, 5, 15, 60, 80, FingerAxes {}, 110) ?? fail FileError.State
+    assert enqueue_batch(mut o, 5, a.batch) == .Queued
+    assert enqueue_batch(mut o, 5, b.batch) == .Queued
+    let e = lift_finger(mut s, a.finger, 55, 5) ?? fail FileError.State
+    assert e.events[1].tick == 110
+    assert enqueue_batch(mut o, 5, e) == .Queued
+    let r = rig()
+    while delivery(mut o) is .Some(d) {
+        assert !d.panic
+        assert perform(mut r, d.message) != .Invalid
+        assert sent(mut o, d)
+    }
+    let stop = finished(mut r) ?? fail FileError.State
+    assert !stop.hard && stop.velocity == 55 && stop.id == 1
+    assert expression(r, 2) is .Some(_)
+}
+
+test "all zone layouts allocate distinct members and never steal a held unison" {
+    for lower in 0..17 {
+        for upper in 0..17 {
+            let z = Zones { lower: lower.to_u8(), upper: upper.to_u8() }
+            if lower + upper == 0 || lower > 15 || upper > 15 || (lower > 0 && upper > 0 && lower + upper > 14) {
+                assert zone_sender(1, z) is .None
+                continue
+            }
+            let s = zone_sender(1, z) ?? fail FileError.State
+            let begin = zone_setup(mut s, 0) ?? fail FileError.State
+            let r = rig()
+            for i in 0..begin.count { assert perform(mut r, begin.events[i]) == .Applied }
+            assert zones(r) == z
+            let mask = 0u16
+            for master in [0u8, 15] {
+                let count = if master == 0 { lower } else { upper }
+                for i in 0..count {
+                    let a = strike_finger(mut s, 1, master, 60, 90, FingerAxes {}, 1) ?? fail FileError.State
+                    let ch = a.batch.events[3].status & 15
+                    assert ch != master && manager(z, ch) == .Some(master)
+                    assert (mask & (1u16 << ch)) == 0
+                    mask = mask | (1u16 << ch)
+                }
+                assert strike_finger(mut s, 1, master, 60, 100, FingerAxes {}, 2) is .None
+            }
+        }
+    }
+}
+
+test "free member uses oldest idle, stale handles and invalid axes cannot poison the clock" {
+    let s = zone_sender(1, Zones { lower: 2 }) ?? fail FileError.State
+    let _ = zone_setup(mut s, 0) ?? fail FileError.State
+    let a = strike_finger(mut s, 1, 0, 60, 80, FingerAxes {}, 0) ?? fail FileError.State
+    let b = strike_finger(mut s, 1, 0, 60, 80, FingerAxes {}, 0) ?? fail FileError.State
+    assert lift_finger(mut s, b.finger, 127, 1) is .Some(_)
+    assert lift_finger(mut s, a.finger, 0, 1) is .Some(_)
+    assert strike_finger(mut s, 1, 0, 60, 1, FingerAxes { bend: 16384 }, 500) is .None
+    let c = strike_finger(mut s, 1, 0, 61, 80, FingerAxes {}, 1) ?? fail FileError.State
+    assert c.finger.channel == b.finger.channel
+    assert shape(mut s, b.finger, FingerAxes {}, 500) is .None
+    assert lift_finger(mut s, b.finger, 1, 500) is .None
+    assert shape(mut s, c.finger, FingerAxes { pressure: 99 }, 2) is .Some(_)
+    s.serial = std.u64.MAX - 16
+    assert strike_finger(mut s, 1, 0, 60, 1, FingerAxes {}, 5) is .None
+    assert lift_finger(mut s, c.finger, 0, 4) is .Some(_)
+}

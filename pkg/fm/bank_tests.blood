@@ -1,0 +1,189 @@
+namespace orng.fm
+
+priv fn dense() -> Patch {
+    let p = Patch.empty()
+    for i in 0..6 {
+        let op = Operator.sine([4.0f64, 2.0, 1.0, 6.01, 1.5, 1.001][i], if i == 2 || i == 5 { 0.42 } else { 0.0 })
+        op.inputs = [0.45, 0.33, -0.21, 0.18, 0.7, 0.0]
+        op.velocity = 0.64
+        op.tracking = 0.42
+        op.feedback = 0.16 + i.to_f64() * 0.032
+        op.env = Envelope { attack: 1.01 + i.to_f64(), decay: 9.3, sustain: 0.61, release: 2.07 }
+        p.ops[i] = op
+    }
+    p
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn compare_passage(mut b: Bank, mut voices: [Voice]) -> f64 {
+    let dst = [0.0f64; 257]
+    let power = 0.0
+    let first = 0u64
+    for chunk in 0..66 {
+        for k in 0..32 {
+            let key = 110.0 + k.to_f64() * 16.5
+            if chunk == k % 5 || chunk == 18 && k % 3 == 0 || chunk == 42 {
+                b.on(k, key, 0.89)
+                voices[k].on(key, 0.89)
+            }
+            if chunk == 5 || chunk == 13 || chunk == 35 {
+                let amount = 0.2 + k.to_f64() * 0.02
+                let ms = if chunk == 35 { 0.0 } else { 3.17 }
+                b.perform(k, amount, 1.4, ms)
+                voices[k].perform(amount, 1.4, ms)
+            }
+            if chunk == 8 {
+                b.pitch_to(k, key * 1.1, 5.7)
+                voices[k].pitch_to(key * 1.1, 5.7)
+            }
+            if chunk == 17 && k % 2 == 0 || chunk == 24 || chunk == 52 {
+                b.off(k)
+                voices[k].off()
+            }
+        }
+        let n = [1u64, 127, 0, 13, 257, 67, 128][chunk % 7]
+        b.render(mut dst[0..n])
+        for i in 0..n {
+            let expected = 0.0
+            for k in 0..32 { expected += voices[k].step() }
+            assert (dst[i] - expected).abs() < 1.0e-10
+            power += dst[i] * dst[i]
+            if dst[i] != 0.0 { first += 1 }
+        }
+        for k in 0..32 { assert b.active(k) == voices[k].active() }
+    }
+    assert first > 2000
+    for k in 0..32 { assert !b.active(k) }
+    power
+}
+
+test "dense bank follows independent voices through pedal and retrigger" {
+    for fs in [48000u32, 96000] {
+        let bank = Bank.new(fs, dense())?
+        let v = Voice.new(fs, dense())?
+        let voices = [v; 32]
+        let h = std.perf.heap_allocs()
+        let bytes = std.perf.heap_bytes()
+        let copies = std.perf.buffer_copies()
+        let power = compare_passage(mut bank, mut voices)
+        assert std.perf.heap_allocs() == h
+        assert std.perf.heap_bytes() == bytes
+        assert std.perf.buffer_copies() == copies
+        assert power > 100.0 && power.is_finite()
+    }
+}
+
+test "every slot changes the output and keeps pressure after silence" {
+    let p = Patch.pair(1.0, 1.5, 1.4)
+    p.ops[0].env.release = 0.0
+    p.ops[1].env.release = 0.0
+    let b = Bank.new(48000, p)?
+    b.on(32, 440.0, 1.0)
+    assert !b.active(32)
+    let data = [0.0f64; 193]
+    for k in 0..32 {
+        b.perform(k, 0.25, 0.0, 0.0)
+        b.on(k, 440.0, 1.0)
+        b.render(mut data)
+        b.off(k)
+        b.render(mut data[0..87])
+        assert b.active(k)
+        b.render(mut data[0..1])
+        assert !b.active(k)
+        b.on(k, 500.0, 1.0)
+        b.render(mut data)
+        assert (data[44 + 96 + 24] - 0.25).abs() < 0.00001
+        b.off(k)
+        b.render(mut data)
+        assert data[192] == 0.0
+    }
+}
+
+test "vector group rejects a folded image without dropping the wanted carrier" {
+    let b = Bank.new(48000, Patch.pair(11.0, 10.0, 0.9))?
+    for k in 0..4 { b.on(k, 1000.0, 1.0) }
+    let x = [0.0f64; 480]
+    b.render(mut x)
+    b.render(mut x)
+    let bins = [11000.0f64, 17000.0, 21000.0]
+    let want = [0.8075237981f64, 0.0, 0.4059495461]
+    for k in 0..3 {
+        let re = 0.0
+        let im = 0.0
+        for i in 0..480 {
+            let a = std.f64.TAU * i.to_f64() * bins[k] / 48000.0
+            re += x[i] * a.cos()
+            im += x[i] * a.sin()
+        }
+        let level = (re * re + im * im).sqrt() / 960.0
+        assert (level - want[k]).abs() < 0.00001
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn sliced_chord(mut b: Bank, mut voices: [Voice], reverse: bool) {
+    let data = [79.0f64; 66]
+    let seen = [false; 4]
+    let power = 0.0
+    let at = 0u64
+    for block in 0..1100 {
+        // The first 32 attacks fill sparse groups from opposite ends.
+        let j = if reverse { 31 - block % 32 } else { block % 32 }
+        let k = (13 * j + 5) % 32
+        let hz = 126.4 + 29.3 * k.to_f64()
+        if block < 32 || block == 87 || block == 222 || block == 681 {
+            b.on(k, hz + block.to_f64(), 0.81)
+            voices[k].on(hz + block.to_f64(), 0.81)
+        }
+        if block >= 32 && block < 64 || block >= 96 && block < 128 {
+            let ms = 0.003 + 0.029 * j.to_f64()
+            b.perform(k, 0.61, 1.51, ms)
+            voices[k].perform(0.61, 1.51, ms)
+            b.pitch_to(k, hz * 1.023, ms * 1.71)
+            voices[k].pitch_to(hz * 1.023, ms * 1.71)
+        }
+        if block >= 150 && block < 157 || block >= 700 && block < 732 {
+            b.off(k)
+            voices[k].off()
+        }
+        b.render(mut data[1..1])
+        let n = if block < 600 { 1u64 } else { [1u64, 2, 3, 5, 64][block % 5] }
+        data[n+1] = 79.0
+        b.render(mut data[1..n+1])
+        assert data[0] == 79.0 && data[n+1] == 79.0
+        for i in 0..n {
+            let sum = 0.0
+            for q in 0..32 { sum += voices[q].step() }
+            assert (sum - data[i+1]).abs() < 1.0e-10
+            power += sum * sum
+            at += 1
+        }
+        let active = 0u64
+        for q in 0..32 {
+            assert b.active(q) == voices[q].active()
+            if b.active(q) { active += 1 }
+        }
+        if active >= 29 { seen[active - 29] = true }
+        if block == 599 { assert active == 25 }
+        if block == 1099 { assert active == 0 && data[n] == 0.0 }
+    }
+    for present in seen { assert present }
+    assert at == 8100 && power > 1.0
+}
+
+test "single frames keep staggered controls and sparse tails in slot order" {
+    for reverse in [false, true] {
+        let p = dense()
+        p.ops[1].env.attack = 0.0
+        p.ops[1].env.decay = 0.0
+        p.ops[1].env.release = 0.0
+        let b = Bank.new(96000, p)?
+        let v = Voice.new(96000, p)?
+        let voices = [v; 32]
+        let count = std.perf.heap_allocs()
+        let copies = std.perf.buffer_copies()
+        sliced_chord(mut b, mut voices, reverse)
+        assert std.perf.heap_allocs() == count && std.perf.buffer_copies() == copies
+        assert LATENCY == 44
+    }
+}

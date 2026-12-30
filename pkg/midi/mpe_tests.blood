@@ -1,0 +1,178 @@
+namespace orng.midi
+
+priv fn send_axis(mut r: Rig, s: u8, a: u8, b: u8) -> Action {
+    perform(mut r, Message { status: s, a, b })
+}
+
+priv fn set_rpn(mut r: Rig, channel: u8, n: u8, v: u8) -> Action {
+    let status = 0xb0u8 + channel
+    if send_axis(mut r, status, 101, 0) != .Applied { return .Invalid }
+    if send_axis(mut r, status, 100, n) != .Applied { return .Invalid }
+    send_axis(mut r, status, 6, v)
+}
+
+test "late upper zone takes channels from lower and leaves a single manager per channel" {
+    let r = rig()
+    assert set_rpn(mut r, 0, 6, 7) == .Applied
+    assert send_axis(mut r, 0x94, 60, 87) == .Begin(1)
+    assert set_rpn(mut r, 15, 6, 11) == .Applied
+    assert zones(r) == Zones { lower: 3, upper: 11 }
+    assert finished(mut r) == .Some(End { id: 1, channel: 4, key: 60, velocity: 0, hard: true })
+    assert manager(zones(r), 3) == .Some(0)
+    assert manager(zones(r), 4) == .Some(15)
+    assert set_rpn(mut r, 0, 6, 15) == .Applied
+    assert manager(zones(r), 15) == .Some(0)
+    assert set_rpn(mut r, 15, 6, 0) == .Applied
+    assert zones(r) == Zones { lower: 15 }
+    assert set_rpn(mut r, 0, 6, 16) == .Invalid
+    assert set_rpn(mut r, 7, 6, 2) == .Invalid
+    assert zones(r) == Zones { lower: 15 }
+}
+
+test "shared member sensitivity, independent manager and pressure before attack" {
+    let r = rig()
+    assert set_rpn(mut r, 15, 6, 5) == .Applied
+    assert set_rpn(mut r, 14, 0, 12) == .Applied
+    assert set_rpn(mut r, 15, 0, 7) == .Applied
+    assert send_axis(mut r, 0xec, 0, 0) == .Applied
+    assert send_axis(mut r, 0xef, 0, 32) == .Applied
+    assert send_axis(mut r, 0xdc, 70, 0) == .Applied
+    assert send_axis(mut r, 0xdf, 60, 0) == .Applied
+    assert send_axis(mut r, 0xbc, 74, 42) == .Applied
+    assert send_axis(mut r, 0xbf, 74, 94) == .Applied
+    assert send_axis(mut r, 0x9c, 66, 120) == .Begin(1)
+    if expression(r, 1) is .Some(x) {
+        assert x.semitones == -15.5
+        assert x.pressure == 127
+        assert x.slide == 72
+    } else { assert false }
+    assert send_axis(mut r, 0xbf, 64, 127) == .Applied
+    assert send_axis(mut r, 0x9c, 66, 0) == .Lift(1)
+    assert send_axis(mut r, 0xdc, 0, 0) == .Applied
+    assert send_axis(mut r, 0xbc, 74, 0) == .Applied
+    if expression(r, 1) is .Some(x) {
+        assert x.pressure == 127 && x.slide == 72
+    } else { assert false }
+    assert send_axis(mut r, 0xbf, 64, 0) == .Applied
+    assert finished(mut r) is .Some(_)
+    assert expression(r, 1) is .None
+}
+
+test "zone damper never crosses to another zone" {
+    let r = rig()
+    assert set_rpn(mut r, 0, 6, 4) == .Applied
+    assert set_rpn(mut r, 15, 6, 4) == .Applied
+    assert send_axis(mut r, 0xb0, 64, 127) == .Applied
+    assert send_axis(mut r, 0x91, 60, 100) == .Begin(1)
+    assert send_axis(mut r, 0x9e, 60, 100) == .Begin(2)
+    assert send_axis(mut r, 0x91, 60, 0) == .Lift(1)
+    assert send_axis(mut r, 0x9e, 60, 0) == .Lift(2)
+    assert finished(mut r) == .Some(End { id: 2, channel: 14, key: 60, velocity: 64, hard: false })
+    assert finished(mut r) is .None
+    silence(mut r)
+    assert finished(mut r) == .Some(End { id: 1, channel: 1, key: 60, velocity: 64, hard: true })
+}
+
+test "a zone resize preserves the other zone and lets the manager reuse RPN6" {
+    let r = rig()
+    assert set_rpn(mut r, 0, 6, 2) == .Applied
+    assert set_rpn(mut r, 15, 6, 2) == .Applied
+    assert send_axis(mut r, 0x9e, 60, 90) == .Begin(1)
+    assert send_axis(mut r, 0xbf, 64, 127) == .Applied
+    assert send_axis(mut r, 0x8e, 60, 28) == .Lift(1)
+    assert send_axis(mut r, 0xb0, 6, 3) == .Applied
+    assert zones(r) == Zones { lower: 3, upper: 2 }
+    assert finished(mut r) is .None
+    assert send_axis(mut r, 0xbe, 64, 0) == .Applied
+    assert finished(mut r) is .None
+    assert send_axis(mut r, 0xbf, 64, 0) == .Applied
+    assert finished(mut r) == .Some(End { id: 1, channel: 14, key: 60, velocity: 28, hard: false })
+}
+
+test "manager reset nulls members' RPN selection without changing sensitivity" {
+    let r = rig()
+    assert set_rpn(mut r, 0, 6, 3) == .Applied
+    assert set_rpn(mut r, 1, 0, 12) == .Applied
+    assert send_axis(mut r, 0xb0, 121, 0) == .Applied
+    assert send_axis(mut r, 0xb1, 6, 96) == .Applied
+    assert send_axis(mut r, 0xe2, 0, 32) == .Applied
+    assert send_axis(mut r, 0x92, 60, 80) == .Begin(1)
+    if expression(r, 1) is .Some(x) { assert x.semitones == -6.0 }
+    else { assert false }
+}
+
+test "resetting a member leaves zone damper and captured sostenuto under manager control" {
+    for pedal in [64u8, 66] {
+        let r = rig()
+        assert set_rpn(mut r, 0, 6, 2) == .Applied
+        assert send_axis(mut r, 0x91, 62, 88) == .Begin(1)
+        assert send_axis(mut r, 0x92, 67, 88) == .Begin(2)
+        assert send_axis(mut r, 0xb0, pedal, 127) == .Applied
+        assert send_axis(mut r, 0x81, 62, 9) == .Lift(1)
+        assert send_axis(mut r, 0x82, 67, 12) == .Lift(2)
+        assert send_axis(mut r, 0xb1, 121, 0) == .Applied
+        assert finished(mut r) is .None
+        assert send_axis(mut r, 0xb0, 121, 0) == .Applied
+        assert finished(mut r) == .Some(End { id: 1, channel: 1, key: 62, velocity: 9, hard: false })
+        assert finished(mut r) == .Some(End { id: 2, channel: 2, key: 67, velocity: 12, hard: false })
+        assert finished(mut r) is .None
+    }
+}
+
+test "all channel key pairs retain independent poly pressure, including explicit zero" {
+    let r = rig()
+    for c in 0..16 {
+        for key in 0..128 {
+            let v = ((key + 11 * c) % 128).to_u8()
+            assert send_axis(mut r, 0xa0 + c.to_u8(), key.to_u8(), v) == .Applied
+        }
+    }
+    for c in 0..16 {
+        let ch = c.to_u8()
+        assert send_axis(mut r, 0xd0 + ch, ch, 0) == .Applied
+        for key in 0..128 {
+            let id = 128 * c + key + 1
+            assert send_axis(mut r, 0x90 + ch, key.to_u8(), 99) == .Begin(id)
+            let x = expression(r, id) ?? fail FileError.State
+            assert x.pressure == ch && x.key_pressure == .Some(((key + 11 * c) % 128).to_u8())
+            assert send_axis(mut r, 0x80 + ch, key.to_u8(), 5) == .Lift(id)
+            let _ = finished(mut r) ?? fail FileError.State
+        }
+    }
+}
+
+test "pressure isolates manager notes and clears when member channels change roles" {
+    let r = rig()
+    assert send_axis(mut r, 0xa1, 35, 99) == .Applied
+    assert set_rpn(mut r, 0, 6, 1) == .Applied
+    assert send_axis(mut r, 0xa0, 35, 66) == .Applied
+    assert send_axis(mut r, 0xa1, 35, 33) == .Applied
+    assert send_axis(mut r, 0xd0, 13, 0) == .Applied
+    assert send_axis(mut r, 0xd1, 20, 0) == .Applied
+    assert send_axis(mut r, 0x90, 35, 82) == .Begin(1)
+    assert send_axis(mut r, 0x91, 35, 83) == .Begin(2)
+    let master = expression(r, 1) ?? fail FileError.State
+    let member = expression(r, 2) ?? fail FileError.State
+    assert master.key_pressure == .Some(66) && master.pressure == 13
+    assert member.key_pressure is .None && member.pressure == 33
+    assert set_rpn(mut r, 0, 6, 0) == .Applied
+    while finished(mut r) is .Some(_) {}
+    assert send_axis(mut r, 0x91, 35, 99) == .Begin(3)
+    let restored = expression(r, 3) ?? fail FileError.State
+    assert restored.key_pressure is .None && restored.pressure == 0
+}
+
+test "chased pressure before the strike and during a sustained tail remains visible" {
+    let items = [
+        cue_item(0, 0xa5, 60, 51), cue_item(1, 0x95, 60, 80), cue_item(2, 0xb5, 64, 127),
+        cue_item(3, 0x85, 60, 99), cue_item(4, 0xa5, 60, 0), cue_item(5, 0xb5, 64, 0)
+    ]
+    for cut in [2u64, 5] {
+        let cue = chase(items, cut, .Sounding, 6)?
+        let r = rig()
+        for i in 0..cue.prime.len() { let _ = perform(mut r, cue.prime[i]) }
+        let x = expression(r, 1) ?? fail FileError.State
+        let value = if cut == 2 { 51u8 } else { 0u8 }
+        assert x.key_pressure == .Some(value)
+    }
+}

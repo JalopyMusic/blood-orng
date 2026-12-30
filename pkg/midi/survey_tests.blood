@@ -1,0 +1,105 @@
+namespace orng.midi
+
+priv fn ci_path() -> Path {
+    Path { session: 6, group: 3, output: 4, start_ms: 100 }
+}
+
+priv fn reply_to(id: u32, outgoing: [u8]) -> Option<[u8; 31]> {
+    if answer_discovery(ci_fixture(id), outgoing) is .Reply(body) { return .Some(body) }
+    .None
+}
+
+test "survey fences route, timeout, session, delivery order and local invalidation" {
+    let s = survey(ci_fixture(10), ci_path()) ?? fail FileError.State
+    let outgoing = question(mut s) ?? fail FileError.State
+    let q = reply_to(11, outgoing) ?? fail FileError.State
+    assert collect_reply(mut s, 7, 3, 100, 10000, q) == .Stale
+    assert collect_reply(mut s, 6, 4, 100, 10000, q) == .Ignored
+    assert question(mut s) is .None
+    let wrong = q
+    wrong[29] = 5
+    assert collect_reply(mut s, 6, 3, 100, 100, wrong) == .Ignored
+    wrong[29] = 4
+    wrong[9] = 100
+    assert collect_reply(mut s, 6, 3, 100, 100, wrong) == .Ignored
+    assert collect_reply(mut s, 6, 3, 100, 101, q) == .Noted
+    assert collect_reply(mut s, 6, 3, 100, 101, q) == .Duplicate
+    assert !finish_survey(mut s, 7, 5000)
+    assert !finish_survey(mut s, 6, 3099)
+    assert discovered(s).len() == 0 && found(s, 11) is .None
+    assert collect_reply(mut s, 6, 3, 100, 3100, q) == .Expired
+    assert finish_survey(mut s, 6, 3100)
+    assert discovered(s).len() == 1 && found(s, 11) is .Some(_)
+    let invalid = invalidate(13, 10) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 3200, invalid) == .Retire
+    assert found(s, 11) is .None && discovered(s).len() == 0
+    assert !finish_survey(mut s, 6, 4100)
+}
+
+test "two paths to one MUID never merge and a later reply cannot resurrect a barred peer" {
+    let s = survey(ci_fixture(10), ci_path()) ?? fail FileError.State
+    let outgoing = question(mut s) ?? fail FileError.State
+    let q = reply_to(11, outgoing) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 101, q) == .Noted
+    let expected = invalidate(10, 11) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 101, 101, q) == .Collision(expected)
+    assert collect_reply(mut s, 6, 3, 100, 102, q) == .Blocked
+    let q2 = reply_to(19, outgoing) ?? fail FileError.State
+    let barrier = invalidate(19, 19) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 103, barrier) == .Removed
+    assert collect_reply(mut s, 6, 3, 100, 104, q2) == .Blocked
+    assert finish_survey(mut s, 6, 3100)
+    assert discovered(s).len() == 0
+}
+
+test "legacy replies require an unambiguous path and a self addressed reply requires ID replacement" {
+    let outgoing = discover(ci_fixture(1), 4) ?? fail FileError.State
+    let old = reply_to(2, outgoing) ?? fail FileError.State
+    old[4] = 1
+    let s = survey(ci_fixture(1), ci_path()) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 101, old[..29]) == .Stale
+    assert !finish_survey(mut s, 6, 3100)
+    assert question(mut s) == .Some(outgoing)
+    assert collect_reply(mut s, 6, 3, 100, 101, old[..29]) == .Ignored
+    assert cancel_survey(mut s, 6)
+    assert !cancel_survey(mut s, 6) && question(mut s) is .None
+    let legacy = survey(ci_fixture(1), Path { legacy: true, ..ci_path() }) ?? fail FileError.State
+    assert question(mut legacy) == .Some(outgoing)
+    assert collect_reply(mut legacy, 6, 3, 100, 101, old[..29]) == .Noted
+    old[5] = 1
+    let expected = invalidate(1, 1) ?? fail FileError.State
+    assert collect_reply(mut legacy, 6, 3, 100, 102, old[..29]) == .Replace(expected)
+    assert !finish_survey(mut legacy, 6, 3100) && discovered(legacy).len() == 0
+}
+
+test "retire on capacity and forbid an unreachable survey deadline" {
+    let owner = ci_fixture(200)
+    assert survey(owner, Path { start_ms: std.u64.MAX - 2999, ..ci_path() }) is .None
+    assert survey(owner, Path { window_ms: 2999, ..ci_path() }) is .None
+    let s = survey(owner, ci_path()) ?? fail FileError.State
+    let q = question(mut s) ?? fail FileError.State
+    for i in 0..128 {
+        let reply = reply_to(i.to_u32(), q) ?? fail FileError.State
+        assert collect_reply(mut s, 6, 3, 100, 101, reply) == .Noted
+    }
+    let last = reply_to(128, q) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 101, last) == .Overflow
+    assert !finish_survey(mut s, 6, 3100) && found(s, 127) is .None
+}
+
+test "late collision withdraws sealed peer and timestamp regression retires the entire route" {
+    let s = survey(ci_fixture(10), ci_path()) ?? fail FileError.State
+    let out = question(mut s) ?? fail FileError.State
+    let a = reply_to(11, out) ?? fail FileError.State
+    let b = reply_to(12, out) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 100, 101, a) == .Noted
+    assert collect_reply(mut s, 6, 3, 101, 102, b) == .Noted
+    assert finish_survey(mut s, 6, 3100)
+    assert discovered(s).len() == 2
+    assert collect_reply(mut s, 6, 3, 102, 3100, a) is .Collision(_)
+    assert discovered(s).len() == 1 && found(s, 11) is .None
+    let lost = invalidate(12, 12) ?? fail FileError.State
+    assert collect_reply(mut s, 6, 3, 101, 3099, lost) == .Late
+    assert discovered(s).len() == 0 && found(s, 12) is .None
+    assert !finish_survey(mut s, 6, 3200) && question(mut s) is .None
+}

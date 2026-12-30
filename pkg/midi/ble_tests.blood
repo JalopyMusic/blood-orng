@@ -1,0 +1,158 @@
+namespace orng.midi
+
+priv fn radio_fault(mut r: BleReader, session: u64, at: u64, packet: [u8], wanted: BleError) -> bool {
+    let output = [Stamped { byte: 42, ms: 999 }; 12]
+    let rejected = try {
+        let _ = receive_ble(mut r, session, at, packet, mut output)?
+        false
+    } catch { e => e == wanted }
+    for x in output {
+        if x.byte != 42 || x.ms != 999 { return false }
+    }
+    rejected
+}
+
+test "one packet is atomic, truncation retires the reader and stale input cannot close the new session" {
+    let r = ble_reader(2, 10) ?? fail BleError.Closed
+    assert radio_fault(mut r, 1, 100, [0x80], .Stale)
+    assert radio_fault(mut r, 2, 100, [0x80, 0x80, 0x90, 60, 92, 0x81, 0x80, 60], .Truncated)
+    assert radio_fault(mut r, 2, 101, [0x80, 0x81, 0x80, 60, 10], .Closed)
+    assert !close_ble(mut r, 2)
+    let fresh = ble_reader(3, 10) ?? fail BleError.Closed
+    let tiny = [Stamped {}; 2]
+    let a = [0x80u8, 0x80, 0x90, 60, 92]
+    let short = try {
+        let _ = receive_ble(mut fresh, 3, 0, a, mut tiny)?
+        false
+    } catch { e => e == .Capacity }
+    assert short && tiny[0].byte == 0
+    let out = [Stamped {}; 3]
+    assert receive_ble(mut fresh, 3, 0, a, mut out)? == 3
+    assert out[0].byte == 0x90 && out[2].byte == 92
+    assert radio_fault(mut fresh, 3, 2, [0x80, 0x82, 60, 0], .Status)
+}
+
+test "BLE common does not cancel running status, but the next message requires a timestamp" {
+    let r = ble_reader(3, 200) ?? fail BleError.Closed
+    let out = [Stamped {}; 12]
+    let packet = [0x80u8, 0xff, 0xc1, 1, 2, 0x80, 0xf2, 0, 1, 0x81, 3]
+    assert receive_ble(mut r, 3, 1, packet, mut out)? == 9
+    assert out[2] == Stamped { byte: 0xc1, ms: 127 }
+    assert out[4] == Stamped { byte: 0xf2, ms: 128 }
+    assert out[7] == Stamped { byte: 0xc1, ms: 129 }
+    assert radio_fault(mut r, 3, 2, [0x81, 0x82, 0xc1, 1, 0x82, 0xf8, 2], .Status)
+}
+
+test "only SysEx spans packets and untimed continuations inherit the last real stamp" {
+    let r = ble_reader(12, 2) ?? fail BleError.Closed
+    let out = [Stamped {}; 12]
+    let parser = parser()
+    let body = [0u8; 8]
+    let n = receive_ble(mut r, 12, 10, [0x80, 0x81, 0xf0, 125, 1], mut out)?
+    for i in 0..n { assert feed(mut parser, out[i].byte, out[i].ms, mut body).message is .None }
+    let j = receive_ble(mut r, 12, 15, [0x80, 2, 3], mut out)?
+    assert j == 2 && out[0].ms == 1 && out[1].ms == 1
+    for i in 0..j { assert feed(mut parser, out[i].byte, out[i].ms, mut body).message is .None }
+    let k = receive_ble(mut r, 12, 20, [0x80, 4, 0x89, 0xf8, 5, 0x8b, 0xf7], mut out)?
+    assert k == 4
+    for i in 0..k {
+        let e = feed(mut parser, out[i].byte, out[i].ms, mut body)
+        assert e.fault == .Clean
+        if i == 1 { assert e.message == .Some(Message { status: 0xf8, tick: 9 }) }
+        if i == 3 { assert e.message == .Some(Message { status: 0xf0, tick: 11, size: 6 }) }
+    }
+    assert std.bytes.cmp(body[..6], [125, 1, 2, 3, 4, 5]) == .Equal
+}
+
+test "BLE clamps ambiguity by rejecting regressions, bad headers, nested messages and extra wraps" {
+    let a = ble_reader(1, 4095) ?? fail BleError.Closed
+    assert radio_fault(mut a, 1, 0, [0xc0, 0x80, 0xf8], .Header)
+    let b = ble_reader(1, 4095) ?? fail BleError.Closed
+    assert radio_fault(mut b, 1, 0, [0x80, 0xff, 0xf8, 0x80, 0xf8, 0xfe, 0xf8, 0x80, 0xf8], .Clock)
+    let c = ble_reader(1, 4095) ?? fail BleError.Closed
+    assert radio_fault(mut c, 1, 0, [0x80, 0x80, 0xf0, 123, 0x81, 0xc0, 2], .Status)
+    let d = ble_reader(1, 4095) ?? fail BleError.Closed
+    let out = [Stamped {}; 4]
+    assert receive_ble(mut d, 1, 10, [0x80, 0x81, 0xf8], mut out)? == 1
+    assert radio_fault(mut d, 1, 10, [0x80, 0x80, 0xf8], .Clock)
+    let e = ble_reader(1, 0) ?? fail BleError.Closed
+    assert receive_ble(mut e, 1, 0, [0x80, 0x81, 0xf8], mut out)? == 1
+    assert radio_fault(mut e, 1, std.u64.MAX, [0x80, 0x80, 0xf8], .Overflow)
+}
+
+test "round trip every short status under changing packet budgets, with long gaps and bounded jitter" {
+    let stream: Vec<Message> = []
+    let total = 0u64
+    let at = 8183u64
+    for number in 128..256 {
+        let status = number.to_u8()
+        let n = width(status)
+        if n == 0 { continue }
+        for k in 0..6 {
+            let a = if n > 1 { k.to_u8() } else { 0u8 }
+            let b = if n > 2 { 127u8 - k.to_u8() } else { 0u8 }
+            stream.push(Message { status, a, b, tick: at })
+            at += [0u64, 7, 1, 112, 128, 17011][k]
+        }
+    }
+    for cap in [5u64, 6, 7, 20, 64, 512] {
+        let r = ble_reader(1, 12) ?? fail BleError.Closed
+        let input = [0u8; 512]
+        let out = [Stamped {}; 1024]
+        let p = parser()
+        let body = [0u8; 1]
+        let pos = 0u64
+        let arrival = 0u64
+        while pos < stream.len() {
+            let packed = pack_ble(stream[pos..], mut input[..cap])?
+            let stop = pos + packed.messages
+            assert stop > pos && packed.size <= cap
+            let t = stream[stop - 1].tick + (stop % 13)
+            if t > arrival { arrival = t }
+            let n = receive_ble(mut r, 1, arrival, input[..packed.size], mut out)?
+            for i in 0..n {
+                let s = feed(mut p, out[i].byte, out[i].ms, mut body)
+                assert s.fault == .Clean
+                if s.message is .Some(m) {
+                    assert m == stream[pos]
+                    pos += 1
+                }
+            }
+            assert pos == stop
+            total += packed.messages
+        }
+    }
+    assert total == 122 * 6 * 6
+}
+
+test "BLE short packer never publishes a partial prefix on refusal" {
+    for m in [Message { status: 0xff, tick: 2 }, Message { status: 0x82, a: 128, tick: 3 }] {
+        let buf = [0x55u8; 20]
+        let err = try {
+            let _ = pack_ble([Message { status: 0x92, a: 61, b: 99, tick: 3 }, m], mut buf)?
+            false
+        } catch { e => e == .Clock || e == .Status }
+        assert err
+        for x in buf { assert x == 0x55 }
+    }
+}
+
+test "a lost untimed continuation needs a transport loss signal or sender integrity metadata" {
+    let r = ble_reader(1, 20) ?? fail BleError.Closed
+    let out = [Stamped {}; 12]
+    let p = parser()
+    let body = [0u8; 10]
+    let a = receive_ble(mut r, 1, 0, [0x80, 0x80, 0xf0, 125, 1], mut out)?
+    for i in 0..a { let _ = feed(mut p, out[i].byte, out[i].ms, mut body) }
+    // [0x80, 2] never arrived. Raw BLE framing contains no sequence number.
+    let b = receive_ble(mut r, 1, 14, [0x80, 3, 0x8e, 0xf7], mut out)?
+    for i in 0..b {
+        let s = feed(mut p, out[i].byte, out[i].ms, mut body)
+        if i + 1 == b {
+            let m = s.message ?? fail BleError.Status
+            assert m.size == 3 && !verified_dump(body, m.size, 4, std.hash.crc32c([125u8, 1, 2, 3]))
+        }
+    }
+    assert close_ble(mut r, 1)
+    assert radio_fault(mut r, 1, 15, [0x80, 2], .Closed)
+}

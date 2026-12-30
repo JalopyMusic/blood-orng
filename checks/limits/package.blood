@@ -1,0 +1,7 @@
+Package {
+    name: "limits"
+    entry: "limits.main"
+    deps: [
+        Dep { name: "orng.judge" }
+    ]
+}

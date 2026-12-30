@@ -1,0 +1,130 @@
+namespace orng.midi
+
+/// One write on an ordered bidirectional UMP connection. Keep the
+/// original ticket through the driver's delivery callback.
+@derive(Copy, Eq)
+pub struct StreamChange {
+    priv session: u64
+    priv serial: u64
+    priv packet: Ump
+    priv next: Protocol
+    priv request: bool
+}
+
+pub struct StreamLink {
+    priv session: u64
+    priv local: Endpoint
+    priv peer: Endpoint
+    priv config: Protocol
+    priv serial: u64 = 0
+    priv writing: Option<StreamChange> = .None
+    priv awaiting: Option<Protocol> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Negotiated { Accepted, Declined, Same, Retired, Stale, Other }
+
+/// Reverse the JR directions when viewing a remote report locally.
+pub fn opposite(p: Protocol) -> Protocol {
+    Protocol { midi: p.midi, receive_jr: p.transmit_jr, transmit_jr: p.receive_jr }
+}
+
+/// Use a lifetime-unique nonzero session. Initialize after endpoint info
+/// and a configuration notification, passing the LOCAL view of that mode.
+/// Serialize stream control with the musical dispatch queue. Finish all
+/// outstanding discovery before opening the link. Never run discovery
+/// concurrently with a protocol exchange on this connection.
+pub fn stream_link(session: u64, local: Endpoint, peer: Endpoint, current: Protocol) -> Option<StreamLink> {
+    if session == 0 || !allows(local, current) || !allows(peer, opposite(current)) { return .None }
+    .Some(StreamLink { session, local, peer, config: current })
+}
+
+/// None gates musical traffic during negotiation and after loss.
+pub fn current_stream(link: StreamLink) -> Option<Protocol> {
+    if link.session == 0 || link.writing is .Some(_) || link.awaiting is .Some(_) { return .None }
+    .Some(link.config)
+}
+
+/// On timeout, a write failure, lost packet or endpoint change, retire
+/// the connection, drain voices and rediscover on a fresh subscription.
+pub fn close_stream(mut link: StreamLink, session: u64) -> bool {
+    if session == 0 || session != link.session { return false }
+    link.session = 0
+    link.writing = .None
+    link.awaiting = .None
+    true
+}
+
+priv fn queue_change(mut link: StreamLink, packet: Ump, next: Protocol, request: bool) -> Option<StreamChange> {
+    if link.serial == std.u64.MAX { link.session = 0; return .None }
+    link.serial += 1
+    let c = StreamChange { session: link.session, serial: link.serial, packet, next, request }
+    link.writing = .Some(c)
+    .Some(c)
+}
+
+/// Drain notes and pending music first. Specify the LOCAL desired mode.
+/// A second local request while busy leaves the first intact.
+pub fn ask_stream(mut link: StreamLink, session: u64, desired: Protocol) -> Option<StreamChange> {
+    if session != link.session || current_stream(link) is .None || desired == link.config { return .None }
+    let remote = opposite(desired)
+    if !allows(link.local, desired) || !allows(link.peer, remote) { return .None }
+    let p = stream_request(remote) ?? return .None
+    queue_change(mut link, p, desired, true)
+}
+
+/// Drain notes before replying. A refusal confirms the actual delivered
+/// setting. Concurrent negotiations require fresh discovery.
+pub fn reply_stream(mut link: StreamLink, session: u64, p: Ump) -> Option<StreamChange> {
+    if session == 0 || session != link.session { return .None }
+    if stream_control(p) is .Request(want) {
+        if current_stream(link) is .None {
+            let _ = close_stream(mut link, session)
+            return .None
+        }
+        let next = if allows(link.local, want) && allows(link.peer, opposite(want)) { want } else { link.config }
+        let packet = stream_report(next) ?? return .None
+        return queue_change(mut link, packet, next, false)
+    }
+    .None
+}
+
+pub fn change_packet(c: StreamChange) -> Ump { c.packet }
+
+/// Acknowledge exactly once, in wire order before processing incoming
+/// responses. Only the responder can commit on successful delivery alone.
+pub fn delivered(mut link: StreamLink, c: StreamChange) -> bool {
+    if link.session == 0 || link.writing != .Some(c) { return false }
+    link.writing = .None
+    if c.request { link.awaiting = .Some(c.next) } else { link.config = c.next }
+    true
+}
+
+/// Process notifications only. A change outside our agreed exchange,
+/// an early report or an impossible configuration requires resync.
+/// Declined also retires the link. An older discovery reply reporting the
+/// prior mode is indistinguishable from a refusal on the wire.
+/// The wire contains no request sequence number. Never retry a timed-out
+/// request on the same session or forward a buffered report after loss.
+pub fn observe_stream(mut link: StreamLink, session: u64, p: Ump) -> Negotiated {
+    if session == 0 || session != link.session { return .Stale }
+    if (p.words[0] & 0xf3ff0000) != 0xf0060000 { return .Other }
+    if stream_control(p) is .Report(remote) {
+        let local = opposite(remote)
+        if link.writing is .None {
+            if link.awaiting is .Some(want) {
+                if local == want {
+                    link.awaiting = .None
+                    link.config = local
+                    return .Accepted
+                }
+                if local == link.config {
+                    let _ = close_stream(mut link, session)
+                    return .Declined
+                }
+            } else if link.config == local { return .Same }
+        }
+    }
+    let _ = close_stream(mut link, session)
+    .Retired
+}

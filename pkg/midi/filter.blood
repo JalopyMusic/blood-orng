@@ -1,0 +1,102 @@
+namespace orng.midi
+
+/// Opt in by message class. Bit zero denotes group/channel zero. Apply to
+/// complete messages after parsing. System events ignore the channel mask.
+/// Keep each filter fixed for a subscription. Retire notes, clear pedals
+/// and finish or discard partial controller transactions before switching.
+@derive(Copy, Eq)
+pub struct Filter {
+    pub groups: u16 = 65535
+    pub channels: u16 = 65535
+    pub notes: bool = false
+    pub poly_pressure: bool = false
+    pub channel_pressure: bool = false
+    pub bend: bool = false
+    pub per_note: bool = false
+    pub controllers: bool = false
+    pub pedals: bool = false
+    pub parameters: bool = false
+    pub increments: bool = false
+    pub modes: bool = false
+    pub banks: bool = false
+    pub programs: bool = false
+    pub quarter_frame: bool = false
+    pub position: bool = false
+    pub song: bool = false
+    pub tune: bool = false
+    pub clock: bool = false
+    pub start: bool = false
+    pub resume: bool = false
+    pub stop: bool = false
+    pub sensing: bool = false
+    pub reset: bool = false
+    pub sysex7: bool = false
+    pub sysex8: bool = false
+}
+
+priv fn group_allowed(f: Filter, group: u8) -> bool {
+    group < 16 && (f.groups & (1u16 << group)) != 0
+}
+
+priv fn cc_allowed(f: Filter, n: u8, native: bool) -> bool {
+    if n >= 120 { return f.modes }
+    if n == 0 || n == 32 { return !native && f.banks }
+    if n == 6 || n == 38 || select_cc(n) { return !native && f.parameters }
+    if n == 96 || n == 97 { return f.increments }
+    if n >= 64 && n <= 69 { return f.pedals }
+    f.controllers
+}
+
+priv fn voice_allowed(f: Filter, status: u8, n: u8, bank: bool, native: bool) -> bool {
+    if (f.channels & (1u16 << (status & 15))) == 0 { return false }
+    match status >> 4 {
+        0 | 1 | 6 | 15 => f.per_note
+        2 | 3 | 4 | 5 => f.parameters
+        8 | 9 => f.notes
+        10 => f.poly_pressure
+        11 => cc_allowed(f, n, native)
+        12 => f.programs && (!bank || f.banks)
+        13 => f.channel_pressure
+        14 => f.bend
+        _ => false
+    }
+}
+
+/// Short messages only. A note's velocity never changes its filter class.
+/// Use pass_dump for complete exclusive transfers in any transport.
+pub fn pass(f: Filter, group: u8, m: Message) -> bool {
+    if !group_allowed(f, group) || !valid_short(m) { return false }
+    if m.status < 0xf0 { return voice_allowed(f, m.status, m.a, false, false) }
+    match m.status {
+        0xf1 => f.quarter_frame
+        0xf2 => f.position
+        0xf3 => f.song
+        0xf6 => f.tune
+        0xf8 => f.clock
+        0xfa => f.start
+        0xfb => f.resume
+        0xfc => f.stop
+        0xfe => f.sensing
+        0xff => f.reset
+        _ => false
+    }
+}
+
+/// UMP system, MIDI 1 voice and native MIDI 2 channel voice. Require
+/// permission for both parts of a banked program. Unknown formats and
+/// fragments never pass. Preserve all original words on acceptance.
+pub fn pass_ump(f: Filter, p: Ump) -> bool {
+    let group = ump_group(p) ?? return false
+    if !group_allowed(f, group) { return false }
+    if short_message(p, 0) is .Some(m) { return pass(f, group, m) }
+    let v = decode2(p) ?? return false
+    voice_allowed(f, v.status, v.index, v.detail == 1, true)
+}
+
+/// Apply to an assembled payload without F0 or F7. Never change filtering
+/// between the first fragment and last fragment of a message.
+pub fn pass_dump(f: Filter, flow: Flow, data: [u8]) -> bool {
+    if !group_allowed(f, flow.group) { return false }
+    if flow.stream is .Some(_) { return f.sysex8 }
+    f.sysex7 && can_frame(flow, data)
+}

@@ -3,6 +3,7 @@ namespace listen
 // Play a tune on Glint, send it through Stairwell and write a WAV.
 //   listen save GLINT STAIRWELL FOLDER   turns the knobs, saves them, plays
 //   listen open GLINT STAIRWELL FOLDER   has only the saved files, plays again
+// A fifth argument is a MIDI file to play instead of the tune below.
 // The two runs use different block sizes. Their WAVs must be the same bytes.
 const RATE: u32 = 48000
 const BEAT: u64 = 28800 // samples, 100 beats per minute
@@ -24,21 +25,77 @@ fn tune() -> Vec<Step> {
     ]
 }
 
-// Note-ons and note-offs that fall inside one block, in time order.
-fn due(steps: [Step], from: u64, to: u64) -> Vec<orng.vst3host.Note> {
-    let notes: Vec<orng.vst3host.Note> = []
-    for t in from..to {
-        if t % 300 != 0 { continue } // every start and end lies on this grid
-        for i in 0..steps.len() {
-            let s = steps[i]
-            let on = s.at*BEAT/4
-            let off = on + s.long*BEAT/4 - 900
-            if t != on && t != off { continue }
-            notes.push(orng.vst3host.Note {
-                offset: (t-from).to_i32(), id: i.to_i32(), channel: 0, pitch: s.pitch, tuning: 0.0
-                velocity: if t == on { s.loud } else { 0.0 }, release: if t == on { 0 } else { 1 }
-            })
+// A key going down or up at one sample.
+@derive(Copy)
+struct Hit { at: u64, down: bool, id: i32, pitch: i16, loud: f32 }
+
+fn earlier(a: Hit, b: Hit) -> bool { a.at < b.at || (a.at == b.at && !a.down && b.down) }
+
+fn ordered(move hits: Vec<Hit>) -> Vec<Hit> {
+    hits.sort_by(|a, b| if earlier(a, b) { .Less } else if earlier(b, a) { .Greater } else { .Equal })
+    hits
+}
+
+fn written() -> Vec<Hit> {
+    let steps = tune()
+    let hits: Vec<Hit> = []
+    for i in 0..steps.len() {
+        let s = steps[i]
+        let on = s.at*BEAT/4
+        hits.push(Hit { at: on, down: true, id: i.to_i32(), pitch: s.pitch, loud: s.loud })
+        hits.push(Hit { at: on + s.long*BEAT/4 - 900, down: false, id: i.to_i32(), pitch: s.pitch, loud: 0.0 })
+    }
+    ordered(move hits)
+}
+
+@derive(Copy)
+struct Tempo { tick: u64, micros: u64 } // microseconds per quarter note from this tick on
+
+// Notes of every track and channel of a standard MIDI file, at our sample rate.
+fn from_file(bytes: [u8]) -> Vec<Hit> fails { orng.midi.FileError } {
+    let file = orng.midi.read_file(bytes)?
+    // A division with its top bit set counts film frames. Tempo does not apply to those.
+    if file.division >= 32768 || file.format == 2 { fail orng.midi.FileError.Division }
+    let tempos: Vec<Tempo> = [Tempo { tick: 0, micros: 500000 }]
+    let keys: Vec<orng.midi.Event> = []
+    for t in 0..file.tracks.len() {
+        let reader = orng.midi.events(file.tracks[t])
+        while true {
+            let .Some(e) = orng.midi.read_event(mut reader, bytes)? else { break }
+            if e.status == 255 && e.a == 0x51 && e.size == 3 {
+                let d = bytes[e.data..e.data+3]
+                tempos.push(Tempo { tick: e.tick, micros: (d[0].to_u64() << 16) + (d[1].to_u64() << 8) + d[2].to_u64() })
+            }
+            if e.status >= 0x80 && e.status < 0xa0 { keys.push(e) }
         }
+    }
+    tempos.sort_by(|a, b| if a.tick < b.tick { .Less } else if a.tick > b.tick { .Greater } else { .Equal })
+    let hits: Vec<Hit> = []
+    for e in keys {
+        let micros = 0.0
+        for i in 0..tempos.len() {
+            if tempos[i].tick >= e.tick { break }
+            let end = if i+1 < tempos.len() { std.num.min(tempos[i+1].tick, e.tick) } else { e.tick }
+            micros += (end - tempos[i].tick).to_f64() * tempos[i].micros.to_f64()
+        }
+        let at = (micros / file.division.to_f64() * RATE.to_f64() / 1000000.0).round().to_u64()
+        let down = e.status >= 0x90 && e.b > 0
+        let id = (e.status & 15).to_i32()*128 + e.a.to_i32()
+        hits.push(Hit { at, down, id, pitch: e.a.to_i16(), loud: if down { e.b.to_f32()/127.0 } else { 0.0 } })
+    }
+    ordered(move hits)
+}
+
+// What falls inside one block. next remembers the first hit still to come.
+fn due(hits: [Hit], mut next: u64, from: u64, to: u64) -> Vec<orng.vst3host.Note> {
+    let notes: Vec<orng.vst3host.Note> = []
+    while next < hits.len() && hits[next].at < to {
+        let h = hits[next]
+        notes.push(orng.vst3host.Note {
+            offset: (h.at-from).to_i32(), id: h.id, channel: 0, pitch: h.pitch, tuning: 0.0
+            velocity: h.loud, release: if h.down { 0 } else { 1 }
+        })
+        next += 1
     }
     notes
 }
@@ -54,15 +111,17 @@ fn knobs(mut fx: orng.vst3host.Instance, edits: [(u32, f64)], file: str)
     std.sys.Fs.write(file, packet)?
 }
 
-fn play(mut synth: orng.vst3host.Instance, mut fx: orng.vst3host.Instance, block: u64) -> Vec<f32>
+fn play(mut synth: orng.vst3host.Instance, mut fx: orng.vst3host.Instance, hits: [Hit], block: u64) -> Vec<f32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
-    let steps = tune()
+    // Two seconds after the last key is up, at least twelve in all and at most ten minutes.
+    let end = std.num.clamp(hits[hits.len()-1].at + 2*RATE.to_u64(), 12*RATE.to_u64(), 600*RATE.to_u64())
+    let next = 0u64
     let sound: Vec<f32> = []
     let dry = Vec.filled(2*block, 0.0f32)
     let wet = Vec.filled(2*block, 0.0f32)
     let at = 0u64
-    while at < 12*RATE.to_u64() {
-        synth.play(due(steps, at, at+block), mut dry)?
+    while at < end {
+        synth.play(due(hits, mut next, at, at+block), mut dry)?
         fx.process(dry, mut wet)?
         for x in wet { sound.push(x) }
         at += block
@@ -91,8 +150,20 @@ fn wav(sound: [f32]) -> Vec<u8> {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, orng.vst3host.Error } {
     let a = std.os.args()
-    if a.len() != 4 || (a[0] != "save" && a[0] != "open") { return 2 }
+    if a.len() < 4 || a.len() > 5 || (a[0] != "save" && a[0] != "open") { return 2 }
     let folder = a[3]
+    let hits = written()
+    if a.len() == 5 {
+        let read: Option<Vec<Hit>> = try from_file(std.sys.Fs.read(a[4])?)
+        if read is .Some(found) { hits = found } else {
+            std.sys.Stdio.write_out("This is not a MIDI file we can read.\n")?
+            return 4
+        }
+    }
+    if hits.len() == 0 {
+        std.sys.Stdio.write_out("The MIDI file has no notes.\n")?
+        return 5
+    }
     let synth_file = "$folder/glint.state"
     let echo_file = "$folder/stairwell.state"
     provide { orng.vst3host.Bridge } {
@@ -106,13 +177,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             defer orng.vst3host.Instance.close(move fx)
             knobs(mut synth, [(100, 0.6)], synth_file)?
             knobs(mut fx, [(100, 0.4625), (101, 0.6), (102, 0.5), (103, 0.55)], echo_file)?
-            sound = play(mut synth, mut fx, 480)?
+            sound = play(mut synth, mut fx, hits, 480)?
         } else {
             let synth = orng.vst3host.resume_instrument(a[1], glint, RATE, 64, std.sys.Fs.read(synth_file)?)?
             defer orng.vst3host.Instance.close(move synth)
             let fx = orng.vst3host.resume(a[2], stairwell, RATE, 64, std.sys.Fs.read(echo_file)?)?
             defer orng.vst3host.Instance.close(move fx)
-            sound = play(mut synth, mut fx, 64)?
+            sound = play(mut synth, mut fx, hits, 64)?
         }
         let peak = 0.0f32
         for x in sound { peak = peak.max(x.abs()) }

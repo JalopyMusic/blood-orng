@@ -1,0 +1,111 @@
+namespace soundday
+
+// Run without resetting a single history, including past frame 2^32.
+// blood run --release soundday.main -- 86400 processes 24 hours at 96 kHz.
+// stdout every simulated minute: elapsed s, cumulative frames, clock
+// error in turns, stereo hold energy, drive energy and peak, split error.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, orng.sound.InvalidRate, orng.sound.MotionError } {
+    if std.os.args().len() > 1 { return 2 }
+    let seconds = std.num.parse_u64(std.sys.Env.arg(0) ?? "2") ?? 0
+    if seconds < 1 || seconds > 172800 { return 2 }
+    let rate = orng.sound.Rate.new(96000)?
+    if !pathcheck(rate)? { return 16 }
+    let oscillator = orng.sound.PartialOsc.new(0.125)
+    let echo = orng.sound.Echo.new(rate, 1500.0, 375.0)
+    let filter = orng.sound.Split.new()
+    let drive = orng.sound.Drive.new()
+    let room = orng.sound.Chamber.new(rate, 5.0, 0.2)
+    let motion = orng.sound.Motion.new([
+        orng.sound.Knot { ticks: 480, value: 1.0, curve: .Linear },
+        orng.sound.Knot { ticks: 480, value: 0.0, curve: .Linear },
+        orng.sound.Knot { ticks: 240, value: 0.0, curve: .Linear }
+    ], 2, .Some(0))?
+    // Probe note-off and the feedback return before starting the clock.
+    let line = orng.sound.Echo.new(rate, 10.0, 1.0)
+    motion.on(.Restart)
+    for i in 0..24000 {
+        let x = line.step(if i == 0 { 1.0 } else { 0.0 }, -0.5)
+        if i == 192 && x != -0.5 { return 11 }
+        let _ = motion.step(rate, 120.0)
+    }
+    motion.off()
+    for i in 0..12000 {
+        let y = motion.step(rate, 120.0)
+        if !(std.f64.abs(y - (11999-i).to_f64() / 12000.0) < 1.0e-11) { return 12 }
+    }
+    if motion.active() { return 12 }
+    motion.on(.Restart)
+    let n = 0u64
+    let max_phase = 0.0
+    let max_error = 0.0
+    let held_l = 0.0
+    let held_r = 0.0
+    let energy = 0.0
+    let peak = 0.0
+    for second in 0..seconds {
+        let a = 0.0
+        let b = 0.0
+        let lr = 0.0
+        let dc = 0.0
+        let power = 0.0
+        let tone = if second % 2 == 0 { 997.0 } else { -997.0 }
+        for i in 0..96000 {
+            let phase = motion.step(rate, 120.0)
+            let half = (i % 48000) + 1
+            let expected = if half <= 24000 { half } else { 48000 - half }
+            if !(std.f64.abs(phase - expected.to_f64() / 24000.0) < 1.0e-11) { return 3 }
+            // A sample written late in one second must emerge in the next.
+            let input: f64 = if i == 0 { 1.0 } else if i == 93000 { -0.125 } else { 0.0 }
+            let pulse = echo.step(input, 0.0)
+            let tap: f64 = if i == 36000 { 1.0 } else if i == 33000 && second > 0 { -0.125 } else { 0.0 }
+            if pulse != tap { return 4 }
+            if n == 1 { room.hold(true) }
+            let (l, r) = room.step(if n == 0 { 1.0 } else { 0.0 }, pulse)
+            a += l*l
+            b += r*r
+            lr += l*r
+            let sine = oscillator.step(rate, tone, .Sine)
+            // A complete number of cycles per second also lets a stalled
+            // oscillator pass an endpoint-only phase check.
+            if i % 257 == 0 {
+                let turns = ((997 * i) % 96000).to_f64() / 96000.0
+                let angle = std.f64.TAU * (0.125 + std.f64.copysign(turns, tone))
+                if !(std.f64.abs(sine - std.f64.sin(angle)) < 1.0e-8) { return 13 }
+            }
+            let raw = sine * 0.025 + 0.125 * pulse
+            let f = filter.step(rate, raw, 90.0 + phase * 7500.0, 8.0)
+            let diff = std.f64.abs(f.notch() + f.band - raw)
+            if !(diff < 1.0e-12) { return 5 }
+            max_error = std.f64.max(diff, max_error)
+            let y = drive.step(f.low + 0.125 * (l - r), phase * 12.0)
+            if !(std.f64.abs(y) < 2.0) { return 6 }
+            peak = std.f64.max(peak, std.f64.abs(y))
+            power += y*y
+            dc += y
+            n += 1
+        }
+        let error = std.f64.abs(oscillator.phase() - 0.125)
+        if !(error < 1.0e-14) { return 7 }
+        max_phase = std.f64.max(error, max_phase)
+        if !(a > 3.6 && a < 4.7 && b > 3.6 && b < 4.7 && std.f64.abs(lr) < 1.35) { return 8 }
+        if !(power > 1550.0 && power < 1780.0 && std.f64.abs(dc) < 250.0) { return 9 }
+        // Pin the assembled route. Each channel can still be alive and
+        // correctly measured before being silently dropped at the mix.
+        if second == 0 && !(std.f64.abs(power - 1665.6764) < 0.1) { return 14 }
+        held_l += a
+        held_r += b
+        energy += power
+        let elapsed = second + 1
+        if elapsed % 60 == 0 || elapsed == seconds {
+            if elapsed % 60 == 0 && !(held_l > 245.0 && held_l < 254.0 &&
+                held_r > 245.0 && held_r < 254.0) { return 15 }
+            let line = "$elapsed $n $max_phase $held_l $held_r $energy $peak $max_error\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            held_l = 0.0
+            held_r = 0.0
+            energy = 0.0
+        }
+    }
+    if n == seconds * 96000 { 0 } else { 10 }
+}

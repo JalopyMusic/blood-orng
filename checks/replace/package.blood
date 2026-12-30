@@ -1,0 +1,7 @@
+Package {
+    name: "replace"
+    entry: "replace.main"
+    deps: [
+        Dep { name: "orng.judge" }
+    ]
+}

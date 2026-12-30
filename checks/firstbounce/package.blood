@@ -1,0 +1,7 @@
+Package {
+    name: "firstbounce"
+    entry: "firstbounce.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

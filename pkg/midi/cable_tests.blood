@@ -1,0 +1,112 @@
+namespace orng.midi
+
+priv fn play_first(mut c: Cable, t: Ticket) -> Input {
+    let b = [0u8; 1]
+    if ingest(mut c, t, 0x92, 4, mut b) != .Waiting { return .Stale }
+    if ingest(mut c, t, 60, 4, mut b) != .Waiting { return .Stale }
+    ingest(mut c, t, 100, 4, mut b)
+}
+
+test "retired subscriptions cannot join two messages or poll on a different route" {
+    let c = Cable { owner: 42, wanted: 3, book: keys(), sensing: sense(), wire: parser() }
+    let other = Cable { owner: 43, wanted: 3, book: keys(), sensing: sense(), wire: parser() }
+    let b = [0u8; 2]
+    let dev = Source { id: 3, instance: 9 }
+    if scan(mut c, 1, [dev]) is .Open(t) {
+        assert scan(mut other, 1, [dev]) is .Open(_)
+        assert ingest(mut other, t, 0x90, 50, mut b) == .Stale
+        assert !loss(mut other, t)
+        assert play_first(mut c, t) == .Event(Message { status: 0x92, a: 60, b: 100, tick: 4 }, .Begin(1))
+        assert ingest(mut c, t, 61, 10, mut b) == .Waiting
+        assert scan(mut c, 2, [dev]) == .Same
+        assert loss(mut c, t)
+        assert !loss(mut c, t)
+        assert scan(mut c, 3, [dev]) == .Draining
+        assert drain(mut c) == .Some(End { id: 1, channel: 2, key: 60, velocity: 0, hard: true })
+        if scan(mut c, 4, [dev]) is .Open(fresh) {
+            assert ingest(mut c, t, 98, 11, mut b) == .Stale
+            assert ingest(mut c, fresh, 98, 11, mut b) == .Broken(.Orphan)
+            assert subscription(c) is .None
+        } else { assert false }
+    } else { assert false }
+}
+
+test "missing ambiguous and own endpoints never get a subscription" {
+    assert cable(0, 9) is .None
+    assert cable(1, 0) is .None
+    let c = Cable { owner: 1, wanted: 9, book: keys(), sensing: sense(), wire: parser() }
+    let a = Source { id: 9, instance: 1 }
+    let b = Source { id: 9, instance: 2 }
+    let self_port = Source { id: 9, instance: 3, own: true }
+    assert scan(mut c, 0, [a]) == .Stale
+    assert scan(mut c, 1, [self_port]) == .Missing
+    assert scan(mut c, 2, [a, a]) == .Ambiguous
+    assert scan(mut c, 3, [Source { id: 9, instance: 0 }]) == .Ambiguous
+    if scan(mut c, 4, [self_port, a]) is .Open(t) {
+        assert scan(mut c, 5, [a, self_port]) == .Same
+        assert scan(mut c, 6, [a, b]) == .Cut(t)
+        assert scan(mut c, 6, [a]) == .Stale
+        assert scan(mut c, 7, [b, a]) == .Ambiguous
+        assert scan(mut c, 8, [a]) is .Open(_)
+        assert scan(mut c, 9, []) is .Cut(_)
+    } else { assert false }
+}
+
+test "input handles realtime inside SysEx, then cuts a voice on missed sensing or late data" {
+    for i in 0..3 {
+        let c = Cable { owner: i + 1, wanted: 3, book: keys(), sensing: sense(), wire: parser() }
+        if scan(mut c, 1, [Source { id: 3, instance: 2 }]) is .Open(t) {
+            let b = [0u8; 1]
+            assert ingest(mut c, t, 0xf0, 1, mut b) == .Waiting
+            assert ingest(mut c, t, 125, 1, mut b) == .Waiting
+            assert ingest(mut c, t, 0xfe, 2, mut b) == .Event(Message { status: 0xfe, tick: 2 }, .Applied)
+            assert ingest(mut c, t, 0xf7, 3, mut b) == .Event(Message { status: 0xf0, size: 1, tick: 3 }, .Applied)
+            assert b[0] == 125
+            assert play_first(mut c, t) is .Event(_, _)
+            if i == 0 { assert ingest(mut c, t, 0xfe, 300004, mut b) == .Timeout }
+            if i == 1 {
+                assert !expired(mut c, t, 100)
+                assert ingest(mut c, t, 0xf8, 99, mut b) == .Broken(.Late)
+            }
+            if i == 2 {
+                assert ingest(mut c, t, 0xf0, 5, mut b) == .Waiting
+                assert ingest(mut c, t, 125, 6, mut b) == .Waiting
+                assert ingest(mut c, t, 55, 7, mut b) == .Broken(.Oversize)
+            }
+            assert subscription(c) is .None
+            assert drain(mut c) == .Some(End { id: 1, channel: 2, key: 60, velocity: 0, hard: true })
+        } else { assert false }
+    }
+}
+
+test "overload retires the only live subscription and yields exactly one end per press" {
+    let c = Cable { owner: 7, wanted: 3, book: keys(), sensing: sense(), wire: parser() }
+    if scan(mut c, 1, [Source { id: 3, instance: 2 }]) is .Open(t) {
+        for _ in 0..128 { assert play_first(mut c, t) is .Event(_, _) }
+        assert play_first(mut c, t) == .Overflow
+        assert play_first(mut c, t) == .Stale
+        assert subscription(c) is .None
+        for i in 0..128 {
+            if drain(mut c) is .Some(e) { assert e.hard && e.id == i + 1 }
+            else { assert false }
+        }
+        assert drain(mut c) is .None
+    } else { assert false }
+}
+
+test "stage sensing survives reset within one session but never crosses into another" {
+    let c = Cable { owner: 8, wanted: 3, book: keys(), sensing: sense(), wire: parser() }
+    let a = Source { id: 3, instance: 2 }
+    if scan(mut c, 1, [a]) is .Open(t) {
+        let b = [0u8; 1]
+        assert ingest(mut c, t, 0xfe, 0, mut b) is .Event(_, .Applied)
+        assert ingest(mut c, t, 0xff, 1, mut b) is .Event(_, .Applied)
+        assert play_first(mut c, t) is .Event(_, _)
+        assert expired(mut c, t, 300004)
+        assert drain(mut c) is .Some(_)
+    } else { assert false }
+    if scan(mut c, 2, [a]) is .Open(t) {
+        assert play_first(mut c, t) is .Event(_, _)
+        assert !expired(mut c, t, 300004)
+    } else { assert false }
+}

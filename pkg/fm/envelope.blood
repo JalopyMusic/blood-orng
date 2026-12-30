@@ -1,0 +1,79 @@
+namespace orng.fm
+
+@derive(Copy, Eq)
+enum Phase { Idle, Rise, Fall, Hold, Tail }
+
+@derive(Copy)
+struct Level {
+    phase: Phase
+    left: u64
+    value: f64
+    peak: f64
+    goal: f64
+    slope: f64
+    factor: f64
+}
+
+fn Level.new() -> Level {
+    Level { phase: .Idle, left: 0, value: 0.0, peak: 0.0, goal: 0.0, slope: 0.0, factor: 1.0 }
+}
+
+fn bound(x: f64, lo: f64, hi: f64) -> f64 {
+    if x.is_finite() { x.clamp(lo, hi) } else { lo }
+}
+
+fn length(ms: f64, rate: f64) -> u64 {
+    (bound(ms, 0.0, 60000.0) * rate * 0.001).round().to_u64()
+}
+
+// Geometric steps reach the exact target, including silence, in n samples.
+// k=0 is a straight line. No logarithms or divides on the steady path.
+priv fn segment(mut e: Level, phase: Phase, to: f64, n: u64, k: f64) {
+    e.phase = phase
+    e.left = n
+    e.goal = to
+    if n == 0 {
+        e.value = to
+        return
+    }
+    let delta = to - e.value
+    e.factor = (-k / n.to_f64()).exp()
+    e.slope = if k == 0.0 { delta / n.to_f64() } else {
+        delta * (-k / n.to_f64()).expm1() / (-k).expm1()
+    }
+}
+
+priv fn settle(mut e: Level, env: Envelope, rate: f64) {
+    segment(mut e, .Fall, e.peak * bound(env.sustain, 0.0, 1.0), length(env.decay, rate), 4.0)
+    if e.left == 0 { e.phase = .Hold }
+}
+
+fn Level.start(mut e: Level, env: Envelope, rate: f64, peak: f64) {
+    e.peak = peak
+    segment(mut e, .Rise, peak, length(env.attack, rate), 0.0)
+    if e.left == 0 { settle(mut e, env, rate) }
+}
+
+fn Level.stop(mut e: Level, env: Envelope, rate: f64) {
+    if e.phase == .Idle || e.phase == .Tail { return }
+    segment(mut e, .Tail, 0.0, length(env.release, rate), 5.0)
+    if e.left == 0 { e.phase = .Idle }
+}
+
+fn Level.tick(mut e: Level, env: Envelope, rate: f64) -> f64 {
+    if e.left == 0 { return e.value }
+    e.value += e.slope
+    e.slope *= e.factor
+    e.left -= 1
+    if e.left != 0 { return e.value }
+    e.value = e.goal
+    let result = e.value
+    match e.phase {
+        .Rise => settle(mut e, env, rate),
+        .Fall => { e.phase = .Hold },
+        .Tail => { e.phase = .Idle },
+        .Idle => {},
+        .Hold => {}
+    }
+    result
+}

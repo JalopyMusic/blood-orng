@@ -59,7 +59,7 @@ def transform(path, text):
             parser.error("Expected two factory vendor fields.")
         return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
     if path == "workspace.blood":
-        return text.replace('"pkg/state", ', '').replace(', "examples/*"', '')
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check"]', text)
     if path == "build.sh":
         return text.replace("music.jalopy.orng.dualgain", args.identifier).replace("pkg=dualgain", "pkg=" + name)
     if path.startswith("starter/"):

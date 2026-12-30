@@ -1,0 +1,157 @@
+namespace gameinput
+
+// One game action per key. The two ORNG clocks drive the leading and
+// trailing edges of four 50 ms flashes on the game's 1 kHz timeline.
+@derive(Copy)
+struct Action {
+    on: orng.midi.ClockLine
+    off: orng.midi.ClockLine
+    velocity: u8
+    starts: u8 = 0
+    ends: u8 = 0
+}
+
+fn numbers(bytes: [u8]) -> Option<Vec<u64>> {
+    let values: Vec<u64> = []
+    let n = 0u64
+    let digits = false
+    for b in bytes {
+        if b >= 48 && b <= 57 {
+            n = 10 * n + b.to_u64() - 48
+            if n > 86400000 { return .None }
+            digits = true
+        } else if b == 32 || b == 10 || b == 13 || b == 9 {
+            if digits { values.push(n) }
+            digits = false
+            n = 0
+        } else { return .None }
+    }
+    if digits { values.push(n) }
+    if values.len() == 0 || values.len() % 4 != 0 { return .None }
+    .Some(values)
+}
+
+// Validate the entire replay before emitting even the first attack.
+fn valid_replay(input: [u64], end: u64) -> bool {
+    if input.len() == 0 || input.len() % 4 != 0 { return false }
+    let pos = 0u64
+    while pos < input.len() {
+        if input[pos] >= end || (pos > 0 && input[pos] < input[pos - 4]) { return false }
+        let kind = input[pos + 1]
+        if kind != 1 && kind != 2 && kind != 128 && kind != 144 && kind != 252 { return false }
+        if input[pos + 2] > 127 || input[pos + 3] > 127 { return false }
+        pos += 4
+    }
+    true
+}
+
+fn earlier(a: orng.midi.Message, b: orng.midi.Message) -> std.Ordering {
+    if a.tick < b.tick { return .Less }
+    if a.tick > b.tick { return .Greater }
+    if a.status < b.status { return .Less }
+    if a.status > b.status { return .Greater }
+    .Equal
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 4 { return 2 }
+    let input = numbers(std.sys.Fs.read(args[0])?) ?? return 2
+    let gap = std.num.parse_u64(args[1]) ?? return 2
+    let end = std.num.parse_u64(args[2]) ?? return 2
+    if gap <= 50 || gap > 2500000 || 2500000 % gap != 0 || end > 86400000 { return 2 }
+    if !valid_replay(input, end) { return 2 }
+    let tempo = (2500000 / gap).to_u32()
+    let cuts: Vec<u64> = []
+    for i in 3..args.len() {
+        let width = std.num.parse_u64(args[i]) ?? return 2
+        if width == 0 || width > 86400000 { return 2 }
+        cuts.push(width)
+    }
+    let port = orng.midi.outbox(1) ?? return 3
+    if !orng.midi.attach_output(mut port, 1, 1) { return 3 }
+    let actions: [Option<Action>; 128] = [.None; 128]
+    let wall = 0u64
+    let game = 0u64
+    let paused = false
+    let cursor = 0u64
+    let block = 0u64
+    while wall < end {
+        let base = wall
+        let limit = std.num.min(end, wall + cuts[block % cuts.len()])
+        let span = limit - base
+        block += 1
+        // Split updates at input edges. Input wins ties with scheduled taps.
+        while wall < limit {
+            let batch: Vec<orng.midi.Message> = []
+            while cursor < input.len() && input[cursor] == wall {
+                let kind = input[cursor + 1]
+                let key = input[cursor + 2]
+                let velocity = input[cursor + 3]
+                cursor += 4
+                if key > 127 || velocity > 127 { return 2 }
+                if kind == 1 || kind == 2 {
+                    paused = kind == 1
+                    continue
+                }
+                if kind != 252 && kind != 128 && kind != 144 { return 2 }
+                for k in 0..128 {
+                    if k != key && kind != 252 { continue }
+                    if actions[k] is .Some(old) {
+                        if old.starts > old.ends {
+                            batch.push(orng.midi.Message { tick: wall, status: 128, a: k.to_u8() })
+                        }
+                        actions[k] = .None
+                    }
+                }
+                if kind == 144 && velocity != 0 {
+                    let on = orng.midi.clock_line(1000, tempo, game) ?? return 3
+                    let off = orng.midi.clock_line(1000, tempo, game + 50) ?? return 3
+                    actions[key] = .Some(Action { on, off, velocity: velocity.to_u8() })
+                }
+            }
+            let until = if cursor < input.len() { std.num.min(limit, input[cursor]) } else { limit }
+            if until <= wall { return 2 }
+            let width = until - wall
+            if !paused {
+                for k in 0..128 {
+                    let action = actions[k] ?? continue
+                    while action.starts < 4 {
+                        let p = orng.midi.pulse(mut action.on, game, game + width)
+                        if p == .Later { break }
+                        if p is .At(offset) {
+                            batch.push(orng.midi.Message { tick: wall + offset, status: 144, a: k.to_u8(), b: action.velocity })
+                            action.starts += 1
+                        } else { return 4 }
+                    }
+                    while action.ends < 4 {
+                        let p = orng.midi.pulse(mut action.off, game, game + width)
+                        if p == .Later { break }
+                        if p is .At(offset) {
+                            batch.push(orng.midi.Message { tick: wall + offset, status: 128, a: k.to_u8() })
+                            action.ends += 1
+                        } else { return 4 }
+                    }
+                    actions[k] = if action.ends == 4 { .None } else { .Some(action) }
+                }
+                game += width
+            }
+            batch.sort_by(earlier)
+            for m in batch {
+                if orng.midi.enqueue(mut port, 1, m) != .Queued { return 5 }
+                let d = orng.midi.delivery(mut port) ?? return 5
+                if d.panic || !orng.midi.sent(mut port, d) { return 5 }
+                let t = d.message.tick
+                let s = d.message.status
+                let a = d.message.a
+                let b = d.message.b
+                let offset = t.to_i64() - base.to_i64()
+                let line = "$t $s $a $b $base $offset $span\n"
+                std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            }
+            wall = until
+        }
+    }
+    if cursor != input.len() { return 2 }
+    0
+}

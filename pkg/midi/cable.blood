@@ -1,0 +1,126 @@
+namespace orng.midi
+
+/// A host-provided input endpoint. Stable id is never a display name or
+/// list index. Instance changes each time the underlying device reappears,
+/// even if the OS assigns the same id. Mark application feedback ports own.
+@derive(Copy, Eq)
+pub struct Source {
+    pub id: u64
+    pub instance: u64
+    pub own: bool = false
+}
+
+/// Capture by value at subscription time. Never look up the current token
+/// inside a callback from an earlier subscription.
+@derive(Copy, Eq)
+pub struct Ticket {
+    priv owner: u64
+    priv token: u64
+    pub source: Source
+}
+
+@derive(Copy, Eq)
+pub enum Scan { Open(Ticket), Same, Cut(Ticket), Missing, Ambiguous, Draining, Stale }
+
+@derive(Copy, Eq)
+pub enum Input { Stale, Waiting, Event(Message, Action), Broken(Fault), Timeout, Overflow }
+
+/// Endpoint reconciliation and byte input have one serialized owner.
+/// Loss, Cut, Broken, Timeout and Overflow mean detach the old callback,
+/// kill DSP tails, clear pending sends and drain all ends before reopening.
+pub struct Cable {
+    priv owner: u64
+    priv wanted: u64
+    priv revision: u64 = 0
+    priv active: Option<Ticket> = .None
+    priv book: Keys
+    priv wire: Parser
+    priv sensing: Sense
+}
+
+/// Use a lifetime-unique nonzero owner, including when replacing a Cable.
+pub fn cable(owner: u64, wanted: u64) -> Option<Cable> {
+    if owner == 0 || wanted == 0 { return .None }
+    .Some(Cable { owner, wanted, book: keys(), wire: parser(), sensing: sense() })
+}
+
+pub fn subscription(c: Cable) -> Option<Ticket> { c.active }
+
+pub fn drain(mut c: Cable) -> Option<End> { ended(mut c.book) }
+
+/// A refusal to open, callback overflow, driver error, manual panic or
+/// disconnect retires only the specified subscription. Never reuse its ticket.
+pub fn loss(mut c: Cable, ticket: Ticket) -> bool {
+    if c.active != .Some(ticket) { return false }
+    c.active = .None
+    c.sensing = sense()
+    c.wire = parser()
+    let _ = disconnect(mut c.book, ticket.token)
+    true
+}
+
+/// Submit a complete inventory with a monotonically increasing, nonzero
+/// revision assigned before enumeration. Late snapshots are ignored.
+/// After Cut, drain, then take a fresh snapshot even for instant replacement.
+/// On Open, start the subscription. Call loss if the host cannot open it.
+pub fn scan(mut c: Cable, revision: u64, sources: [Source]) -> Scan {
+    if revision <= c.revision { return .Stale }
+    c.revision = revision
+    let found: Option<Source> = .None
+    let ambiguous = for s in sources {
+        if s.id != c.wanted || s.own { continue }
+        if found is .Some(_) || s.instance == 0 { break true }
+        found = .Some(s)
+    } else { false }
+    if c.active is .Some(current) {
+        if !ambiguous && found == .Some(current.source) { return .Same }
+        let _ = loss(mut c, current)
+        return .Cut(current)
+    }
+    if c.book.waiting != 0 { return .Draining }
+    if ambiguous { return .Ambiguous }
+    let source = found ?? return .Missing
+    let ticket = Ticket { owner: c.owner, token: revision, source }
+    if !connect(mut c.book, revision) { return .Draining }
+    c.active = .Some(ticket)
+    .Open(ticket)
+}
+
+/// Poll on the same monotonic microsecond timeline as ingest. Dispatch
+/// already-captured bytes through now before polling. Stale polls do nothing.
+pub fn expired(mut c: Cable, ticket: Ticket, now: u64) -> bool {
+    if c.active != .Some(ticket) || !timeout(mut c.sensing, now) { return false }
+    loss(mut c, ticket)
+}
+
+/// Once FE arrives, this stage receiver keeps monitoring even after FF.
+/// Each fresh subscription starts unarmed and needs its own FE.
+/// One byte. Keep body stable and private to this cable through F7.
+/// This strict stage path retires on bad framing or time reversal. For
+/// tolerant monitoring use feed. A complete SysEx borrows body[..m.size].
+pub fn ingest(mut c: Cable, ticket: Ticket, byte: u8, now: u64, mut body: [u8]) -> Input {
+    if c.active != .Some(ticket) { return .Stale }
+    if now < c.sensing.observed {
+        let _ = loss(mut c, ticket)
+        return .Broken(.Late)
+    }
+    let keep_sensing = c.sensing.armed && byte == 0xff
+    if observe(mut c.sensing, byte, now) {
+        let _ = loss(mut c, ticket)
+        return .Timeout
+    }
+    if keep_sensing { c.sensing.armed = true }
+    let step = stage_feed(mut c.wire, byte, now, mut body)
+    if step.fault != .Clean {
+        let _ = loss(mut c, ticket)
+        return .Broken(step.fault)
+    }
+    let m = step.message ?? return .Waiting
+    if m.status == 0xf0 { return .Event(m, .Applied) }
+    let a = play(mut c.book, ticket.token, m)
+    if a == .Overflow {
+        let _ = loss(mut c, ticket)
+        return .Overflow
+    }
+    .Event(m, a)
+}

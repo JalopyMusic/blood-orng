@@ -1,0 +1,187 @@
+namespace orng.midi
+
+/// Manufacturer bytes in transmission order. Pad a one-byte ID on the
+/// right with two zeroes. Family and model are fourteen-bit values.
+@derive(Copy, Eq)
+pub struct Identity {
+    pub maker: [u8; 3]
+    pub family: u16
+    pub model: u16
+    pub revision: [u8; 4]
+}
+
+/// One MIDI-CI function block. The host supplies a fresh random MUID for
+/// each block each session. A MUID is not a persistent device identity.
+@derive(Copy, Eq)
+pub struct Peer {
+    pub muid: u32
+    pub identity: Identity
+    pub categories: u8 = 0
+    pub maximum: u32
+    pub block: u8 = 127
+}
+
+@derive(Copy, Eq)
+pub enum Category { Profiles, Properties, Process }
+
+pub fn supports(p: Peer, category: Category) -> bool {
+    let bit: u8 = match category { .Profiles => 4, .Properties => 8, .Process => 16 }
+    (p.categories & bit) != 0
+}
+
+@derive(Copy, Eq)
+pub struct Discovery {
+    pub peer: Peer
+    pub format: u8
+    pub reply: bool
+    pub destination: u32
+    pub path: u8
+}
+
+@derive(Copy, Eq)
+pub enum DiscoveryAnswer { Ignore, Invalid, UnsupportedVersion([u8; 23]), Reply([u8; 31]), Replace([u8; 17]) }
+
+priv fn muid_ok(n: u32) -> bool {
+    n < 0x0fffffff && !(n >= 0x0fffff00 && n <= 0x0fffffee)
+}
+
+priv fn identity_ok(id: Identity) -> bool {
+    if id.family >= 16384 || id.model >= 16384 || id.maker[0] >= 126 { return false }
+    if id.maker[0] != 0 && (id.maker[1] != 0 || id.maker[2] != 0) { return false }
+    if id.maker[1] >= 128 || id.maker[2] >= 128 { return false }
+    for x in id.revision { if x >= 128 { return false } }
+    true
+}
+
+priv fn peer_ok(p: Peer) -> bool {
+    muid_ok(p.muid) && identity_ok(p.identity) && p.maximum >= 128 && p.maximum <= 0x0fffffff &&
+        (p.categories & 28) == p.categories && (p.block < 32 || p.block == 127)
+}
+
+priv fn read28(body: [u8], start: u64) -> u32 {
+    let n = 0u32
+    for i in 0..4 { n = n | (body[start + i].to_u32() << (i * 7).to_u8()) }
+    n
+}
+
+priv fn put28(mut body: [u8], start: u64, n: u32) {
+    for i in 0..4 { body[start + i] = ((n >> (i * 7).to_u8()) & 127).to_u8() }
+}
+
+priv fn ci_header(mut body: [u8], op: u8, source: u32, target: u32) {
+    body[0] = 126
+    body[1] = 127
+    body[2] = 13
+    body[3] = op
+    body[4] = 2
+    put28(mut body, 5, source)
+    put28(mut body, 9, target)
+}
+
+priv fn write_identity(mut body: [u8], start: u64, id: Identity) {
+    body[start] = (id.family & 127).to_u8()
+    body[start + 1] = (id.family >> 7).to_u8()
+    body[start + 2] = (id.model & 127).to_u8()
+    body[start + 3] = (id.model >> 7).to_u8()
+    for i in 0..4 { body[start + 4 + i] = id.revision[i] }
+}
+
+priv fn read_identity(body: [u8], start: u64, maker: [u8; 3]) -> Identity {
+    Identity {
+        maker, family: pair(body[start + 1], body[start]), model: pair(body[start + 3], body[start + 2]),
+        revision: [body[start + 4], body[start + 5], body[start + 6], body[start + 7]]
+    }
+}
+
+priv fn declare_peer(mut body: [u8], p: Peer, path: u8) {
+    for i in 0..3 { body[13 + i] = p.identity.maker[i] }
+    write_identity(mut body, 16, p.identity)
+    body[24] = p.categories
+    put28(mut body, 25, p.maximum)
+    body[29] = path
+}
+
+/// MIDI-CI 1.2 discovery, payload only. Use a stable path per output.
+/// Function block number appears only in the reply. Receive at least 512
+/// bytes before initiating Profile Configuration or Property Exchange.
+pub fn discover(p: Peer, path: u8) -> Option<[u8; 30]> {
+    if !peer_ok(p) || path >= 128 { return .None }
+    let body = [0u8; 30]
+    ci_header(mut body, 112, p.muid, 0x0fffffff)
+    declare_peer(mut body, p, path)
+    .Some(body)
+}
+
+priv fn ci_management(body: [u8]) -> bool {
+    if body.len() < 13 || body[0] != 126 || body[1] != 127 || body[2] != 13 { return false }
+    for x in body { if x > 127 { return false } }
+    true
+}
+
+/// Decode a complete bounded SysEx payload. Version 1 omitted the path
+/// and function block. Ignore extensions of newer compatible formats.
+/// Report current category bits only. Format is the message version.
+pub fn discovery(body: [u8]) -> Option<Discovery> {
+    if !ci_management(body) || (body[3] != 112 && body[3] != 113) { return .None }
+    let version = body[4]
+    if version == 0 || version >= 16 { return .None }
+    let reply = body[3] == 113
+    let n = if version == 1 { 29u64 } else if reply { 31u64 } else { 30u64 }
+    if body.len() < n || (version <= 2 && body.len() != n) { return .None }
+    let destination = read28(body, 9)
+    if (reply && !muid_ok(destination)) || (!reply && destination != 0x0fffffff) { return .None }
+    let identity = read_identity(body, 16, [body[13], body[14], body[15]])
+    let path = if version == 1 { 0u8 } else { body[29] }
+    let block = if reply && version > 1 { body[30] } else { 127u8 }
+    let peer = Peer { muid: read28(body, 5), identity, categories: body[24] & 28, maximum: read28(body, 25), block }
+    if !peer_ok(peer) { return .None }
+    .Some(Discovery { peer, format: version, reply, destination, path })
+}
+
+pub fn invalidate(source: u32, target: u32) -> Option<[u8; 17]> {
+    if !muid_ok(source) || !muid_ok(target) { return .None }
+    let body = [0u8; 17]
+    ci_header(mut body, 126, source, 0x0fffffff)
+    put28(mut body, 13, target)
+    .Some(body)
+}
+
+/// Terminate transactions and evict a matching peer without acknowledgment.
+/// A matching local MUID also requires a new ID and fresh discovery.
+pub fn invalidation(body: [u8]) -> Option<u32> {
+    if !ci_management(body) || body[3] != 126 || body[4] == 0 || body[4] >= 16 { return .None }
+    if body.len() < 17 || (body[4] <= 2 && body.len() != 17) { return .None }
+    if read28(body, 9) != 0x0fffffff || !muid_ok(read28(body, 5)) { return .None }
+    let target = read28(body, 13)
+    if !muid_ok(target) { return .None }
+    .Some(target)
+}
+
+/// Use collect_reply for replies and invalidations, including collisions
+/// where a peer replies with the local MUID. This function is responder-only.
+/// Reply on the incoming group. Only a discovery inquiry elicits a reply.
+/// Replace means publish the invalidation then retire our own MUID (option
+/// B in M2-101 section 5.9.1). UnsupportedVersion carries a version NAK.
+pub fn answer_discovery(local: Peer, body: [u8]) -> DiscoveryAnswer {
+    if body.len() < 4 || body[0] != 126 || body[1] != 127 || body[2] != 13 || body[3] != 112 { return .Ignore }
+    if !peer_ok(local) || !ci_management(body) { return .Invalid }
+    if read28(body, 9) != 0x0fffffff || !muid_ok(read28(body, 5)) { return .Invalid }
+    if body[4] >= 16 {
+        let nak = [0u8; 23]
+        ci_header(mut nak, 127, local.muid, read28(body, 5))
+        nak[13] = 112
+        nak[14] = 2
+        return .UnsupportedVersion(nak)
+    }
+    let request = discovery(body) ?? return .Invalid
+    let source = request.peer.muid
+    if local.muid == source {
+        let notice = invalidate(source, source) ?? return .Invalid
+        return .Replace(notice)
+    }
+    let payload = [0u8; 31]
+    ci_header(mut payload, 113, local.muid, source)
+    declare_peer(mut payload, local, request.path)
+    payload[30] = local.block
+    .Reply(payload)
+}

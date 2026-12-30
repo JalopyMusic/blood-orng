@@ -1,0 +1,7 @@
+Package {
+    name: "pairbus"
+    entry: "pairbus.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

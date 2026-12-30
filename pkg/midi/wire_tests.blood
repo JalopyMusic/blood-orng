@@ -1,0 +1,121 @@
+namespace orng.midi
+
+test "all short status bytes round trip twice with realtime interleaving" {
+    let scratch = [0u8; 2]
+    let out = [0u8; 3]
+    let legal = 0u64
+    for s in 128..256 {
+        let status = s.to_u8()
+        let len = width(status)
+        if len == 0 { continue }
+        legal += 1
+        let p = parser()
+        let r = 0u8
+        for round in 0..2 {
+            let a = if len >= 2 { (127 - round).to_u8() } else { 0u8 }
+            let b = if len == 3 { round.to_u8() } else { 0u8 }
+            let m = Message { status, a, b, tick: round }
+            let n = encode(m, mut r, mut out)
+            let skip = if round == 1 && s < 240 { 1u64 } else { 0u64 }
+            assert n + skip == len.to_u64()
+            for i in 0..n {
+                let rt = feed(mut p, 0xf8, round, mut scratch)
+                assert rt.message == .Some(Message { status: 0xf8, tick: round })
+                let step = feed(mut p, out[i], round, mut scratch)
+                assert step.fault == .Clean
+                if i + 1 == n { assert step.message == .Some(m) }
+                else { assert step.message is .None }
+            }
+        }
+    }
+    assert legal == 122
+}
+
+test "loss, status cancellation and interruption never splice two messages" {
+    let p = parser()
+    let x = [0u8; 3]
+    assert feed(mut p, 0x90, 1, mut x).fault == .Clean
+    assert feed(mut p, 0x40, 2, mut x).fault == .Clean
+    assert feed(mut p, 0xf8, 1, mut x).fault == .Late
+    assert feed(mut p, 0xfd, 2, mut x).fault == .Reserved
+    let stop = feed(mut p, 0xf6, 3, mut x)
+    assert stop.fault == .Interrupted
+    assert stop.message == .Some(Message { status: 0xf6, tick: 3 })
+    assert feed(mut p, 0, 4, mut x).fault == .Orphan
+    for b in [0x90u8, 64, 127, 0xf2, 1, 2] {
+        assert feed(mut p, b, 4, mut x).fault == .Clean
+    }
+    assert feed(mut p, 64, 5, mut x).fault == .Orphan
+    assert feed(mut p, 0xf7, 6, mut x).fault == .StrayEnd
+}
+
+test "overlong exclusive discards to boundary and leaves clock and next note intact" {
+    let p = parser()
+    let x = [0u8; 2]
+    for b in [0xf0u8, 1, 2] { assert feed(mut p, b, 0, mut x).fault == .Clean }
+    assert feed(mut p, 3, 0, mut x).fault == .Oversize
+    assert feed(mut p, 4, 0, mut x).message is .None
+    assert feed(mut p, 0xfa, 0, mut x).message == .Some(Message { status: 0xfa })
+    assert feed(mut p, 0xf7, 0, mut x).message is .None
+    assert x == [1u8, 2]
+    for b in [0xf0u8, 5] { assert feed(mut p, b, 0, mut x).message is .None }
+    assert feed(mut p, 0x81, 0, mut x).fault == .Interrupted
+    assert feed(mut p, 127, 0, mut x).message is .None
+    assert feed(mut p, 64, 0, mut x).message == .Some(Message { status: 0x81, a: 127, b: 64 })
+}
+
+test "rejected writes leave bytes and status untouched" {
+    let r = 0xe2u8
+    let x = [7u8; 4]
+    assert encode(Message { status: 0xc2, b: 1 }, mut r, mut x) == 0
+    assert encode(Message { status: 0x92 }, mut r, mut x[..2]) == 0
+    assert exclusive([1, 0xf7], mut r, mut x) == 0
+    assert x == [7u8; 4] && r == 0xe2
+    assert exclusive([1, 2], mut r, mut x) == 4
+    assert x == [0xf0u8, 1, 2, 0xf7] && r == 0
+}
+
+test "late velocity cannot turn the following key into a velocity" {
+    let p = parser()
+    let x = [0u8; 2]
+    for b in [0x90u8, 60] { assert feed(mut p, b, 20, mut x).fault == .Clean }
+    assert feed(mut p, 100, 19, mut x).fault == .Late
+    assert feed(mut p, 64, 21, mut x).fault == .Orphan
+    assert feed(mut p, 0, 21, mut x).message is .None
+    for b in [0x80u8, 60] { assert feed(mut p, b, 22, mut x).fault == .Clean }
+    assert feed(mut p, 0, 22, mut x).message == .Some(Message { status: 0x80, a: 60, tick: 22 })
+}
+
+test "a late exclusive payload cannot result in a shorter, successful transfer" {
+    let p = parser()
+    let x = [0u8; 3]
+    assert feed(mut p, 0xf0, 0, mut x).fault == .Clean
+    assert feed(mut p, 0x7d, 1, mut x).fault == .Clean
+    assert feed(mut p, 0xf8, 3, mut x).fault == .Clean
+    assert feed(mut p, 1, 2, mut x).fault == .Late
+    assert feed(mut p, 2, 4, mut x).fault == .Orphan
+    assert feed(mut p, 0xf7, 5, mut x).fault == .StrayEnd
+}
+
+test "a timing clock anywhere inside two running-status notes preserves both velocities" {
+    let bytes = [0x90u8, 60, 100, 64, 90]
+    let body = [0u8; 2]
+    for cut in 0..6 {
+        let p = parser()
+        for i in 0..6 {
+            let byte = if i == cut { 0xf8u8 } else if i < cut { bytes[i] } else { bytes[i - 1] }
+            let step = feed(mut p, byte, i, mut body)
+            assert step.fault == .Clean
+            if i == cut {
+                assert step.message == .Some(Message { status: 0xf8, tick: i })
+                continue
+            }
+            let pos = if i < cut { i } else { i - 1 }
+            if pos == 2 {
+                assert step.message == .Some(Message { status: 0x90, a: 60, b: 100, tick: i })
+            } else if pos == 4 {
+                assert step.message == .Some(Message { status: 0x90, a: 64, b: 90, tick: i })
+            } else { assert step.message is .None }
+        }
+    }
+}

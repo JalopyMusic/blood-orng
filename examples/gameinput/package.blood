@@ -1,0 +1,5 @@
+Package {
+    name: "gameinput"
+    entry: "gameinput.main"
+    deps: [Dep { name: "orng.midi" }]
+}

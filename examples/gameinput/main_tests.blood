@@ -1,0 +1,39 @@
+namespace gameinput
+
+test "the whole replay must be valid before the first attack" {
+    assert valid_replay([0u64, 144, 60, 100, 50, 128, 60, 0], 51)
+    assert !valid_replay([0u64, 144, 60, 100, 50, 128, 60, 0], 50)
+    assert !valid_replay([2u64, 144, 60, 100, 1, 128, 60, 0], 51)
+    assert !valid_replay([0u64, 144, 128, 100], 51)
+    let attack = orng.midi.Message { tick: 1, status: 144, a: 60, b: 100 }
+    let release = orng.midi.Message { tick: 1, status: 128, a: 60 }
+    assert earlier(release, attack) == .Less
+    assert earlier(attack, release) == .Greater
+}
+
+test "clock in every interior gap preserves both notes under running status" {
+    let data = [0x90u8, 60, 100, 64, 90]
+    for gap in 1..5 {
+        let wire = orng.midi.parser()
+        let scratch = [0u8; 1]
+        let clocks = 0u64
+        let notes = 0u64
+        for i in 0..6 {
+            let b = if i == gap { 0xf8u8 } else if i < gap { data[i] } else { data[i - 1] }
+            let step = orng.midi.feed(mut wire, b, i, mut scratch)
+            assert step.fault == .Clean
+            if step.message is .Some(m) {
+                if m.status == 0xf8 {
+                    assert m.tick == gap
+                    clocks += 1
+                } else {
+                    assert m.status == 0x90
+                    assert m.a == (if notes == 0 { 60u8 } else { 64u8 })
+                    assert m.b == (if notes == 0 { 100u8 } else { 90u8 })
+                    notes += 1
+                }
+            }
+        }
+        assert clocks == 1 && notes == 2
+    }
+}

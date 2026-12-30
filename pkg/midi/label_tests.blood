@@ -1,0 +1,82 @@
+namespace orng.midi
+
+test "round trip every nonempty UMP name and product length" {
+    let src = [65u8; 99]
+    let cases = 0u64
+    for label in [Label.EndpointName, Label.Instance, Label.BlockName(31)] {
+        let r = label_reader(label) ?? fail FileError.State
+        let limit = match label { .EndpointName => 98u64, .Instance => 42u64, .BlockName(_) => 91u64 }
+        let width = if label is .BlockName(_) { 13u64 } else { 14u64 }
+        for i in 0..99 { src[i] = 32 + (i % 95).to_u8() }
+        for n in 0..100 {
+            let result = label_packets(label, src[..n])
+            if n == 0 || n > limit {
+                assert result is .None
+                continue
+            }
+            let packets = result ?? fail FileError.State
+            assert packets.len() == (n + width - 1) / width
+            for i in 0..packets.len() {
+                let event = read_label(mut r, packets[i])
+                if i + 1 < packets.len() { assert event == .More }
+                else if event is .Ready(s) {
+                    assert std.bytes.cmp(std.bytes.of_str(s), src[..n]) == .Equal
+                } else { assert false }
+            }
+            cases += 1
+        }
+    }
+    assert cases == 231
+    assert label_reader(.BlockName(32)) is .None
+    assert label_packets(.BlockName(255), [65u8]) is .None
+}
+
+test "names require well formed UTF8 and printable serials" {
+    let r = label_reader(.EndpointName) ?? fail FileError.State
+    let bad = [
+        0xf003c180u32, 0xf003c080, 0xf00380ff, 0xf0034100, 0xf0030041,
+        0xf003f490, 0xf003eda0, 0xf003f580, 0xf003e080
+    ]
+    for w in bad {
+        assert read_label(mut r, Ump { words: [w, 0x80800000, 0, 0] }) == .Invalid
+    }
+    for n in 0..256 {
+        let x = label_packets(.Instance, [n.to_u8()])
+        assert (x is .Some(_)) == (n >= 32 && n <= 126)
+    }
+    assert label_packets(.EndpointName, [65u8, 0, 66]) is .None
+    assert label_packets(.EndpointName, [237u8, 160, 128]) is .None
+}
+
+test "reading labels rejects interrupted and overflowing messages without leaking stale prefixes" {
+    let r = label_reader(.Instance) ?? fail FileError.State
+    let series = label_packets(.Instance, [65u8; 42]) ?? fail FileError.State
+    let next = label_packets(.Instance, [66u8]) ?? fail FileError.State
+    assert read_label(mut r, series[1]) == .Invalid
+    assert read_label(mut r, series[2]) == .Invalid
+    assert read_label(mut r, series[0]) == .More
+    assert read_label(mut r, series[0]) == .More
+    assert read_label(mut r, series[2]) is .Ready(_)
+    assert read_label(mut r, series[2]) == .Invalid
+    assert read_label(mut r, series[0]) == .More
+    assert read_label(mut r, series[1]) == .More
+    assert read_label(mut r, series[1]) == .Invalid
+    assert read_label(mut r, series[2]) == .Invalid
+    let first = series[0]
+    first.words[3] = first.words[3] & 0xffffff00
+    assert read_label(mut r, first) == .Invalid
+    assert read_label(mut r, next[0]) == .Ready("B")
+}
+
+test "a new complete or start packet immediately replaces an interrupted name" {
+    let r = label_reader(.EndpointName) ?? fail FileError.State
+    let first = label_packets(.EndpointName, [65u8; 42]) ?? fail FileError.State
+    let fresh = label_packets(.EndpointName, [66u8; 15]) ?? fail FileError.State
+    let single = label_packets(.EndpointName, [67u8]) ?? fail FileError.State
+    assert read_label(mut r, first[0]) == .More
+    assert read_label(mut r, single[0]) == .Ready("C")
+    assert read_label(mut r, first[2]) == .Invalid
+    assert read_label(mut r, first[0]) == .More
+    assert read_label(mut r, fresh[0]) == .More
+    assert read_label(mut r, fresh[1]) == .Ready("BBBBBBBBBBBBBBB")
+}

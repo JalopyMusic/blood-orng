@@ -1,0 +1,6 @@
+Package {
+    name: "fmcarry"
+    entry: "fmcarry.main"
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "orng.fm" }]
+}

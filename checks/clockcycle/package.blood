@@ -1,0 +1,7 @@
+Package {
+    name: "clockcycle"
+    entry: "clockcycle.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

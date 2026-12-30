@@ -1,3 +1,4 @@
+// The declarations follow Steinberg's VST 3.8 pluginterfaces. Keep STEINBERG-LICENSE.txt with this file.
 // C view of Steinberg 3.8 pluginterfaces on 64-bit Darwin, Linux and Windows. No SDK implementation.
 #pragma once
 #include <stdint.h>

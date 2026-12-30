@@ -1,0 +1,126 @@
+namespace orng.midi
+
+/// Append-only control-thread writer. Validate a whole event before appending.
+pub struct FileWriter {
+    priv w: Vec<u8>
+    priv format: u16
+    priv count: u16 = 0
+    priv start: u64 = 0
+    priv tick: u64 = 0
+    priv running: u8 = 0
+    priv split: bool = false
+    priv sent: bool = false
+}
+
+pub fn smf(format: u16, division: u16) -> FileWriter fails { FileError } {
+    if format > 2 { fail FileError.Header }
+    if !division_ok(division) { fail FileError.Division }
+    let w = Vec.with_capacity<u8>(0)
+    w.push_bytes(b"MThd")
+    w.push_u32_be(6)
+    w.push_u16_be(format)
+    w.push_u16_be(0)
+    w.push_u16_be(division)
+    FileWriter { w, format }
+}
+
+pub fn begin_track(mut f: FileWriter) fails { FileError } {
+    if f.start != 0 { fail FileError.State }
+    if f.count == 65535 || (f.format == 0 && f.count != 0) { fail FileError.TrackCount }
+    f.w.push_bytes(b"MTrk")
+    f.w.push_u32_be(0)
+    f.start = f.w.len()
+    f.tick = 0
+    f.running = 0
+    f.split = false
+    f.sent = false
+}
+
+priv fn digits(n: u64) -> u64 {
+    if n < 128 { return 1 }
+    if n < 16384 { return 2 }
+    if n < 2097152 { return 3 }
+    4
+}
+
+priv fn write_vlq(mut w: Vec<u8>, n: u64) {
+    if n >= 2097152 { w.push((128 + n / 2097152).to_u8()) }
+    if n >= 16384 { w.push((128 + (n / 16384) % 128).to_u8()) }
+    if n >= 128 { w.push((128 + (n / 128) % 128).to_u8()) }
+    w.push((n % 128).to_u8())
+}
+
+priv fn advance(mut f: FileWriter, tick: u64, bytes: u64) fails { FileError } {
+    if f.start == 0 { fail FileError.State }
+    if tick < f.tick { fail FileError.Order }
+    let delta = tick - f.tick
+    if delta > 0x0fffffff { fail FileError.Variable }
+    if f.w.len() - f.start + digits(delta) + bytes > 0xffffffff { fail FileError.Overflow }
+    write_vlq(mut f.w, delta)
+    f.tick = tick
+}
+
+/// Channel event at an absolute tick. Running status is per track.
+pub fn record(mut f: FileWriter, m: Message) fails { FileError } {
+    if !valid_short(m) || m.status >= 0xf0 { fail FileError.Status }
+    if f.split { fail FileError.Exclusive }
+    let out = [0u8; 3]
+    let running = f.running
+    let n = encode(m, mut running, mut out)
+    advance(mut f, m.tick, n)?
+    f.w.push_bytes(out[..n])
+    f.running = running
+    f.sent = true
+}
+
+priv fn packet(mut f: FileWriter, tick: u64, status: u8, kind: u8, data: [u8]) fails { FileError } {
+    if data.len() > 0x0fffffff { fail FileError.Variable }
+    let prefix = if status == 0xff { 2u64 } else { 1u64 }
+    advance(mut f, tick, prefix + digits(data.len()) + data.len())?
+    f.w.push(status)
+    if status == 0xff { f.w.push(kind) }
+    write_vlq(mut f.w, data.len())
+    f.w.push_bytes(data)
+    f.running = 0
+}
+
+/// Supply the raw meta payload only. Use end_track for type 2F.
+pub fn meta(mut f: FileWriter, tick: u64, kind: u8, data: [u8]) fails { FileError } {
+    if kind == 0x2f { fail FileError.End }
+    check_meta(kind, data)?
+    if (kind == 0 || kind == 0x54) && (f.sent || tick != 0) { fail FileError.Meta }
+    if f.format == 1 && f.count != 0 && (kind == 0x51 || kind == 0x54) { fail FileError.Meta }
+    packet(mut f, tick, 0xff, kind, data)?
+}
+
+pub fn tempo(mut f: FileWriter, tick: u64, micros: u32) fails { FileError } {
+    if micros == 0 || micros > 0xffffff { fail FileError.Meta }
+    meta(mut f, tick, 0x51, [
+        (micros / 65536).to_u8(), ((micros / 256) % 256).to_u8(), (micros % 256).to_u8()
+    ])?
+}
+
+/// SMF packets retain their terminal F7 in the payload. Use F0 for the
+/// initial packet, F7 for continuations and standalone escape packets.
+pub fn file_exclusive(mut f: FileWriter, tick: u64, status: u8, data: [u8]) fails { FileError } {
+    if status != 0xf0 && status != 0xf7 { fail FileError.Status }
+    let split = split_after(f.split, status, data)?
+    packet(mut f, tick, status, 0, data)?
+    f.split = split
+    f.sent = true
+}
+
+pub fn end_track(mut f: FileWriter, tick: u64) fails { FileError } {
+    if f.split { fail FileError.Exclusive }
+    packet(mut f, tick, 0xff, 0x2f, [])?
+    let size = (f.w.len() - f.start).to_u32()
+    f.w.put_u32_be(f.start - 4, size)
+    f.start = 0
+    f.count += 1
+}
+
+pub fn finish_file(move f: FileWriter) -> Vec<u8> fails { FileError } {
+    if f.start != 0 || f.count == 0 { fail FileError.State }
+    f.w.put_u16_be(10, f.count)
+    f.w
+}

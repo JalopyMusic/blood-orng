@@ -1,0 +1,207 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum Action { Begin(u64), Lift(u64), Applied, Unmatched, Stale, Invalid, Overflow }
+
+/// An ID never repeats in the lifetime of Keys. A hard end must silence
+/// the voice even if its release envelope or sustain would keep ringing.
+@derive(Copy, Eq)
+pub struct End {
+    pub id: u64
+    pub channel: u8
+    pub key: u8
+    pub velocity: u8
+    pub hard: bool
+}
+
+@derive(Copy)
+priv struct Voice {
+    priv id: u64 = 0
+    priv channel: u8 = 0
+    priv key: u8 = 0
+    priv velocity: u8 = 0
+    priv held: bool = false
+    priv latched: bool = false
+    priv done: bool = false
+    priv hard: bool = false
+}
+
+/// A single MIDI 1 source. Prepare off-thread. Keep all mutations on one
+/// consumer. Drain ended after every message, disconnect and panic.
+pub struct Keys {
+    priv generation: u64 = 0
+    priv online: bool = false
+    priv serial: u64 = 0
+    priv damper: [bool; 16] = [false; 16]
+    priv sostenuto: [bool; 16] = [false; 16]
+    priv voices: [Voice; 128] = [Voice {}; 128]
+    priv active: u64 = 0
+    priv waiting: u64 = 0
+}
+
+pub fn keys() -> Keys { Keys {} }
+
+pub fn sounding(k: Keys) -> u64 { k.active }
+
+pub fn connected(k: Keys, generation: u64) -> bool {
+    k.online && k.generation == generation
+}
+
+/// A fresh generation is mandatory even if the device name is unchanged.
+pub fn connect(mut k: Keys, generation: u64) -> bool {
+    if k.online || generation <= k.generation || k.waiting != 0 { return false }
+    k.generation = generation
+    k.online = true
+    true
+}
+
+priv fn stop_voice(mut k: Keys, i: u64, hard: bool) {
+    if k.voices[i].id == 0 { return }
+    if !k.voices[i].done {
+        k.active -= 1
+        k.waiting += 1
+        k.voices[i].done = true
+    }
+    if hard { k.voices[i].hard = true }
+}
+
+pub fn panic_keys(mut k: Keys) {
+    k.damper = [false; 16]
+    k.sostenuto = [false; 16]
+    for i in 0..128 { stop_voice(mut k, i, true) }
+}
+
+pub fn disconnect(mut k: Keys, generation: u64) -> bool {
+    if !connected(k, generation) { return false }
+    k.online = false
+    panic_keys(mut k)
+    true
+}
+
+/// Return each released voice once, including after unplug. Consume all
+/// before the next attack. No external queue capacity is required.
+pub fn ended(mut k: Keys) -> Option<End> {
+    if k.waiting == 0 { return .None }
+    // When a pedal lifts several voices together, press order is stable
+    // across seek, replay and slot reuse.
+    let slot = 128u64
+    for i in 0..128 {
+        let v = k.voices[i]
+        if v.done && (slot == 128 || v.id < k.voices[slot].id) { slot = i }
+    }
+    if slot == 128 { return .None }
+    let v = k.voices[slot]
+    k.voices[slot] = Voice {}
+    k.waiting -= 1
+    .Some(End { id: v.id, channel: v.channel, key: v.key, velocity: v.velocity, hard: v.hard })
+}
+
+priv fn start_voice(mut k: Keys, ch: u8, key: u8) -> Action {
+    if k.serial < std.u64.MAX {
+        for i in 0..128 {
+            if k.voices[i].id == 0 {
+                k.serial += 1
+                k.voices[i] = Voice { id: k.serial, channel: ch, key, held: true }
+                k.active += 1
+                return .Begin(k.serial)
+            }
+        }
+    }
+    // Dropping just one attack makes later unison releases ambiguous.
+    k.online = false
+    panic_keys(mut k)
+    .Overflow
+}
+
+priv fn lift_voice(mut k: Keys, ch: u8, key: u8, velocity: u8) -> Action {
+    let id = 0u64
+    let slot = 0u64
+    for i in 0..128 {
+        let v = k.voices[i]
+        if v.channel == ch && v.key == key && v.held && !v.done && v.id > id {
+            id = v.id
+            slot = i
+        }
+    }
+    if id == 0 { return .Unmatched }
+    k.voices[slot].held = false
+    k.voices[slot].velocity = velocity
+    if !k.damper[ch.to_u64()] && !k.voices[slot].latched {
+        stop_voice(mut k, slot, false)
+    }
+    .Lift(id)
+}
+
+priv fn pedals(mut k: Keys, ch: u8, n: u8, value: u8) {
+    let c = ch.to_u64()
+    let down = value >= 64
+    let capture = n == 66 && down && !k.sostenuto[c]
+    if n == 64 { k.damper[c] = down }
+    if n == 66 { k.sostenuto[c] = down }
+    if n == 121 {
+        k.damper[c] = false
+        k.sostenuto[c] = false
+    }
+    for i in 0..128 {
+        let v = k.voices[i]
+        if v.id == 0 || v.channel != ch { continue }
+        if n == 120 {
+            stop_voice(mut k, i, true)
+            continue
+        }
+        if v.done { continue }
+        if capture && v.held { k.voices[i].latched = true }
+        if !k.sostenuto[c] { k.voices[i].latched = false }
+        if n >= 123 { k.voices[i].held = false }
+        if !k.voices[i].held && !k.voices[i].latched && !k.damper[c] {
+            stop_voice(mut k, i, false)
+        }
+    }
+}
+
+/// Pass messages in cable order. Each off lifts only the newest matching
+/// physical press. Note-on velocity zero maps to release velocity 64.
+/// Overflow hard-stops the route. Drain and reconnect with a newer generation.
+pub fn play(mut k: Keys, generation: u64, m: Message) -> Action {
+    if !connected(k, generation) { return .Stale }
+    if !valid_short(m) { return .Invalid }
+    let ch = m.status & 15
+    if attack(m) { return start_voice(mut k, ch, m.a) }
+    if release(m) {
+        let v = if m.status >= 0x90 { 64u8 } else { m.b }
+        return lift_voice(mut k, ch, m.a, v)
+    }
+    if m.status == 0xff { panic_keys(mut k) }
+    if (m.status & 0xf0) == 0xb0 && (m.a == 64 || m.a == 66 || m.a == 120 || m.a == 121 || m.a >= 123) {
+        pedals(mut k, ch, m.a, m.b)
+    }
+    .Applied
+}
+
+/// Receiver policy for a stage instrument honoring System Reset. Raw cable
+/// monitors use feed, where every realtime byte is transparent to framing.
+/// Disconnect requires a new parser even when the new port has the same name.
+pub fn stage_feed(mut p: Parser, byte: u8, tick: u64, mut body: [u8]) -> Step {
+    let step = feed(mut p, byte, tick, mut body)
+    if byte == 0xff && step.fault == .Clean { p = Parser { last: tick } }
+    step
+}
+
+/// The DSP owns release envelopes once ended has delivered them. For reset
+/// and All Sound Off kill these tails too, even when no key is still held.
+/// Unplug, panic and Overflow require an unconditional all-channel kill.
+pub fn tail_mask(m: Message) -> u16 {
+    if !valid_short(m) { return 0 }
+    if m.status == 0xff { return 65535 }
+    if (m.status & 0xf0) == 0xb0 && m.a == 120 { return 1u16 << (m.status & 15) }
+    0
+}
+
+/// Stage panic with a generation barrier. Reconnect only after draining
+/// ends, clearing DSP tails and flushing buffered input. MIDI 1 cannot
+/// identify physical releases that the keyboard sends after reconnection.
+pub fn retire(mut k: Keys, generation: u64, mut p: Parser) -> bool {
+    if !disconnect(mut k, generation) { return false }
+    p = parser()
+    true
+}

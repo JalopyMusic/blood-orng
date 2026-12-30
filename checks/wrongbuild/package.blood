@@ -1,0 +1,7 @@
+Package {
+    name: "wrongbuild"
+    entry: "wrongbuild.main"
+    deps: [
+        Dep { name: "orng.state" }
+    ]
+}

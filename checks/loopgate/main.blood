@@ -1,0 +1,22 @@
+namespace loopgate
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.MotionError } {
+    let a = orng.sound.Rate.new(48000)?
+    let b = orng.sound.Rate.new(96000)?
+    // 240 ticks is one sixteenth note. Loop while held. Release at any value.
+    let m = orng.sound.Motion.new([
+        orng.sound.Knot { ticks: 240, value: 1.0, curve: .Linear },
+        orng.sound.Knot { ticks: 240, value: 0.0, curve: .Smooth },
+        orng.sound.Knot { ticks: 120, value: 0.0, curve: .Linear },
+    ], 2, .Some(0))?
+    m.on(.Restart)
+    for _ in 0..3000 { let _ = m.step(a, 120.0) }
+    if !(std.f64.abs(m.value() - 0.5) < 1.0e-10) { return 1 }
+    for _ in 0..12000 { let _ = m.step(b, 60.0) }
+    if m.value() != 1.0 { return 1 }
+    for _ in 0..9000 { let _ = m.step(a, 120.0) }
+    if !(std.f64.abs(m.value() - 0.5) < 1.0e-10) { return 1 }
+    m.off()
+    for _ in 0..2999 { let _ = m.step(a, 120.0) }
+    if !m.active() || m.step(a, 120.0) != 0.0 || m.active() { 1 } else { 0 }
+}

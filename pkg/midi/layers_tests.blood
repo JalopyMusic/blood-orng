@@ -1,0 +1,96 @@
+namespace orng.midi
+
+test "soft repeats and velocity zero never transfer ownership between layers" {
+    let s = layers()
+    let quiet = Layer { target: 1, loud: 63 }
+    let loud = Layer { target: 2, soft: 64, shift: 5 }
+    assert assign(mut s, [quiet, loud])
+    assert mount(mut s, 10)
+    for i in 1..128 {
+        let on = Message { status: 0x91, a: 60, b: i.to_u8() }
+        assert strike(mut s, 10, on) == .Begin(i)
+        if voicing(s, i) is .Some(v) {
+            assert v.count == 1 && v.channel == 1 && v.key == 60
+            if i < 64 {
+                assert v.notes[0] == Hit { target: 1, key: 60, velocity: i.to_u8() }
+            } else {
+                assert v.notes[0] == Hit { target: 2, key: 65, velocity: i.to_u8() }
+            }
+        } else { assert false }
+    }
+    assert assign(mut s, [])
+    for i in 1..128 {
+        let id = 128 - i
+        assert strike(mut s, 10, Message { status: 0x91, a: 60 }) == .Lift(id)
+        if releases(mut s) is .Some(r) {
+            assert r.ending.velocity == 64 && r.ending.id == id
+            assert r.assignment.id == id && r.assignment.notes[0].velocity == id.to_u8()
+        } else { assert false }
+        assert voicing(s, id) is .None
+        assert releases(mut s) is .None
+    }
+}
+
+test "every invalid split leaves the original map intact and transposition never wraps" {
+    let s = layers()
+    assert mount(mut s, 1)
+    let a = Layer { target: 1, channels: 32768, shift: -12 }
+    let b = Layer { target: 2, channels: 32768, shift: 12 }
+    assert assign(mut s, [a, b])
+    assert !assign(mut s, [a, a])
+    assert !assign(mut s, [Layer { target: 0 }])
+    assert !assign(mut s, [Layer { target: 3, channels: 0 }])
+    assert !assign(mut s, [Layer { target: 3, low: 112, high: 111 }])
+    assert !assign(mut s, [Layer { target: 4, soft: 0 }])
+    assert !assign(mut s, [Layer { target: 5, loud: 128 }])
+    assert !assign(mut s, [Layer { target: 6, shift: -128 }])
+    assert !assign(mut s, [Layer { target: 7, shift: 128 }])
+    assert !assign(mut s, [Layer { target: 8, fade_in: 89, fade_out: 55 }])
+    assert !assign(mut s, [a; 9])
+    assert strike(mut s, 1, Message { status: 0x9e, a: 60, b: 100 }) == .Begin(1)
+    if voicing(s, 1) is .Some(v) { assert v.count == 0 } else { assert false }
+    assert strike(mut s, 1, Message { status: 0x9f, a: 0, b: 127 }) == .Begin(2)
+    assert strike(mut s, 1, Message { status: 0x9f, a: 127, b: 1 }) == .Begin(3)
+    if voicing(s, 2) is .Some(v) { assert v.count == 1 && v.notes[0].key == 12 } else { assert false }
+    if voicing(s, 3) is .Some(v) { assert v.count == 1 && v.notes[0].key == 115 } else { assert false }
+    assert unmount(mut s, 1)
+    assert !mount(mut s, 2)
+    for id in 2..4 {
+        if releases(mut s) is .Some(x) { assert x.ending.hard && x.ending.id == id } else { assert false }
+    }
+    assert releases(mut s) is .None
+    assert mount(mut s, 2)
+    assert strike(mut s, 1, Message { status: 0x9f, a: 42, b: 127 }) == .Stale
+}
+
+test "key fades give complementary values without velocity zero at either extreme" {
+    let a = Layer { target: 1, low: 35, high: 58, fade_out: 3 }
+    let b = Layer { target: 2, low: 56, high: 79, fade_in: 3 }
+    for i in 0..3 {
+        let note = (56 + i).to_u8()
+        if at_key(a, 0, note, 100) is .Some(x) {
+            assert x.velocity == (75 - i * 25).to_u8()
+        } else { assert false }
+        if at_key(b, 0, note, 100) is .Some(x) {
+            assert x.velocity == (25 + i * 25).to_u8()
+        } else { assert false }
+        if at_key(b, 0, note, 1) is .Some(x) { assert x.velocity == 1 } else { assert false }
+    }
+}
+
+test "silent taps under a pedal cannot exhaust live layers" {
+    let s = layers()
+    assert mount(mut s, 1)
+    assert assign(mut s, [Layer { target: 1, soft: 60 }])
+    assert strike(mut s, 1, Message { status: 0xb0, a: 64, b: 127 }) == .Applied
+    assert strike(mut s, 1, Message { status: 0x90, a: 60, b: 72 }) == .Begin(1)
+    for i in 0..1024 {
+        assert strike(mut s, 1, Message { status: 0x90, a: 60, b: 5 }) == .Begin(i + 2)
+        assert strike(mut s, 1, Message { status: 0x80, a: 60 }) == .Lift(i + 2)
+        assert releases(mut s) is .None
+    }
+    assert strike(mut s, 1, Message { status: 0x80, a: 60 }) == .Lift(1)
+    assert releases(mut s) is .None
+    assert strike(mut s, 1, Message { status: 0xb0, a: 64 }) == .Applied
+    if releases(mut s) is .Some(r) { assert !r.ending.hard && r.ending.id == 1 } else { assert false }
+}

@@ -1,0 +1,190 @@
+namespace soundvoices
+
+// Headless rendering with two shared spectra, 32 independent filter and
+// envelope histories and sample-addressed control changes. Print time
+// only for 64-frame calls. The other block schedules are null tests.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, orng.sound.InvalidRate, orng.sound.TableError } {
+    let n = std.num.parse_u64(std.sys.Env.arg(0) ?? "48000") ?? 0
+    if n < 8000 || n > 384000 || std.os.args().len() > 1 { return 2 }
+    let rate = orng.sound.Rate.new(n.to_u32())?
+    let harmonics = [0.0f64; 256]
+    for i in 0..256 { harmonics[i] = -2.0 * std.f64.INV_PI / (i+1).to_f64() }
+    let a = orng.sound.Bank.new(harmonics, [0.0; 256])?
+    let b = orng.sound.Bank.new([0.0, 0.3, 0.2, 0.1], [0.7, -0.2, 0.0, 0.15])?
+    let samples: Vec<f64> = Vec.filled(2*n, std.f64.NAN)
+    let again: Vec<f64> = Vec.filled(2*n, 0.0)
+    if !render(rate, a, b, mut samples, 64)? { return 1 }
+    reference(rate, a, b, mut again)
+    for i in 0..(2*n) {
+        if !(std.f64.abs(samples[i]-again[i]) < 1.0e-10) { return 1 }
+        again[i] = std.f64.NAN
+    }
+    for frames in [1u64, 0, 1024] {
+        if !render(rate, a, b, mut again, frames)? { return 1 }
+        for i in 0..(2*n) {
+            if samples[i].to_bits() != again[i].to_bits() { return 1 }
+            again[i] = std.f64.NAN
+        }
+    }
+    0
+}
+
+// Sum complete takes, one at a time. Independent sample addresses, two
+// table clocks, analytic gate and slope. Catches mistakes shared by every
+// partition, such as dropping a voice or starting every gate a frame late.
+fn smooth(i: u64, length: u64) -> f64 {
+    let u = std.f64.min(1.0, i.to_f64()/length.to_f64())
+    u*u*(3.0-2.0*u)
+}
+
+fn reference(rate: orng.sound.Rate, a: orng.sound.Bank, b: orng.sound.Bank, mut out: Vec<f64>) {
+    let n = rate.hz().to_u64()
+    let fs = n.to_f64()
+    let attack = std.f64.round(12.0*fs/1000.0).to_u64()
+    let peak = attack + std.f64.round(21.0*fs/1000.0).to_u64()
+    let decay = std.f64.round(175.0*fs/1000.0).to_u64()
+    let release = std.f64.round(151.0*fs/1000.0).to_u64()
+    let turn = (42*n+99)/100
+    for voice in 0..32 {
+        let start = voice*n/400
+        let end = n*(250+voice)/360
+        let pan = ((13*voice)%32).to_f64()/31.0
+        let top = (1.0+pan)/2.0
+        let pitch = (89+19*voice).to_f64()
+        let x = orng.sound.PartialOsc.new(((71*voice)%101).to_f64()/101.0)
+        let y = x
+        let f = orng.sound.Split.new()
+        for i in 0..n {
+            let g = if i < start { 0.0 }
+                else if i < start+peak { smooth(i+1-start, attack) }
+                else if i < end { 1.0 - 0.46*smooth(i+1-start-peak, decay) }
+                else { 0.54 * (1.0 - smooth(i+1-end, release)) }
+            let m = if i < turn { std.f64.min(top, 2.8*(i+1).to_f64()/fs) }
+                else { std.f64.max(0.0, top-2.5*(i+1-turn).to_f64()/fs) }
+            let input = x.table(rate, pitch, a)*(1.0-m) + y.table(rate, pitch, b)*m
+            let hz = 270.0 + g*(1875.0+5625.0*m)
+            let z = f.step(rate, input, hz, 0.72+2.5*pan).low * g / 40.0
+            out[2*i] += z*(1.0-pan)
+            out[2*i+1] += z*pan
+        }
+    }
+}
+
+struct Voice {
+    oscillator: orng.sound.PartialOsc
+    gate: orng.sound.Envelope
+    filter: orng.sound.Split
+    position: orng.sound.Slew
+    pitch: f64
+    pan: f64
+    wait: u64
+    stop: u64
+    energy: f64
+}
+
+fn block(mut delivered: u64, mut pool: Vec<Voice>, rate: orng.sound.Rate, a: orng.sound.Bank, b: orng.sound.Bank,
+    mut out: Vec<f64>, origin: u64, count: u64) {
+    delivered += 1
+    let contour = orng.sound.Contour {
+        attack_ms: 12.0, hold_ms: 21.0, decay_ms: 175.0,
+        sustain: 0.54, release_ms: 151.0, curve: .Smooth
+    }
+    for j in 0..count {
+        let i = origin + j
+        let l = 0.0
+        let r = 0.0
+        let u = i.to_f64()/rate.hz().to_f64()
+        for v in mut pool {
+            if i == v.wait { v.gate.on(contour, .Restart) }
+            if i == v.stop { v.gate.off() }
+            let amp = v.gate.step()
+            let goal = if u < 0.42 { 0.5 + v.pan * 0.5 } else { 0.0 }
+            let mix = v.position.step(rate, goal, 2.8, 2.5)
+            let x = v.oscillator.morph(rate, v.pitch, a, b, mix)
+            let cutoff = 270.0 + 7500.0 * amp * (0.25+0.75*mix)
+            let split = v.filter.step(rate, x, cutoff, 0.72 + 2.5*v.pan)
+            let value = 0.025 * amp * split.low
+            v.energy += value*value
+            l += value*(1.0-v.pan)
+            r += value*v.pan
+        }
+        out[2*i] = l
+        out[2*i+1] = r
+    }
+}
+
+// 0 selects a schedule that contains an empty call as well as odd blocks.
+// Counters exclude initialization, comparing copies and printing.
+fn render(rate: orng.sound.Rate, a: orng.sound.Bank, b: orng.sound.Bank, mut out: Vec<f64>,
+    frames: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = rate.hz().to_u64()
+    let pool: Vec<Voice> = []
+    for i in 0..32 {
+        pool.push(Voice {
+            oscillator: orng.sound.PartialOsc.new(((i*71)%101).to_f64()/101.0),
+            gate: orng.sound.Envelope.new(rate), filter: orng.sound.Split.new(),
+            position: orng.sound.Slew.new(0.0), pitch: 89.0 + i.to_f64()*19.0,
+            pan: ((i*13)%32).to_f64()/31.0, wait: i*n/400, stop: (250+i)*n/360,
+            energy: 0.0
+        })
+    }
+    let offset = 0u64
+    let cycle = [0u64, 1, 63, 33, 1025, 127, 16, 3, 250, 13]
+    let calls = 0u64
+    let delivered = 0u64
+    let empty = 0u64
+    let late = 0u64
+    let peak = 0u64
+    let elapsed = 0u64
+    let before = std.perf.heap_allocs()
+    let start_copies = std.perf.buffer_copies()
+    while offset < n {
+        let want = if frames == 0 { cycle[calls % cycle.len()] } else { frames }
+        let count = if n-offset < want { n-offset } else { want }
+        let t = if frames == 64 { std.perf.now_ns() } else { 0 }
+        block(mut delivered, mut pool, rate, a, b, mut out, offset, count)
+        if frames == 64 {
+            let ns = std.perf.now_ns() - t
+            elapsed += ns
+            if ns > peak { peak = ns }
+            if ns*n > 1000000000*count { late += 1 }
+        }
+        calls += 1
+        if count == 0 { empty += 1 }
+        offset += count
+        if offset < n && (std.f64.is_finite(out[2*offset]) ||
+            std.f64.is_finite(out[2*offset+1])) { return false }
+        if count > 0 && !(std.f64.is_finite(out[2*offset-2]) &&
+            std.f64.is_finite(out[2*offset-1])) { return false }
+    }
+    let allocs = std.perf.heap_allocs() - before
+    let copies = std.perf.buffer_copies() - start_copies
+    if delivered != calls || (frames == 0 && empty == 0) { return false }
+    let l = 0.0
+    let r = 0.0
+    let dot = 0.0
+    for i in 0..n {
+        let x = out[2*i]
+        let y = out[2*i+1]
+        l += x*x
+        r += y*y
+        dot += x*y
+        if i > 15*n/16 && (x != 0.0 || y != 0.0) { return false }
+    }
+    if frames == 64 {
+        let line = "$n $calls $elapsed $peak $late $allocs $copies $l $r $dot\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    }
+    for v in pool {
+        if !(v.energy > 0.000001*n.to_f64() && v.energy < 0.003*n.to_f64()) { return false }
+        if v.gate.stage() != .Idle || v.position.value() != 0.0 { return false }
+        let phase = (((v.pan*31.0).round().to_u64()*5)%32*71%101).to_f64()/101.0
+        if !(std.f64.abs(v.oscillator.phase()-phase) < 1.0e-14) { return false }
+    }
+    if n == 48000 {
+        if !(std.f64.abs(l-19.628071034) < 1.0e-6 && std.f64.abs(r-22.655626378) < 1.0e-6 &&
+            std.f64.abs(dot-10.262158681) < 1.0e-6) { return false }
+    }
+    allocs == 0 && copies == 0 && l > 0.0 && r > 0.0 && dot*dot < 0.95*l*r
+}

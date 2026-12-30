@@ -1,0 +1,41 @@
+namespace midiout
+
+// Simulate a blocked DIN port and a replug. Nothing goes to real hardware.
+pub fn main() -> u8 {
+    let o = orng.midi.outbox(272) ?? return 1
+    if !orng.midi.attach_output(mut o, 272, 1) { return 2 }
+    let on = orng.midi.Message { status: 0x94, a: 64, b: 111, tick: 1 }
+    for _ in 0..2 {
+        if orng.midi.enqueue(mut o, 1, on) != .Queued { return 3 }
+        let d = orng.midi.delivery(mut o) ?? return 4
+        if d.message != on || d.panic { return 5 }
+        // The send failed once. Retry this exact packet before committing.
+        if orng.midi.delivery(mut o) != .Some(d) { return 6 }
+        if !orng.midi.sent(mut o, d) || orng.midi.sent(mut o, d) { return 7 }
+    }
+    let cc = orng.midi.Message { status: 0xb4, a: 1, b: 72, tick: 3 }
+    for _ in 0..128 {
+        if orng.midi.enqueue(mut o, 1, cc) != .Queued { return 8 }
+    }
+    let old = orng.midi.delivery(mut o) ?? return 9
+    let off = orng.midi.Message { status: 0x84, a: 64, b: 32, tick: 4 }
+    if orng.midi.enqueue(mut o, 1, off) != .Overflow { return 10 }
+    if orng.midi.sent(mut o, old) { return 11 }
+    if orng.midi.enqueue(mut o, 1, on) != .Recovering { return 12 }
+    let mute = orng.midi.delivery(mut o) ?? return 13
+    if !mute.panic || mute.message.status != 0xb4 || mute.message.a != 120 { return 14 }
+    if !orng.midi.detach_output(mut o, 1) { return 15 }
+    if orng.midi.attach_output(mut o, 273, 2) { return 16 }
+    if !orng.midi.attach_output(mut o, 272, 2) { return 17 }
+    if orng.midi.sent(mut o, mute) || orng.midi.enqueue(mut o, 1, on) != .Stale { return 18 }
+    let expected = [120u8, 64, 66, 69, 64, 64, 123]
+    for i in 0..expected.len() {
+        let d = orng.midi.delivery(mut o) ?? return 19
+        let status = if i == 4 || i == 5 { 0x84u8 } else { 0xb4u8 }
+        if !d.panic || d.message.status != status || d.message.a != expected[i] || d.message.b != 0 { return 20 }
+        if !orng.midi.sent(mut o, d) { return 21 }
+    }
+    if orng.midi.delivery(mut o) is .Some(_) { return 22 }
+    if orng.midi.enqueue(mut o, 2, on) != .Queued { return 23 }
+    0
+}

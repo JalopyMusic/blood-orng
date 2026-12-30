@@ -1,0 +1,142 @@
+namespace orng.midi
+
+priv fn cue_item(at: u64, status: u8, a: u8, b: u8) -> Timed {
+    Timed { frame: at, track: 0, event: Event { status, a, b, tick: at }, continuation: false, open_after: false }
+}
+
+priv fn expect_cue_error(items: [Timed], frame: u64, limit: u64, wanted: FileError) -> bool {
+    try {
+        let _ = chase(items, frame, .Sounding, limit)?
+        false
+    } catch { e => e == wanted }
+}
+
+test "strict seek, input limits, ordered prefix and unportable history" {
+    let end = cue_item(2, 0xff, 0x2f, 0)
+    let items = [cue_item(1, 0xc3, 2, 0), end]
+    assert expect_cue_error(items, 2, 1, .Overflow)
+    assert expect_cue_error([end, items[0]], 1, 3, .Order)
+    assert expect_cue_error([cue_item(1, 0xf0, 0, 0), end], 2, 2, .Exclusive)
+    assert expect_cue_error([cue_item(1, 0xff, 0x21, 0), end], 2, 2, .Meta)
+    assert expect_cue_error([cue_item(0, 0xb1, 88, 21), end], 2, 2, .Status)
+    assert expect_cue_error([cue_item(0, 0x91, 128, 22), end], 2, 2, .Data)
+    let first = chase(items, 1, .Sounding, 2)?
+    assert first.next == 0 && first.prime.len() == 0
+    let during = chase(items, 2, .Sounding, 2)?
+    assert during.next == 1 && during.prime.len() == 1
+    let after = chase(items, 3, .Sounding, 2)?
+    assert after.next == 2 && after.prime.len() == 0
+}
+
+test "same pitch on one channel, sostenuto, poly pressure and new attacks" {
+    let items = [
+        cue_item(0, 0x90, 44, 102),
+        cue_item(1, 0xb0, 66, 127),
+        cue_item(2, 0x90, 44, 103),
+        cue_item(3, 0x80, 44, 17),
+        cue_item(4, 0x80, 44, 16),
+        cue_item(5, 0xa0, 45, 20),
+        cue_item(6, 0x90, 44, 104),
+        cue_item(7, 0xa0, 44, 21),
+        cue_item(8, 0x80, 44, 19),
+        cue_item(9, 0xb0, 66, 0)
+    ]
+    let sound = chase(items, 8, .Sounding, 20)?
+    assert sound.prime.len() == 6
+    assert sound.prime[0].b == 102 && sound.prime[2].b == 16
+    assert sound.prime[4].b == 104 && sound.prime[5].b == 21
+    let down = chase(items, 8, .Held, 20)?
+    assert down.prime.len() == 4 && down.prime[0].a == 66
+    assert down.prime[2].b == 104 && down.prime[3].b == 21
+    let r = rig()
+    for i in 0..sound.prime.len() { let _ = perform(mut r, sound.prime[i]) }
+    assert perform(mut r, Message { status: 0x80, a: 44, b: 19 }) == .Lift(2)
+    let one = finished(mut r) ?? fail FileError.State
+    assert one.velocity == 19 && one.id == 2
+    let _ = perform(mut r, Message { status: 0xb0, a: 66 })
+    let two = finished(mut r) ?? fail FileError.State
+    assert two.velocity == 16 && two.id == 1
+}
+
+test "replayed MPE history preserves frozen local axes and live manager axes" {
+    let items = [
+        cue_item(0, 0xb0, 101, 0),
+        cue_item(0, 0xb0, 100, 6),
+        cue_item(0, 0xb0, 6, 1),
+        cue_item(1, 0xe1, 0, 32),
+        cue_item(1, 0xb1, 74, 15),
+        cue_item(1, 0x91, 60, 64),
+        cue_item(2, 0xb0, 64, 64),
+        cue_item(3, 0x81, 60, 32),
+        cue_item(3, 0xb1, 74, 77),
+        cue_item(3, 0xe1, 0, 64),
+        cue_item(3, 0x91, 60, 119),
+        cue_item(4, 0xe0, 0, 32),
+        cue_item(5, 0xb0, 64, 0)
+    ]
+    let cue = chase(items, 5, .Sounding, 20)?
+    let r = rig()
+    for i in 0..cue.prime.len() { let _ = perform(mut r, cue.prime[i]) }
+    let frozen = expression(r, 1) ?? fail FileError.State
+    let live = expression(r, 2) ?? fail FileError.State
+    assert frozen.semitones == -25.0 && frozen.slide == 15
+    assert live.semitones == -1.0 && live.slide == 77
+}
+
+test "every seek through a dense pedal trace agrees with uninterrupted playback" {
+    let items: Vec<Timed> = []
+    let seed = 127u64
+    for i in 0..192 {
+        seed = (seed * 48271) % 2147483647
+        let key = (seed % 4 + 40).to_u8()
+        let v = ((seed / 8) % 127 + 1).to_u8()
+        let item = match seed % 13 {
+            0 => cue_item(i, 0xb0, 66, v)
+            1 => cue_item(i, 0xb0, 64, v)
+            2 => cue_item(i, 0xb0, 123, 0)
+            3 => cue_item(i, 0xb0, 121, 0)
+            4 | 5 | 6 | 7 => cue_item(i, 0x80, key, v)
+            _ => cue_item(i, 0x90, key, v)
+        }
+        items.push(item)
+    }
+    let original = rig()
+    for i in 0..items.len() {
+        let cue = chase(items, i, .Sounding, 192)?
+        let r = rig()
+        for j in 0..cue.prime.len() {
+            let _ = perform(mut r, cue.prime[j])
+            assert finished(mut r) is .None
+        }
+        assert sounding(original.pool) == sounding(r.pool)
+        assert original.pool.damper[0] == r.pool.damper[0]
+        assert original.pool.sostenuto[0] == r.pool.sostenuto[0]
+        let m = local_message(items[i].event, i)?
+        let _ = consume_cue(mut original, m)?
+        let _ = consume_cue(mut r, m)?
+        assert sounding(original.pool) == sounding(r.pool)
+    }
+}
+
+test "chase preserves poly pressure before and after physical release and stable pedal order" {
+    let items = [
+        cue_item(0, 0x90, 50, 90), cue_item(1, 0xa0, 60, 64), cue_item(2, 0x90, 60, 91),
+        cue_item(3, 0x80, 50, 0), cue_item(4, 0x90, 70, 92), cue_item(5, 0xb0, 64, 127),
+        cue_item(6, 0x80, 60, 13), cue_item(7, 0x80, 70, 17), cue_item(8, 0xa0, 70, 32),
+        cue_item(9, 0xb0, 64, 0)
+    ]
+    let cue = chase(items, 9, .Sounding, 10)?
+    for live in [true, false] {
+        let r = rig()
+        if live {
+            for i in 0..9 { let _ = consume_cue(mut r, local_message(items[i].event, i)?)? }
+        } else {
+            for i in 0..cue.prime.len() { let _ = consume_cue(mut r, cue.prime[i])? }
+        }
+        let _ = perform(mut r, Message { status: 0xb0, a: 64 })
+        let first = finished(mut r) ?? fail FileError.State
+        let second = finished(mut r) ?? fail FileError.State
+        assert first.key == 60 && second.key == 70
+    }
+    assert cue.prime.len() == 7 && cue.prime[0].status == 0xa0 && cue.prime[6].status == 0xa0
+}

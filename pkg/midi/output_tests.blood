@@ -1,0 +1,168 @@
+namespace orng.midi
+
+priv fn dispatch(mut o: Outbox, m: Message) -> bool {
+    if enqueue(mut o, 1, m) != .Queued { return false }
+    let d = delivery(mut o) ?? return false
+    !d.panic && d.message == m && sent(mut o, d)
+}
+
+test "expanding a panic mask keeps a possibly transmitted attack even across replug" {
+    if outbox(8) is .Some(o) {
+        assert attach_output(mut o, 8, 1)
+        assert enqueue(mut o, 1, Message { status: 0x92, a: 15, b: 127 }) == .Queued
+        let maybe = delivery(mut o)
+        assert maybe is .Some(_)
+        assert detach_output(mut o, 1)
+        assert attach_output(mut o, 8, 2)
+        assert panic_output(mut o, 2, 65535)
+        let count = 0u64
+        let offs = 0u64
+        while delivery(mut o) is .Some(d) {
+            if count < 16 { assert d.message.a == 120 }
+            if release(d.message) {
+                assert d.message.status == 0x82 && d.message.a == 15
+                offs += 1
+            }
+            assert sent(mut o, d)
+            count += 1
+        }
+        assert offs == 1 && count == 81
+    } else { assert false }
+}
+
+test "panic after all 128 accepted attacks is bounded and never delivers the 129th" {
+    if outbox(7) is .Some(o) {
+        assert attach_output(mut o, 7, 1)
+        for i in 0..128 {
+            let m = Message { status: 0x90 + (i % 16).to_u8(), a: i.to_u8(), b: 23 }
+            assert dispatch(mut o, m)
+        }
+        assert enqueue(mut o, 1, Message { status: 0x9f, a: 65, b: 1 }) == .Queued
+        let seen = [false; 128]
+        let n = 0u64
+        while delivery(mut o) is .Some(d) {
+            assert d.panic
+            if n < 16 { assert d.message.a == 120 && d.message.status == 0xb0 + n.to_u8() }
+            if release(d.message) {
+                let k = d.message.a.to_u64()
+                assert !seen[k] && d.message.status == 0x80 + (k % 16).to_u8()
+                seen[k] = true
+            }
+            assert sent(mut o, d)
+            n += 1
+        }
+        assert n == 208 && !recovering(o)
+        for b in seen { assert b }
+        assert dispatch(mut o, Message { status: 0x92, a: 22, b: 1 })
+    } else { assert false }
+}
+
+test "a bank transaction cannot partly enter the queue and invalid packets cannot mutate the prefix" {
+    if outbox(123) is .Some(o) {
+        assert attach_output(mut o, 123, 1)
+        for _ in 0..126 { assert enqueue(mut o, 1, Message { status: 0xf8 }) == .Queued }
+        let e = Message { status: 0xb0, a: 0 }
+        let batch = Batch { count: 3, events: [e; 4] }
+        batch.events[1].a = 32
+        batch.events[2] = Message { status: 0xc0, a: 128 }
+        assert enqueue_batch(mut o, 1, batch) == .Invalid
+        assert o.count == 126
+        batch.events[2].a = 17
+        assert enqueue_batch(mut o, 1, batch) == .Overflow
+        assert o.count == 0 && delivery(mut o) is .None
+        assert enqueue_batch(mut o, 1, batch) == .Queued
+        for i in 0..3 {
+            if delivery(mut o) is .Some(d) {
+                assert d.message == batch.events[i]
+                assert sent(mut o, d)
+            } else { assert false }
+        }
+    } else { assert false }
+}
+
+test "late releases revoke pending traffic and stale acknowledgements do nothing" {
+    if outbox(51) is .Some(o) {
+        assert attach_output(mut o, 51, 1)
+        assert dispatch(mut o, Message { status: 0x90, a: 44, b: 33, tick: 99 })
+        assert enqueue(mut o, 1, Message { status: 0xf8, tick: 101 }) == .Queued
+        if delivery(mut o) is .Some(old) {
+            assert enqueue(mut o, 1, Message { status: 0x80, a: 44, tick: 100 }) == .Late
+            assert !sent(mut o, old)
+        } else { assert false }
+        assert recovering(o)
+        for i in 0..6 {
+            if delivery(mut o) is .Some(d) {
+                assert d.panic && d.message.tick == 0
+                if i == 4 { assert d.message == Message { status: 0x80, a: 44 } }
+                assert sent(mut o, d)
+            } else { assert false }
+        }
+        assert delivery(mut o) is .None
+    } else { assert false }
+}
+
+test "interrupting an output transaction restores committed bank bytes and nulls data entry" {
+    if outbox(6) is .Some(o) {
+        let d = controllers()
+        assert attach_output(mut o, 6, 1)
+        let bank = Message { status: 0xb0, a: 0, b: 1 }
+        let change = Message { status: 0xc0, a: 55 }
+        for m in [bank, Message { a: 32, b: 2, ..bank }, change,
+                  Message { a: 101, b: 0, ..bank }, Message { a: 100, b: 6, ..bank },
+                  Message { b: 3, ..bank }] {
+            assert dispatch(mut o, m)
+            let _ = control(mut d, m)
+        }
+        assert detach_output(mut o, 1)
+        assert attach_output(mut o, 6, 2)
+        while delivery(mut o) is .Some(e) {
+            assert e.panic && sent(mut o, e)
+            let _ = control(mut d, e.message)
+        }
+        assert control(mut d, change) == .Patch(Patch { channel: 0, program: 55, bank: 130, known: 3 })
+        assert control(mut d, Message { a: 6, b: 19, ..bank }) == .Controller
+    } else { assert false }
+}
+
+test "dedicated output keeps explicit fallback when a receiver ignores channel mode" {
+    for cc in [120u8, 123, 125, 127] {
+        if outbox(17) is .Some(o) {
+            assert attach_output(mut o, 17, 1)
+            for _ in 0..2 {
+                assert dispatch(mut o, Message { status: 0x91, a: 77, b: 65 })
+            }
+            assert dispatch(mut o, Message { status: 0xb1, a: cc })
+            assert panic_output(mut o, 1, 0)
+            let received = 0u64
+            while delivery(mut o) is .Some(d) {
+                if release(d.message) {
+                    assert d.message.status == 0x81 && d.message.a == 77
+                    received += 1
+                }
+                assert sent(mut o, d)
+            }
+            assert received == 2
+        } else { assert false }
+    }
+}
+
+test "an interrupted first bank requires two fresh bytes before an unbanked program" {
+    if outbox(8) is .Some(o) {
+        assert attach_output(mut o, 8, 1)
+        let high = Message { status: 0xb1, a: 0, b: 3 }
+        let low = Message { status: 0xb1, a: 32, b: 4 }
+        let pc = Message { status: 0xc1, a: 87 }
+        assert dispatch(mut o, high)
+        assert panic_output(mut o, 1, 0)
+        while delivery(mut o) is .Some(d) { assert sent(mut o, d) }
+        assert enqueue(mut o, 1, pc) == .Reselect
+        assert enqueue(mut o, 1, low) == .Queued
+        assert enqueue(mut o, 1, pc) == .Reselect
+        assert enqueue(mut o, 1, high) == .Queued
+        assert enqueue(mut o, 1, pc) == .Queued
+        for m in [low, high, pc] {
+            if delivery(mut o) is .Some(d) { assert d.message == m && sent(mut o, d) }
+            else { assert false }
+        }
+    } else { assert false }
+}

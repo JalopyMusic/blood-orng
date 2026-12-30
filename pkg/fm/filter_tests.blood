@@ -1,0 +1,57 @@
+namespace orng.fm
+
+test "known impulse delay, symmetry, gain, and finite tail" {
+    let d = Decimator.new()
+    let y = [0.0f64; 100]
+    let sum = 0.0
+    for i in 0..100 {
+        y[i] = d.reduce([if i == 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0])
+        sum += y[i]
+        if i >= 2 * LATENCY { assert y[i] == 0.0 }
+    }
+    assert (sum - 0.25).abs() < 0.00001
+    assert y[LATENCY] > 0.24
+    for i in 0..LATENCY {
+        assert (y[i] - y[2 * LATENCY - i]).abs() < 1.0e-14
+        assert y[i].abs() < y[LATENCY]
+    }
+}
+
+// Recover the combined 4x impulse from all four decimation phases.
+// Evaluate complex response rather than just the zero-phase component.
+priv fn response(ir: [f64; 353], f: f64) -> (f64, f64) {
+    let re = 0.0
+    let im = 0.0
+    for i in 0..ir.len() {
+        let w = std.f64.TAU * f * (i.to_f64() - 176.0) / 4.0
+        re += ir[i] * w.cos()
+        im -= ir[i] * w.sin()
+    }
+    (re, im)
+}
+
+test "pass band, transition and images to twice host rate" {
+    let ir = [0.0f64; 353]
+    for phase in 0..4 {
+        let d = Decimator.new()
+        let impulse = [0.0f64; 4]
+        impulse[phase] = 1.0
+        for i in 0..89 {
+            let y = d.reduce(impulse)
+            impulse[phase] = 0.0
+            if 4 * i >= phase { ir[4 * i - phase] = y } else { assert y == 0.0 }
+        }
+    }
+    let last = 1.0001
+    for k in 0..2001 {
+        let (gain, im) = response(ir, k.to_f64() / 1000.0)
+        assert im.abs() < 1.0e-12
+        if k <= 450 { assert (gain - 1.0).abs() < 0.00003 }
+        if k >= 550 { assert gain.abs() < 0.00003 }
+        if k >= 450 && k <= 550 {
+            assert gain <= last + 0.000001
+            last = gain
+        }
+        if k == 500 { assert (gain - 0.5).abs() < 0.00003 }
+    }
+}

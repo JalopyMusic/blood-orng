@@ -1,0 +1,146 @@
+namespace orng.midi
+
+/// A destination is one stable instrument instance, not a patch-list index.
+/// Inclusive key and attack velocity windows. A fade of n attenuates the
+/// outermost n keys from 1/(n+1) to n/(n+1), never to a zero velocity.
+@derive(Copy, Eq)
+pub struct Layer {
+    pub target: u64
+    pub channels: u16 = 65535
+    pub low: u8 = 0
+    pub high: u8 = 127
+    pub soft: u8 = 1
+    pub loud: u8 = 127
+    pub shift: i16 = 0
+    pub fade_in: u8 = 0
+    pub fade_out: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Hit {
+    pub target: u64 = 0
+    pub key: u8 = 0
+    pub velocity: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Voicing {
+    pub id: u64 = 0
+    pub channel: u8 = 0
+    pub key: u8 = 0
+    pub count: u64 = 0
+    pub notes: [Hit; 8] = [Hit {}; 8]
+}
+
+@derive(Eq)
+pub struct ReleaseSet {
+    pub ending: End
+    pub assignment: Voicing
+}
+
+/// For internal instruments. Pedals are resolved once at the source, so
+/// destinations receive final releases and must not apply the pedal twice.
+pub struct Layers {
+    priv book: Keys
+    priv map: [Layer; 8] = [Layer { target: 0 }; 8]
+    priv count: u64 = 0
+    priv attacks: [Voicing; 128] = [Voicing {}; 128]
+}
+
+pub fn layers() -> Layers { Layers { book: keys() } }
+
+pub fn mount(mut s: Layers, generation: u64) -> bool { connect(mut s.book, generation) }
+
+pub fn unmount(mut s: Layers, generation: u64) -> bool { disconnect(mut s.book, generation) }
+
+/// Replace the map atomically on the control owner. An empty map mutes new
+/// attacks. Older voices and even filtered presses keep their assignments.
+/// Keep retired instruments alive until their last release or hard cut.
+pub fn assign(mut s: Layers, map: [Layer]) -> bool {
+    if map.len() > 8 { return false }
+    for i in 0..map.len() {
+        let l = map[i]
+        if l.target == 0 || l.channels == 0 || l.high > 127 || l.low > l.high { return false }
+        if l.soft == 0 || l.loud > 127 || l.soft > l.loud || l.shift < -127 || l.shift > 127 { return false }
+        if l.fade_in.to_u16() + l.fade_out.to_u16() > (l.high - l.low).to_u16() + 1 { return false }
+        for j in 0..i { if l.target == map[j].target { return false } }
+    }
+    for i in 0..map.len() { s.map[i] = map[i] }
+    s.count = map.len()
+    true
+}
+
+priv fn at_key(l: Layer, ch: u8, key: u8, velocity: u8) -> Option<Hit> {
+    if (l.channels & (1u16 << ch)) == 0 || key < l.low || key > l.high { return .None }
+    if velocity < l.soft || velocity > l.loud { return .None }
+    let note = key.to_i16() + l.shift
+    if note < 0 || note > 127 { return .None }
+    let v = velocity.to_u16()
+    if key - l.low < l.fade_in {
+        v = v * ((key - l.low).to_u16() + 1) / (l.fade_in.to_u16() + 1)
+    }
+    if l.high - key < l.fade_out {
+        v = v * ((l.high - key).to_u16() + 1) / (l.fade_out.to_u16() + 1)
+    }
+    if v == 0 { v = 1 }
+    .Some(Hit { target: l.target, key: note.to_u8(), velocity: v.to_u8() })
+}
+
+/// On Begin fetch voicing(id) and play its first count hits. A press
+/// outside every window still owns its eventual off. Never re-filter an
+/// off by release velocity, current map or transposed pitch.
+pub fn strike(mut s: Layers, generation: u64, m: Message) -> Action {
+    let a = play(mut s.book, generation, m)
+    // A filtered press still consumes its own key-up, but no instrument
+    // can sustain it. Return its slot on lift, even under either pedal.
+    if a is .Lift(_) || (a == .Applied && (m.status & 0xf0) == 0xb0 && m.a >= 123) {
+        for i in 0..128 {
+            let v = s.book.voices[i]
+            if v.id != 0 && !v.done && !v.held && s.attacks[i].count == 0 {
+                stop_voice(mut s.book, i, false)
+            }
+        }
+    }
+    if a is .Begin(id) {
+        let v = Voicing { id, channel: m.status & 15, key: m.a }
+        for i in 0..s.count {
+            if at_key(s.map[i], v.channel, m.a, m.b) is .Some(hit) {
+                v.notes[v.count] = hit
+                v.count += 1
+            }
+        }
+        for i in 0..128 {
+            if s.book.voices[i].id == id { s.attacks[i] = v; break }
+        }
+    }
+    a
+}
+
+pub fn voicing(s: Layers, id: u64) -> Option<Voicing> {
+    if id == 0 { return .None }
+    for i in 0..128 { if s.attacks[i].id == id { return .Some(s.attacks[i]) } }
+    .None
+}
+
+/// Drain to None after each strike, overflow and unmount. The host still
+/// owns release envelopes. Apply layer_cut and hard-stop them on unplug.
+pub fn releases(mut s: Layers) -> Option<ReleaseSet> {
+    while true {
+        let ending = ended(mut s.book) ?? return .None
+        for i in 0..128 {
+            if s.attacks[i].id != ending.id { continue }
+            let assignment = s.attacks[i]
+            s.attacks[i] = Voicing {}
+            if assignment.count > 0 { return .Some(ReleaseSet { ending, assignment }) }
+            break
+        }
+    }
+    .None
+}
+
+/// Scope DSP tail cuts to the current subscription. On Overflow or
+/// unmount kill all channels of this source, even if releases is empty.
+pub fn layer_cut(s: Layers, generation: u64, m: Message) -> u16 {
+    if !connected(s.book, generation) { return 0 }
+    tail_mask(m)
+}

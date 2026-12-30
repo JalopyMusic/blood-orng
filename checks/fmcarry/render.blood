@@ -1,0 +1,130 @@
+namespace fmcarry
+
+// 771 frames of program ending with three release frames, then 256
+// more for release and filter drain. A one-frame block stays one frame.
+const END: u64 = 1027
+const SLOTS: [u64; 7] = [0, 2, 6, 10, 15, 23, 31]
+const HZ: [f64; 7] = [131.0, 197.0, 293.0, 401.0, 617.0, 1301.0, 7902.13]
+
+@derive(Copy)
+struct Result {
+    frames: u64
+    slices: u64
+    last: u64
+    power: f64
+    peak: f64
+    first: u64
+    state_errors: u64
+    intact: bool
+}
+
+fn Result.complete(r: Result) -> bool {
+    r.intact && r.frames == END && r.power.is_finite() && r.power > 1.0
+}
+
+fn Result.valid(r: Result) -> bool {
+    r.complete() && r.first == END && r.state_errors == 0
+}
+
+// An independent per-frame score. Never derive a reference event from
+// how the packed renderer split a block or from the injected offset.
+fn sample(mut voices: [orng.fm.Voice], t: u64) -> f64 {
+    if t == 0 {
+        for i in 0..6 { voices[i].on(HZ[i], 0.37 + 0.09 * i.to_f64()) }
+    }
+    if t == 29 { voices[6].on(7902.13, 0.91) }
+    if t == 113 { voices[5].pitch_to(1823.6, 3.25) }
+    if t == 256 { voices[6].off() }
+    if t == 318 { voices[1].perform(0.27, 1.33, 0.5) }
+    if t == 457 { voices[0].off() }
+    if t == 512 { voices[3].pitch_to(359.0, 0.0) }
+    if t == 768 { for i in 1..6 { voices[i].off() } }
+    let sum = 0.0
+    for i in 0..7 { sum += voices[i].step() }
+    sum
+}
+
+fn compare(rate: u32, size: u64, late: bool) -> Result fails { orng.fm.InvalidRate } {
+    let p = orng.fm.Patch.pair(1.0, 1.5, 0.73)
+    for i in 0..2 {
+        p.ops[i].env.release = 1.0
+        p.ops[i].velocity = 0.8
+    }
+    let bank = orng.fm.Bank.new(rate, p)?
+    let v = orng.fm.Voice.new(rate, p)?
+    let voices = [v; 7]
+    let r = Result {
+        frames: 0, slices: 0, last: 0, power: 0.0, peak: 0.0,
+        first: END, state_errors: 0, intact: orng.fm.LATENCY == 44
+    }
+    let buf = [99.0f64; 259]
+    let release = if late { 257u64 } else { 256u64 }
+    let check_clock = rate == 48000 || rate == 96000
+    let point = 0u64
+    let block = 0u64
+    while r.frames < END {
+        let n = if size == 0 { [37u64, 91, 128, 5, 17, 241][block % 6] } else { size }
+        let block_start = r.frames
+        let stop = if r.frames + n > END { END } else { r.frames + n }
+        block += 1
+        while r.frames < stop {
+            let start = r.frames
+            if start == 0 {
+                for i in 0..6 { bank.on(SLOTS[i], HZ[i], 0.37 + i.to_f64() * 0.09) }
+            }
+            if start == 29 { bank.on(31, HZ[6], 0.91) }
+            if start == 113 { bank.pitch_to(23, 1823.6, 3.25) }
+            if start == release { bank.off(31) }
+            if start == 318 { bank.perform(2, 0.27, 1.33, 0.5) }
+            if start == 457 { bank.off(0) }
+            if start == 512 { bank.pitch_to(10, 359.0, 0.0) }
+            if start == 768 { for k in [2u64, 6, 10, 15, 23] { bank.off(k) } }
+            let limit = stop
+            for edge in [29u64, 113, release, 318, 457, 512, 768, 771] {
+                if start < edge && edge < limit { limit = edge }
+            }
+            let count = limit - start
+            buf[count + 1] = 99.0
+            bank.render(mut buf[1..count + 1])
+            if buf[0] != 99.0 || buf[count + 1] != 99.0 { r.intact = false }
+            if limit == 771 {
+                r.last = count
+                // The block can split [768, 771) after either of its first two frames.
+                let expected = if block_start > 768 { 771 - block_start } else { 3u64 }
+                if count != expected { r.intact = false }
+            }
+            for j in 0..count {
+                let t = start + j
+                let want = sample(mut voices, t)
+                let got = buf[j + 1]
+                if check_clock && point < CLOCK_FRAMES.len() && t == CLOCK_FRAMES[point] {
+                    if !at_clock(rate, false, point, want) || !at_clock(rate, late, point, got) {
+                        r.intact = false
+                    }
+                    point += 1
+                }
+                let d = (got - want).abs()
+                if !d.is_finite() { r.intact = false }
+                if d > r.peak { r.peak = d }
+                if d >= 1.0e-10 && r.first == END { r.first = t }
+                r.power += got * got
+                if t >= 768 && t < 771 && got == 0.0 { r.intact = false }
+                if t == END - 1 && (want != 0.0 || got != 0.0) { r.intact = false }
+            }
+            for i in 0..7 {
+                if bank.active(SLOTS[i]) != voices[i].active() { r.state_errors += 1 }
+                if limit == END && voices[i].active() { r.intact = false }
+            }
+            for k in 0..32 {
+                if k != 0 && k != 2 && k != 6 && k != 10 && k != 15 && k != 23 && k != 31 {
+                    if bank.active(k) { r.intact = false }
+                }
+            }
+            if voices[6].active() != (limit > 29 && limit < 256 + rate.to_u64() / 1000 + 88) { r.intact = false }
+            r.frames = limit
+            r.slices += 1
+        }
+    }
+    if check_clock && point != CLOCK_FRAMES.len() { r.intact = false }
+    r
+}

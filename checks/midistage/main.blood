@@ -1,0 +1,48 @@
+namespace midistage
+
+// Switch controllers under sustain. An old callback arrives after reconnect.
+pub fn main() -> u8 {
+    let k = orng.midi.keys()
+    let p = orng.midi.parser()
+    let body = [0u8; 1]
+    for b in [0x90u8, 60, 0xff] {
+        if orng.midi.stage_feed(mut p, b, 1, mut body).fault != .Clean { return 22 }
+    }
+    if orng.midi.stage_feed(mut p, 100, 1, mut body).fault != .Orphan { return 23 }
+    let key = orng.midi.Message { status: 0x90, a: 60, b: 100 }
+    if !orng.midi.connect(mut k, 11) { return 1 }
+    if orng.midi.play(mut k, 11, key) != .Begin(1) { return 2 }
+    if orng.midi.play(mut k, 11, key) != .Begin(2) { return 3 }
+    let down = orng.midi.Message { status: 0xb0, a: 64, b: 64 }
+    if orng.midi.play(mut k, 11, down) != .Applied { return 4 }
+    let up = orng.midi.Message { status: 0x80, a: 60, b: 31 }
+    if orng.midi.play(mut k, 11, up) != .Lift(2) { return 5 }
+    if orng.midi.ended(mut k) is .Some(_) { return 6 }
+    let pedal = orng.midi.Message { status: 0xb0, a: 64, b: 63 }
+    if orng.midi.play(mut k, 11, pedal) != .Applied { return 7 }
+    if orng.midi.ended(mut k) is .Some(off) {
+        if off.id != 2 || off.velocity != 31 || off.hard { return 8 }
+    } else { return 9 }
+    if !orng.midi.disconnect(mut k, 11) { return 10 }
+    if orng.midi.ended(mut k) is .Some(off) {
+        if off.id != 1 || !off.hard { return 11 }
+    } else { return 12 }
+    if !orng.midi.connect(mut k, 12) { return 13 }
+    if orng.midi.play(mut k, 12, key) != .Begin(3) { return 14 }
+    if orng.midi.play(mut k, 11, up) != .Stale { return 15 }
+    if orng.midi.sounding(k) != 1 { return 16 }
+    if !orng.midi.retire(mut k, 12, mut p) { return 24 }
+    if orng.midi.sounding(k) != 0 { return 17 }
+    if orng.midi.ended(mut k) is .Some(off) {
+        if off.id != 3 || !off.hard { return 18 }
+    } else { return 19 }
+    if orng.midi.ended(mut k) is .Some(_) { return 20 }
+    if !orng.midi.connect(mut k, 13) { return 21 }
+    if orng.midi.play(mut k, 13, key) != .Begin(4) { return 25 }
+    if orng.midi.play(mut k, 12, up) != .Stale { return 26 }
+    if orng.midi.play(mut k, 13, up) != .Lift(4) { return 27 }
+    if orng.midi.ended(mut k) is .Some(off) {
+        if off.id != 4 || off.hard { return 28 }
+    } else { return 29 }
+    0
+}

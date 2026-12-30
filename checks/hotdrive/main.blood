@@ -1,0 +1,69 @@
+namespace hotdrive
+
+// Time the actual render loop and project every component except the
+// fundamental. At these frequencies even harmonic two exceeds Nyquist.
+// One sine at 2.0 peak and amount 16. Frequency in cycles = k/4096.
+fn trial(mut d: orng.sound.Drive, k: u64, ceiling: f64) -> bool needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let factor = d.factor()
+    let latency = d.latency()
+    let cycle: Vec<f64> = Vec.filled(4096, 0.0)
+    let samples: Vec<f64> = Vec.filled(4096, 0.0)
+    for i in 0..4096 { cycle[i] = std.f64.sin(std.f64.TAU * i.to_f64()/4096.0) }
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    let start = std.perf.now_ns()
+    for i in 0..32768 {
+        let y = d.step(2.0*cycle[(i*k)%4096],16.0)
+        if i >= 28672 { samples[i-28672] = y }
+    }
+    let ns = std.perf.now_ns()-start
+    if std.perf.heap_allocs() != before || std.perf.buffer_copies() != copies { return false }
+    let gain = 0.0
+    let offset = 0.0
+    for i in 0..4096 {
+        let j = ((i+4096-latency)*k)%4096
+        gain += samples[i]*cycle[j]/2048.0
+        offset += samples[i]*cycle[(j+1024)%4096]/2048.0
+    }
+    let energy = 0.0
+    for i in 0..4096 {
+        let j = ((i+4096-latency)*k)%4096
+        let residual = samples[i] - gain*cycle[j] - offset*cycle[(j+1024)%4096]
+        energy += residual*residual
+    }
+    let db = 10.0*std.f64.log10(energy/(2048.0*gain*gain))
+    let line = "$k $factor $latency $ns $gain $offset $db\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    gain > 1.25 && gain < 1.29 && std.f64.abs(offset) < 1.0e-9 && db < ceiling
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ok = true
+    for k in [1289u64, 1547, 1777, 1821, 1843] {
+        let a = orng.sound.Drive.new()
+        let b = orng.sound.Drive.studio()
+        let c = orng.sound.Drive.master()
+        if !trial(mut a,k,-10.0)? { ok = false }
+        if !trial(mut b,k,-20.0)? { ok = false }
+        if !trial(mut c,k,-40.0)? { ok = false }
+        let d = orng.sound.Drive.offline()
+        if d.factor() != 64 || d.latency() != 212 || !trial(mut d,k,-70.0)? { ok = false }
+        let wet = orng.sound.BandDrive.offline()
+        if wet.latency() != 212 { return 1 }
+        d.clear()
+        let reference = orng.sound.Drive.offline()
+        let max_delta = 0.0
+        for i in 0..2048 {
+            let x = if i == 7 { 1.0 } else { 0.0 }
+            let mix = if i == 7 { 1.0 } else { 0.0 }
+            let v = wet.step(x, x, 4.0, mix)
+            let y = d.step(x, 4.0)
+            let z = reference.step(x, 0.0)
+            if i == 219 { max_delta = std.f64.abs(v - (1.0+y-z)) }
+            else if v != 0.0 { return 1 }
+        }
+        if !(max_delta < 1.0e-12) { return 1 }
+    }
+    if ok { 0 } else { 1 }
+}

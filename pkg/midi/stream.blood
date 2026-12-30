@@ -1,0 +1,136 @@
+namespace orng.midi
+
+/// UMP 1.1 endpoint. Block count is constant over a connection, even on a
+/// dynamic endpoint. JR directions are always from this endpoint's view.
+@derive(Copy, Eq)
+pub struct Endpoint {
+    pub blocks: u8
+    pub fixed: bool
+    pub midi1: bool
+    pub midi2: bool
+    pub receive_jr: bool = false
+    pub transmit_jr: bool = false
+    pub major: u8 = 1
+    pub minor: u8 = 1
+}
+
+/// For a Request this describes the recipient. For a Report this
+/// describes the sender. Thus both describe the same end of the wire.
+@derive(Copy, Eq)
+pub struct Protocol {
+    pub midi: u8
+    pub receive_jr: bool = false
+    pub transmit_jr: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum StreamControl {
+    Query(u8), Info(Endpoint), Device(Identity), Request(Protocol), Report(Protocol), Invalid, Other
+}
+
+priv fn supported_stream(major: u8, minor: u8) -> bool {
+    major > 1 || (major == 1 && minor >= 1)
+}
+
+priv fn endpoint_ok(e: Endpoint) -> bool {
+    e.blocks <= 32 && (e.midi1 || e.midi2) && supported_stream(e.major, e.minor)
+}
+
+priv fn jr_flags(rx: bool, tx: bool) -> u32 {
+    (if rx { 2u32 } else { 0u32 }) | (if tx { 1u32 } else { 0u32 })
+}
+
+/// Select info, identity, name, product instance and configuration with
+/// bits 0 through 4 respectively. A selection of 17 asks for info + config.
+pub fn endpoint_query(selection: u8) -> Option<Ump> {
+    if selection >= 32 { return .None }
+    .Some(Ump { words: [0xf0000101, selection.to_u32(), 0, 0] })
+}
+
+pub fn endpoint_info(e: Endpoint) -> Option<Ump> {
+    if !endpoint_ok(e) || e.major != 1 || e.minor != 1 { return .None }
+    let high = e.blocks.to_u32() | (if e.fixed { 128u32 } else { 0u32 })
+    let flags = (jr_flags(e.midi2, e.midi1) << 8) | jr_flags(e.receive_jr, e.transmit_jr)
+    .Some(Ump { words: [0xf0010101, (high << 24) | flags, 0, 0] })
+}
+
+pub fn endpoint_identity(id: Identity) -> Option<Ump> {
+    if !identity_ok(id) { return .None }
+    let p = Ump { words: [0xf0020000, 0, 0, 0] }
+    let tail = [0u8; 8]
+    write_identity(mut tail, 0, id)
+    for i in 0..3 { put_octet(mut p, 5 + i, id.maker[i]) }
+    for i in 0..8 { put_octet(mut p, 8 + i, tail[i]) }
+    .Some(p)
+}
+
+pub fn allows(e: Endpoint, config: Protocol) -> bool {
+    endpoint_ok(e) && ((config.midi == 1 && e.midi1) || (config.midi == 2 && e.midi2)) &&
+        (!config.receive_jr || e.receive_jr) && (!config.transmit_jr || e.transmit_jr)
+}
+
+priv fn configuration(status: u32, config: Protocol) -> Option<Ump> {
+    if config.midi != 1 && config.midi != 2 { return .None }
+    let flags = jr_flags(config.receive_jr, config.transmit_jr)
+    .Some(Ump { words: [status | (config.midi.to_u32() << 8) | flags, 0, 0, 0] })
+}
+
+pub fn stream_request(remote: Protocol) -> Option<Ump> {
+    configuration(0xf0050000, remote)
+}
+
+pub fn stream_report(local: Protocol) -> Option<Ump> {
+    configuration(0xf0060000, local)
+}
+
+/// Decode endpoint discovery and configuration only. Ignore unassigned
+/// discovery bits for forward compatibility. Never cast a ten-bit status
+/// to an eight-bit selector. The form bits belong to multipart messages.
+pub fn stream_control(p: Ump) -> StreamControl {
+    if p.words[0] >> 28 != 15 { return .Other }
+    let status = ((p.words[0] >> 16) & 1023).to_u16()
+    if status > 6 || status == 3 || status == 4 { return .Other }
+    if octet(p, 0) != 240 { return .Invalid }
+    let a = octet(p, 2)
+    let b = octet(p, 3)
+    if status == 0 {
+        if !supported_stream(a, b) { return .Invalid }
+        return .Query(octet(p, 7) & 31)
+    }
+    if status == 1 {
+        let count = octet(p, 4)
+        let e = Endpoint {
+            major: a, minor: b, blocks: count & 127, fixed: (count & 128) != 0,
+            midi1: (octet(p, 6) & 1) != 0, midi2: (octet(p, 6) & 2) != 0,
+            receive_jr: (octet(p, 7) & 2) != 0, transmit_jr: (octet(p, 7) & 1) != 0
+        }
+        if !endpoint_ok(e) { return .Invalid }
+        return .Info(e)
+    }
+    if status == 2 {
+        let body = [0u8; 11]
+        for i in 0..11 {
+            // The top bit is reserved in M2-104 section 7.1.3.
+            body[i] = octet(p, 5 + i) & 127
+        }
+        let id = read_identity(body, 3, [body[0], body[1], body[2]])
+        if !identity_ok(id) { return .Invalid }
+        return .Device(id)
+    }
+    if a != 1 && a != 2 { return .Invalid }
+    let config = Protocol { midi: a, receive_jr: (b & 2) != 0, transmit_jr: (b & 1) != 0 }
+    if status == 5 { return .Request(config) }
+    .Report(config)
+}
+
+/// Propose the complete reply, keeping current settings if the requested
+/// combination is unavailable. Commit changes only after the notification
+/// reaches the wire. A request alone never authorizes changing protocol.
+pub fn answer_stream(e: Endpoint, current: Protocol, packet: Ump) -> Option<Ump> {
+    if !allows(e, current) { return .None }
+    if stream_control(packet) is .Request(want) {
+        if allows(e, want) { return stream_report(want) }
+        return stream_report(current)
+    }
+    .None
+}

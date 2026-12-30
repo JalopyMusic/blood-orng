@@ -1,0 +1,163 @@
+namespace orng.midi
+
+/// A constant tempo take. Absolute input timestamps are sample frames at
+/// rate Hz, division is PPQN and micros is microseconds per quarter note.
+@derive(Copy, Eq)
+pub struct Grid {
+    pub rate: u32
+    pub division: u16
+    pub micros: u32
+    pub start: u64 = 0
+}
+
+pub struct Take {
+    pub bytes: Vec<u8>
+    pub ignored: u64
+    pub releases: u64
+    pub pedals: u64
+    pub excess: Option<u64>
+    pub zero_ticks: u64
+}
+
+/// Nearest SMF tick. Exactly half rounds toward the next tick. Convert each
+/// event from the origin to avoid accumulating quantization error.
+pub fn frame_tick(g: Grid, frame: u64) -> u64 fails { FileError } {
+    if g.rate == 0 || g.division == 0 || g.division >= 32768 { fail FileError.Division }
+    if g.micros == 0 || g.micros > 0xffffff { fail FileError.Meta }
+    if frame < g.start { fail FileError.Order }
+    scaled(frame - g.start, g.division.to_u64() * 1000000, g.rate.to_u64() * g.micros.to_u64(), true)?
+}
+
+// Both factors are positive and below 2^56. Split off the whole quotient,
+// then use binary long multiplication only if the remainder product would
+// overflow. Each doubled remainder plus the next term is below 3 * 2^56.
+priv fn scaled(elapsed: u64, factor: u64, divisor: u64, nearest: bool) -> u64 fails { FileError } {
+    let whole = elapsed / divisor
+    if whole > std.u64.MAX / factor { fail FileError.Overflow }
+    let base = whole * factor
+    let part = elapsed % divisor
+    let delta = 0u64
+    let rem = 0u64
+    if part <= std.u64.MAX / factor {
+        delta = part * factor / divisor
+        rem = part * factor % divisor
+    } else {
+        for i in 0..56 {
+            let bit = (factor >> (55 - i).to_u8()) & 1
+            let n = 2 * rem + bit * part
+            delta = 2 * delta + n / divisor
+            rem = n % divisor
+        }
+    }
+    if nearest && 2 * rem >= divisor { delta += 1 }
+    if delta > std.u64.MAX - base { fail FileError.Overflow }
+    base + delta
+}
+
+priv fn take_pedal(mut pedals: [u8; 16], m: Message) {
+    if m.status >> 4 != 11 { return }
+    let c = (m.status & 15).to_u64()
+    // Keep tracking physical pedals across CC121. Some receivers ignore it.
+    let mask: u8 = match m.a {
+        64 => 1
+        66 => 2
+        69 => 4
+        _ => return
+    }
+    if m.b != 0 { pedals[c] = pedals[c] | mask }
+    else { pedals[c] = pedals[c] & (255 - mask) }
+}
+
+/// Control thread. One ordered, complete capture from an initially silent
+/// source. Preserve channel events and count omitted realtime clock,
+/// transport and sensing. Refuse SysEx, system common and system reset.
+/// Record explicit offs for every outstanding physical press on stop or
+/// disconnect even if a destination ignores All Notes Off. Pedals come up
+/// at the same tick. At most 128 outstanding physical presses.
+pub fn take(g: Grid, input: [Message], stop: u64) -> Take fails { FileError } {
+    let file = archive_take(g, input, stop)?
+    if file.excess is .Some(_) { fail FileError.Overflow }
+    file
+}
+
+/// Preserve dense pedal passages for editing even when the local receiver
+/// cannot replay all voices. excess gives the first overloaded input frame.
+/// zero_ticks counts physical gates quantized to one timestamp. Increase
+/// division if these are unwanted. Preserve order without moving later beats.
+/// Fallback offs after channel modes can be unmatched and are harmless on
+/// an isolated destination. Reserve this route through the end of cleanup.
+pub fn archive_take(g: Grid, input: [Message], stop: u64) -> Take fails { FileError } {
+    let end = frame_tick(g, stop)?
+    // Playback starts at zero. Only the relative duration must fit.
+    let _ = scaled(end, g.rate.to_u64() * g.micros.to_u64(), g.division.to_u64() * 1000000, false)?
+    let ordinary = keys()
+    let _ = connect(mut ordinary, 1)
+    let expressive = rig()
+    let excess: Option<u64> = .None
+    let onset = [0u64; 128]
+    let zero_ticks = 0u64
+    let w = smf(0, g.division)?
+    begin_track(mut w)?
+    tempo(mut w, 0, g.micros)?
+    let held = keys()
+    let _ = connect(mut held, 1)
+    let pedals = [0u8; 16]
+    let previous = g.start
+    let ignored = 0u64
+    for i in 0..input.len() {
+        let m = input[i]
+        if m.tick < previous || m.tick > stop { fail FileError.Order }
+        previous = m.tick
+        if !valid_short(m) { fail FileError.Status }
+        if m.status >= 0xf8 && m.status != 0xff {
+            ignored += 1
+            continue
+        }
+        if m.status >= 0xf0 { fail FileError.Status }
+        let at = frame_tick(g, m.tick)?
+        if excess is .None {
+            let normal = play(mut ordinary, 1, m)
+            let mpe = perform(mut expressive, m)
+            if normal == .Overflow || mpe == .Overflow { excess = .Some(m.tick) }
+            while ended(mut ordinary) is .Some(_) {}
+            while finished(mut expressive) is .Some(_) {}
+        }
+        if attack(m) || release(m) {
+            let a = play(mut held, 1, m)
+            if a == .Overflow { fail FileError.Overflow }
+            for j in 0..128 {
+                let v = held.voices[j]
+                if v.id == 0 { continue }
+                if a == .Begin(v.id) { onset[j] = at; break }
+                if a == .Lift(v.id) {
+                    if onset[j] == at { zero_ticks += 1 }
+                    break
+                }
+            }
+            while ended(mut held) is .Some(_) {}
+        }
+        take_pedal(mut pedals, m)
+        record(mut w, Message { tick: at, ..m })?
+    }
+    let count = 0u64
+    for c in 0..16 {
+        for j in 0..3 {
+            if (pedals[c] & (1u8 << j.to_u8())) != 0 {
+                let cc = [64u8, 66, 69]
+                record(mut w, Message { status: 0xb0 + c.to_u8(), a: cc[j], tick: end })?
+                count += 1
+            }
+        }
+    }
+    let releases = sounding(held)
+    for j in 0..128 {
+        if held.voices[j].id != 0 && onset[j] == end { zero_ticks += 1 }
+    }
+    panic_keys(mut held)
+    while ended(mut held) is .Some(e) {
+        record(mut w, Message { status: 0x80 + e.channel, a: e.key, b: 64, tick: end })?
+    }
+    end_track(mut w, end)?
+    let bytes = finish_file(move w)?
+    Take { bytes, ignored, releases, pedals: count, excess, zero_ticks }
+}

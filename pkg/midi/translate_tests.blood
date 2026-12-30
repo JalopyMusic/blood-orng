@@ -1,0 +1,165 @@
+namespace orng.midi
+
+priv fn cc_up(mut t: Translator, n: u8, value: u8) -> Translation {
+    upgrade(mut t, Message { status: 0xb7, a: n, b: value })
+}
+
+test "all pitch positions and velocity codes expand monotonically with exact center and maximum" {
+    assert widen7(0) == 0
+    assert widen7(64) == 0x80000000
+    assert widen7(65) == 0x82082082
+    assert widen7(127) == 0xffffffff
+    assert widen14(8192) == 0x80000000
+    assert widen14(8193) == 0x80040020
+    assert widen14(16383) == 0xffffffff
+    let t = Translator { group: 9 }
+    let last = 0u32
+    for i in 0..16384 {
+        let m = Message { status: 0xeb, a: (i & 127).to_u8(), b: (i >> 7).to_u8(), tick: 55 }
+        if upgrade(mut t, m) is .Packet(p) {
+            assert p.words[0] == 0x49eb0000
+            if i > 0 { assert p.words[1] > last }
+            last = p.words[1]
+            if downgrade(9, p, 55) is .Some(batch) {
+                assert batch.count == 1
+                assert batch.events[0] == m
+            } else { assert false }
+        } else { assert false }
+    }
+    for i in 0..128 {
+        for op in 8..14 {
+            if op == 12 { continue }
+            let m = Message { status: (op * 16 + 7).to_u8(), a: 74, b: i.to_u8() }
+            if op == 13 { m.a = i.to_u8(); m.b = 0 }
+            if upgrade(mut t, m) is .Packet(p) {
+                if downgrade(9, p, 0) is .Some(batch) {
+                    if op == 9 && i == 0 { m.status = 0x87; m.b = 64 }
+                    assert batch.count == 1
+                    assert batch.events[0] == m
+                } else { assert false }
+            } else { assert false }
+        }
+    }
+}
+
+test "pending parameter emits on new coarse, selection, matching fine edit or timeout" {
+    let t = Translator { group: 2 }
+    assert cc_up(mut t, 101, 0) == .Buffered
+    assert cc_up(mut t, 100, 6) == .Buffered
+    assert cc_up(mut t, 6, 64) == .Buffered
+    assert flush_parameter(mut t, 0) is .None
+    assert cc_up(mut t, 6, 2) == .Packet(Ump { words: [0x42270006, 0x80000000, 0, 0] })
+    assert cc_up(mut t, 38, 1) == .Packet(Ump { words: [0x42270006, 0x04040000, 0, 0] })
+    assert cc_up(mut t, 38, 2) == .Packet(Ump { words: [0x42270006, 0x04080000, 0, 0] })
+    assert cc_up(mut t, 6, 3) == .Buffered
+    assert cc_up(mut t, 99, 1) == .Packet(Ump { words: [0x42270006, 0x06000000, 0, 0] })
+    assert cc_up(mut t, 38, 31) == .Buffered
+    assert cc_up(mut t, 98, 9) == .Buffered
+    assert cc_up(mut t, 6, 12) == .Buffered
+    assert flush_parameter(mut t, 7) == .Some(Ump { words: [0x42370109, 0x18000000, 0, 0] })
+    assert flush_parameter(mut t, 7) is .None
+    assert cc_up(mut t, 38, 9) == .Packet(Ump { words: [0x42370109, 0x18240000, 0, 0] })
+    assert cc_up(mut t, 96, 0) == .Packet(Ump { words: [0x42b76000, 0, 0, 0] })
+    assert cc_up(mut t, 99, 127) == .Buffered
+    assert cc_up(mut t, 98, 127) == .Buffered
+    assert cc_up(mut t, 6, 6) == .Buffered
+    assert cc_up(mut t, 38, 98) == .Buffered
+    assert flush_parameter(mut t, 7) is .None
+}
+
+test "compound output always uses one channel and timestamp and can round trip" {
+    let t = Translator { group: 14 }
+    for status in 32..64 {
+        let first = 0x4e000000u32 | (status.to_u32() << 16) | 0x097e
+        let p = Ump { words: [first, 0xffffffff, 0, 0] }
+        if downgrade(14, p, 8) is .Some(batch) {
+            assert batch.count == 4
+            for i in 0..4 {
+                let m = batch.events[i]
+                assert m.status == 0xb0 + (status & 15).to_u8()
+                assert m.tick == 8
+                let x = upgrade(mut t, m)
+                if i == 3 { assert x == .Packet(p) } else { assert x == .Buffered }
+            }
+        } else { assert false }
+    }
+}
+
+test "partial bank state stays on the source channel, survives CC121, clears at FF" {
+    let t = Translator { group: 3 }
+    let pc = Message { status: 0xc7, a: 12 }
+    assert cc_up(mut t, 32, 8) == .Buffered
+    assert cc_up(mut t, 0, 128) == .Invalid
+    assert cc_up(mut t, 121, 0) == .Packet(Ump { words: [0x43b77900, 0, 0, 0] })
+    assert upgrade(mut t, Message { status: 0xc6, a: 12 }) == .Packet(Ump { words: [0x43c60000, 0x0c000000, 0, 0] })
+    assert upgrade(mut t, pc) == .Packet(Ump { words: [0x43c70001, 0x0c000008, 0, 0] })
+    assert upgrade(mut t, Message { status: 0xff }) == .Packet(Ump { words: [0x13ff0000, 0, 0, 0] })
+    assert upgrade(mut t, pc) == .Packet(Ump { words: [0x43c70000, 0x0c000000, 0, 0] })
+}
+
+test "no invented mappings for per-note messages, malformed data, null or relative selectors" {
+    assert translator(16) is .None
+    for op in [0u32, 1, 4, 5, 6, 7, 15] {
+        assert downgrade(0, Ump { words: [0x40000000 | (op << 20), 0, 0, 0] }, 0) is .None
+    }
+    assert downgrade(0, Ump { words: [0x40207f7f, 0, 0, 0] }, 0) is .None
+    assert downgrade(0, Ump { words: [0x40b00000, 0, 0, 0] }, 0) is .None
+    assert downgrade(0, Ump { words: [0x4090ff00, 0xffffffff, 0, 0] }, 0) is .None
+}
+
+test "do not synthesize absolute parameters after a relative edit" {
+    let t = Translator { group: 0 }
+    assert cc_up(mut t, 101, 0) == .Buffered
+    assert cc_up(mut t, 100, 1) == .Buffered
+    assert cc_up(mut t, 6, 63) == .Buffered
+    assert cc_up(mut t, 38, 127) == .Packet(Ump { words: [0x40270001, 0x7ffc0000, 0, 0] })
+    assert cc_up(mut t, 96, 0) == .Packet(Ump { words: [0x40b76000, 0, 0, 0] })
+    assert cc_up(mut t, 38, 1) == .Buffered
+    assert cc_up(mut t, 6, 64) == .Buffered
+    assert flush_parameter(mut t, 7) is .Some(_)
+    assert cc_up(mut t, 100, 1) == .Buffered
+    assert cc_up(mut t, 38, 1) == .Packet(Ump { words: [0x40270001, 0x80040020, 0, 0] })
+}
+
+test "coarse edit precedes reset or relative control and cannot leak across that boundary" {
+    for cc in [96u8, 97, 121] {
+        let t = Translator { group: 0 }
+        assert cc_up(mut t, 101, 0) == .Buffered
+        assert cc_up(mut t, 100, 0) == .Buffered
+        assert cc_up(mut t, 6, 12) == .Buffered
+        let rpn = Ump { words: [0x40270000, 0x18000000, 0, 0] }
+        let reset = Ump { words: [0x40b70000 | (cc.to_u32() << 8), 0, 0, 0] }
+        assert cc_up(mut t, cc, 0) == .Pair(rpn, reset)
+        assert flush_parameter(mut t, 7) is .None
+        assert cc_up(mut t, 38, 9) == .Buffered
+    }
+}
+
+test "a MIDI 2 increment cannot target the last unrelated RPN on the backup cable" {
+    let t = Translator { group: 0 }
+    assert cc_up(mut t, 101, 0) == .Buffered
+    assert cc_up(mut t, 100, 0) == .Buffered
+    assert cc_up(mut t, 6, 12) == .Buffered
+    if cc_up(mut t, 38, 0) is .Packet(p) {
+        assert downgrade(0, p, 1) is .Some(_)
+    } else { assert false }
+    assert cc_up(mut t, 101, 0) == .Buffered
+    assert cc_up(mut t, 100, 1) == .Buffered
+    for n in [96u8, 97] {
+        if cc_up(mut t, n, 0) is .Packet(p) {
+            assert downgrade(0, p, 2) is .None
+            if downgrade_direct(0, p, 2) is .Some(b) {
+                assert b.count == 1
+                assert b.events[0] == Message { status: 0xb7, a: n, tick: 2 }
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "both null selectors suppress typed edits and retain raw CC history" {
+    let d = controllers()
+    for n in [99u8, 98, 6, 38] {
+        assert control(mut d, Message { status: 0xb7, a: n, b: 127 }) == .Controller
+        assert controller(d, 7, n) == .Some(127)
+    }
+}

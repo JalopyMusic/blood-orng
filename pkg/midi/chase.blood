@@ -1,0 +1,83 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum ChaseMode { Controllers, Held, Sounding }
+
+/// Prime a fresh muted local receiver in order, draining finished after
+/// each event. Then start the plan at next. All times here are frames.
+/// The receiver assigns fresh voice IDs and restarts envelopes.
+pub struct Cue {
+    pub next: u64
+    pub prime: Vec<Message>
+}
+
+priv fn keep_voice(r: Rig, id: u64, mode: ChaseMode) -> bool {
+    if mode == .Controllers || id == 0 { return false }
+    for i in 0..128 {
+        let v = r.pool.voices[i]
+        if v.id == id && !v.done { return mode == .Sounding || v.held }
+    }
+    false
+}
+
+priv fn local_message(e: Event, frame: u64) -> Message fails { FileError } {
+    if e.status >= 0xf0 { fail FileError.Exclusive }
+    let m = Message { status: e.status, a: e.a, b: e.b, tick: frame, size: e.size }
+    if !valid_short(m) { fail FileError.Data }
+    // Dropping an earlier strike must not retarget a velocity prefix.
+    if e.status >> 4 == 11 && e.a == 88 { fail FileError.Status }
+    m
+}
+
+priv fn consume_cue(mut r: Rig, m: Message) -> Action fails { FileError } {
+    let action = perform(mut r, m)
+    if action == .Overflow { fail FileError.Overflow }
+    if action == .Stale || action == .Invalid { fail FileError.State }
+    while finished(mut r) is .Some(_) {}
+    action
+}
+
+/// Control thread. Pass an intact schedule for one logical destination.
+/// Replay controller history in original order to preserve RPN, bank and
+/// MPE state, retaining only selected voice lifetimes. This can include
+/// multiple program changes and relative edits. Never send this history
+/// to a device, action mapping or an already live receiver.
+///
+/// Maximum bounds the input plan and the resulting prefix. Refuse port
+/// routing, split transfers at the cut and earlier SysEx or velocity
+/// prefixes rather than guessing their effects. At the exact seek frame
+/// events belong to playback, never to the prefix. After EOF start empty.
+pub fn chase(items: [Timed], frame: u64, mode: ChaseMode, maximum: u64) -> Cue fails { FileError } {
+    if items.len() > maximum { fail FileError.Overflow }
+    for i in 0..items.len() {
+        if i > 0 && items[i].frame < items[i - 1].frame { fail FileError.Order }
+        let e = items[i].event
+        if e.status == 0xff && e.a == 0x21 { fail FileError.Meta }
+    }
+    let next = port_seek(items, frame) ?? fail FileError.Exclusive
+    let prime: Vec<Message> = []
+    if next == items.len() { return Cue { next, prime } }
+    let target = rig()
+    for i in 0..next {
+        let e = items[i].event
+        if e.status == 0xff { continue }
+        let m = local_message(e, frame)?
+        let _ = consume_cue(mut target, m)?
+    }
+    let history = rig()
+    for i in 0..next {
+        let e = items[i].event
+        if e.status == 0xff { continue }
+        let m = local_message(e, frame)?
+        let action = consume_cue(mut history, m)?
+        let retain = match action {
+            .Begin(id) | .Lift(id) => keep_voice(target, id, mode)
+            .Unmatched => false
+            // Keep pressure even before the first attack and on sustained
+            // keys. A translated native part remembers it for future attacks.
+            _ => true
+        }
+        if retain { prime.push(m) }
+    }
+    Cue { next, prime }
+}

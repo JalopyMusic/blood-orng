@@ -1,0 +1,108 @@
+namespace orng.midi
+
+priv fn ci_fixture(muid: u32) -> Peer {
+    Peer {
+        muid, identity: Identity { maker: [0, 33, 1], family: 16383, model: 8193, revision: [7, 0, 2, 127] },
+        categories: 28, maximum: 1048576, block: 31
+    }
+}
+
+test "CI address and output path survive SysEx7 segmentation on every group" {
+    let a = ci_fixture(0)
+    let b = ci_fixture(0x0ffffeff)
+    let count = 0u64
+    for g in 0..16 {
+        let flow = Flow { group: g.to_u8() }
+        for path in 0..128 {
+            let query = discover(a, path.to_u8()) ?? fail FileError.State
+            if answer_discovery(b, query) is .Reply(payload) {
+                let bytes = [0u8; 31]
+                let lane = assembler(flow) ?? fail FileError.State
+                for i in 0..6 {
+                    let packet = fragment(flow, payload, 6 * i) ?? fail FileError.State
+                    let step = assemble(mut lane, packet, mut bytes)
+                    if i < 5 { assert step == .More }
+                    else { assert step == .Complete(31) }
+                }
+                let reply = discovery(bytes) ?? fail FileError.State
+                assert reply.path == path.to_u8() && reply.peer == b && reply.destination == 0
+                assert reply.reply && reply.format == 2
+                assert answer_discovery(a, payload) == .Ignore
+                count += 1
+            } else { assert false }
+        }
+    }
+    assert count == 2048
+}
+
+test "discovery rejects high bytes, short prefixes, wrong targets and invalid declared reception sizes" {
+    let a = ci_fixture(1)
+    let b = ci_fixture(2)
+    let packet = discover(a, 1) ?? fail FileError.State
+    for i in 0..30 {
+        assert discovery(packet[..i]) is .None
+        let damaged = packet
+        damaged[i] = damaged[i] | 128
+        assert discovery(damaged) is .None
+    }
+    let wrong = packet
+    wrong[9] = 0
+    assert discovery(wrong) is .None && answer_discovery(b, wrong) == .Invalid
+    wrong[4] = 16
+    assert answer_discovery(b, wrong) == .Invalid
+    for bad in [0x0fffff00u32, 0x0fffffee, 0x0fffffff, 0x10000000, 0xffffffff] {
+        assert discover(ci_fixture(bad), 0) is .None
+        assert invalidate(1, bad) is .None && invalidate(bad, 2) is .None
+    }
+    assert discover(Peer { maximum: 127, ..a }, 0) is .None
+    assert discover(Peer { maximum: 0x10000000, ..a }, 0) is .None
+    assert discover(Peer { block: 32, ..a }, 0) is .None
+    assert discover(Peer { categories: 32, ..a }, 0) is .None
+    assert discover(a, 128) is .None
+}
+
+test "old and future CI formats, version NAK and collision without echo" {
+    let a = ci_fixture(129)
+    let b = ci_fixture(2)
+    let packet = discover(a, 45) ?? fail FileError.State
+    packet[4] = 1
+    let old = discovery(packet[..29]) ?? fail FileError.State
+    assert old.path == 0 && old.peer.block == 127 && old.format == 1
+    if answer_discovery(b, packet[..29]) is .Reply(response) {
+        assert response[29] == 0 && response[30] == 31 && response[4] == 2
+    } else { assert false }
+    let extended = [0u8; 35]
+    for i in 0..30 { extended[i] = packet[i] }
+    extended[4] = 3
+    extended[24] = 127
+    let newer = discovery(extended) ?? fail FileError.State
+    assert newer.peer.categories == 28 && newer.path == 45 && newer.format == 3
+    extended[4] = 16
+    let nak = [126u8, 127, 13, 127, 2, 2, 0, 0, 0, 1, 1, 0, 0, 112, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert answer_discovery(b, extended) == .UnsupportedVersion(nak)
+    assert answer_discovery(a, nak) == .Ignore
+    packet[4] = 2
+    let invalidate_self = invalidate(129, 129) ?? fail FileError.State
+    assert answer_discovery(a, packet) == .Replace(invalidate_self)
+    assert invalidation(invalidate_self) == .Some(129)
+    assert answer_discovery(b, invalidate_self) == .Ignore
+    for n in 0..17 { assert invalidation(invalidate_self[..n]) is .None }
+}
+
+test "never send version NAK to a broadcast or reserved source or an unrelated destination" {
+    let local = ci_fixture(2)
+    let bad = discover(ci_fixture(1), 4) ?? fail FileError.State
+    for i in 16..128 {
+        bad[4] = i.to_u8()
+        for id in [0x0fffff00u32, 0x0fffffee, 0x0fffffff] {
+            put28(mut bad, 5, id)
+            for n in 13..31 { assert answer_discovery(local, bad[..n]) == .Invalid }
+        }
+        put28(mut bad, 5, 1)
+        put28(mut bad, 9, 3)
+        assert answer_discovery(local, bad) == .Invalid
+        put28(mut bad, 9, 0x0fffffff)
+        assert answer_discovery(local, bad) is .UnsupportedVersion(_)
+    }
+    assert bad[4] == 127
+}

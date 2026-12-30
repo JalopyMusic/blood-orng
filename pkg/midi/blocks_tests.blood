@@ -1,0 +1,73 @@
+namespace orng.midi
+
+test "all thirty-two potentially overlapping blocks retain their own direction and existence" {
+    let e = Endpoint { blocks: 32, fixed: false, midi1: false, midi2: true }
+    let t = topology(99, e) ?? fail FileError.State
+    let master = FunctionBlock { number: 31, direction: 3, first: 0, groups: 16, ci: 2, streams: 255 }
+    for i in 0..32 {
+        let b = FunctionBlock { number: (31 - i).to_u8(), ..master }
+        let p = block_info(b) ?? fail FileError.State
+        assert block_control(p) == .Description(b)
+        assert routes(t, 0) is .None && block_at(t, 31) is .None
+        assert describe_block(mut t, 99, p) == .Added
+        assert describe_block(mut t, 99, p) == .Same
+    }
+    assert block_at(t, 31) == .Some(master)
+    let mask = Routes { sources: 0xffffffff, destinations: 0xffffffff }
+    for i in 0..16 { assert routes(t, i.to_u8()) == .Some(mask) }
+    assert routes(t, 16) is .None && block_at(t, 32) is .None
+    let disabled = block_info(FunctionBlock { active: false, ..master }) ?? fail FileError.State
+    assert describe_block(mut t, 99, disabled) == .Changed(master)
+    assert routes(t, 0) == .Some(Routes { sources: 0x7fffffff, destinations: 0x7fffffff })
+    assert !retire_topology(mut t, 98) && retire_topology(mut t, 99)
+    assert routes(t, 0) is .None && block_at(t, 0) is .None
+    assert describe_block(mut t, 99, disabled) == .Stale
+}
+
+test "fixed endpoint cannot silently change topology or declare dormant blocks" {
+    let e = Endpoint { blocks: 1, fixed: true, midi1: true, midi2: false }
+    let b = FunctionBlock { number: 0, direction: 1, first: 15, groups: 1, midi1: 2 }
+    let orig = block_info(b) ?? fail FileError.State
+    let inactive = block_info(FunctionBlock { active: false, ..b }) ?? fail FileError.State
+    let wrong = block_info(FunctionBlock { number: 1, ..b }) ?? fail FileError.State
+    let moved = block_info(FunctionBlock { first: 14, ..b }) ?? fail FileError.State
+    let broken = Ump { words: [0xf0118001, 0x0f020000, 0, 0] }
+    let count = 0u64
+    for packet in [inactive, wrong, moved, broken] {
+        let t = topology(1, e) ?? fail FileError.State
+        assert describe_block(mut t, 1, orig) == .Added
+        assert routes(t, 15) == .Some(Routes { sources: 0, destinations: 1 })
+        assert describe_block(mut t, 1, packet) == .Retired
+        assert routes(t, 15) is .None && block_at(t, 0) is .None
+        count += 1
+    }
+    assert count == 4
+}
+
+test "block field limits and query flags" {
+    let b = FunctionBlock { number: 1, direction: 1, first: 0, groups: 1 }
+    assert block_info(FunctionBlock { hint: 2, ..b }) is .None
+    assert block_info(FunctionBlock { midi1: 3, ..b }) is .None
+    assert block_info(FunctionBlock { midi1: 1, groups: 2, ..b }) is .None
+    assert block_info(FunctionBlock { first: 255, groups: 255, ..b }) is .None
+    assert block_info(FunctionBlock { first: 1, groups: 16, ..b }) is .None
+    assert block_info(FunctionBlock { groups: 0, ..b }) is .None
+    assert block_info(FunctionBlock { direction: 0, ..b }) is .None
+    assert block_info(FunctionBlock { number: 32, ..b }) is .None
+    assert block_query(32, 3) is .None && block_query(255, 4) is .None
+    let ask = block_query(31, 2) ?? fail FileError.State
+    assert block_control(ask) == .Query(31, 2)
+    assert block_control(Ump { words: [0xf1100003, 0, 0, 0] }) == .Other
+}
+
+test "a broken discovery question cannot invalidate a working block description" {
+    let e = Endpoint { blocks: 1, fixed: true, midi1: false, midi2: true }
+    let t = topology(3, e) ?? fail FileError.State
+    let b = FunctionBlock { number: 0, direction: 2, first: 0, groups: 1 }
+    let p = block_info(b) ?? fail FileError.State
+    assert describe_block(mut t, 3, p) == .Added
+    for word in [0xf0102001u32, 0xf410ff03, 0xf010ff03] {
+        assert describe_block(mut t, 3, Ump { words: [word, 0, 0, 0] }) == .Ignored
+        assert block_at(t, 0) == .Some(b)
+    }
+}

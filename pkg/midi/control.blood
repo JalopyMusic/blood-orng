@@ -1,0 +1,172 @@
+namespace orng.midi
+
+/// Zero-based channel, bank and program. known has bit 1 for MSB and bit 0
+/// for LSB. Missing bank bytes read as zero, distinguishable from an explicit 0.
+@derive(Copy, Eq)
+pub struct Patch {
+    pub channel: u8
+    pub program: u8
+    pub bank: u16
+    pub known: u8
+}
+
+@derive(Copy, Eq)
+pub enum Edit { Coarse, Fine, Increment, Decrement }
+
+/// For relative changes the receiver owns the current value and step size.
+/// For a Fine edit without a Coarse, only the low seven bits are known.
+@derive(Copy, Eq)
+pub struct Parameter {
+    pub channel: u8
+    pub registered: bool
+    pub number: u16
+    pub edit: Edit
+    pub data: u16
+    pub known: u8
+}
+
+@derive(Copy, Eq)
+pub enum Change { Invalid, Other, Controller, Patch(Patch), Parameter(Parameter), Reset }
+
+priv struct Strip {
+    priv cc: [u8; 128] = [0; 128]
+    priv seen: [bool; 128] = [false; 128]
+    priv mode: u8 = 0
+    priv selected: u8 = 0
+    priv data: u8 = 0
+    priv patch: Option<Patch> = .None
+}
+
+pub struct Controllers {
+    priv strips: [Strip; 16]
+}
+
+pub fn controllers() -> Controllers {
+    Controllers { strips: [
+        Strip {}, Strip {}, Strip {}, Strip {},
+        Strip {}, Strip {}, Strip {}, Strip {},
+        Strip {}, Strip {}, Strip {}, Strip {},
+        Strip {}, Strip {}, Strip {}, Strip {}
+    ] }
+}
+
+pub fn current_patch(d: Controllers, channel: u8) -> Option<Patch> {
+    if channel >= 16 { return .None }
+    d.strips[channel.to_u64()].patch
+}
+
+/// Last received CC since initialization or reset. A missing value is not zero.
+pub fn controller(d: Controllers, channel: u8, number: u8) -> Option<u8> {
+    if channel >= 16 || number >= 128 { return .None }
+    let c = channel.to_u64()
+    let n = number.to_u64()
+    if !d.strips[c].seen[n] { return .None }
+    .Some(d.strips[c].cc[n])
+}
+
+priv fn pair(high: u8, low: u8) -> u16 { high.to_u16() * 128 + low.to_u16() }
+
+priv fn mask(high: bool, low: bool) -> u8 {
+    let bits = if high { 2u8 } else { 0u8 }
+    if low { bits + 1 } else { bits }
+}
+
+/// Return a paired 14-bit CC only once both halves have been seen.
+pub fn paired(d: Controllers, channel: u8, number: u8) -> Option<u16> {
+    if number > 31 { return .None }
+    if controller(d, channel, number) is .Some(high) {
+        if controller(d, channel, number + 32) is .Some(low) {
+            return .Some(pair(high, low))
+        }
+    }
+    .None
+}
+
+
+priv fn apply_cc(mut s: Strip, ch: u8, n: u64, v: u8) -> Change {
+    if n == 121 {
+        // Keep bank, program, volume, pan, balance and effects. The other
+        // received values become unknown until explicitly refreshed.
+        for i in 0..128 {
+            if i == 0 || i == 32 || i == 7 || i == 39 || i == 10 || i == 42 ||
+                i == 8 || i == 40 || (i >= 91 && i <= 95) { continue }
+            s.cc[i] = 0
+            s.seen[i] = false
+        }
+        s.mode = 0
+        s.selected = 0
+        s.data = 0
+        return .Reset
+    }
+    if n >= 98 && n <= 101 {
+        let mode = if n >= 100 { 1u8 } else { 2u8 }
+        if mode != s.mode {
+            s.selected = 0
+            s.data = 0
+            s.mode = mode
+        }
+        if !s.seen[n] || s.cc[n] != v { s.data = 0 }
+        let bit = if n == 101 || n == 99 { 2u8 } else { 1u8 }
+        s.selected = s.selected | bit
+    }
+    s.cc[n] = v
+    s.seen[n] = true
+    if s.mode == 0 || (n != 6 && n != 38 && n != 96 && n != 97) { return .Controller }
+    let hi = if s.mode == 1 { 101u64 } else { 99u64 }
+    if s.selected != 3 { return .Controller }
+    let number = pair(s.cc[hi], s.cc[hi - 1])
+    if number == 16383 { return .Controller }
+    let edit = match n {
+        6 => Edit.Coarse
+        38 => Edit.Fine
+        96 => Edit.Increment
+        _ => Edit.Decrement
+    }
+    if n == 96 || n == 97 { s.data = 0 }
+    if n == 6 { s.data = s.data | 2 }
+    if n == 38 { s.data = s.data | 1 }
+    let high = if (s.data & 2) != 0 { s.cc[6] } else { 0u8 }
+    let low = if (s.data & 1) != 0 { s.cc[38] } else { 0u8 }
+    .Parameter(Parameter {
+        channel: ch, registered: s.mode == 1, number, edit,
+        data: pair(high, low), known: s.data
+    })
+}
+
+/// Consume validated short messages in order. Use one desk per endpoint/group.
+/// Both 127/127 selections are null. Raw CCs remain visible via controller.
+pub fn control(mut d: Controllers, m: Message) -> Change {
+    if !valid_short(m) { return .Invalid }
+    if m.status == 0xff {
+        d = controllers()
+        return .Reset
+    }
+    let channel = m.status & 15
+    let c = channel.to_u64()
+    if (m.status & 0xf0) == 0xb0 {
+        return apply_cc(mut d.strips[c], channel, m.a.to_u64(), m.b)
+    }
+    if (m.status & 0xf0) != 0xc0 { return .Other }
+    let p = Patch {
+        channel, program: m.a,
+        bank: pair(d.strips[c].cc[0], d.strips[c].cc[32]),
+        known: mask(d.strips[c].seen[0], d.strips[c].seen[32])
+    }
+    d.strips[c].patch = .Some(p)
+    .Patch(p)
+}
+
+/// Atomic bank MSB, bank LSB, program. Explicit status for each message.
+pub fn patch_bytes(channel: u8, bank: u16, program: u8, mut running: u8, mut out: [u8]) -> u64 {
+    if out.len() < 8 || channel >= 16 || bank >= 16384 || program >= 128 { return 0 }
+    out[0] = 0xb0 + channel
+    out[1] = 0
+    out[2] = (bank / 128).to_u8()
+    out[3] = 0xb0 + channel
+    out[4] = 32
+    out[5] = (bank % 128).to_u8()
+    out[6] = 0xc0 + channel
+    out[7] = program
+    running = out[6]
+    8
+}

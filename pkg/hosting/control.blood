@@ -1,0 +1,21 @@
+namespace orng.hosting
+
+/// Callback state is independent of the transport play button.
+@derive(Copy, Eq)
+pub enum Audio { Idle, Scheduled, InFlight }
+
+/// The caller owns the queue and serializes processor access.
+@derive(Copy, Eq)
+pub enum Delivery { Idle, Process, Flush, Busy }
+
+/// Choose a route for edits due now. Future automation stays with the clock.
+/// Keep edits queued until the chosen operation succeeds. Busy means retry
+/// after the in-flight call, without entering the plug-in a second time.
+pub fn controls(pending: bool, audio: Audio) -> Delivery {
+    if !pending { return .Idle }
+    match audio {
+        .InFlight => .Busy
+        .Scheduled => .Process
+        .Idle => .Flush
+    }
+}

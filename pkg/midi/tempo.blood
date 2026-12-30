@@ -1,0 +1,165 @@
+namespace orng.midi
+
+/// A tempo observation, not a clock generator. Use follow for position.
+@derive(Copy, Eq)
+pub struct Tempo {
+    pub milli_bpm: u32
+    pub beat_us: u64
+    pub samples: u64
+}
+
+@derive(Copy, Eq)
+pub enum Tracking { Waiting, Measured, Irregular, Other, Late, Invalid, Gap, Reset }
+
+pub struct Tracker {
+    priv times: [u64; 192] = [0; 192]
+    priv head: u64 = 0
+    priv used: u64 = 0
+    priv horizon: u64 = 0
+    priv silence_us: u64
+    priv value: Option<Tempo> = .None
+}
+
+/// Timestamps are monotonic microseconds. Set the outage threshold above
+/// the longest expected pulse interval including delivery jitter.
+pub fn tracker(silence_us: u32) -> Option<Tracker> {
+    if silence_us == 0 { return .None }
+    .Some(Tracker { silence_us: silence_us.to_u64() })
+}
+
+pub fn estimate(t: Tracker) -> Option<Tempo> { t.value }
+
+priv fn ago(t: Tracker, n: u64) -> u64 {
+    t.times[(t.head + 191 - n) % 192]
+}
+
+priv fn forget(mut t: Tracker) {
+    t.used = 0
+    t.value = .None
+}
+
+/// Expire exactly once on silence. Poll after consuming all events through now.
+pub fn stalled(mut t: Tracker, now: u64) -> bool {
+    if now < t.horizon { return false }
+    t.horizon = now
+    if t.used == 0 || now - ago(t, 0) < t.silence_us { return false }
+    forget(mut t)
+    true
+}
+
+// Follow a real step quickly. Twelve regular intervals can still have
+// millisecond timestamp quantization. A long gap followed by a run of
+// compressed deliveries is not evidence of a new tempo.
+priv fn change_beat(t: Tracker) -> Option<u64> {
+    let baseline = (ago(t, 12) - ago(t, 24)) * 2
+    if t.value is .Some(prev) { baseline = prev.beat_us }
+    if baseline == 0 { return .None }
+    let span = ago(t, 0) - ago(t, 12)
+    let beat = span * 2
+    if beat < 150000 || beat > 3000000 { return .None }
+    if beat * 100 >= baseline * 96 && beat * 100 <= baseline * 104 { return .None }
+    if (ago(t, 12) - ago(t, 13)) * 24 > baseline * 3 { return .None }
+    for i in 0..12 {
+        let delta = (ago(t, i) - ago(t, i + 1)) * 12
+        if delta * 100 < span * 92 || delta * 100 > span * 108 { return .None }
+    }
+    .Some(beat)
+}
+
+// Pair completed delivery groups. An incomplete group has no reliable
+// count. In particular a batch of five must be compared with a whole
+// earlier batch, using the actual number of intervening clocks.
+priv fn paired_beat(t: Tracker, lag: u64) -> Option<u64> {
+    let limit = t.used - lag
+    let values = [0u64; 96]
+    let count = 0u64
+    for i in 0..limit {
+        let end = ago(t, i)
+        if i > 0 && ago(t, i - 1) == end { continue }
+        if i == 0 {
+            let step = end - ago(t, 1)
+            if step == 0 || step * lag > (end - ago(t, lag)) * 3 { continue }
+        }
+        let j = i + lag
+        while j > i + 1 && ago(t, j - 1) == ago(t, j) { j -= 1 }
+        if j - i < lag / 2 { continue }
+        let ticks = j - i
+        let beat = ((end - ago(t, j)) * 24 + ticks / 2) / ticks
+        if beat == 0 { continue }
+        let k = count
+        while k > 0 && values[k - 1] > beat {
+            values[k] = values[k - 1]
+            k -= 1
+        }
+        values[k] = beat
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some((values[(count - 1) / 2] + values[count / 2] + 1) / 2)
+}
+
+priv fn typical_beat(t: Tracker) -> u64 {
+    let lag = if t.used >= 144 { 96u64 } else if t.used >= 72 { 48u64 } else { 24u64 }
+    if paired_beat(t, lag) is .Some(beat) { return beat }
+    if t.used < 48 {
+        if paired_beat(t, 12) is .Some(beat) { return beat }
+    }
+    if ago(t, 0) != ago(t, t.used - 1) {
+        if t.value is .Some(prev) { return prev.beat_us }
+    }
+    0
+}
+
+// Clamp small jitter excursions at the limits only if the observations
+// straddle the boundary. A genuinely out-of-range steady clock is refused.
+priv fn bounded(t: Tracker, beat: u64) -> u64 {
+    if beat >= 150000 && beat <= 3000000 { return beat }
+    if beat < 142500 || beat > 3150000 { return 0 }
+    let limit = if beat < 150000 { 150000u64 } else { 3000000u64 }
+    let lower = false
+    let higher = false
+    for i in 1..t.used {
+        let delta = (ago(t, i - 1) - ago(t, i)) * 24
+        if delta < limit { lower = true }
+        if delta > limit { higher = true }
+    }
+    if lower && higher { return limit }
+    0
+}
+/// Accept equal timestamps in delivery order. After a gap the arriving F8
+/// starts a new window. Wait for 25 clocks before publishing. Measure only
+/// 20..400 BPM. A constant burst at one timestamp cannot establish tempo.
+/// The median window grows to eight beats. A regular tempo step can
+/// acquire after half a beat. Polling must continue between deliveries.
+/// Unrelated traffic never keeps the clock alive. FF clears the estimate.
+pub fn track_clock(mut t: Tracker, m: Message) -> Tracking {
+    if !valid_short(m) { return .Invalid }
+    if m.tick < t.horizon { return .Late }
+    let gap = stalled(mut t, m.tick)
+    if m.status == 0xff { forget(mut t); return .Reset }
+    if m.status != 0xf8 { return if gap { .Gap } else { .Other } }
+    t.times[t.head] = m.tick
+    t.head = (t.head + 1) % 192
+    if t.used < 192 { t.used += 1 }
+    if gap { return .Gap }
+    if t.used < 25 {
+        if t.value is .Some(_) { return .Measured }
+        return .Waiting
+    }
+    let raw = 0u64
+    if change_beat(t) is .Some(new_beat) {
+        raw = new_beat
+        // Forget pre-change history so one late pulse cannot resurrect it.
+        t.used = 13
+    } else {
+        raw = typical_beat(t)
+    }
+    let beat = bounded(t, raw)
+    if beat < 150000 || beat > 3000000 {
+        t.value = .None
+        return .Irregular
+    }
+    let milli_bpm = ((60000000000u64 + beat / 2) / beat).to_u32()
+    t.value = .Some(Tempo { milli_bpm, beat_us: beat, samples: t.used })
+    .Measured
+}

@@ -1,0 +1,9 @@
+namespace stream
+
+pub fn main() -> u8 fails { orng.judge.CompareError } {
+    let meter = orng.judge.Comparator.new(96000, 2)?
+    meter.push_interleaved([0.5, 0.5, 0.0], [0.5, 0.5, 0.0])?
+    meter.push_sample(0.25, -0.25)?
+    let report = meter.finish()?
+    if report.frame_count == 2 && report.rms_delta == 0.25 { 0 } else { 1 }
+}

@@ -1,0 +1,74 @@
+namespace orng.hosting
+
+test "end and invalid input are distinct" {
+    assert block(0, 128, 512, 0).status is .Invalid
+    assert block(48000, 0, 512, 0).status is .Invalid
+    assert block(48000, 128, 512, 513).status is .Invalid
+    assert block(48000, 128, 512, 512).status is .End
+    assert block(48000, 128, 0, 0).status is .End
+}
+
+test "events on a boundary arrive once" {
+    let a = block(48000, 257, 48000, 47730)
+    let b = block(48000, 257, 48000, 47987)
+    assert a.frames == 257
+    assert b.frames == 13
+    assert offset(a, 47987) is .None
+    assert (offset(b, 47987) ?? 999) == 0
+    assert offset(b, 47986) is .None
+    assert (offset(b, 47999) ?? 999) == 12
+    assert offset(b, 48000) is .None
+}
+
+test "large timestamps avoid overflowing an end calculation" {
+    let b = block(96000, 4000, std.u64.MAX, std.u64.MAX - 3)
+    assert b.frames == 3
+    assert offset(b, std.u64.MAX) is .None
+    assert compensated(b, std.u64.MAX, 10) is .None
+    assert compensated(b, 0, 10) is .None
+}
+
+test "compensated output is contiguous across every slice and the drain" {
+    for size in [1u32, 2u32, 31u32, 257u32, 4096u32] {
+        for delay in [0u64, 1u64, 31u64, 257u64, 600u64] {
+            let cursor = 0u64
+            let kept = 0u64
+            while cursor < 513 + delay {
+                let b = block(44100, size, 513 + delay, cursor)
+                assert b.frames > 0
+                if compensated(b, delay, 513) is .Some(s) {
+                    assert s.position == kept
+                    assert b.start + s.skip.to_u64() == delay + kept
+                    assert s.skip + s.frames <= b.frames
+                    kept += s.frames.to_u64()
+                }
+                cursor += b.frames.to_u64()
+            }
+            assert kept == 513
+        }
+    }
+}
+
+test "control delivery follows actual processing even with transport stopped" {
+    assert controls(false, .Idle) == .Idle
+    assert controls(false, .Scheduled) == .Idle
+    assert controls(false, .InFlight) == .Idle
+    assert controls(true, .InFlight) == .Busy
+    assert controls(true, .Scheduled) == .Process
+    assert controls(true, .Idle) == .Flush
+}
+
+test "an edit after the last audio block reaches a snapshot before the next sample" {
+    let b = block(48000, 64, 120, 120)
+    assert b.status is .End
+    let gain = 1u32
+    let position = b.start
+    match controls(true, .Idle) {
+        .Flush => gain = 3
+        .Process => position += b.frames.to_u64()
+        _ => {}
+    }
+    let saved = [gain.to_u64(), position]
+    assert saved[1] == 120
+    assert 7 * saved[0] == 21
+}

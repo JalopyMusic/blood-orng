@@ -1,0 +1,82 @@
+namespace orng.midi
+
+priv fn pedal(mut k: Keys, n: u8, v: u8) -> Action {
+    play(mut k, 1, Message { status: 0xb0, a: n, b: v })
+}
+
+test "sostenuto only captures at the edge and hands off to damper" {
+    let k = keys()
+    assert connect(mut k, 1)
+    let on = Message { status: 0x90, a: 0, b: 1 }
+    let off = Message { b: 0, ..on }
+    assert play(mut k, 1, on) == .Begin(1)
+    assert pedal(mut k, 66, 64) == .Applied
+    assert play(mut k, 1, on) == .Begin(2)
+    assert pedal(mut k, 66, 127) == .Applied
+    assert play(mut k, 1, off) == .Lift(2)
+    assert ended(mut k) == .Some(End { id: 2, key: 0, channel: 0, velocity: 64, hard: false })
+    assert play(mut k, 1, off) == .Lift(1)
+    assert play(mut k, 1, off) == .Unmatched
+    assert pedal(mut k, 64, 64) == .Applied
+    assert pedal(mut k, 66, 63) == .Applied
+    assert ended(mut k) is .None
+    assert pedal(mut k, 121, 0) == .Applied
+    assert ended(mut k) == .Some(End { id: 1, key: 0, channel: 0, velocity: 64, hard: false })
+    assert ended(mut k) is .None
+}
+
+test "notes off respects sustain, sound off kills only the intended channel" {
+    let k = keys()
+    assert !connect(mut k, 0)
+    assert connect(mut k, 1)
+    let on = Message { status: 0x90, a: 127, b: 127 }
+    assert play(mut k, 1, on) == .Begin(1)
+    assert play(mut k, 1, Message { status: 0x9f, ..on }) == .Begin(2)
+    assert pedal(mut k, 64, 127) == .Applied
+    assert pedal(mut k, 123, 0) == .Applied
+    assert sounding(k) == 2
+    assert pedal(mut k, 120, 0) == .Applied
+    assert sounding(k) == 1
+    assert ended(mut k) == .Some(End { id: 1, key: 127, channel: 0, velocity: 0, hard: true })
+    assert !disconnect(mut k, 0)
+    assert disconnect(mut k, 1)
+    assert !connect(mut k, 2)
+    assert ended(mut k) == .Some(End { id: 2, key: 127, channel: 15, velocity: 0, hard: true })
+    assert !connect(mut k, 1)
+    assert connect(mut k, 2)
+    assert play(mut k, 1, on) == .Stale
+    assert play(mut k, 2, on) == .Begin(3)
+    assert play(mut k, 2, Message { status: 0xff }) == .Applied
+    assert sounding(k) == 0
+}
+
+test "overflow cannot consume a release for another unison" {
+    let k = keys()
+    assert connect(mut k, 1)
+    let on = Message { status: 0x90, a: 48, b: 90 }
+    for i in 0..128 { assert play(mut k, 1, on) == .Begin(i + 1) }
+    assert play(mut k, 1, on) == .Overflow
+    assert !connected(k, 1)
+    assert sounding(k) == 0
+    for i in 0..128 {
+        assert ended(mut k) == .Some(End { id: i + 1, key: 48, channel: 0, velocity: 0, hard: true })
+    }
+    assert ended(mut k) is .None
+    assert connect(mut k, 2)
+    assert play(mut k, 1, Message { b: 0, ..on }) == .Stale
+}
+
+test "receiver reset between key and velocity drops the partial message" {
+    let p = parser()
+    let x = [0u8; 1]
+    assert stage_feed(mut p, 0x90, 1, mut x).fault == .Clean
+    assert stage_feed(mut p, 60, 2, mut x).fault == .Clean
+    assert stage_feed(mut p, 0xff, 3, mut x).message == .Some(Message { status: 0xff, tick: 3 })
+    assert stage_feed(mut p, 100, 4, mut x).fault == .Orphan
+}
+
+test "tail masks include channels with no physically held keys" {
+    assert tail_mask(Message { status: 0xff }) == 65535
+    assert tail_mask(Message { status: 0xbf, a: 120 }) == 32768
+    assert tail_mask(Message { status: 0xb0, a: 123 }) == 0
+}

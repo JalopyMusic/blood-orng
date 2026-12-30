@@ -1,0 +1,159 @@
+namespace orng.midi
+
+/// One logical output and its reply group. Set start_ms when publishing
+/// the inquiry. Retire the prior sweep before hot plug. Renew the session
+/// and local random MUID for each independent survey. Old wire bytes have
+/// no session marker and could otherwise pass through a new subscription.
+/// Enable legacy only for one unambiguous route without parallel sweeps.
+@derive(Copy, Eq)
+pub struct Path {
+    pub session: u64
+    pub group: u8
+    pub output: u8
+    pub start_ms: u64
+    pub window_ms: u64 = 3000
+    pub legacy: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Found {
+    pub input: u64
+    pub peer: Peer
+    pub format: u8
+}
+
+@derive(Copy, Eq)
+pub enum Observation {
+    Stale, Ignored, Invalid, Late, Expired, Noted, Duplicate, Removed, Blocked,
+    Collision([u8; 17]), Replace([u8; 17]), Retire, Overflow
+}
+
+/// Control thread. Limit bookkeeping to 128 observations plus 128
+/// tombstones on a path. Overflow or disconnection retires the entire set.
+pub struct Survey {
+    priv local: Peer
+    priv path: Path
+    priv now: u64
+    priv open: bool = true
+    priv issued: bool = false
+    priv sealed: bool = false
+    priv replies: Vec<Found>
+    priv blocked: Vec<u32>
+}
+
+pub fn survey(local: Peer, path: Path) -> Option<Survey> {
+    if path.session == 0 || path.group >= 16 || path.output >= 128 || path.window_ms < 3000 ||
+        path.window_ms > std.u64.MAX - path.start_ms || !peer_ok(local) { return .None }
+    .Some(Survey { local, path, now: path.start_ms, replies: [], blocked: [] })
+}
+
+/// Send once, at start_ms. If transmission fails, cancel the survey.
+pub fn question(mut s: Survey) -> Option<[u8; 30]> {
+    if !s.open || s.issued { return .None }
+    s.issued = true
+    discover(s.local, s.path.output)
+}
+
+pub fn cancel_survey(mut s: Survey, session: u64) -> bool {
+    if !s.open || s.path.session != session { return false }
+    s.open = false
+    true
+}
+
+priv fn barred(s: Survey, id: u32) -> bool {
+    for i in 0..s.blocked.len() {
+        if s.blocked[i] == id { return true }
+    }
+    false
+}
+
+priv fn bar(mut s: Survey, id: u32) -> bool {
+    if barred(s, id) { return true }
+    if s.blocked.len() >= 128 { s.open = false; return false }
+    s.blocked.push(id)
+    true
+}
+
+/// Deliver complete CI discovery replies and invalidations in timestamp
+/// order. Supply the original session from the receiving subscription.
+/// Collision means send the included invalidation. Replace additionally
+/// requires a new local MUID. Retire means replace without replying.
+/// A late packet retires the snapshot. Cancel explicitly on a dropped
+/// transport packet. A conflict after the deadline still disarms a peer.
+pub fn collect_reply(mut s: Survey, session: u64, group: u8, input: u64, ms: u64, body: [u8]) -> Observation {
+    if !s.open || !s.issued || session != s.path.session { return .Stale }
+    if group != s.path.group { return .Ignored }
+    if input == 0 { return .Invalid }
+    if ms < s.now { s.open = false; return .Late }
+    s.now = ms
+    if body.len() < 4 || body[0] != 126 || body[1] != 127 || body[2] != 13 { return .Ignored }
+    if body[3] == 126 {
+        let target = invalidation(body) ?? return .Invalid
+        if target == s.local.muid {
+            s.open = false
+            return .Retire
+        }
+        if !bar(mut s, target) { return .Overflow }
+        return .Removed
+    }
+    if body[3] != 113 { return .Ignored }
+    let expired = s.sealed || ms - s.path.start_ms >= s.path.window_ms
+    let reply = discovery(body) ?? return .Invalid
+    if reply.destination != s.local.muid { return .Ignored }
+    if reply.format == 1 {
+        if !s.path.legacy { return .Ignored }
+    } else if reply.path != s.path.output { return .Ignored }
+    let id = reply.peer.muid
+    if barred(s, id) { return .Blocked }
+    if id == s.local.muid {
+        let notice = invalidate(id, id) ?? return .Invalid
+        s.open = false
+        return .Replace(notice)
+    }
+    let item = Found { input, peer: reply.peer, format: reply.format }
+    for i in 0..s.replies.len() {
+        let prior = s.replies[i]
+        if prior.peer.muid != id { continue }
+        if prior == item {
+            if expired { return .Expired }
+            return .Duplicate
+        }
+        if !bar(mut s, id) { return .Overflow }
+        let notice = invalidate(s.local.muid, id) ?? return .Invalid
+        return .Collision(notice)
+    }
+    if expired { return .Expired }
+    if s.replies.len() >= 128 { s.open = false; return .Overflow }
+    s.replies.push(item)
+    .Noted
+}
+
+/// Drain all queued input before finishing. A window includes its start
+/// and excludes its deadline. Keep feeding invalidations after sealing.
+pub fn finish_survey(mut s: Survey, session: u64, now_ms: u64) -> bool {
+    if !s.open || !s.issued || session != s.path.session || now_ms < s.now { return false }
+    s.now = now_ms
+    if now_ms - s.path.start_ms < s.path.window_ms { return false }
+    s.sealed = true
+    true
+}
+
+pub fn found(s: Survey, muid: u32) -> Option<Found> {
+    if !s.open || !s.sealed || barred(s, muid) { return .None }
+    for i in 0..s.replies.len() {
+        if s.replies[i].peer.muid == muid { return .Some(s.replies[i]) }
+    }
+    .None
+}
+
+/// Enumerate a sealed snapshot in order of arrival. Re-check found before
+/// using a cached peer. A path change invalidates the entire snapshot.
+pub fn discovered(s: Survey) -> Vec<Found> {
+    let results: Vec<Found> = []
+    if !s.open || !s.sealed { return results }
+    for i in 0..s.replies.len() {
+        let item = s.replies[i]
+        if !barred(s, item.peer.muid) { results.push(item) }
+    }
+    results
+}

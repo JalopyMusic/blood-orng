@@ -1,0 +1,7 @@
+Package {
+    name: "tapedit"
+    entry: "tapedit.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

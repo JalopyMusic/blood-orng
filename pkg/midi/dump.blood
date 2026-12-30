@@ -1,0 +1,141 @@
+namespace orng.midi
+
+/// A missing stream ID selects SysEx7. SysEx8 stream zero is distinct.
+@derive(Copy, Eq)
+pub struct Flow {
+    pub group: u8
+    pub stream: Option<u8> = .None
+}
+
+priv fn octet(p: Ump, n: u64) -> u8 {
+    let shift = (24 - (n % 4) * 8).to_u8()
+    ((p.words[n / 4] >> shift) & 255).to_u8()
+}
+
+priv fn put_octet(mut p: Ump, n: u64, b: u8) {
+    let shift = (24 - (n % 4) * 8).to_u8()
+    let index = n / 4
+    p.words[index] = p.words[index] | (b.to_u32() << shift)
+}
+
+/// Check all seven-bit bytes before publishing the first packet.
+pub fn can_frame(flow: Flow, data: [u8]) -> bool {
+    if flow.group > 15 { return false }
+    if flow.stream is .None {
+        for b in data { if b >= 128 { return false } }
+    }
+    true
+}
+
+/// Omit F0/F7. Supply the same payload with successive offsets 0,6,12,...
+/// for SysEx7 or 0,13,26,... for SysEx8. An empty payload takes one packet.
+/// Packetization only. Manufacturer ID encoding belongs to the caller.
+pub fn fragment(flow: Flow, data: [u8], offset: u64) -> Option<Ump> {
+    if flow.group > 15 || offset > data.len() || (offset != 0 && offset == data.len()) {
+        return .None
+    }
+    let eight = flow.stream is .Some(_)
+    let cap = if eight { 13u64 } else { 6u64 }
+    if offset % cap != 0 { return .None }
+    let left = data.len() - offset
+    let count = if left > cap { cap } else { left }
+    let form = if offset == 0 {
+        if left > cap { 1u8 } else { 0u8 }
+    } else {
+        if left > cap { 2u8 } else { 3u8 }
+    }
+    let p = Ump { words: [0; 4] }
+    let mt = if eight { 0x50u8 } else { 0x30u8 }
+    put_octet(mut p, 0, mt + flow.group)
+    let extra = if eight { 1u8 } else { 0u8 }
+    put_octet(mut p, 1, form * 16 + count.to_u8() + extra)
+    if flow.stream is .Some(id) { put_octet(mut p, 2, id) }
+    for i in 0..count {
+        let b = data[offset + i]
+        if !eight && b >= 128 { return .None }
+        put_octet(mut p, i + 2 + extra.to_u64(), b)
+    }
+    .Some(p)
+}
+
+@derive(Copy)
+pub struct Assembler {
+    priv flow: Flow
+    priv open: bool = false
+    priv used: u64 = 0
+}
+
+pub fn assembler(flow: Flow) -> Option<Assembler> {
+    if flow.group > 15 { return .None }
+    .Some(Assembler { flow })
+}
+
+@derive(Copy, Eq)
+pub enum Transfer {
+    Unrelated, More, Complete(u64), Restarted, Replaced(u64), Sequence, Invalid, Overflow
+}
+
+priv fn abort_dump(mut a: Assembler, result: Transfer) -> Transfer {
+    a.used = 0
+    a.open = false
+    result
+}
+
+/// One assembler and one stable scratch slice per flow per source lifetime.
+/// Complete/Replaced expose a payload length, Restarted/Replaced signal a
+/// lost predecessor. Other flows never change state. After input loss or
+/// unplug discard the assembler. No framing layer can detect a missing
+/// middle Continue packet without a higher-level size or checksum.
+pub fn assemble(mut a: Assembler, p: Ump, mut data: [u8]) -> Transfer {
+    let first = octet(p, 0)
+    let eight = a.flow.stream is .Some(_)
+    let mt = if eight { 0x50u8 } else { 0x30u8 }
+    if first != mt + a.flow.group { return .Unrelated }
+    let code = octet(p, 1)
+    let form = code >> 4
+    if eight && (form == 8 || form == 9) { return .Unrelated }
+    if a.flow.stream is .Some(id) {
+        if octet(p, 2) != id { return .Unrelated }
+    }
+    let extra = if eight { 1u64 } else { 0u64 }
+    let count = (code & 15).to_u64()
+    let end = if eight { 16u64 } else { 8u64 }
+    if form > 3 || count < extra || count + 2 > end { return abort_dump(mut a, .Invalid) }
+    for i in 2 + extra..16 {
+        let b = octet(p, i)
+        if (!eight && b >= 128) || (i >= count + 2 && b != 0) {
+            return abort_dump(mut a, .Invalid)
+        }
+    }
+    let replace = a.open && form < 2
+    if form < 2 { a.used = 0 }
+    else if !a.open { return .Sequence }
+    let n = count - extra
+    if a.used > data.len() || n > data.len() - a.used { return abort_dump(mut a, .Overflow) }
+    for i in 0..n { data[a.used + i] = octet(p, 2 + extra + i) }
+    a.used += n
+    if form == 0 || form == 3 {
+        let size = a.used
+        a.open = false
+        a.used = 0
+        if replace { return .Replaced(size) }
+        return .Complete(size)
+    }
+    a.open = true
+    if replace { .Restarted } else { .More }
+}
+
+/// A transport loss notice invalidates every flow on the affected cable.
+/// Also clear its partial UMP words. True means a transfer was in flight.
+pub fn abandon(mut a: Assembler) -> bool {
+    let was_open = a.open
+    a.used = 0
+    a.open = false
+    was_open
+}
+
+/// Optional control-thread check when the sender supplies an independent
+/// payload length and CRC-32C. Not part of UMP. No authentication implied.
+pub fn verified_dump(data: [u8], count: u64, expected_size: u64, expected_crc: u32) -> bool {
+    count == expected_size && count <= data.len() && std.hash.crc32c(data[..count]) == expected_crc
+}

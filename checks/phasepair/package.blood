@@ -1,0 +1,7 @@
+Package {
+    name: "phasepair"
+    entry: "phasepair.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

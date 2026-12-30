@@ -1,0 +1,40 @@
+namespace orng.midi
+
+test "address 127 broadcasts and individual replies stay on their own routes" {
+    let id = Identity { maker: [0, 32, 41], family: 129, model: 16383, revision: [127, 1, 2, 3] }
+    let checked = 0u64
+    for local in 0..128 {
+        let instrument = Instrument { identity: id, device: local.to_u8() }
+        for target in 0..128 {
+            let q = inquiry(target.to_u8()) ?? fail FileError.State
+            let answer = answer_inquiry(instrument, q)
+            if local < 127 && (target == local || target == 127) {
+                let reply = answer ?? fail FileError.State
+                let wanted = [126u8, local.to_u8(), 6, 2, 0, 32, 41, 1, 1, 127, 127, 127, 1, 2, 3]
+                assert std.bytes.cmp(reply, wanted) == .Equal
+                assert identify(reply) == .Some(instrument)
+                assert answer_inquiry(instrument, reply) is .None
+                checked += 1
+            } else { assert answer is .None }
+        }
+    }
+    assert checked == 254 && inquiry(128) is .None
+}
+
+test "strict identity reply framing with either maker length" {
+    let reply = [126u8, 1, 6, 2, 0, 1, 2, 1, 20, 4, 1, 1, 2, 3, 4]
+    assert identify(reply) is .Some(_)
+    for n in 0..15 {
+        assert identify(reply[..n]) is .None
+        let bad = reply
+        bad[n] = bad[n] | 128
+        assert identify(bad) is .None
+    }
+    reply[4] = 125
+    assert identify(reply) is .None
+    assert identify(reply[..13]) is .Some(_)
+    reply[4] = 126
+    assert identify(reply[..13]) is .None
+    reply[4] = 127
+    assert identify(reply[..13]) is .None
+}

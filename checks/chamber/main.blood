@@ -1,0 +1,22 @@
+namespace chamber
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let r = orng.sound.Rate.new(44100)?
+    let space = orng.sound.Chamber.new(r, 1.2, 0.0)
+    let early = 0.0
+    let late = 0.0
+    let width = 0.0
+    for i in 0..88200 {
+        let (l, right) = space.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        if i < 4410 { early += l * l + right * right }
+        if i >= 52920 && i < 57330 { late += l * l + right * right }
+        width += (l - right) * (l - right)
+    }
+    if !(early > 0.01 && width > 0.01 && late > 1.0e-10 && late < early * 0.0001) { return 1 }
+    space.prepare(orng.sound.Rate.new(96000)?)
+    for _ in 0..9600 {
+        let (l, right) = space.step(0.0, 0.0)
+        if l != 0.0 || right != 0.0 { return 1 }
+    }
+    0
+}

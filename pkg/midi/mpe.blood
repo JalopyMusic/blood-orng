@@ -1,0 +1,215 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub struct Zones {
+    pub lower: u8 = 0
+    pub upper: u8 = 0
+}
+
+@derive(Copy)
+pub struct Expression {
+    pub semitones: f64
+    pub pressure: u8
+    pub key_pressure: Option<u8> = .None
+    pub slide: u8
+}
+
+@derive(Copy)
+priv struct Axis {
+    priv bend: u16 = 8192
+    priv span: u8 = 2
+    priv pressure: u8 = 0
+    priv slide: u8 = 64
+}
+
+/// A single source lifetime. Discard after loss, unplug or overflow after
+/// draining finished. Keep a separate Rig for each source and UMP group.
+pub struct Rig {
+    priv pool: Keys
+    priv desk: Controllers
+    priv layout: Zones = Zones {}
+    priv live: [Axis; 16] = [Axis {}; 16]
+    priv poly: [[u8; 128]; 16] = [[128; 128]; 16]
+    priv frozen: [Axis; 128] = [Axis {}; 128]
+}
+
+pub fn rig() -> Rig {
+    let pool = keys()
+    pool.generation = 1
+    pool.online = true
+    Rig { pool, desk: controllers() }
+}
+
+pub fn zones(r: Rig) -> Zones { r.layout }
+
+pub fn finished(mut r: Rig) -> Option<End> { ended(mut r.pool) }
+
+pub fn silence(mut r: Rig) { panic_keys(mut r.pool) }
+
+/// Return the manager for a zone channel, including the manager itself.
+pub fn manager(z: Zones, channel: u8) -> Option<u8> {
+    if channel >= 16 || z.lower > 15 || z.upper > 15 { return .None }
+    if z.lower != 0 && z.upper != 0 && z.lower + z.upper > 14 { return .None }
+    if z.lower != 0 && channel <= z.lower { return .Some(0) }
+    if z.upper != 0 && channel >= 15 - z.upper { return .Some(15) }
+    .None
+}
+
+priv fn config(mut r: Rig, ch: u8, members: u8) -> Action {
+    if (ch != 0 && ch != 15) || members > 15 { return .Invalid }
+    let z = r.layout
+    let room = if members >= 14 { 0u8 } else { 14 - members }
+    if ch == 0 {
+        z.lower = members
+        if members > 0 && z.upper > room { z.upper = room }
+    } else {
+        z.upper = members
+        if members > 0 && z.lower > room { z.lower = room }
+    }
+    for i in 0..16 {
+        let c = i.to_u8()
+        let old = manager(r.layout, c)
+        let next = manager(z, c)
+        if old != next || next == .Some(ch) || old == .Some(ch) {
+            pedals(mut r.pool, c, 120, 0)
+            r.pool.damper[i] = false
+            r.pool.sostenuto[i] = false
+            r.live[i] = Axis {}
+            r.poly[i] = [128; 128]
+            if next is .Some(m) {
+                if m != c { r.live[i].span = 48 }
+            }
+            if c != ch { r.desk.strips[i] = Strip {} }
+        }
+    }
+    r.layout = z
+    .Applied
+}
+
+priv fn change_span(mut r: Rig, ch: u8, span: u8) -> Action {
+    if span > 96 { return .Invalid }
+    let m = manager(r.layout, ch) ?? ch
+    if m == ch { r.live[ch.to_u64()].span = span }
+    else {
+        for i in 0..16 {
+            let c = i.to_u8()
+            if c != m && manager(r.layout, c) == .Some(m) { r.live[i].span = span }
+        }
+    }
+    .Applied
+}
+
+priv fn bend(a: Axis) -> f64 {
+    (a.bend.to_f64() - 8192.0) * a.span.to_f64() / 8192.0
+}
+
+priv fn clamp7(v: u16) -> u8 {
+    if v > 127 { return 127 }
+    v.to_u8()
+}
+
+/// key_pressure is separate from channel pressure. For conventional keys
+/// and manager-channel notes it follows the most recent A0 value, even
+/// before a note starts. Shared across unisons until replaced, reset or
+/// reconfigured. MPE member channels ignore polyphonic key pressure.
+/// Add manager bend and saturate combined pressure and centered slide.
+/// Member axes freeze at physical release even while a pedal is holding.
+/// Manager controls remain live. Call before taking a completed release.
+pub fn expression(r: Rig, id: u64) -> Option<Expression> {
+    if id == 0 { return .None }
+    for i in 0..128 {
+        let v = r.pool.voices[i]
+        if v.id != id { continue }
+        let c = v.channel.to_u64()
+        let m = manager(r.layout, v.channel) ?? v.channel
+        let global = r.live[m.to_u64()]
+        if m == v.channel {
+            let raw = r.poly[c][v.key.to_u64()]
+            let key_pressure: Option<u8> = if raw == 128 { .None } else { .Some(raw) }
+            return .Some(Expression {
+                semitones: bend(global), pressure: global.pressure, slide: global.slide, key_pressure
+            })
+        }
+        let local = if v.held { r.live[c] } else { r.frozen[i] }
+        let sum = local.slide.to_u16() + global.slide.to_u16()
+        let slide = if sum <= 64 { 0u8 } else { clamp7(sum - 64) }
+        return .Some(Expression {
+            semitones: bend(local) + bend(global),
+            pressure: clamp7(local.pressure.to_u16() + global.pressure.to_u16()), slide
+        })
+    }
+    .None
+}
+
+priv fn freeze(mut r: Rig, ch: u8, id: u64) {
+    for i in 0..128 {
+        let v = r.pool.voices[i]
+        if v.channel == ch && v.id != 0 && ((id == 0 && v.held) || v.id == id) {
+            r.frozen[i] = r.live[ch.to_u64()]
+        }
+    }
+}
+
+priv fn broadcast(mut r: Rig, ch: u8, number: u8, value: u8) {
+    for i in 0..16 {
+        let c = i.to_u8()
+        if c != ch && manager(r.layout, c) != .Some(ch) { continue }
+        if number >= 123 { freeze(mut r, c, 0) }
+        if number == 121 {
+            r.live[i] = Axis { span: r.live[i].span }
+            r.poly[i] = [128; 128]
+            if c != ch {
+                let reset = apply_cc(mut r.desk.strips[i], c, 121, 0)
+                if reset != .Reset { return }
+            }
+        }
+        // A member reset clears its own expression, never the manager pedal.
+        if number == 121 && (manager(r.layout, ch) ?? ch) != ch { continue }
+        pedals(mut r.pool, c, number, value)
+    }
+}
+
+/// Receive MPE configuration via RPN 6 and whole-semitone spans via RPN 0.
+/// Reconfiguration ends the addressed zone and any channels changing role. Newer zones take priority.
+/// Use a fresh rig after overflow. Drain finished after each call.
+pub fn perform(mut r: Rig, m: Message) -> Action {
+    if !r.pool.online { return .Stale }
+    if !valid_short(m) { return .Invalid }
+    let ch = m.status & 15
+    let c = ch.to_u64()
+    let kind = m.status & 0xf0
+    if m.status == 0xff {
+        silence(mut r)
+        r.desk = controllers()
+        r.layout = Zones {}
+        r.live = [Axis {}; 16]
+        r.poly = [[128; 128]; 16]
+        return .Applied
+    }
+    if kind == 0xb0 {
+        if (m.a == 64 || m.a == 66) && (manager(r.layout, ch) ?? ch) != ch {
+            return .Applied
+        }
+        let result = control(mut r.desk, m)
+        if result is .Parameter(p) {
+            if p.registered && p.edit == .Coarse {
+                if p.number == 6 { return config(mut r, ch, m.b) }
+                if p.number == 0 { return change_span(mut r, ch, m.b) }
+            }
+        }
+        if m.a == 74 { r.live[c].slide = m.b }
+        if m.a == 64 || m.a == 66 || m.a == 120 || m.a == 121 || m.a >= 123 {
+            broadcast(mut r, ch, m.a, m.b)
+        }
+        return .Applied
+    }
+    if kind == 0xa0 {
+        if (manager(r.layout, ch) ?? ch) == ch { r.poly[c][m.a.to_u64()] = m.b }
+        return .Applied
+    }
+    if kind == 0xe0 { r.live[c].bend = pair(m.b, m.a) }
+    if kind == 0xd0 { r.live[c].pressure = m.a }
+    let action = play(mut r.pool, 1, m)
+    if action is .Lift(id) { freeze(mut r, ch, id) }
+    action
+}

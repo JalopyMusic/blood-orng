@@ -1,0 +1,23 @@
+namespace fmcarry
+
+// Size zero selects changing blocks. Only the bank sees the timing fault.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio }
+    fails { orng.fm.InvalidRate, std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 1 || args.len() == 1 && args[0] != "late" { return 64 }
+    let late = args.len() == 1
+    let errors = 0u64
+    let storage = std.mem.size_of<orng.fm.Bank>()
+    let single = std.mem.size_of<orng.fm.Voice>()
+    std.sys.Stdio.write_out("bank_bytes=$storage voice_bytes=$single\n")?
+    for rate in [48000u32, 96000] {
+        for size in [1u64, 64, 257, 0] {
+            let r = compare(rate, size, late)?
+            let valid = r.valid()
+            std.sys.Stdio.write_out("rate=$rate size=$size late=$late frames=${r.frames} slices=${r.slices} final=${r.last} power=${r.power} peak=${r.peak} first=${r.first} state_errors=${r.state_errors} valid=$valid\n")?
+            if !r.complete() { return 2 }
+            if !valid { errors += 1 }
+        }
+    }
+    if errors == 0 { 0 } else { 1 }
+}

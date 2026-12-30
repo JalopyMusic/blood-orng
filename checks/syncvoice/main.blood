@@ -1,0 +1,17 @@
+namespace syncvoice
+
+// A 1.5:1 saw resets on a 3/8-rate clock. Only the first master
+// harmonic survives. Its sine coefficient is zero, cosine -sqrt(3)/pi.
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(48000)?
+    let osc = orng.sound.PartialOsc.new(0.0)
+    for i in 0..256 {
+        let sample = osc.sync_saw(rate, 18000.0, 1.5)
+        let p = std.f64.TAU * ((3*i)%8).to_f64() / 8.0
+        let wanted = -std.f64.sqrt(3.0) * std.f64.cos(p) / std.f64.PI
+        if !(std.f64.abs(sample-wanted) < 1.0e-12) { return 1 }
+    }
+    // At exactly 2:1 the first partial is above Nyquist.
+    if osc.phase() != 0.0 || osc.sync_saw(rate, -18000.0, 2.0) != 0.0 { return 1 }
+    if osc.phase() == 0.625 { 0 } else { 1 }
+}

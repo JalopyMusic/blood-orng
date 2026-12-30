@@ -1,0 +1,5 @@
+Package {
+    name: "midicable"
+    entry: "midicable.main"
+    deps: [Dep { name: "orng.midi" }]
+}

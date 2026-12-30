@@ -1,0 +1,45 @@
+namespace orng.midi
+
+/// A model hint from a specific port. Two instruments may return the
+/// same data. Never use this alone to authorize a dump or to reconnect.
+@derive(Copy, Eq)
+pub struct Instrument {
+    pub device: u8
+    pub identity: Identity
+}
+
+/// Universal non-real-time Device Inquiry without F0 and F7. 127 asks
+/// every device on the route. Collect all replies before offering a map.
+pub fn inquiry(device: u8) -> Option<[u8; 4]> {
+    if device >= 128 { return .None }
+    .Some([126, device, 6, 1])
+}
+
+/// Accept complete replies. A generic responder may report device 127.
+/// Preserve the revision bytes in device order, without decimal conversion.
+pub fn identify(body: [u8]) -> Option<Instrument> {
+    if body.len() != 13 && body.len() != 15 { return .None }
+    if body[0] != 126 || body[2] != 6 || body[3] != 2 { return .None }
+    for b in body { if b >= 128 { return .None } }
+    let long = body[4] == 0
+    if long != (body.len() == 15) { return .None }
+    let maker = if long { [0u8, body[5], body[6]] } else { [body[4], 0u8, 0u8] }
+    let identity = read_identity(body, body.len() - 8, maker)
+    if !identity_ok(identity) { return .None }
+    .Some(Instrument { device: body[1], identity })
+}
+
+/// Respond from an individually addressable ID on the control thread.
+/// Never echo a reply, a message for another device or a truncated request.
+pub fn answer_inquiry(local: Instrument, body: [u8]) -> Option<Vec<u8>> {
+    if local.device >= 127 || !identity_ok(local.identity) { return .None }
+    if body.len() != 4 || body[0] != 126 || body[2] != 6 || body[3] != 1 { return .None }
+    if body[1] != 127 && body[1] != local.device { return .None }
+    let maker = local.identity.maker
+    let reply: Vec<u8> = [126, local.device, 6, 2, maker[0]]
+    if maker[0] == 0 { reply.push(maker[1]); reply.push(maker[2]) }
+    let tail = [0u8; 8]
+    write_identity(mut tail, 0, local.identity)
+    for x in tail { reply.push(x) }
+    .Some(reply)
+}

@@ -1,0 +1,27 @@
+namespace host
+
+priv fn write(s: str) -> u8 needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.write_out(std.bytes.of_str(s))) {
+        .Ok(_) => 0u8
+        .Err(_) => 3u8
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let rate = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0
+    let size = std.num.parse_u64(std.sys.Env.arg(2) ?? "") ?? 0
+    let length = std.num.parse_u64(std.sys.Env.arg(3) ?? "") ?? 0
+    let latency = std.num.parse_u64(std.sys.Env.arg(4) ?? "") ?? std.u64.MAX
+    if (std.sys.Env.arg(0) ?? "") != "plan" || std.sys.Env.arg(5) is .Some(_) ||
+        rate == 0 || rate > 4294967295 || size == 0 || size > 4294967295 ||
+        length == 0 || latency > std.u64.MAX - length {
+        let _w = write("{\"usage\":\"host plan RATE MAX_BLOCK LENGTH LATENCY\"}\n")
+        return 2
+    }
+    let end = length + latency
+    let start = ((end - 1) / size) * size
+    let last = orng.hosting.block(rate.to_u32(), size.to_u32(), end, start)
+    let .Some(span) = orng.hosting.compensated(last, latency, length) else { return 4 }
+    let blocks = start / size + 1
+    write("{\"blocks\":$blocks,\"last_start\":$start,\"last_frames\":${last.frames},\"skip\":${span.skip},\"position\":${span.position},\"keep\":${span.frames}}\n")
+}

@@ -1,0 +1,13 @@
+namespace wrongbuild
+
+pub fn main() -> u8 fails { orng.state.Error } {
+    let saved = orng.state.Key { schema: 2, rate: 96000, revision: [3; 32] }
+    let packet = orng.state.seal(saved, b"undo/redo")?
+    let next = orng.state.Key { revision: [4; 32], ..saved }
+    try {
+        let _ = orng.state.open(next, packet)?
+        1
+    } catch {
+        e => if e == orng.state.Error.Revision { 0 } else { 2 },
+    }
+}

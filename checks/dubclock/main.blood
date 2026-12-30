@@ -1,0 +1,18 @@
+namespace dubclock
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.TimingError } {
+    let rate = orng.sound.Rate.new(48000)?
+    // Offbeat eighth on the left. Dotted eighth on the right.
+    let pair = orng.sound.Dub.new(rate, 2000.0, 120.0, 0.5, 0.75)?
+    pair.route(0.5, 1.0, 0.0)
+    for frame in 0..60001 {
+        if frame == 1000 {
+            if (try pair.sync(20.0, 1.0, 4.0, 0.0, 0.0)) is .Ok(_) { return 1 }
+        }
+        let (l, r) = pair.step(if frame == 0 { 1.0 } else { 0.0 }, 0.0, 0.0)
+        let a = if frame == 12000 { 1.0 } else if frame == 42000 { 0.25 } else { 0.0 }
+        let b = if frame == 30000 { 0.5 } else if frame == 60000 { 0.125 } else { 0.0 }
+        if l != a || r != b { return 1 }
+    }
+    0
+}

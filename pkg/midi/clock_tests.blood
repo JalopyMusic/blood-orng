@@ -1,0 +1,81 @@
+namespace orng.midi
+
+test "no clock drift through 100000 pulses at a fractional period" {
+    assert clock_line(44100, 123456, 17) is .Some(_)
+    let l = clock_line(44100, 123456, 17) ?? return
+    for n in 0..100000 {
+        let f = 17 + (n * 110250000) / 123456
+        assert pulse(mut l, f - 1, f) == .Later
+        assert pulse(mut l, f, f + 1) == .At(0)
+    }
+}
+
+test "reject impossible clocks, wrapped frame ranges and missed callbacks" {
+    assert clock_line(0, 1, 0) is .None
+    assert clock_line(44100, 0, 0) is .None
+    assert clock_line(1, 2501, 0) is .None
+    if clock_line(44100, 120000, std.u64.MAX - 1) is .Some(value) {
+        let l = value
+        assert pulse(mut l, 3, 2) == .Invalid
+        assert pulse(mut l, 0, std.u64.MAX) == .At(std.u64.MAX - 1)
+        assert pulse(mut l, 0, std.u64.MAX) == .Exhausted
+    } else { assert false }
+    if clock_line(44100, 120000, 42) is .Some(value) {
+        let l = value
+        assert pulse(mut l, 43, 50) == .Missed
+        assert pulse(mut l, 42, 50) == .At(0)
+    } else { assert false }
+}
+
+test "idle clocks do not advance position and Start rewinds where Continue resumes" {
+    let f = follower()
+    let tick = Message { status: 0xf8, tick: 99 }
+    assert follow(mut f, tick) == .IdleClock
+    assert follow(mut f, Message { status: 0xf2, a: 127, b: 127, tick: 99 }) == .Locate(98298)
+    assert follow(mut f, Message { status: 0xfb, tick: 99 }) == .Continue
+    assert follow(mut f, tick) == .BeatClock(98298)
+    assert follow(mut f, Message { status: 0xfc, tick: 99 }) == .Stop
+    assert follow(mut f, tick) == .IdleClock
+    assert follow(mut f, Message { status: 0xfb, tick: 99 }) == .Continue
+    assert follow(mut f, tick) == .BeatClock(98299)
+    assert follow(mut f, Message { status: 0xfa, tick: 98 }) == .Late
+    assert follow(mut f, tick) == .BeatClock(98300)
+    assert follow(mut f, Message { status: 0xfa, tick: 99 }) == .Start
+    assert follow(mut f, tick) == .BeatClock(0)
+}
+
+test "active sensing is opt in, byte refreshed, one shot and checked on resume" {
+    let s = sense()
+    assert !timeout(mut s, 300001)
+    assert !observe(mut s, 0xfe, 400000)
+    assert !observe(mut s, 0x40, 699999)
+    assert !timeout(mut s, 999998)
+    assert timeout(mut s, 999999)
+    assert !timeout(mut s, 1000000)
+    assert !observe(mut s, 0xfe, 2000000)
+    assert observe(mut s, 0xfe, 2300000)
+    assert !observe(mut s, 0x90, 2100000)
+    assert !timeout(mut s, 2599999)
+    assert timeout(mut s, 2600000)
+}
+
+test "a delayed byte cannot extend a previously polled deadline" {
+    let s = sense()
+    assert !observe(mut s, 0xfe, 10000)
+    assert !timeout(mut s, 300000)
+    assert !observe(mut s, 0x01, 200000)
+    assert timeout(mut s, 310000)
+}
+
+test "receiver cancels a partial song position at system reset" {
+    assert clock_line(48000, 120000, std.u64.MAX) is .None
+    let p = parser()
+    let body = [0u8; 1]
+    let f = follower()
+    let sequence = [0xf2u8, 4, 0xff, 0, 0xfb, 0xf8]
+    let result = Transport.Other
+    for b in sequence {
+        if stage_feed(mut p, b, 0, mut body).message is .Some(m) { result = follow(mut f, m) }
+    }
+    assert result == .BeatClock(0)
+}

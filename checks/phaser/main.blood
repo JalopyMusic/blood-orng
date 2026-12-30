@@ -1,0 +1,27 @@
+namespace phaser
+
+// A moving notch from a dry/all-pass pair, including a clock change.
+// Energy that has not reached the output must still be in the two delays.
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let a = orng.sound.Rate.new(44100)?
+    let b = orng.sound.Rate.new(96000)?
+    let f = orng.sound.PhaseSplit.new()
+    let total = 0.0
+    for i in 0..10000 {
+        let rate = if i < 5000 { a } else { b }
+        let hz = if i%2 == 0 { 8000.0 } else { 250.0 }
+        let q = if i%3 == 0 { 40.0 } else { 0.25 }
+        // Two samples exercise the cross term between stored and new
+        // input. An impulse alone misses a sign error in the reflection.
+        let x = if i == 0 { 1.0 } else if i == 1 { -0.5 } else { 0.0 }
+        let bands = f.step(rate, x, hz, q)
+        let y = bands.allpass()
+        total += y*y
+        if !(std.f64.abs(bands.notch + bands.band - x) < 1.0e-14 &&
+            std.f64.abs(total + f.stored_energy() - (if i == 0 { 1.0 } else { 1.25 })) < 1.0e-11) { return 1 }
+    }
+    if !(total > 0.9999) { return 1 }
+    f.clear()
+    let z = f.step(b, 1.0, 24000.0, 0.5)
+    if z.notch == 0.5 && z.band == 0.5 && f.stored_energy() == 1.0 { 0 } else { 1 }
+}

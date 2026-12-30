@@ -1,0 +1,7 @@
+Package {
+    name: "syncbank"
+    entry: "syncbank.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

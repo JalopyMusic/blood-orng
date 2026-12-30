@@ -1,0 +1,7 @@
+Package {
+    name: "crossbus"
+    entry: "crossbus.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

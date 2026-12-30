@@ -1,0 +1,76 @@
+namespace orng.midi
+
+priv fn exercise_dump(data: [u8], cap: u64) fails { BleError } {
+    let tx = ble_dump(data) ?? fail BleError.Status
+    let rx = ble_reader(1, 0) ?? fail BleError.Clock
+    let p = parser()
+    let body = [0u8; 1024]
+    let packet = [0x55u8; 513]
+    let bytes = [Stamped {}; 1024]
+    for j in 0..(data.len() + 2) {
+        let now = 8190 + j * 15
+        let part = send_dump(mut tx, now, mut packet[..cap])?
+        assert part.size <= cap && part.size >= 2 && packet[cap] == 0x55
+        assert packet[0] == 128 + ((now / 128) % 64).to_u8()
+        if j == 0 { assert packet[1] == 254 && packet[2] == 0xf0 }
+        else { assert packet[1] < 128 }
+        if part.done {
+            assert packet[part.size - 1] == 0xf7
+            assert packet[part.size - 2] == 128 + (now % 128).to_u8()
+        }
+        let n = receive_ble(mut rx, 1, now, packet[..part.size], mut bytes)?
+        for k in 0..n {
+            let out = feed(mut p, bytes[k].byte, bytes[k].ms, mut body)
+            assert out.fault == .Clean
+            if k + 1 == n && part.done {
+                assert out.message == .Some(Message { status: 0xf0, size: data.len(), tick: now })
+                assert std.bytes.cmp(body[..data.len()], data) == .Equal
+            } else { assert out.message is .None }
+        }
+        if part.done {
+            let refused = try {
+                let _ = send_dump(mut tx, now, mut packet)?
+                false
+            } catch { e => e == .Closed }
+            assert refused
+            return
+        }
+    }
+    assert false
+}
+
+test "BLE SysEx short payloads, packet boundaries, small and maximum MTUs" {
+    let data = [0u8; 1024]
+    for i in 0..1024 { data[i] = (i % 128).to_u8() }
+    for cap in 5..25 {
+        for n in 0..68 { exercise_dump(data[..n], cap)? }
+    }
+    for n in [507u64, 508, 509, 510, 511, 512, 513, 1019, 1020, 1021, 1022, 1023, 1024] {
+        exercise_dump(data[..n], 512)?
+    }
+}
+
+test "BLE SysEx snapshot and refusal leave an identical retry" {
+    let data = [125u8, 1, 2, 3, 128]
+    assert ble_dump(data) is .None
+    data[4] = 4
+    let tx = ble_dump(data) ?? fail BleError.Status
+    data[0] = 255
+    let packet = [77u8; 5]
+    let small = try {
+        let _ = send_dump(mut tx, 90, mut packet[..4])?
+        false
+    } catch { e => e == .Capacity }
+    assert small && packet == [77u8; 5]
+    let start = send_dump(mut tx, 91, mut packet)?
+    assert !start.done && packet == [128u8, 219, 240, 125, 1]
+    let late = try {
+        let _ = send_dump(mut tx, 90, mut packet)?
+        false
+    } catch { e => e == .Clock }
+    assert late && packet == [128u8, 219, 240, 125, 1]
+    let next = send_dump(mut tx, 92, mut packet)?
+    assert !next.done && next.size == 3 && packet[1] == 2 && packet[2] == 3
+    let last = send_dump(mut tx, 93, mut packet)?
+    assert last.done && last.size == 4 && packet[1] == 4 && packet[2] == 221 && packet[3] == 247
+}

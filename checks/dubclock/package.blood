@@ -1,0 +1,7 @@
+Package {
+    name: "dubclock"
+    entry: "dubclock.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

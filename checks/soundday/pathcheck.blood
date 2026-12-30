@@ -1,0 +1,45 @@
+namespace soundday
+
+// Brief checks for the paths that the long frozen section cannot visit.
+fn pathcheck(rate: orng.sound.Rate) -> bool fails { orng.sound.MotionError } {
+    let a = orng.sound.Chamber.new(rate, 0.15, 0.0)
+    let b = orng.sound.Chamber.new(rate, 0.15, 0.0)
+    let oscillator = orng.sound.PartialOsc.new(0.25)
+    let d = orng.sound.Drive.studio()
+    let fast = orng.sound.Drive.new()
+    let line = orng.sound.Echo.new(rate, 10.0, 0.015625)
+    let v = orng.sound.Motion.new([
+        orng.sound.Knot { ticks: 1, value: 1.0, curve: .Linear },
+        orng.sound.Knot { ticks: 136, value: 0.0, curve: .Linear },
+        orng.sound.Knot { ticks: 1, value: 0.0, curve: .Linear }
+    ], 2, .Some(0))?
+    v.on(.Restart)
+    if !(std.f64.abs(oscillator.step(rate, 24000.0, .Saw) + 2.0 / std.f64.PI) < 1.0e-13) {
+        return false
+    }
+    for i in 0..96000 {
+        if i == 1 || i == 12000 {
+            a.hold(i == 1)
+            b.hold(i == 1)
+        }
+        let x: f64 = if i == 0 { 1.0 } else { 0.0 }
+        let (l, r) = a.step(0.0, if i == 1000 { 0.5 } else { x })
+        let (p, q) = b.step(0.0, x)
+        if l != p || r != q { return false }
+        if i == 1654 && !(std.f64.abs(l - 0.125) < 1.0e-12) { return false }
+        if i > 90000 && !(std.f64.abs(l) + std.f64.abs(r) < 1.0e-10) { return false }
+        if i < 512 {
+            let y = d.step(0.125, 8.0)
+            let z = fast.step(0.125, 8.0)
+            if i == 511 && !(std.f64.abs(z - y) < 1.0e-10) { return false }
+            if i == 511 && !(std.f64.abs(y - std.f64.tanh(1.0) / std.f64.tanh(8.0)) < 1.0e-10) {
+                return false
+            }
+            if line.step(x, 0.0) != (if i == 1 || i == 2 { 0.5 } else { 0.0 }) { return false }
+        }
+        let t = ((i + 1) % 6000).to_f64() * 137.0 / 6000.0
+        let target = if t <= 1.0 { t } else { (137.0 - t) / 136.0 }
+        if !(std.f64.abs(v.step(rate, 137.0) - target) < 1.0e-13) { return false }
+    }
+    true
+}

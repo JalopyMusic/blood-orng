@@ -1,0 +1,113 @@
+namespace orng.midi
+
+test "frame capture rounds from the origin including maximal inputs and exact half ticks" {
+    let g = Grid { rate: 48000, division: 480, micros: 500000, start: 100 }
+    for i in 0..25001 { assert frame_tick(g, 100 + i)? == (i + 25) / 50 }
+    // Reference results calculated with arbitrary precision integers.
+    assert frame_tick(Grid { rate: 4294967295, division: 32767, micros: 16777215 }, std.u64.MAX)? == 8388352501938
+    assert frame_tick(Grid { rate: 44100, division: 960, micros: 624791 }, 369876549020)? == 12887084482
+    assert frame_tick(Grid { rate: 192000, division: 32767, micros: 16777215 }, 9200378474112)? == 93588239026
+    assert frame_tick(Grid { rate: 48000, division: 480, micros: 500000 }, 9223372036854775808)? == 184467440737095516
+    assert frame_tick(Grid { rate: 96000, division: 32767, micros: 1 }, 300000000048)? == 102396875016383500
+    let too_far = try {
+        let _ = frame_tick(Grid { rate: 1, division: 100, micros: 1 }, std.u64.MAX)?
+        false
+    } catch { e => e == .Overflow }
+    assert too_far
+}
+
+priv fn capture_error(g: Grid, input: [Message], end: u64, expected: FileError) -> bool {
+    try {
+        let _ = take(g, input, end)?
+        false
+    } catch { e => e == expected }
+}
+
+test "refuse discontinuities and unsupported wire events even if their rounded ticks coincide" {
+    let g = Grid { rate: 48000, division: 480, micros: 500000, start: 100 }
+    let a = Message { status: 0x90, a: 12, b: 100, tick: 102 }
+    let b = Message { status: 0xf8, tick: 101 }
+    assert capture_error(g, [a, b], 103, .Order)
+    assert capture_error(g, [a], 101, .Order)
+    assert capture_error(g, [], 99, .Order)
+    assert capture_error(g, [Message { tick: 99, ..a }], 100, .Order)
+    assert capture_error(Grid { rate: 0, ..g }, [], 100, .Division)
+    assert capture_error(Grid { micros: 0, ..g }, [], 100, .Meta)
+    assert capture_error(Grid { division: 32768, ..g }, [], 100, .Division)
+    for status in [0xf0u8, 0xf1, 0xf2, 0xf3, 0xf6, 0xf7, 0xf9, 0xfd, 0xff] {
+        assert capture_error(g, [Message { status, tick: 100 }], 100, .Status)
+    }
+    assert capture_error(g, [Message { b: 255, ..a }], 102, .Status)
+    assert capture_error(g, [a; 129], 103, .Overflow)
+    assert capture_error(g, [], 13421772900, .Variable)
+}
+
+test "pedals, mode actions and repeated notes are cleaned on their original channels" {
+    let g = Grid { rate: 48000, division: 480, micros: 500000 }
+    let input: Vec<Message> = []
+    for i in 0..16 {
+        let ch = i.to_u8()
+        for n in [64u8, 66, 69] { input.push(Message { status: 0xb0 + ch, a: n, b: 64 }) }
+        input.push(Message { status: 0x90 + ch, a: 56, b: 32 })
+        input.push(Message { status: 0x90 + ch, a: 56, b: 77 })
+        input.push(Message { status: 0x90 + ch, a: 56 })
+        if i % 2 == 0 { input.push(Message { status: 0xb0 + ch, a: 121 }) }
+        if i == 0 { input.push(Message { status: 0xb0, a: 123 }) }
+    }
+    let file = take(g, input, 24000)?
+    assert file.ignored == 0 && file.releases == 16 && file.pedals == 48
+    let items = schedule(file.bytes, 48000, .None, 190)?
+    let r = rig()
+    let stops = 0u64
+    for i in 0..items.len() {
+        if channel_message(items[i]) is .Some(m) {
+            let _ = perform(mut r, m)
+            while finished(mut r) is .Some(_) { stops += 1 }
+        }
+    }
+    assert stops == 32 && sounding(r.pool) == 0
+    assert items[items.len() - 1].frame == 24000
+}
+
+test "empty take still preserves tempo, silence and the exact stop position" {
+    let g = Grid { rate: 44100, division: 480, micros: 1000000, start: 1000 }
+    let file = take(g, [], 45100)?
+    let plan = schedule(file.bytes, 44100, .None, 2)?
+    assert plan.len() == 2 && plan[1].event.tick == 480 && plan[1].frame == 44100
+}
+
+test "rounding cannot overflow local playback or hide a collapsed gate" {
+    let far = Grid { rate: 4294967295, division: 1, micros: 16777214 }
+    assert capture_error(far, [Message { status: 0x90, a: 50, b: 70 }], std.u64.MAX, .Overflow)
+    let g = Grid { rate: 48000, division: 480, micros: 500000 }
+    let a = Message { status: 0x90, a: 50, b: 70, tick: 1 }
+    let f = take(g, [a, Message { status: 0x80, a: 50, tick: 2 }, take_attack_at(3)], 4)?
+    assert f.zero_ticks == 2 && f.releases == 1
+}
+
+priv fn take_attack_at(tick: u64) -> Message {
+    Message { status: 0x90, a: 50, b: 70, tick }
+}
+
+test "explicit pedal up survives ignored reset and unmatched cleanup is safe" {
+    let g = Grid { rate: 48000, division: 480, micros: 500000 }
+    let f = take(g, [
+        Message { status: 0xb0, a: 64, b: 127 }, take_attack_at(1),
+        Message { status: 0xb0, a: 123, tick: 50 }, Message { status: 0xb0, a: 121, tick: 100 }
+    ], 100)?
+    assert f.pedals == 1 && f.releases == 1
+    let plan = schedule(f.bytes, 48000, .None, 8)?
+    for ignore in [true, false] {
+        let k = keys()
+        assert connect(mut k, 1)
+        for i in 0..plan.len() {
+            if channel_message(plan[i]) is .Some(m) {
+                if ignore && m.status == 0xb0 && m.a >= 120 { continue }
+                let a = play(mut k, 1, m)
+                if release(m) && ignore { assert a == .Lift(1) }
+                while ended(mut k) is .Some(_) {}
+            }
+        }
+        assert sounding(k) == 0 && !k.damper[0]
+    }
+}

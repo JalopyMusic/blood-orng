@@ -1,0 +1,14 @@
+namespace undo
+
+pub fn main() -> u8 fails { orng.state.Error, orng.judge.CompareError } {
+    let key = orng.state.Key { schema: 1, rate: 48000, revision: [9; 32] }
+    let history = [orng.state.seal(key, [1])?, orng.state.seal(key, [2])?]
+    let heard: Vec<f64> = []
+    for cursor in [0u64, 1, 0, 1] {
+        let page = orng.state.open(key, history[cursor])?
+        if page.len() != 1 { return 2 }
+        heard.push(0.25 * page[0].to_f64())
+    }
+    let check = orng.judge.compare_mono(key.rate, [0.25, 0.5, 0.25, 0.5], heard)?
+    if check.identical { 0 } else { 1 }
+}

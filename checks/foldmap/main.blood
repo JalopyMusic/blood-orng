@@ -1,0 +1,84 @@
+namespace foldmap
+
+// Measure the residual after projecting onto every possible
+// below-Nyquist harmonic of an odd-bin sine, including even harmonics.
+// Each row is bin, sweep index, peak, amount, 1×, 4×, 32× dBc.
+// With 'master' after the index, compare 1×, Studio and Master instead,
+// through bin 1843 (inside the narrower passband). With 'offline',
+// compare 1×, Master and Offline over the same narrower range.
+// A printed -200 means at or below the reporting limit. Frequency in Hz
+// is bin * sample_rate / 4096. DC and the Nyquist bin count as residual.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 2 { return 2 }
+    let pair = if args.len() < 2 { Pair.Standard }
+        else if args[1] == "master" { Pair.Master }
+        else if args[1] == "offline" { Pair.Offline } else { return 2 }
+    let part = std.num.parse_u64(std.sys.Env.arg(0) ?? "0") ?? 999
+    if part > 128 { return 2 }
+    let basis: Vec<f64> = Vec.filled(4096, 0.0)
+    let samples: Vec<f64> = Vec.filled(4096, 0.0)
+    for i in 0..4096 { basis[i] = std.f64.sin(std.f64.TAU * i.to_f64() / 4096.0) }
+    // 513 and 1539 are legal. Its fifth harmonic folds to bin 1531.
+    for i in 0..4096 {
+        samples[i] = basis[(513*i)%4096] + 0.5 * basis[(1539*i+1024)%4096] + 0.25 * basis[(2565*i)%4096]
+    }
+    let measured = residual(basis.view_of(), mut samples, 513)
+    if !(std.f64.abs(measured - 20.0 * std.f64.log10(0.25)) < 1.0e-9) { return 3 }
+    // Exercise the far end of a long series. The 185th is legal.
+    // The 187th folds from 2057 to 2039 and must remain in the residual.
+    for i in 0..4096 {
+        samples[i] = basis[(11*i)%4096] + 0.5*basis[(2035*i+1024)%4096] + 0.125*basis[(2057*i)%4096]
+    }
+    let low = residual(basis.view_of(), mut samples, 11)
+    if !(std.f64.abs(low - 20.0 * std.f64.log10(0.125)) < 1.0e-9) { return 3 }
+    let anchor = measure(basis.view_of(), 1777, 1.0, 16.0, .Standard)
+    // Independently cross-checked by a 4096-bin FFT at the three levels.
+    // An upper bound alone would let an accidental bypass look excellent.
+    let weak = measure(basis.view_of(), 1777, 1.0, 0.25, .Standard)
+    let hot = measure(basis.view_of(), 1777, 2.0, 16.0, .Standard)
+    if !close(weak, [-45.80039, -125.64053, -125.64365]) ||
+        !close(anchor, [-7.25008, -19.66389, -76.01490]) ||
+        !close(hot, [-6.77534, -18.23428, -51.27190]) { return 4 }
+    if pair == .Offline {
+        let driven = measure(basis.view_of(), 1821, 2.0, 16.0, pair)
+        if part == 0 { report(1821, 0, 2.0, 16.0, driven)? }
+        if !close(driven, [-6.77534, -47.81356, -78.60551]) { return 7 }
+        if part == 0 { return 0 }
+    } else if pair == .Master {
+        let edge = measure(basis.view_of(), 683, 1.0, 8.0, pair)
+        if part == 0 { report(683, 0, 1.0, 8.0, edge)? }
+        if !close(edge, [-8.24467, -16.18357, -110.52785]) { return 6 }
+        if part == 0 { return 0 }
+    } else if part == 0 {
+        report(1777, 0, 1.0, 16.0, anchor)?
+        return 0
+    }
+    // Index 1..64 raises the amount on a full-scale input. 65..128
+    // keeps amount at 16 and drives the input above nominal up to +6 dB.
+    let level = std.f64.max(1.0, part.to_f64() / 64.0)
+    let amount = std.f64.min(16.0, part.to_f64() / 4.0)
+    let limit: u64 = if pair == .Standard { 1024 } else { 922 }
+    for i in 5..limit {
+        let k = 2*i + 1
+        let row = measure(basis.view_of(), k, level, amount, pair)
+        for db in row { if !(db >= -200.01 && db <= 20.0) { return 5 } }
+        report(k, part, level, amount, row)?
+    }
+    0
+}
+
+fn close(values: [f64; 3], reference: [f64; 3]) -> bool {
+    for i in 0..3 {
+        if !(std.f64.abs(values[i] - reference[i]) < 0.02) { return false }
+    }
+    true
+}
+
+fn report(k: u64, part: u64, x: f64, amount: f64, row: [f64; 3])
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a = row[0]
+    let b = row[1]
+    let c = row[2]
+    std.sys.Stdio.write_out(std.bytes.of_str("$k $part $x $amount $a $b $c\n"))?
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "sweep"
+    entry: "sweep.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

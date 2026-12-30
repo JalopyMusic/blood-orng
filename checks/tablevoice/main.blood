@@ -1,0 +1,18 @@
+namespace tablevoice
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.TableError } {
+    let rate = orng.sound.Rate.new(48000)?
+    let a = orng.sound.Bank.new([1.0, 0.5, 0.25], [0.0, 0.0, 0.0])?
+    let b = orng.sound.Bank.new([0.0], [1.0])?
+    let left = orng.sound.PartialOsc.new(0.0)
+    let right = orng.sound.PartialOsc.new(0.25)
+    for i in 0..1000 {
+        let x = left.morph(rate, 15000.0, a, b, 0.25)
+        let y = right.table(rate, -15000.0, a)
+        let t = std.f64.TAU * 5.0 * i.to_f64() / 16.0
+        // Neither the 30 kHz nor 45 kHz partial may reach this note.
+        if !(std.f64.abs(x - 0.75 * std.f64.sin(t) - 0.25 * std.f64.cos(t)) < 1.0e-9) { return 1 }
+        if !(std.f64.abs(y - std.f64.cos(t)) < 1.0e-9) { return 1 }
+    }
+    0
+}

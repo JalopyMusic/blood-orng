@@ -1,0 +1,325 @@
+/// Self-tests for the pure channel-comparison engine (`compare.blood`).
+namespace orng.judge
+
+priv fn ct_approx(got: f64, want: f64, tol: f64) -> bool {
+    std.f64.is_finite(got) && std.f64.abs(got - want) <= tol
+}
+
+priv fn ct_expect_cmp_err_mono(
+    sample_rate: u32,
+    before: [f64],
+    after: [f64],
+) -> Option<CompareError> {
+    try {
+        let _ = compare_mono(sample_rate, before, after)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn ct_expect_cmp_err_interleaved(
+    sample_rate: u32,
+    channels: u16,
+    before: [f64],
+    after: [f64],
+) -> Option<CompareError> {
+    try {
+        let _ = compare_interleaved(sample_rate, channels, before, after)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn ct_expect_cmp_err_stereo(
+    sample_rate: u32,
+    before_l: [f64],
+    before_r: [f64],
+    after_l: [f64],
+    after_r: [f64],
+) -> Option<CompareError> {
+    try {
+        let _ = compare_stereo(sample_rate, before_l, before_r, after_l, after_r)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "compare: identical mono and stereo silence report zero deltas" {
+    let m: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let mr: CompareReport = compare_mono(48_000, m, m)?
+    assert mr.identical
+    assert mr.sample_rate == 48_000
+    assert mr.channels == 1
+    assert mr.frame_count == 4
+    assert mr.total_samples == 4
+    assert mr.first_diff is .None
+    assert mr.last_diff is .None
+    assert mr.affected_frames == 0
+    assert mr.differing_samples == 0
+    assert mr.peak_delta == 0.0
+    assert mr.peak_location is .None
+    assert mr.rms_delta == 0.0
+
+    let l: [f64; 3] = [0.0, 0.0, 0.0]
+    let r: [f64; 3] = [0.0, 0.0, 0.0]
+    let sr: CompareReport = compare_stereo(44_100, l, r, l, r)?
+    assert sr.identical
+    assert sr.sample_rate == 44_100
+    assert sr.channels == 2
+    assert sr.frame_count == 3
+    assert sr.total_samples == 6
+    assert sr.first_diff is .None
+    assert sr.last_diff is .None
+    assert sr.affected_frames == 0
+    assert sr.differing_samples == 0
+    assert sr.peak_delta == 0.0
+    assert sr.peak_location is .None
+    assert sr.rms_delta == 0.0
+}
+
+test "compare: signed zero equals positive zero and headroom values match identically" {
+    let neg_zero: f64 = std.f64.from_bits(0x8000_0000_0000_0000u64)
+    let a: [f64; 3] = [neg_zero, 1.5, -2.25]
+    let b: [f64; 3] = [0.0, 1.5, -2.25]
+    let rep: CompareReport = compare_mono(48_000, a, b)?
+    assert rep.identical
+    assert rep.affected_frames == 0
+    assert rep.differing_samples == 0
+    assert rep.first_diff is .None
+    assert rep.last_diff is .None
+    assert rep.peak_delta == 0.0
+    assert rep.rms_delta == 0.0
+}
+
+test "compare: single-frame event at first frame (index 0) is reported exactly" {
+    let a: [f64; 4] = [0.0, 0.25, -0.5, 0.75]
+    let b: [f64; 4] = [0.5, 0.25, -0.5, 0.75]
+    let rep: CompareReport = compare_mono(48_000, a, b)?
+    assert !rep.identical
+    assert rep.frame_count == 4
+    assert rep.affected_frames == 1
+    assert rep.differing_samples == 1
+    assert rep.first_diff == .Some(DiffPoint { frame: 0, channel: 0, before: 0.0, after: 0.5, delta: 0.5 })
+    assert rep.last_diff == .Some(SampleLoc { frame: 0, channel: 0 })
+    assert rep.peak_delta == 0.5
+    assert rep.peak_location == .Some(SampleLoc { frame: 0, channel: 0 })
+    // sqrt(0.5^2 / 4) = 0.25 exactly.
+    assert rep.rms_delta == 0.25
+}
+
+test "compare: single-frame event at last frame on right channel is caught" {
+    let al: [f64; 4] = [0.0, 0.25, -0.5, 0.125]
+    let ar: [f64; 4] = [0.0, -0.25, 0.5, 0.0]
+    let bl: [f64; 4] = [0.0, 0.25, -0.5, 0.125]
+    let br: [f64; 4] = [0.0, -0.25, 0.5, 0.5]
+    let rep: CompareReport = compare_stereo(96_000, al, ar, bl, br)?
+    assert !rep.identical
+    assert rep.sample_rate == 96_000
+    assert rep.channels == 2
+    assert rep.frame_count == 4
+    assert rep.total_samples == 8
+    assert rep.affected_frames == 1
+    assert rep.differing_samples == 1
+    assert rep.first_diff == .Some(DiffPoint { frame: 3, channel: 1, before: 0.0, after: 0.5, delta: 0.5 })
+    assert rep.last_diff == .Some(SampleLoc { frame: 3, channel: 1 })
+    assert rep.peak_delta == 0.5
+    assert rep.peak_location == .Some(SampleLoc { frame: 3, channel: 1 })
+    assert ct_approx(rep.rms_delta, 0.5 / std.f64.sqrt(8.0), 1e-12)
+}
+
+test "compare: epsilon-sized difference at last frame is not ignored" {
+    let a: [f64; 4] = [1.0, 1.0, 1.0, 1.0]
+    let b: [f64; 4] = [1.0, 1.0, 1.0, 1.0 + std.f64.EPSILON]
+    let rep: CompareReport = compare_mono(48_000, a, b)?
+    assert !rep.identical
+    assert rep.affected_frames == 1
+    assert rep.differing_samples == 1
+    assert rep.first_diff == .Some(DiffPoint {
+        frame: 3,
+        channel: 0,
+        before: 1.0,
+        after: 1.0 + std.f64.EPSILON,
+        delta: std.f64.EPSILON,
+    })
+    assert rep.last_diff == .Some(SampleLoc { frame: 3, channel: 0 })
+    assert rep.peak_delta == std.f64.EPSILON
+    assert rep.rms_delta == std.f64.EPSILON / 2.0
+}
+
+test "compare: multi-frame stereo span tracks distinct affected frames, peak location, and RMS" {
+    // 4 stereo frames = 8 samples.
+    // Diffs: (frame 1, ch 1) = +0.25, (frame 3, ch 0) = -1.0, (frame 3, ch 1) = +0.5.
+    let before: [f64; 8] = [0.0, 0.0, 0.1, 0.0, -0.2, 0.2, 0.5, 0.0]
+    let after: [f64; 8] =  [0.0, 0.0, 0.1, 0.25, -0.2, 0.2, -0.5, 0.5]
+    let rep: CompareReport = compare_interleaved(48_000, 2, before, after)?
+    assert !rep.identical
+    assert rep.affected_frames == 2
+    assert rep.differing_samples == 3
+    assert rep.first_diff == .Some(DiffPoint { frame: 1, channel: 1, before: 0.0, after: 0.25, delta: 0.25 })
+    assert rep.last_diff == .Some(SampleLoc { frame: 3, channel: 1 })
+    assert rep.peak_delta == 1.0
+    assert rep.peak_location == .Some(SampleLoc { frame: 3, channel: 0 })
+    // sum_sq = 0.0625 + 1.0 + 0.25 = 1.3125; rms = sqrt(1.3125 / 8.0).
+    assert ct_approx(rep.rms_delta, std.f64.sqrt(1.3125 / 8.0), 1e-12)
+}
+
+test "compare: sign flip preserves signed delta and reports full magnitude" {
+    let a: [f64; 2] = [0.25, -0.5]
+    let b: [f64; 2] = [-0.25, 0.5]
+    let rep: CompareReport = compare_mono(48_000, a, b)?
+    assert !rep.identical
+    assert rep.affected_frames == 2
+    assert rep.differing_samples == 2
+    assert rep.first_diff == .Some(DiffPoint { frame: 0, channel: 0, before: 0.25, after: -0.25, delta: -0.5 })
+    assert rep.last_diff == .Some(SampleLoc { frame: 1, channel: 0 })
+    assert rep.peak_delta == 1.0
+    assert rep.peak_location == .Some(SampleLoc { frame: 1, channel: 0 })
+    // sqrt((0.25 + 1.0) / 2.0) = sqrt(0.625).
+    assert ct_approx(rep.rms_delta, std.f64.sqrt(0.625), 1e-12)
+}
+
+test "compare: swapped stereo channels report both channels in one affected frame" {
+    let bl: [f64; 1] = [0.25]
+    let br: [f64; 1] = [-0.75]
+    let al: [f64; 1] = [-0.75]
+    let ar: [f64; 1] = [0.25]
+    let rep: CompareReport = compare_stereo(48_000, bl, br, al, ar)?
+    assert !rep.identical
+    assert rep.frame_count == 1
+    assert rep.affected_frames == 1
+    assert rep.differing_samples == 2
+    assert rep.first_diff == .Some(DiffPoint { frame: 0, channel: 0, before: 0.25, after: -0.75, delta: -1.0 })
+    assert rep.last_diff == .Some(SampleLoc { frame: 0, channel: 1 })
+    assert rep.peak_delta == 1.0
+    assert rep.peak_location == .Some(SampleLoc { frame: 0, channel: 0 })
+    assert rep.rms_delta == 1.0
+}
+
+test "compare: chunked Comparator streaming matches single-shot compare_interleaved" {
+    let b: [f64; 8] = [0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0]
+    let a: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let direct: CompareReport = compare_interleaved(48_000, 2, b, a)?
+
+    let cmp: Comparator = Comparator.new(48_000, 2)?
+    cmp.push_interleaved(b[0..3], a[0..3])?
+    cmp.push_interleaved(b[3..5], a[3..5])?
+    cmp.push_interleaved(b[5..8], a[5..8])?
+    assert cmp.frames_seen() == 4
+    let streamed: CompareReport = cmp.finish()?
+    assert streamed == direct
+    assert streamed.affected_frames == 2
+    assert streamed.differing_samples == 2
+    assert streamed.first_diff == .Some(DiffPoint { frame: 1, channel: 1, before: 3.0, after: 0.0, delta: -3.0 })
+    assert streamed.last_diff == .Some(SampleLoc { frame: 2, channel: 0 })
+    assert streamed.peak_delta == 4.0
+    assert streamed.peak_location == .Some(SampleLoc { frame: 2, channel: 0 })
+    // sqrt((9 + 16) / 8) = sqrt(3.125).
+    assert ct_approx(streamed.rms_delta, std.f64.sqrt(3.125), 1e-12)
+}
+
+test "compare: scaled RMS avoids overflow at 1e200 and underflow at 1e-200" {
+    let hi_a: [f64; 4] = [0.0, 1e200, 0.0, 0.0]
+    let hi_b: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let hi_rep: CompareReport = compare_mono(48_000, hi_a, hi_b)?
+    assert std.f64.is_finite(hi_rep.rms_delta)
+    assert hi_rep.peak_delta == 1e200
+    assert ct_approx(hi_rep.rms_delta, 0.5e200, 1e188)
+
+    let lo_a: [f64; 4] = [0.0, 0.0, 0.0, 1e-200]
+    let lo_b: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let lo_rep: CompareReport = compare_mono(48_000, lo_a, lo_b)?
+    assert lo_rep.rms_delta > 0.0
+    assert lo_rep.peak_delta == 1e-200
+    assert ct_approx(lo_rep.rms_delta, 0.5e-200, 1e-212)
+}
+
+test "compare: rejects NaN, signaling NaN, infinities, and overflowing delta" {
+    let z: [f64; 2] = [0.0, 0.0]
+    let qnan: [f64; 2] = [0.0, std.f64.NAN]
+    let snan: [f64; 2] = [std.f64.from_bits(0x7ff0_0000_0000_0001u64), 0.0]
+    let pinf: [f64; 2] = [0.0, std.f64.INFINITY]
+    let ninf: [f64; 2] = [std.f64.NEG_INFINITY, 0.0]
+
+    let .Some(e1) = ct_expect_cmp_err_mono(48_000, qnan, z) else { assert false; return }
+    assert e1.kind == .NonFiniteSample && e1.side == .Before && e1.frame == .Some(1) && e1.channel == .Some(0)
+
+    let .Some(e2) = ct_expect_cmp_err_mono(48_000, z, snan) else { assert false; return }
+    assert e2.kind == .NonFiniteSample && e2.side == .After && e2.frame == .Some(0) && e2.channel == .Some(0)
+
+    let .Some(e3) = ct_expect_cmp_err_stereo(48_000, z, z, z, pinf) else { assert false; return }
+    assert e3.kind == .NonFiniteSample && e3.side == .After && e3.frame == .Some(1) && e3.channel == .Some(1)
+
+    let .Some(e4) = ct_expect_cmp_err_mono(48_000, ninf, z) else { assert false; return }
+    assert e4.kind == .NonFiniteSample && e4.side == .Before && e4.frame == .Some(0) && e4.channel == .Some(0)
+
+    let .Some(e5) = ct_expect_cmp_err_mono(48_000, qnan, qnan) else { assert false; return }
+    assert e5.kind == .NonFiniteSample && e5.side == .Before && e5.frame == .Some(1) && e5.channel == .Some(0)
+
+    let lo: [f64; 1] = [-std.f64.MAX]
+    let hi: [f64; 1] = [std.f64.MAX]
+    let .Some(e6) = ct_expect_cmp_err_mono(48_000, lo, hi) else { assert false; return }
+    assert e6.kind == .NonFiniteDelta && e6.side == .Pair && e6.frame == .Some(0) && e6.channel == .Some(0)
+}
+
+test "compare: rejects empty, mismatched, unaligned, mid-frame, zero-rate, and zero-channel inputs" {
+    let empty: [f64; 0] = []
+    let one: [f64; 1] = [0.0]
+    let two: [f64; 2] = [0.0, 0.0]
+    let three: [f64; 3] = [0.0, 0.0, 0.0]
+
+    let .Some(e_empty) = ct_expect_cmp_err_mono(48_000, empty, empty) else { assert false; return }
+    assert e_empty.kind == .EmptyInput
+
+    let .Some(e_rate) = ct_expect_cmp_err_mono(0, one, one) else { assert false; return }
+    assert e_rate.kind == .InvalidSampleRate
+
+    let .Some(e_ch) = ct_expect_cmp_err_interleaved(48_000, 0, one, one) else { assert false; return }
+    assert e_ch.kind == .InvalidChannels
+
+    let .Some(e_len) = ct_expect_cmp_err_mono(48_000, one, two) else { assert false; return }
+    assert e_len.kind == .LengthMismatch
+
+    let .Some(e_align) = ct_expect_cmp_err_interleaved(48_000, 2, three, three) else { assert false; return }
+    assert e_align.kind == .UnalignedSamples
+
+    let .Some(e_st_b) = ct_expect_cmp_err_stereo(48_000, one, two, one, one) else { assert false; return }
+    assert e_st_b.kind == .UnalignedSamples && e_st_b.side == .Before
+
+    let .Some(e_st_a) = ct_expect_cmp_err_stereo(48_000, one, one, one, two) else { assert false; return }
+    assert e_st_a.kind == .UnalignedSamples && e_st_a.side == .After
+
+    let .Some(e_st_l) = ct_expect_cmp_err_stereo(48_000, one, one, two, two) else { assert false; return }
+    assert e_st_l.kind == .LengthMismatch && e_st_l.side == .Pair
+
+    let cmp: Comparator = Comparator.new(48_000, 2)?
+    cmp.push_sample(0.0, 0.0)?
+    let mid_err: Option<CompareError> = try {
+        let _ = cmp.finish()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    let .Some(e_mid) = mid_err else { assert false; return }
+    assert e_mid.kind == .UnalignedSamples && e_mid.frame == .Some(0) && e_mid.channel == .Some(1)
+}
+
+test "exact is independent of a rounded RMS and a later identical frame" {
+    let delta = std.f64.from_bits(1)
+    let meter = Comparator.new(48000, 1)?
+    meter.push_sample(0.0, delta)?
+    for _ in 0..15 { meter.push_sample(0.0, 0.0)? }
+    let r = meter.finish()?
+    assert !exact(r)
+    assert r.peak_delta == delta
+    assert r.rms_delta == 0.0
+    assert exact(compare_mono(48000, [0.0], [-0.0])?)
+}
+
+test "same peak in multiple channels keeps the earliest location" {
+    let r = compare_interleaved(48000, 3, [0.0, 0.0, 0.0], [0.0, 0.5, -0.5])?
+    assert r.peak_location == .Some(SampleLoc { frame: 0, channel: 1 })
+    assert r.affected_frames == 1 && r.differing_samples == 2
+}

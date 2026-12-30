@@ -1,5 +1,5 @@
 #!/bin/sh
-# sh check.sh            Everything a pull request has to pass, side by side. About a minute.
+# sh check.sh            Everything a pull request has to pass, side by side. A minute or two.
 # sh check.sh --window   Also the Mac window with its planted faults.
 set -eu
 cd "$(dirname "$0")"
@@ -20,6 +20,8 @@ starter() {
 }
 part build starter
 part listen sh examples/listen.sh
+part checks sh checks/run.sh
+part gameinput sh examples/gameinput/check.sh
 if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
 wait
 bad=0

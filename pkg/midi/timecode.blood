@@ -1,0 +1,234 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum FilmRate { F24, F25, Drop, F30 }
+
+/// SMPTE label in a 24-hour day. Drop runs at 30000/1001 fps.
+@derive(Copy, Eq)
+pub struct Timecode {
+    pub rate: FilmRate
+    pub hours: u8 = 0
+    pub minutes: u8 = 0
+    pub seconds: u8 = 0
+    pub frames: u8 = 0
+}
+
+priv fn fps(rate: FilmRate) -> u64 {
+    match rate { .F24 => 24, .F25 => 25, _ => 30 }
+}
+
+priv fn type_bits(rate: FilmRate) -> u8 {
+    match rate { .F24 => 0, .F25 => 32, .Drop => 64, .F30 => 96 }
+}
+
+priv fn frames_per_day(rate: FilmRate) -> u64 {
+    if rate == .Drop { 2589408 } else { 86400 * fps(rate) }
+}
+
+/// Absolute frame number since the label 00:00:00:00. Reject the skipped
+/// labels 00 and 01 at every drop-frame minute except multiples of ten.
+pub fn frame_number(t: Timecode) -> Option<u64> {
+    if t.hours >= 24 || t.minutes >= 60 || t.seconds >= 60 || t.frames.to_u64() >= fps(t.rate) { return .None }
+    let minutes = t.hours.to_u64() * 60 + t.minutes.to_u64()
+    let n = (minutes * 60 + t.seconds.to_u64()) * fps(t.rate) + t.frames.to_u64()
+    if t.rate != .Drop { return .Some(n) }
+    if minutes % 10 != 0 && t.seconds == 0 && t.frames < 2 { return .None }
+    .Some(n - 2 * (minutes - minutes / 10))
+}
+
+pub fn frame_label(rate: FilmRate, number: u64) -> Option<Timecode> {
+    if number >= frames_per_day(rate) { return .None }
+    let n = number
+    if rate == .Drop {
+        let ten = number / 17982
+        let remainder = number % 17982
+        n += 18 * ten
+        if remainder >= 1800 { n += 2 * (1 + (remainder - 1800) / 1798) }
+    }
+    let sec = n / fps(rate)
+    .Some(Timecode { rate, hours: (sec / 3600).to_u8(), minutes: (sec / 60 % 60).to_u8(),
+        seconds: (sec % 60).to_u8(), frames: (n % fps(rate)).to_u8() })
+}
+
+priv fn shifted(rate: FilmRate, n: u64, reverse: bool, steps: u64) -> u64 {
+    let day = frames_per_day(rate)
+    let step = steps % day
+    if reverse { (n + day - step) % day } else { (n + step) % day }
+}
+
+priv fn unpack_time(hour: u8, min: u8, sec: u8, fr: u8) -> Option<Timecode> {
+    let rate: FilmRate = match hour >> 5 {
+        0 => .F24
+        1 => .F25
+        2 => .Drop
+        3 => .F30
+        _ => return .None
+    }
+    let t = Timecode { rate, hours: hour & 31, minutes: min, seconds: sec, frames: fr }
+    if frame_number(t) is .None { return .None }
+    .Some(t)
+}
+
+/// Universal real-time full-frame SysEx payload without F0 and F7.
+pub fn full_frame(device: u8, t: Timecode) -> Option<[u8; 8]> {
+    if device > 127 || frame_number(t) is .None { return .None }
+    .Some([127, device, 1, 1, type_bits(t.rate) | t.hours, t.minutes, t.seconds, t.frames])
+}
+
+@derive(Copy)
+pub struct TimeLine {
+    priv rate: FilmRate
+    priv first: u64
+    priv reverse: bool
+    priv sample_rate: u32
+    priv origin: u64
+}
+
+pub fn time_line(start: Timecode, reverse: bool, sample_rate: u32, origin: u64) -> Option<TimeLine> {
+    if sample_rate < 120 { return .None }
+    let first = frame_number(start) ?? return .None
+    .Some(TimeLine { rate: start.rate, first, reverse, sample_rate, origin })
+}
+
+/// The nth F1 in either direction. Index starts at zero. Compute directly
+/// from the sample origin. All eight parts refer to the first part's time.
+pub fn quarter_frame(line: TimeLine, index: u64) -> Option<Message> {
+    let numerator = line.sample_rate.to_u64()
+    let denominator = fps(line.rate) * 4
+    if line.rate == .Drop { numerator *= 1001; denominator = 120000 }
+    let .Ok(delta) = try scaled(index, numerator, denominator, false) else { return .None }
+    if delta > std.u64.MAX - line.origin { return .None }
+    let n = shifted(line.rate, line.first, line.reverse, 2 * (index / 8))
+    let label = frame_label(line.rate, n) ?? return .None
+    let fields = [label.frames, label.seconds, label.minutes, label.hours | type_bits(line.rate)]
+    let piece = if line.reverse { 7u64 - index % 8 } else { index % 8 }
+    let value = (fields[piece / 2] >> (4 * (piece % 2)).to_u8()) & 15
+    .Some(Message { status: 0xf1, a: piece.to_u8() * 16 + value, tick: line.origin + delta })
+}
+
+@derive(Copy, Eq)
+pub struct Cycle {
+    pub reverse: bool
+    pub label: Timecode
+    pub next: Timecode
+    pub confirmed: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Sync { Ignored, Late, Invalid, Piece, Located(Timecode), Cycle(Cycle), Reset }
+
+pub struct TimeReader {
+    priv device: u8
+    priv expiry: u64
+    priv piece_limit: u64
+    priv lost: bool = false
+    priv expected: Option<Timecode> = .None
+    priv direction: bool = false
+    priv now: u64 = 0
+    priv last: u64 = 0
+    priv active: bool = false
+    priv reverse: bool = false
+    priv consumed: u64 = 0
+    priv fields: [u8; 4] = [0; 4]
+}
+
+/// Address a single device (0-126). expiry is the maximum silence in the
+/// caller's monotonic tick units. Supply at least 120 ticks per second.
+/// A gap over one 24 fps frame rejects an incomplete cycle even when
+/// the motion timeout is longer. Use a fresh reader on connection loss.
+pub fn mtc_reader(device: u8, ticks_per_second: u32, expiry: u64) -> Option<TimeReader> {
+    if device >= 127 || ticks_per_second < 120 || expiry == 0 { return .None }
+    .Some(TimeReader { device, expiry, piece_limit: (ticks_per_second.to_u64() + 23) / 24 })
+}
+
+priv fn stop_time(mut r: TimeReader) {
+    r.expected = .None
+    r.active = false
+    r.consumed = 0
+    r.fields = [0; 4]
+}
+
+priv fn advance_time(mut r: TimeReader, now: u64) {
+    r.now = now
+    if !r.active { return }
+    let gap = now - r.last
+    if gap >= r.expiry || (r.consumed != 0 && gap > r.piece_limit) {
+        stop_time(mut r)
+        r.lost = true
+    }
+}
+
+/// Report loss once, even if a new piece reached the receiver before
+/// the poll. Poll independently of other MIDI traffic.
+pub fn timecode_lost(mut r: TimeReader, now: u64) -> bool {
+    if now < r.now { return false }
+    advance_time(mut r, now)
+    let lost = r.lost
+    r.lost = false
+    lost
+}
+
+/// Accept a complete addressed or broadcast full-frame message. It locates
+/// without starting playback and cancels any incomplete quarter-frame cycle.
+pub fn locate(mut r: TimeReader, m: Message, body: [u8]) -> Sync {
+    if m.status != 0xf0 { return .Ignored }
+    if m.size > body.len() {
+        if m.tick < r.now { return .Late }
+        advance_time(mut r, m.tick)
+        stop_time(mut r)
+        return .Invalid
+    }
+    if m.size < 4 || body[0] != 127 || (body[1] != 127 && body[1] != r.device) ||
+        body[2] != 1 || body[3] != 1 { return .Ignored }
+    if m.tick < r.now { return .Late }
+    advance_time(mut r, m.tick)
+    stop_time(mut r)
+    if m.size != 8 || m.a != 0 || m.b != 0 { return .Invalid }
+    let label = unpack_time(body[4], body[5], body[6], body[7]) ?? return .Invalid
+    .Located(label)
+}
+
+/// Start at part zero or seven. Never combine fields across a gap,
+/// duplicate or direction change. Cycle.label describes the first part.
+/// Cycle.next is the frame boundary immediately after all eight parts.
+/// Only chase confirmed cycles. A reversal on the final nibble can look
+/// exactly like a complete timestamp. Require two coherent cycles in the
+/// same direction before treating decoded labels as transport positions.
+pub fn read_quarter(mut r: TimeReader, m: Message) -> Sync {
+    if m.status != 0xf1 && m.status != 0xff { return .Ignored }
+    if m.tick < r.now { return .Late }
+    advance_time(mut r, m.tick)
+    if !valid_short(m) { stop_time(mut r); return .Invalid }
+    if m.status == 0xff { stop_time(mut r); return .Reset }
+    let part = (m.a >> 4).to_u64()
+    let nibble = m.a & 15
+    if (part == 1 && nibble > 1) || ((part == 3 || part == 5) && nibble > 3) || (part == 7 && nibble > 7) {
+        stop_time(mut r)
+        return .Invalid
+    }
+    if r.consumed != 0 {
+        let expected = if r.reverse { 7u64 - r.consumed } else { r.consumed }
+        if part != expected { stop_time(mut r) }
+    }
+    if r.consumed == 0 {
+        if part != 0 && part != 7 { stop_time(mut r); return .Invalid }
+        r.reverse = part == 7
+        r.fields = [0; 4]
+    }
+    r.active = true
+    r.last = m.tick
+    r.fields[part / 2] = r.fields[part / 2] | (nibble << (4 * (part % 2)).to_u8())
+    r.consumed += 1
+    if r.consumed < 8 { return .Piece }
+    r.consumed = 0
+    let t = unpack_time(r.fields[3], r.fields[2], r.fields[1], r.fields[0]) ?? {
+        stop_time(mut r)
+        return .Invalid
+    }
+    let n = frame_number(t) ?? return .Invalid
+    let next = frame_label(t.rate, shifted(t.rate, n, r.reverse, 2)) ?? return .Invalid
+    let confirmed = r.expected == .Some(t) && r.direction == r.reverse
+    r.expected = .Some(next)
+    r.direction = r.reverse
+    .Cycle(Cycle { reverse: r.reverse, label: t, next, confirmed })
+}

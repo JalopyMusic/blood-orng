@@ -1,0 +1,7 @@
+Package {
+    name: "fader"
+    entry: "fader.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

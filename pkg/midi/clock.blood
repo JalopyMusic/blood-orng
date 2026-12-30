@@ -1,0 +1,125 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum Pulse { At(u64), Later, Missed, Invalid, Exhausted }
+
+@derive(Copy)
+pub struct ClockLine {
+    priv next: u64
+    priv step: u64
+    priv fraction: u64
+    priv divisor: u64
+    priv remainder: u64 = 0
+    priv exhausted: bool = false
+}
+
+/// First F8 exactly at origin. Further times are floor(n * rate * 2500 /
+/// milli_bpm) frames later. Require at most one pulse per frame.
+pub fn clock_line(rate: u32, milli_bpm: u32, origin: u64) -> Option<ClockLine> {
+    let numerator = rate.to_u64() * 2500
+    let divisor = milli_bpm.to_u64()
+    if origin == std.u64.MAX || divisor == 0 || numerator < divisor { return .None }
+    .Some(ClockLine {
+        next: origin, step: numerator / divisor, fraction: numerator % divisor, divisor
+    })
+}
+
+/// Drain a half-open block until Later. Missed never floods a receiver with
+/// a catch-up burst. Re-anchor explicitly after a seek or dropped callback.
+pub fn pulse(mut line: ClockLine, start: u64, end: u64) -> Pulse {
+    if end <= start { return .Invalid }
+    if line.exhausted { return .Exhausted }
+    if line.next < start { return .Missed }
+    if line.next >= end { return .Later }
+    let offset = line.next - start
+    line.remainder += line.fraction
+    let stride = line.step
+    if line.remainder >= line.divisor {
+        stride += 1
+        line.remainder -= line.divisor
+    }
+    if stride >= std.u64.MAX - line.next { line.exhausted = true }
+    else { line.next += stride }
+    .At(offset)
+}
+
+@derive(Copy, Eq)
+pub enum Transport {
+    Start, Continue, Stop, Locate(u64), BeatClock(u64), IdleClock, Other, Late, Invalid, Exhausted
+}
+
+@derive(Copy)
+pub struct Follower {
+    priv next: u64 = 0
+    priv last: u64 = 0
+    priv playing: bool = false
+}
+
+pub fn follower() -> Follower { Follower {} }
+
+/// Message timestamps can be in any one monotonic unit. Deliver the first
+/// transport step on the first clock following Start or Continue. One song
+/// position unit is six clocks. The sender owns the order at equal ticks.
+pub fn follow(mut f: Follower, m: Message) -> Transport {
+    if !valid_short(m) { return .Invalid }
+    if m.tick < f.last { return .Late }
+    f.last = m.tick
+    match m.status {
+        0xfa => {
+            f.playing = true
+            f.next = 0
+            .Start
+        }
+        0xfb => {
+            f.playing = true
+            .Continue
+        }
+        0xfc | 0xff => {
+            f.playing = false
+            if m.status == 0xff { f.next = 0 }
+            .Stop
+        }
+        0xf2 => {
+            f.next = pair(m.b, m.a).to_u64() * 6
+            .Locate(f.next)
+        }
+        0xf8 => {
+            if !f.playing { return .IdleClock }
+            if f.next == std.u64.MAX { return .Exhausted }
+            let at = f.next
+            f.next += 1
+            .BeatClock(at)
+        }
+        _ => .Other
+    }
+}
+
+/// Feed every received byte, even payload inside SysEx. Times in microseconds.
+/// Poll between callbacks too. On expiry flush the parser and retire the source.
+/// A late observation never shortens or extends the deadline.
+@derive(Copy)
+pub struct Sense {
+    priv last: u64 = 0
+    priv armed: bool = false
+    priv observed: u64 = 0
+}
+
+pub fn sense() -> Sense { Sense {} }
+
+pub fn timeout(mut s: Sense, now_us: u64) -> bool {
+    if now_us < s.observed { return false }
+    s.observed = now_us
+    if !s.armed || now_us < s.last || now_us - s.last < 300000 { return false }
+    s.armed = false
+    true
+}
+
+/// True means an outage preceded this byte, even if the byte was FE.
+pub fn observe(mut s: Sense, byte: u8, now_us: u64) -> bool {
+    if now_us < s.observed { return false }
+    let lost = timeout(mut s, now_us)
+    s.last = now_us
+    if byte == 0xfe { s.armed = true }
+    if byte == 0xff { s.armed = false }
+    lost
+}

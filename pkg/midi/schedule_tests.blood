@@ -1,0 +1,88 @@
+namespace orng.midi
+
+test "floor once through 96 tempo changes and preserve stable file order" {
+    let w = smf(1, 96)?
+    begin_track(mut w)?
+    for i in 0..96 { tempo(mut w, i, 500000 + (i % 2).to_u32())? }
+    end_track(mut w, 96)?
+    begin_track(mut w)?
+    for i in 0..96 {
+        record(mut w, Message { status: 0xc1, a: i.to_u8(), tick: i })?
+        record(mut w, Message { status: 0xb1, a: 32, b: i.to_u8(), tick: i })?
+    }
+    end_track(mut w, 96)?
+    let data = finish_file(move w)?
+    let items = schedule(data, 44100, .None, 290)?
+    for i in 0..96 {
+        let frame = (i * 500000 + i / 2) * 44100 / 96000000
+        assert seek_event(items, frame) == i * 3
+        assert items[i * 3].event.a == 0x51
+        assert items[i * 3 + 1].event.status == 0xc1
+        assert items[i * 3 + 2].event.status == 0xb1
+        assert items[i * 3 + 2].frame == frame
+    }
+    assert items[289].frame == 22050
+    let limited = try {
+        let _ = schedule(data, 44100, .None, 289)?
+        false
+    } catch { e => e == .Overflow }
+    assert limited
+}
+
+test "SMPTE drop frame uses 30000 over 1001, ignores tempo and isolates sequences" {
+    let w = smf(2, 0xe350)?
+    begin_track(mut w)?
+    end_track(mut w, 0)?
+    begin_track(mut w)?
+    tempo(mut w, 0, 1)?
+    end_track(mut w, 2400000)?
+    let file = finish_file(move w)?
+    let items = schedule(file, 48000, .Some(1), 2)?
+    assert items.len() == 2 && items[1].track == 1
+    assert items[1].frame == 48048000
+    let missing = try {
+        let _ = schedule(file, 48000, .None, 20)?
+        false
+    } catch { e => e == .TrackCount }
+    assert missing
+}
+
+test "very large representable timestamps and clean overflow" {
+    let w = smf(0, 1)?
+    begin_track(mut w)?
+    tempo(mut w, 0, 0xffffff)?
+    end_track(mut w, 268435455)?
+    let data = finish_file(move w)?
+    let p = schedule(data, 48000, .None, 2)?
+    assert p[1].frame == (268435455u64 * 16777215 * 48) / 1000
+    let overflow = try {
+        let _ = schedule(data, 0xffffffff, .None, 2)?
+        false
+    } catch { e => e == .Overflow }
+    assert overflow
+}
+
+test "one cable refuses a split SysEx interrupted across tracks and a mid-packet seek" {
+    let w = smf(1, 480)?
+    begin_track(mut w)?
+    file_exclusive(mut w, 0, 0xf0, [125, 1])?
+    file_exclusive(mut w, 2, 0xf7, [3, 247])?
+    end_track(mut w, 3)?
+    begin_track(mut w)?
+    record(mut w, Message { status: 0xb0, a: 7, b: 100, tick: 1 })?
+    end_track(mut w, 3)?
+    let file = finish_file(move w)?
+    let plan = schedule(file, 48000, .None, 20)?
+    assert port_seek(plan, 0) is .None
+    let one = smf(0, 480)?
+    begin_track(mut one)?
+    file_exclusive(mut one, 0, 0xf0, [125, 1])?
+    file_exclusive(mut one, 2, 0xf7, [3, 247])?
+    end_track(mut one, 3)?
+    let bytes = finish_file(move one)?
+    let single = schedule(bytes, 48000, .None, 10)?
+    assert port_seek(single, 0) == .Some(0)
+    assert port_seek(single, 51) is .None
+    assert port_seek(single, 100) is .None
+    assert port_seek(single, 101) == .Some(2)
+}

@@ -1,0 +1,152 @@
+namespace orng.midi
+
+test "each drop frame minute starts on the first legal label and crosses back from midnight" {
+    let count = 0u64
+    for minute in 0..1440 {
+        let t = Timecode { rate: .Drop, hours: (minute / 60).to_u8(), minutes: (minute % 60).to_u8() }
+        let dropped = minute % 10 != 0
+        if dropped {
+            assert frame_number(t) is .None
+            assert frame_number(Timecode { frames: 1, ..t }) is .None
+            t.frames = 2
+        }
+        assert frame_number(t) == .Some(count)
+        assert frame_label(.Drop, count) == .Some(t)
+        let previous = frame_label(.Drop, if count == 0 { 2589407u64 } else { count - 1 }) ?? fail FileError.State
+        assert previous.seconds == 59 && previous.frames == 29
+        count += if dropped { 1798u64 } else { 1800u64 }
+    }
+    assert count == 2589408 && frame_label(.Drop, count) is .None
+}
+
+test "all MTC rates and directions, independent nibbles, exact sample times through a full day" {
+    let checked = 0u64
+    for rate in [FilmRate.F24, .F25, .Drop, .F30] {
+        let day = frames_per_day(rate)
+        let last = frame_label(rate, day - 1) ?? fail FileError.State
+        assert last.hours == 23 && last.minutes == 59 && last.seconds == 59
+        for reverse in [false, true] {
+            let line = time_line(Timecode { rate }, reverse, 44100, 5) ?? fail FileError.State
+            for cycle in [0u64, 1, 12, 899, 900, 8991, day / 2 - 1, day / 2, day / 2 + 1] {
+                let r = mtc_reader(12, 44100, 1000) ?? fail FileError.State
+                for j in 0..8 {
+                    let i = cycle * 8 + j
+                    let m = quarter_frame(line, i) ?? fail FileError.State
+                    let expected = if rate == .Drop { i * 44100 * 1001 / 120000 } else { i * 44100 / (fps(rate) * 4) }
+                    assert m.tick == 5 + expected
+                    assert (m.a / 16).to_u64() == (if reverse { 7u64 - j } else { j })
+                    let s = read_quarter(mut r, m)
+                    if j < 7 { assert s == .Piece }
+                    else if s is .Cycle(c) {
+                        let frame = if reverse { (day * 2 - cycle * 2) % day } else { cycle * 2 % day }
+                        let next = if reverse { (frame + day - 2) % day } else { (frame + 2) % day }
+                        assert frame_number(c.label) == .Some(frame) && frame_number(c.next) == .Some(next)
+                        assert c.reverse == reverse
+                        checked += 1
+                    } else { assert false }
+                }
+            }
+        }
+    }
+    assert checked == 72
+}
+
+test "full frame shares SMF timecode validation and a locate does not start motion" {
+    let r = mtc_reader(7, 48000, 30) ?? fail FileError.State
+    let t = Timecode { rate: .F25, hours: 23, minutes: 12, seconds: 43, frames: 24 }
+    let body = full_frame(7, t) ?? fail FileError.State
+    assert body == [127u8, 7, 1, 1, 55, 12, 43, 24]
+    let m = Message { status: 0xf0, tick: 12, size: 8 }
+    assert locate(mut r, m, body) == .Located(t)
+    assert locate(mut r, m, body[..7]) == .Invalid
+    let other = full_frame(6, t) ?? fail FileError.State
+    assert locate(mut r, m, other) == .Ignored
+    let all = full_frame(127, t) ?? fail FileError.State
+    assert locate(mut r, m, all) == .Located(t)
+    assert !timecode_lost(mut r, 100)
+    assert locate(mut r, m, body) == .Late
+    assert full_frame(128, t) is .None
+    assert full_frame(1, Timecode { frames: 25, ..t }) is .None
+    assert mtc_reader(127, 48000, 100) is .None
+    assert mtc_reader(7, 48000, 0) is .None
+    let last = time_line(t, false, 44100, std.u64.MAX) ?? fail FileError.State
+    assert quarter_frame(last, 0) is .Some(_)
+    assert quarter_frame(last, 1) is .None
+}
+
+test "interrupted F1 cycles, malformed high nibbles and System Reset cannot forge lock" {
+    let t = Timecode { rate: .F30, hours: 15, minutes: 45, seconds: 13, frames: 29 }
+    let line = time_line(t, false, 48000, 0) ?? fail FileError.State
+    let r = mtc_reader(1, 48000, 900) ?? fail FileError.State
+    let expected = [13u8, 17, 45, 48, 77, 82, 111, 118]
+    for i in 0..8 {
+        let m = quarter_frame(line, i) ?? fail FileError.State
+        assert m.a == expected[i]
+        if i == 3 { continue }
+        assert !(read_quarter(mut r, m) is .Cycle(_))
+    }
+    assert read_quarter(mut r, Message { status: 0xff, tick: 3000 }) == .Reset
+    for bad in [0x12u8, 0x34, 0x54, 0x78, 0x80] {
+        assert read_quarter(mut r, Message { status: 0xf1, a: bad, tick: 3100 }) == .Invalid
+    }
+    assert read_quarter(mut r, Message { status: 0xf1, tick: 3200 }) == .Piece
+    assert !timecode_lost(mut r, 4099) && timecode_lost(mut r, 4100)
+    assert !timecode_lost(mut r, 5000)
+    assert read_quarter(mut r, Message { status: 0xf1, a: 16, tick: 4101 }) == .Late
+    assert read_quarter(mut r, Message { status: 0xf1, a: 16, tick: 5001 }) == .Invalid
+}
+
+test "a truncated full-frame locate cancels an incomplete sequence" {
+    let r = mtc_reader(42, 48000, 100) ?? fail FileError.State
+    for i in 0..4 {
+        assert read_quarter(mut r, Message { status: 0xf1, a: (16 * i).to_u8(), tick: i }) == .Piece
+    }
+    assert locate(mut r, Message { status: 0xf0, size: 8, tick: 4 }, [127, 42, 1, 1, 96, 0, 0]) == .Invalid
+    for i in 4..8 {
+        assert !(read_quarter(mut r, Message { status: 0xf1, a: (16 * i).to_u8(), tick: i + 1 }) is .Cycle(_))
+    }
+}
+
+test "resuming on the timeout boundary preserves a single pollable loss notice" {
+    let r = mtc_reader(42, 48000, 10) ?? fail FileError.State
+    let line = time_line(Timecode { rate: .F30 }, false, 120, 0) ?? fail FileError.State
+    for i in 0..8 { let _ = read_quarter(mut r, quarter_frame(line, i) ?? fail FileError.State) }
+    assert !timecode_lost(mut r, 16)
+    assert read_quarter(mut r, Message { status: 0xf1, tick: 17 }) == .Piece
+    assert timecode_lost(mut r, 17) && !timecode_lost(mut r, 17)
+    assert timecode_lost(mut r, 27) && !timecode_lost(mut r, 28)
+}
+
+test "a missing cycle cannot splice fields across minute boundaries" {
+    let r = mtc_reader(42, 48000, 4000) ?? fail FileError.State
+    let line = time_line(Timecode { rate: .F30, seconds: 59, frames: 29 }, false, 48000, 0) ?? fail FileError.State
+    let locks = 0u64
+    for i in 0..24 {
+        if i >= 2 && i < 10 { continue }
+        let m = quarter_frame(line, i) ?? fail FileError.State
+        if read_quarter(mut r, m) is .Cycle(c) {
+            assert i == 23 && c.label.minutes == 1 && c.label.frames == 3
+            locks += 1
+        }
+    }
+    assert locks == 1
+}
+
+test "a reversal exactly on the last nibble never confirms a fabricated label" {
+    let r = mtc_reader(42, 48000, 1600) ?? fail FileError.State
+    let a = time_line(Timecode { rate: .F30, hours: 1, minutes: 2, seconds: 3, frames: 4 }, false, 48000, 0) ?? fail FileError.State
+    let b = time_line(Timecode { rate: .F30, hours: 17, minutes: 22, seconds: 33, frames: 14 }, true, 48000, 2800) ?? fail FileError.State
+    for i in 0..7 {
+        assert read_quarter(mut r, quarter_frame(a, i) ?? fail FileError.State) == .Piece
+    }
+    let confirmed = 0u64
+    for i in 0..24 {
+        if read_quarter(mut r, quarter_frame(b, i) ?? fail FileError.State) is .Cycle(c) {
+            if c.confirmed {
+                assert i == 23 && c.reverse && c.label == Timecode { rate: .F30, hours: 17, minutes: 22, seconds: 33, frames: 10 }
+                confirmed += 1
+            }
+        }
+    }
+    assert confirmed == 1
+}

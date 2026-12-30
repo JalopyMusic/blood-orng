@@ -1,0 +1,26 @@
+namespace edgeguard
+
+// Third harmonic of bin 683 is one bin above Nyquist. It folds to
+// 2047, the last bin below Nyquist. Project it after filter warmup.
+pub fn main() -> u8 {
+    let standard = orng.sound.Drive.studio()
+    let guarded = orng.sound.Drive.master()
+    if guarded.latency() != 212 || guarded.factor() != 32 { return 1 }
+    let a = 0.0
+    let b = 0.0
+    let carrier = 0.0
+    for i in 0..8192 {
+        let t = std.f64.TAU * (i % 4096).to_f64() / 4096.0
+        let x = std.f64.sin(t * 683.0)
+        let y = standard.step(x, 8.0)
+        let z = guarded.step(x, 8.0)
+        if i >= 4096 {
+            let p = std.f64.TAU * ((i - standard.latency()) % 4096).to_f64() / 4096.0
+            let q = std.f64.TAU * ((i - guarded.latency()) % 4096).to_f64() / 4096.0
+            a += y * std.f64.sin(p * 2047.0)
+            b += z * std.f64.sin(q * 2047.0)
+            carrier += z * std.f64.sin(q * 683.0)
+        }
+    }
+    if carrier > 2000.0 && std.f64.abs(a) > 200.0 && std.f64.abs(b) < 0.3 { 0 } else { 1 }
+}

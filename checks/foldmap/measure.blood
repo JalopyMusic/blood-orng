@@ -1,0 +1,62 @@
+namespace foldmap
+
+// Direct f64 projections with a -200 dBc reporting limit. Residual
+// includes any DC, spur or noise outside the legal harmonic bins. A folded
+// component that coincides with a legal bin is invisible here.
+fn residual(basis: [f64], mut samples: Vec<f64>, k: u64) -> f64 {
+    let carrier = 0.0
+    let bin = k
+    while bin < 2048 {
+        let a = 0.0
+        let b = 0.0
+        for i in 0..4096 {
+            a += basis[(i*bin)%4096] * samples[i]
+            b += basis[(i*bin+1024)%4096] * samples[i]
+        }
+        a /= 2048.0
+        b /= 2048.0
+        if bin == k { carrier = (a*a + b*b) * 2048.0 }
+        for i in 0..4096 {
+            samples[i] -= a * basis[(i*bin)%4096] + b * basis[(i*bin+1024)%4096]
+        }
+        bin += k
+    }
+    let error = 0.0
+    for x in samples { error += x*x }
+    if !(carrier > 1.0e-16) || !std.f64.is_finite(error) || !std.f64.is_finite(carrier) {
+        return std.f64.NAN
+    }
+    10.0 * std.f64.log10(std.f64.max(error / carrier, 1.0e-20))
+}
+
+@derive(Copy, Eq)
+enum Pair { Standard, Master, Offline }
+
+fn measure(basis: [f64], k: u64, level: f64, amount: f64, pair: Pair) -> [f64; 3] {
+    let base: Vec<f64> = Vec.filled(4096, 0.0)
+    let fast: Vec<f64> = Vec.filled(4096, 0.0)
+    let high: Vec<f64> = Vec.filled(4096, 0.0)
+    let a = match pair {
+        .Standard => orng.sound.Drive.new()
+        .Master => orng.sound.Drive.studio()
+        .Offline => orng.sound.Drive.master()
+    }
+    let b = match pair {
+        .Standard => orng.sound.Drive.studio()
+        .Master => orng.sound.Drive.master()
+        .Offline => orng.sound.Drive.offline()
+    }
+    let scale = 1.0 / std.f64.tanh(amount)
+    // Both FIR cascades have finished starting up before the first read.
+    for i in 0..4608 {
+        let x = level * basis[((i + 3584)*k) % 4096]
+        let y = a.step(x, amount)
+        let z = b.step(x, amount)
+        if i >= 512 {
+            base[i-512] = std.f64.tanh(x * amount) * scale
+            fast[i-512] = y
+            high[i-512] = z
+        }
+    }
+    [residual(basis, mut base, k), residual(basis, mut fast, k), residual(basis, mut high, k)]
+}

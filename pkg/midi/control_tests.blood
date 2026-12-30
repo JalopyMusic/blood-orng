@@ -1,0 +1,86 @@
+namespace orng.midi
+
+priv fn knob(mut d: Controllers, n: u8, v: u8) -> Change {
+    control(mut d, Message { status: 0xbf, a: n, b: v })
+}
+
+test "all channels latch program at the change, never at bank arrival" {
+    let d = controllers()
+    let x = [0u8; 8]
+    let running = 0u8
+    for i in 0..16 {
+        let channel = i.to_u8()
+        let bank = (16383 - i * 129).to_u16()
+        assert patch_bytes(channel, bank, 127, mut running, mut x) == 8
+        assert current_patch(d, channel) is .None
+        assert control(mut d, Message { status: x[0], a: x[1], b: x[2] }) == .Controller
+        assert control(mut d, Message { status: x[3], a: x[4], b: x[5] }) == .Controller
+        assert paired(d, channel, 0) == .Some(bank)
+        assert current_patch(d, channel) is .None
+        let p = Patch { channel, program: 127, bank, known: 3 }
+        assert control(mut d, Message { status: x[6], a: x[7] }) == .Patch(p)
+        assert control(mut d, Message { status: x[0], a: 32, b: 0 }) == .Controller
+        assert current_patch(d, channel) == .Some(p)
+    }
+    assert control(mut d, Message { status: 0xff }) == .Reset
+    assert current_patch(d, 15) is .None
+    assert patch_bytes(16, 0, 0, mut running, mut x) == 0
+    assert patch_bytes(0, 16384, 0, mut running, mut x) == 0
+    assert patch_bytes(0, 0, 128, mut running, mut x) == 0
+    assert patch_bytes(0, 0, 0, mut running, mut x[..7]) == 0
+}
+
+test "parameter selection, null, family switch and no stale data across changes" {
+    let d = controllers()
+    assert knob(mut d, 101, 0) == .Controller
+    assert knob(mut d, 6, 27) == .Controller
+    assert knob(mut d, 100, 6) == .Controller
+    let r = Parameter { channel: 15, registered: true, number: 6, edit: .Coarse, data: 1024, known: 2 }
+    assert knob(mut d, 6, 8) == .Parameter(r)
+    assert knob(mut d, 38, 9) == .Parameter(Parameter { edit: .Fine, data: 1033, known: 3, ..r })
+    assert knob(mut d, 96, 0) == .Parameter(Parameter { edit: .Increment, data: 0, known: 0, ..r })
+    assert knob(mut d, 101, 127) == .Controller
+    assert knob(mut d, 100, 127) == .Controller
+    assert knob(mut d, 6, 1) == .Controller
+    assert knob(mut d, 98, 5) == .Controller
+    assert knob(mut d, 38, 8) == .Controller
+    assert knob(mut d, 99, 1) == .Controller
+    assert knob(mut d, 38, 9) == .Parameter(Parameter {
+        registered: false, number: 133, edit: .Fine, data: 9, known: 1, ..r
+    })
+    assert knob(mut d, 121, 0) == .Reset
+    assert knob(mut d, 97, 0) == .Controller
+    assert knob(mut d, 7, 99) == .Controller
+    assert knob(mut d, 64, 127) == .Controller
+    assert knob(mut d, 121, 0) == .Reset
+    assert controller(d, 15, 7) == .Some(99)
+    assert controller(d, 15, 64) is .None
+    assert knob(mut d, 7, 128) == .Invalid
+    assert controller(d, 15, 7) == .Some(99)
+}
+
+test "raw controller history survives parameter changes and relative writes" {
+    let d = controllers()
+    assert knob(mut d, 101, 0) == .Controller
+    assert knob(mut d, 100, 2) == .Controller
+    assert knob(mut d, 6, 4) is .Parameter(_)
+    assert knob(mut d, 38, 5) is .Parameter(_)
+    assert knob(mut d, 97, 0) is .Parameter(_)
+    assert paired(d, 15, 6) == .Some(517)
+    assert knob(mut d, 99, 3) == .Controller
+    assert controller(d, 15, 100) == .Some(2)
+    assert knob(mut d, 6, 6) == .Controller
+}
+
+test "volume after a bank and program write cannot become two program changes" {
+    let running = 0u8
+    let x = [0u8; 14]
+    let v = Message { status: 0xb0, a: 7, b: 90 }
+    assert encode(v, mut running, mut x) == 3
+    assert patch_bytes(0, 390, 8, mut running, mut x[3..]) == 8
+    assert running == 0xc0
+    assert patch_bytes(1, 0, 3, mut running, mut x[..7]) == 0
+    assert running == 0xc0
+    assert encode(Message { b: 100, ..v }, mut running, mut x[11..]) == 3
+    assert x == [0xb0u8, 7, 90, 0xb0, 0, 3, 0xb0, 32, 6, 0xc0, 8, 0xb0, 7, 100]
+}

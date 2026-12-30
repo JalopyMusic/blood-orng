@@ -1,0 +1,152 @@
+namespace orng.midi
+
+/// Raw status, up to two data bytes and completion time in the caller's units.
+/// Only F0 uses size, the number of payload bytes in the caller's buffer.
+@derive(Copy, Eq)
+pub struct Message {
+    pub status: u8
+    pub a: u8 = 0
+    pub b: u8 = 0
+    pub tick: u64 = 0
+    pub size: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fault { Clean, Late, Orphan, Interrupted, Reserved, Oversize, StrayEnd }
+
+/// A new status may interrupt an incomplete message AND produce a message.
+@derive(Copy)
+pub struct Step {
+    pub fault: Fault = .Clean
+    pub message: Option<Message> = .None
+}
+
+@derive(Copy)
+pub struct Parser {
+    priv last: u64 = 0
+    priv status: u8 = 0
+    priv pending: bool = false
+    priv used: u64 = 0
+    priv first: u8 = 0
+    priv discard: bool = false
+}
+
+/// One per source lifetime. Discard on disconnect, packet loss or time reset.
+pub fn parser() -> Parser { Parser {} }
+
+pub fn attack(m: Message) -> bool { (m.status & 0xf0) == 0x90 && m.b != 0 }
+
+pub fn release(m: Message) -> bool {
+    (m.status & 0xf0) == 0x80 || ((m.status & 0xf0) == 0x90 && m.b == 0)
+}
+
+/// Total MIDI 1 wire length including status. Zero for F0, F7, reserved or data.
+pub fn width(status: u8) -> u8 {
+    if status < 0x80 { return 0 }
+    if status < 0xc0 { return 3 }
+    if status < 0xe0 { return 2 }
+    if status < 0xf0 { return 3 }
+    match status {
+        0xf1 | 0xf3 => 2
+        0xf2 => 3
+        0xf6 | 0xf8 | 0xfa | 0xfb | 0xfc | 0xfe | 0xff => 1
+        _ => 0
+    }
+}
+
+pub fn valid_short(m: Message) -> bool {
+    if m.size != 0 || m.a >= 128 || m.b >= 128 { return false }
+    match width(m.status) {
+        3 => true
+        2 => m.b == 0
+        1 => m.a == 0 && m.b == 0
+        _ => false
+    }
+}
+
+/// Keep the same scratch slice from F0 through F7. Read only a completed
+/// body's prefix. A clock or active sense never edits it. Late non-realtime bytes lose
+/// framing. Wait for a fresh status. On Oversize ignore data through the next non-realtime status.
+pub fn feed(mut p: Parser, byte: u8, tick: u64, mut body: [u8]) -> Step {
+    if tick < p.last {
+        if byte < 0xf8 { p = Parser { last: p.last } }
+        return Step { fault: .Late }
+    }
+    p.last = tick
+    if byte >= 0xf8 {
+        if width(byte) == 0 { return Step { fault: .Reserved } }
+        return Step { message: .Some(Message { status: byte, tick }) }
+    }
+    if byte >= 0x80 {
+        let old = p.status
+        let pending = p.pending
+        let size = p.used
+        let lost = p.discard
+        p.status = 0
+        p.pending = false
+        p.used = 0
+        p.discard = false
+        if byte == 0xf7 {
+            if old != 0xf0 { return Step { fault: .StrayEnd } }
+            if lost { return Step {} }
+            if size > body.len() { return Step { fault: .Oversize } }
+            return Step { message: .Some(Message { status: 0xf0, size, tick }) }
+        }
+        let fault = if pending && !lost { Fault.Interrupted } else { Fault.Clean }
+        if byte == 0xf6 { return Step { fault, message: .Some(Message { status: byte, tick }) } }
+        if byte == 0xf4 || byte == 0xf5 { return Step { fault: .Reserved } }
+        p.status = byte
+        p.pending = true
+        return Step { fault }
+    }
+    if p.status == 0 { return Step { fault: .Orphan } }
+    if p.status == 0xf0 {
+        if p.discard { return Step {} }
+        if p.used >= body.len() {
+            p.discard = true
+            return Step { fault: .Oversize }
+        }
+        body[p.used] = byte
+        p.used += 1
+        return Step {}
+    }
+    if width(p.status) == 3 && p.used == 0 {
+        p.first = byte
+        p.used = 1
+        p.pending = true
+        return Step {}
+    }
+    let a = if p.used == 0 { byte } else { p.first }
+    let b = if p.used == 0 { 0u8 } else { byte }
+    let status = p.status
+    if status >= 0xf0 { p.status = 0 }
+    p.pending = false
+    p.used = 0
+    Step { message: .Some(Message { status, a, b, tick }) }
+}
+
+/// Update running status only after a complete write. Use one writer per cable.
+/// Set running to zero after loss or any external system common or SysEx write.
+pub fn encode(m: Message, mut running: u8, mut out: [u8]) -> u64 {
+    if !valid_short(m) { return 0 }
+    let len = width(m.status).to_u64()
+    let skip = m.status < 0xf0 && m.status == running
+    let n = if skip { len - 1 } else { len }
+    if out.len() < n { return 0 }
+    if !skip { out[0] = m.status }
+    if len >= 2 { out[n - (len - 1)] = m.a }
+    if len == 3 { out[n - 1] = m.b }
+    if m.status < 0xf8 { running = if m.status < 0xf0 { m.status } else { 0 } }
+    n
+}
+
+/// Frame a seven-bit payload. Never write a partial packet.
+pub fn exclusive(data: [u8], mut running: u8, mut out: [u8]) -> u64 {
+    if out.len() < 2 || data.len() > out.len() - 2 { return 0 }
+    for b in data { if b >= 128 { return 0 } }
+    out[0] = 0xf0
+    for i in 0..data.len() { out[i + 1] = data[i] }
+    out[data.len() + 1] = 0xf7
+    running = 0
+    data.len() + 2
+}

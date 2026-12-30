@@ -1,0 +1,225 @@
+namespace orng.midi
+
+// M2-104-UM Appendix D. Preserve the center exactly. In the upper half
+// fill low bits by repeating the pattern below the source's top bit.
+priv fn widen7(v: u8) -> u32 {
+    let x = v.to_u32()
+    if x <= 64 { return x << 25 }
+    let r = x & 63
+    (x << 25) | (r << 19) | (r << 13) | (r << 7) | (r << 1) | (r >> 5)
+}
+
+priv fn widen14(v: u16) -> u32 {
+    let x = v.to_u32()
+    if x <= 8192 { return x << 18 }
+    let r = x & 8191
+    (x << 18) | (r << 5) | (r >> 8)
+}
+
+@derive(Copy)
+priv struct Selection {
+    priv bank: Option<u16> = .None
+    priv opcode: u8 = 0
+    priv known: u8 = 0
+    priv high: u8 = 0
+    priv low: u8 = 0
+    priv coarse: Option<u8> = .None
+    priv pending: bool = false
+}
+
+/// Allocate one translator per physical cable and destination group.
+/// Replace on reconnect or stream discontinuity.
+pub struct Translator {
+    priv group: u8
+    priv lane: [Selection; 16] = [Selection {}; 16]
+}
+
+pub fn translator(group: u8) -> Option<Translator> {
+    if group >= 16 { return .None }
+    .Some(Translator { group })
+}
+
+@derive(Copy, Eq)
+pub enum Translation { Invalid, Buffered, Packet(Ump), Pair(Ump, Ump) }
+
+priv fn translated(p: Option<Ump>) -> Translation {
+    if p is .Some(value) { return .Packet(value) }
+    .Invalid
+}
+
+priv fn absolute(s: Selection, group: u8, channel: u8, fine: u8) -> Option<Ump> {
+    if s.known != 3 || (s.high == 127 && s.low == 127) { return .None }
+    let coarse = s.coarse ?? return .None
+    voice2(Voice2 {
+        group, status: s.opcode + channel, index: s.high, detail: s.low,
+        value: widen14(pair(coarse, fine))
+    })
+}
+
+priv fn finish_coarse(mut s: Selection, group: u8, channel: u8) -> Option<Ump> {
+    if !s.pending { return .None }
+    s.pending = false
+    absolute(s, group, channel, 0)
+}
+
+/// Flush a trailing CC6 if a device sends no CC38. The caller owns timeout.
+/// A later CC38 may still refine the same selection.
+pub fn flush_parameter(mut t: Translator, channel: u8) -> Option<Ump> {
+    if channel > 15 { return .None }
+    finish_coarse(mut t.lane[channel.to_u64()], t.group, channel)
+}
+
+priv fn select_cc(n: u8) -> bool { n >= 98 && n <= 101 }
+
+priv fn compound_cc(n: u8) -> bool {
+    n == 0 || n == 32 || n == 6 || n == 38 || select_cc(n)
+}
+
+priv fn translate_cc(mut s: Selection, group: u8, m: Message) -> Translation {
+    let n = m.a
+    let v = m.b
+    let ch = m.status & 15
+    if n == 0 || n == 32 {
+        let bank = s.bank ?? 0u16
+        if n == 0 { s.bank = .Some((bank & 127) | (v.to_u16() << 7)) }
+        else { s.bank = .Some((bank & 16256) | v.to_u16()) }
+        return .Buffered
+    }
+    if select_cc(n) || n == 6 {
+        let prior = finish_coarse(mut s, group, ch)
+        if n == 6 {
+            if s.known == 3 && (s.high != 127 || s.low != 127) {
+                s.coarse = .Some(v)
+                s.pending = true
+            }
+        } else {
+            let opcode = if n >= 100 { 0x20u8 } else { 0x30u8 }
+            if s.opcode != opcode { s.known = 0 }
+            let high = n == 99 || n == 101
+            if s.opcode != opcode || (high && s.high != v) || (!high && s.low != v) {
+                s.coarse = .None
+            }
+            s.opcode = opcode
+            if high {
+                s.known = s.known | 2
+                s.high = v
+            } else {
+                s.known = s.known | 1
+                s.low = v
+            }
+        }
+        if prior is .Some(p) { return .Packet(p) }
+        return .Buffered
+    }
+    if n == 38 {
+        s.pending = false
+        if absolute(s, group, ch, v) is .Some(p) { return .Packet(p) }
+        return .Buffered
+    }
+    let packet = voice2(Voice2 { group, status: m.status, index: n, value: widen7(v) }) ?? return .Invalid
+    if n == 121 || n == 96 || n == 97 {
+        let prior = finish_coarse(mut s, group, ch)
+        s.coarse = .None
+        if n == 121 { s = Selection { bank: s.bank } }
+        if prior is .Some(p) { return .Pair(p, packet) }
+    }
+    .Packet(packet)
+}
+
+/// Short MIDI 1 to UMP. Buffered covers partial and null selections.
+/// Pair emits a pending coarse edit before CC96, 97 or 121. System Reset
+/// drops all pending state. Both 127/127 selectors are null in translation
+/// (raw CCs are still available for device-specific NRPN 16383).
+/// One bank half is sufficient, with the missing half initially zero.
+/// CC96/97 and ordinary 14-bit CC halves stay independent CC messages.
+/// Use the SysEx7 packetizer for F0. Timestamps travel separately.
+pub fn upgrade(mut t: Translator, m: Message) -> Translation {
+    if !valid_short(m) { return .Invalid }
+    let group = t.group
+    if m.status >= 0xf0 {
+        if m.status == 0xff { t = Translator { group } }
+        return translated(short_ump(group, m))
+    }
+    let ch = m.status & 15
+    let c = ch.to_u64()
+    match m.status >> 4 {
+        8 | 9 => {
+            if m.status >= 0x90 && m.b == 0 {
+                return translated(note2(group, ch, false, m.a, 0x8000, 0, 0))
+            }
+            translated(note2(group, ch, m.status >= 0x90, m.a, (widen7(m.b) >> 16).to_u16(), 0, 0))
+        }
+        10 => translated(voice2(Voice2 { group, status: m.status, index: m.a, value: widen7(m.b) }))
+        11 => translate_cc(mut t.lane[c], group, m)
+        12 => translated(program2(group, ch, m.a, t.lane[c].bank))
+        13 => translated(voice2(Voice2 { group, status: m.status, value: widen7(m.a) }))
+        14 => translated(voice2(Voice2 { group, status: m.status, value: widen14(pair(m.b, m.a)) }))
+        _ => .Invalid
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Batch {
+    pub count: u64
+    pub events: [Message; 4]
+}
+
+/// UMP to one selected cable. Reject crossed groups and untranslatable
+/// messages before emitting anything. Emit count entries, in order, as one
+/// transaction. Note attributes are dropped. Resolution is truncated.
+/// Refuse ambiguous native MIDI 2 CC96 and CC97. See downgrade_direct.
+pub fn downgrade(group: u8, p: Ump, tick: u64) -> Option<Batch> {
+    if decode2(p) is .Some(v) {
+        if (v.status >> 4) == 11 && (v.index == 96 || v.index == 97) { return .None }
+    }
+    downgrade_direct(group, p, tick)
+}
+
+/// Direct CC conversion. Only use this for a destination that explicitly
+/// handles CC96/97 independently or whose current parameter you control.
+/// MIDI 2 CC96/97 do not carry a parameter number. To preserve a MIDI 1
+/// selection through a UMP cable use short_ump throughout instead.
+pub fn downgrade_direct(group: u8, p: Ump, tick: u64) -> Option<Batch> {
+    if ump_group(p) != .Some(group) { return .None }
+    let out = Batch { count: 1, events: [Message { status: 0 }; 4] }
+    if short_message(p, tick) is .Some(m) {
+        out.events[0] = m
+        return .Some(out)
+    }
+    let v = decode2(p) ?? return .None
+    let op = v.status >> 4
+    let cc = 0xb0u8 + (v.status & 15)
+    let high = (v.value >> 25).to_u8()
+    let low = ((v.value >> 18) & 127).to_u8()
+    let m = Message { status: v.status, tick }
+    match op {
+        2 | 3 => {
+            if v.index == 127 && v.detail == 127 { return .None }
+            let base = if op == 2 { 101u8 } else { 99u8 }
+            out.count = 4
+            out.events[0] = Message { status: cc, a: base, b: v.index, tick }
+            out.events[1] = Message { status: cc, a: base - 1, b: v.detail, tick }
+            out.events[2] = Message { status: cc, a: 6, b: high, tick }
+            out.events[3] = Message { status: cc, a: 38, b: low, tick }
+            return .Some(out)
+        }
+        8 | 9 | 10 | 11 => {
+            if op == 11 && compound_cc(v.index) { return .None }
+            m.a = v.index
+            m.b = if op == 9 && high == 0 { 1u8 } else { high }
+        }
+        12 => {
+            m.a = (v.value >> 24).to_u8()
+            if v.detail == 1 {
+                out.count = 3
+                out.events[0] = Message { status: cc, a: 0, b: ((v.value >> 8) & 127).to_u8(), tick }
+                out.events[1] = Message { status: cc, a: 32, b: (v.value & 127).to_u8(), tick }
+            }
+        }
+        13 => { m.a = high }
+        14 => { m.a = low; m.b = high }
+        _ => return .None
+    }
+    out.events[out.count - 1] = m
+    .Some(out)
+}

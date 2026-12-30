@@ -1,0 +1,7 @@
+Package {
+    name: "soundday"
+    entry: "soundday.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

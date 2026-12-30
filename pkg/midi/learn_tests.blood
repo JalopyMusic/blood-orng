@@ -1,0 +1,159 @@
+namespace orng.midi
+
+priv fn identity() -> Focus {
+    Focus { source: 0xfedcba9876543210, generation: 4, target: 0x123456789abcdef0 }
+}
+
+priv fn teach(mode: Response) -> Binding {
+    let f = identity()
+    Binding { source: f.source, target: f.target, cc: 11, group: 15, channel: 15, mode }
+}
+
+priv fn touch(mut k: Mapping, raw: u8, current: u32) -> Command {
+    move_cc(mut k, identity(), 15, Message { status: 0xbf, a: 11, b: raw }, current)
+}
+
+test "saved mappings cover all modes and detect truncation and every one bit error" {
+    for mode in [Response.Absolute, .Pickup, .Toggle, .Momentary, .Trigger, .Offset, .Twos, .SignMagnitude] {
+        let b = Binding { low: 0xffffffff, high: 0, step: 7, ..teach(mode) }
+        if save_binding(b) is .Some(bytes) {
+            assert bytes.len() == 40
+            assert load_binding(bytes) == .Some(b)
+            for i in 0..40 {
+                assert load_binding(bytes[..i]) is .None
+                for j in 0..8 {
+                    let saved = bytes[i]
+                    bytes[i] = saved ^ (1u8 << j.to_u8())
+                    assert load_binding(bytes) is .None
+                    bytes[i] = saved
+                }
+            }
+            bytes.push(0)
+            assert load_binding(bytes) is .None
+        } else { assert false }
+    }
+}
+
+test "learn ignores selector transactions and unrelated inputs do not prime a pickup" {
+    let f = identity()
+    let m = Message { status: 0xbf, a: 11, b: 127 }
+    for n in 0..128 {
+        let event = Message { a: n.to_u8(), ..m }
+        let forbidden = n >= 120 || n == 0 || n == 32 || n == 6 || n == 38 || n == 88 || (n >= 96 && n <= 101)
+        if learn_cc(f, 15, .Pickup, event) is .Some(b) {
+            assert !forbidden && b.cc == n.to_u8()
+        } else { assert forbidden }
+    }
+    if mapping(teach(.Pickup), 4) is .Some(active) {
+        let k = active
+        assert move_cc(mut k, Focus { target: 1, ..f }, 15, m, 5) == .Skip
+        assert move_cc(mut k, Focus { source: 1, ..f }, 15, m, 5) == .Skip
+        assert move_cc(mut k, Focus { generation: 1, ..f }, 15, m, 5) == .Skip
+        assert move_cc(mut k, f, 1, m, 5) == .Skip
+        assert move_cc(mut k, f, 15, Message { status: 0xb0, ..m }, 5) == .Skip
+        assert move_cc(mut k, f, 15, Message { a: 12, ..m }, 5) == .Skip
+        assert touch(mut k, 128, 5) == .Skip
+        assert touch(mut k, 0, 5) == .Waiting
+        assert touch(mut k, 127, 6) == .Waiting
+        assert touch(mut k, 0, 6) == .Set(0)
+        assert touch(mut k, 64, 0) == .Set(0x80000000)
+    } else { assert false }
+}
+
+test "both travel directions preserve resolution and exact endpoints" {
+    for flip in 0..2 {
+        let b = teach(.Absolute)
+        if flip == 1 { b.low = 0xffffffff; b.high = 0 }
+        if mapping(b, 4) is .Some(active) {
+            let k = active
+            for v in [0u32, 1, 31, 100000, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff] {
+                let p = Ump { words: [0x4fbf0b00, v, 0, 0] }
+                let expected = if flip == 0 { v } else { 0xffffffffu32 - v }
+                assert move_ump(mut k, identity(), p, 0) == .Set(expected)
+            }
+            for raw in 0..128 {
+                let p = Ump { words: [0x2fbf0b00 | raw.to_u32(), 0, 0, 0] }
+                assert move_ump(mut k, identity(), p, 0) == touch(mut k, raw.to_u8(), 0)
+            }
+        } else { assert false }
+    }
+}
+
+test "relative detents saturate with huge steps and reversed travel" {
+    for mode in [Response.Twos, .Offset, .SignMagnitude] {
+        let b = Binding { low: 950, high: 1, step: 2, ..teach(mode) }
+        if mapping(b, 4) is .Some(active) {
+            let k = active
+            let inc = if mode == .Offset { 65u8 } else { 1u8 }
+            let dec = if mode == .Offset { 63u8 } else if mode == .Twos { 127u8 } else { 65u8 }
+            assert touch(mut k, inc, 100) == .Set(98)
+            assert touch(mut k, dec, 100) == .Set(102)
+            assert touch(mut k, dec, 949) == .Set(950)
+            assert touch(mut k, inc, 0) == .Set(1)
+            assert touch(mut k, if mode == .Offset { 64u8 } else { 0u8 }, 105) == .Skip
+        } else { assert false }
+        let huge = Binding { step: 0xffffffff, ..teach(mode) }
+        if mapping(huge, 4) is .Some(active) {
+            let k = active
+            assert touch(mut k, if mode == .Offset { 127u8 } else { 63u8 }, 100) == .Set(0xffffffff)
+            assert touch(mut k, if mode == .Offset { 0u8 } else { 126u8 }, 100) == .Set(0)
+        } else { assert false }
+    }
+}
+
+test "buttons act once per edge and a retired capture cannot return" {
+    for mode in [Response.Trigger, .Toggle, .Momentary] {
+        let b = Binding { low: 8, high: 7, ..teach(mode) }
+        if mapping(b, 4) is .Some(active) {
+            let k = active
+            assert touch(mut k, 0, 8) == .Skip
+            let action: Command = if mode == .Trigger { .Fire } else { .Set(7) }
+            assert touch(mut k, 64, 8) == action
+            assert touch(mut k, 127, 7) == .Skip
+            let release: Command = if mode == .Momentary { .Set(8) } else { .Skip }
+            assert touch(mut k, 63, 7) == release
+            assert touch(mut k, 64, 7) == (if mode == .Toggle { Command.Set(8) } else { action })
+            assert retire_mapping(mut k, identity(), 7) == release
+            assert retire_mapping(mut k, identity(), 7) == .Skip
+            assert touch(mut k, 0, 8) == .Skip
+            assert touch(mut k, 127, 8) == .Skip
+        } else { assert false }
+    }
+}
+
+test "reconnecting with a button held requires a release before the next press" {
+    for mode in [Response.Trigger, .Toggle, .Momentary] {
+        if mapping(teach(mode), 4) is .Some(active) {
+            let k = active
+            assert touch(mut k, 127, 0) == .Waiting
+            assert touch(mut k, 64, 0) == .Waiting
+            assert touch(mut k, 0, 0) == .Skip
+            assert touch(mut k, 127, 0) == (if mode == .Trigger { Command.Fire } else { Command.Set(0xffffffff) })
+        } else { assert false }
+    }
+}
+
+test "program changes rearm pickup at the same value on either protocol" {
+    for native in 0..2 {
+        let k = mapping(Binding { high: 12800, ..teach(.Pickup) }, 4) ?? fail FileError.State
+        let f = identity()
+        assert touch(mut k, 127, 100000) == .Waiting
+        assert touch(mut k, 64, 6400) == .Set(6400)
+        if native == 1 {
+            let p = program2(15, 15, 17, .Some(31)) ?? fail FileError.State
+            assert move_ump(mut k, f, p, 6400) == .Skip
+        } else {
+            assert move_cc(mut k, f, 15, Message { status: 0xcf, a: 8 }, 6400) == .Skip
+        }
+        assert touch(mut k, 0, 6400) == .Waiting
+    }
+}
+
+test "momentary releases never overwrite an external value" {
+    let k = mapping(teach(.Momentary), 4) ?? fail FileError.State
+    assert touch(mut k, 0, 0) == .Skip
+    assert touch(mut k, 127, 0) == .Set(0xffffffff)
+    assert touch(mut k, 0, 7200) == .Skip
+    assert touch(mut k, 127, 7200) == .Set(0xffffffff)
+    assert retire_mapping(mut k, identity(), 7200) == .Skip
+}

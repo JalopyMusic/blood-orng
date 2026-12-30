@@ -8,6 +8,7 @@ No dates here. A line moves up when it works on a real machine.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
 - A window of your own on the Mac, for plug-ins with one knob.
+- MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
 
 ## Being built
 
@@ -15,7 +16,7 @@ No dates here. A line moves up when it works on a real machine.
 - **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
 - **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
 - **More than one knob in a window.** In progress.
-- **MIDI, FM and more of the offline host.** Written and tested. They are the next parts to be published.
+- **More of the offline host.** Presets, tempo, side-chain and latency. Written, and next to be published.
 
 ## Not started
 

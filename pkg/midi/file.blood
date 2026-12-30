@@ -1,0 +1,191 @@
+namespace orng.midi
+
+@derive(Copy, Eq, Show)
+pub enum FileError {
+    Header, Division, TrackCount, Chunk, Truncated, Variable, Order, Overflow,
+    Status, Data, Exclusive, Meta, End, State
+}
+
+/// A validated track range. Count includes End of Track.
+@derive(Copy)
+pub struct Track {
+    pub start: u64
+    pub end: u64
+    pub count: u64
+    pub end_tick: u64
+}
+
+pub struct FileIndex {
+    pub format: u16
+    pub division: u16
+    pub tracks: Vec<Track>
+}
+
+/// Meta has status FF and type in a. F0 and F7 preserve file packet
+/// boundaries. For all three, data and size identify a span in the file.
+/// Channel events have the fully expanded status and zero size.
+@derive(Copy, Eq)
+pub struct Event {
+    pub tick: u64
+    pub status: u8
+    pub a: u8 = 0
+    pub b: u8 = 0
+    pub data: u64 = 0
+    pub size: u64 = 0
+}
+
+@derive(Copy)
+pub struct Cursor {
+    priv pos: u64
+    priv end: u64
+    priv time: u64 = 0
+    priv running: u8 = 0
+    priv split: bool = false
+    priv sent: bool = false
+    priv done: bool = false
+}
+
+pub fn events(t: Track) -> Cursor { Cursor { pos: t.start, end: t.end } }
+
+priv fn division_ok(value: u16) -> bool {
+    if value < 32768 { return value != 0 }
+    let rate = value / 256
+    (value & 255) != 0 && (rate == 232 || rate == 231 || rate == 227 || rate == 226)
+}
+
+priv fn byte_at(bytes: [u8], mut at: u64, limit: u64) -> u8 fails { FileError } {
+    if at >= limit { fail FileError.Truncated }
+    let v = bytes[at]
+    at += 1
+    v
+}
+
+priv fn read_vlq(bytes: [u8], mut at: u64, limit: u64) -> u64 fails { FileError } {
+    let value = 0u64
+    for _ in 0..4 {
+        let b = byte_at(bytes, mut at, limit)?
+        value = value * 128 + (b & 127).to_u64()
+        if b < 128 { return value }
+    }
+    fail FileError.Variable
+}
+
+priv fn check_meta(n: u8, data: [u8]) fails { FileError } {
+    let len = data.len()
+    if n >= 128 { fail FileError.Meta }
+    if n == 0x2f && len != 0 { fail FileError.End }
+    if n == 0 && len == 1 { fail FileError.Meta }
+    if n == 0x20 && (len == 0 || data[0] >= 16) { fail FileError.Meta }
+    if n == 0x21 && len == 0 { fail FileError.Meta }
+    if n == 0x51 && (len < 3 || (data[0] == 0 && data[1] == 0 && data[2] == 0)) {
+        fail FileError.Meta
+    }
+    if (n == 0x54 && len < 5) || (n == 0x58 && len < 4) || (n == 0x59 && len < 2) {
+        fail FileError.Meta
+    }
+    if n == 0x54 {
+        if data[4] > 99 || unpack_time(data[0], data[1], data[2], data[3]) is .None { fail FileError.Meta }
+    }
+    if n == 0x59 {
+        if (data[0] > 7 && data[0] < 249) || data[1] > 1 { fail FileError.Meta }
+    }
+}
+
+/// Escapes outside a split SysEx can contain arbitrary bytes.
+priv fn split_after(split: bool, s: u8, data: [u8]) -> bool fails { FileError } {
+    if s == 0xf0 && split { fail FileError.Exclusive }
+    if s == 0xf7 && !split { return false }
+    for i in 0..data.len() {
+        if data[i] == 0xf7 && i + 1 == data.len() { return false }
+        if data[i] >= 128 { fail FileError.Exclusive }
+    }
+    true
+}
+
+/// Unchanged cursor on failure. Pass the complete original byte slice.
+pub fn read_event(mut it: Cursor, bytes: [u8]) -> Option<Event> fails { FileError } {
+    if it.end > bytes.len() || it.pos > it.end { fail FileError.Truncated }
+    if it.done { return .None }
+    if it.pos == it.end { fail FileError.End }
+    let pos = it.pos
+    let delta = read_vlq(bytes, mut pos, it.end)?
+    if delta > std.u64.MAX - it.time { fail FileError.Overflow }
+    let tick = it.time + delta
+    let s = byte_at(bytes, mut pos, it.end)?
+    if s == 0xff || s == 0xf0 || s == 0xf7 {
+        let a = if s == 0xff { byte_at(bytes, mut pos, it.end)? } else { 0u8 }
+        let size = read_vlq(bytes, mut pos, it.end)?
+        if size > it.end - pos { fail FileError.Truncated }
+        let end = pos + size
+        let data = bytes[pos..end]
+        if s == 0xff {
+            check_meta(a, data)?
+            if (a == 0 || a == 0x54) && (it.sent || tick != 0) { fail FileError.Meta }
+            if a == 0x2f {
+                if it.split || end != it.end { fail FileError.End }
+                it.done = true
+            }
+        } else {
+            let split = split_after(it.split, s, data)?
+            it.split = split
+            it.sent = true
+        }
+        it.running = 0
+        it.pos = end
+        it.time = tick
+        return .Some(Event { tick, status: s, a, data: pos, size })
+    }
+    if it.split { fail FileError.Exclusive }
+    let status = if s < 128 { it.running } else { s }
+    if status < 128 || status >= 0xf0 { fail FileError.Status }
+    let a = if s < 128 { s } else { byte_at(bytes, mut pos, it.end)? }
+    let b = if width(status) == 3 { byte_at(bytes, mut pos, it.end)? } else { 0u8 }
+    if a >= 128 || b >= 128 { fail FileError.Data }
+    it.running = status
+    it.sent = true
+    it.time = tick
+    it.pos = pos
+    .Some(Event { tick, status, a, b })
+}
+
+/// Index SMF 0/1/2 on the control thread. Skip unknown chunks by their
+/// declared lengths. Validate all events before exposing any track.
+pub fn read_file(bytes: [u8]) -> FileIndex fails { FileError } {
+    if bytes.len() < 14 || std.bytes.cmp(bytes[..4], b"MThd") != .Equal { fail FileError.Header }
+    let r = std.bytes.Reader.new(bytes[4..14])
+    let size = (r.u32_be() ?? 0).to_u64()
+    let format = r.u16_be() ?? 3
+    let total = (r.u16_be() ?? 0).to_u64()
+    let division = r.u16_be() ?? 0
+    if size < 6 || size > bytes.len() - 8 || format > 2 { fail FileError.Header }
+    if total == 0 || (format == 0 && total != 1) { fail FileError.TrackCount }
+    if !division_ok(division) { fail FileError.Division }
+    let pos = size + 8
+    let tracks: Vec<Track> = []
+    while pos < bytes.len() {
+        if bytes.len() - pos < 8 { fail FileError.Chunk }
+        let is_track = std.bytes.cmp(bytes[pos..pos + 4], b"MTrk") == .Equal
+        if std.bytes.cmp(bytes[pos..pos + 4], b"MThd") == .Equal { fail FileError.Header }
+        let start = pos + 8
+        let chunk = std.bytes.Reader.new(bytes[pos + 4..start])
+        let length = (chunk.u32_be() ?? 0).to_u64()
+        if length > bytes.len() - start { fail FileError.Chunk }
+        pos = start + length
+        if is_track {
+            if tracks.len() >= total { fail FileError.TrackCount }
+            let t = Track { start, end: pos, count: 0, end_tick: 0 }
+            let it = events(t)
+            while !it.done {
+                let event = read_event(mut it, bytes)? ?? fail FileError.End
+                if format == 1 && !tracks.is_empty() && event.status == 0xff {
+                    if event.a == 0x51 || event.a == 0x54 { fail FileError.Meta }
+                }
+                t.count += 1
+            }
+            t.end_tick = it.time
+            tracks.push(t)
+        }
+    }
+    if tracks.len() != total { fail FileError.TrackCount }
+    FileIndex { format, division, tracks }
+}

@@ -1,0 +1,66 @@
+namespace clockcycle
+
+// A sub-ulp nudge precedes an exact wrap and reversal. Compare the
+// final level with the rational clock, not another oscillator.
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.TableError } {
+    let rate = orng.sound.Rate.new(96000)?
+    let ring = orng.sound.PartialOsc.new(0.875)
+    let _ = ring.step(rate,-std.f64.from_bits(110.0f64.to_bits()+375),.Sine)
+    let _ = ring.step(rate,110.0,.Sine)
+    for freq in [440.0f64,-440.0] {
+        for fs in [96000u32,95999,96001] {
+            let _ = ring.step(orng.sound.Rate.new(fs)?,freq,.Sine)
+        }
+    }
+    if ring.phase() != 0.875 { return 1 }
+    let tiny = 1.0 / 36028797018963968.0
+    let a = orng.sound.Rate.new(48000)?
+    let b = orng.sound.Rate.new(44100)?
+    let layered = orng.sound.PartialOsc.new(0.25)
+    for hz in [1.0e-20f64, 1.0e-45, -1.0e-20, -12000.0] {
+        let _ = layered.step(a,hz,.Sine)
+    }
+    if layered.phase() != 1.0e-45/48000.0 { return 1 }
+    let quarter = orng.sound.PartialOsc.new(std.f64.from_bits(0.125f64.to_bits()+1))
+    let near = orng.sound.PartialOsc.new(-std.f64.from_bits((2.0*tiny).to_bits()-1))
+    let _ = quarter.step(a,6000.0,.Sine)
+    for sign in [1.0f64,-1.0] {
+        let _ = quarter.step(a,sign*178.0,.Sine)
+        let _ = near.step(a,sign*17834.0,.Sine)
+        if sign > 0.0 {
+            for hz in [3200.0f64,-3200.0] {
+                let _ = quarter.step(b,hz,.Sine)
+                let _ = near.step(b,-hz,.Sine)
+            }
+        }
+    }
+    if quarter.phase() != 0.25 || near.phase() != 0.0 { return 1 }
+    let start = std.f64.from_bits(23*4503599627370496)
+    let quiet = orng.sound.PartialOsc.new(start)
+    let _ = quiet.step(a,std.f64.from_bits(48000*2097152+1),.Sine)
+    if quiet.phase().to_bits() != start.to_bits()+1 { return 1 }
+    let boundary = orng.sound.PartialOsc.new(-2.0*tiny)
+    let _ = boundary.step(rate, -1.0e-28, .Sine)
+    if boundary.phase() != std.f64.from_bits(1.0f64.to_bits()-1) { return 1 }
+    let closed = orng.sound.PartialOsc.new(0.533)
+    for hz in [48000u32, 44100, 8000, 384000] {
+        let other = orng.sound.Rate.new(hz)?
+        let _ = closed.step(other, 440.0, .Sine)
+        let _ = closed.step(other, -440.0, .Sine)
+        if closed.phase() != 0.533 { return 1 }
+    }
+    let osc = orng.sound.PartialOsc.new(0.75)
+    let bank = orng.sound.Bank.new([1.0], [0.0])?
+    let forward = orng.sound.PartialOsc.new(0.125)
+    let high = orng.sound.PartialOsc.new(0.375)
+    for _ in 0..32000 {
+        for hz in [-96000.0f64 * tiny, 24000.0, -24000.0] {
+            let _ = osc.step(rate, hz, .Sine)
+            let _ = forward.table(rate, 997.0, bank)
+            let _ = high.morph(rate, -47999.0, bank, bank, 0.5)
+        }
+    }
+    if std.f64.abs(osc.phase() - (0.75 - 32000.0 * tiny)) > 1.0e-16 ||
+        std.f64.abs(forward.phase() - 0.125) > 1.0e-16 ||
+        std.f64.abs(high.phase() - 0.375) > 1.0e-16 { 1 } else { 0 }
+}

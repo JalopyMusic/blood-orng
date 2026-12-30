@@ -1,0 +1,7 @@
+Package {
+    name: "partials"
+    entry: "partials.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

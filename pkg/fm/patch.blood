@@ -1,0 +1,54 @@
+namespace orng.fm
+
+/// All times in milliseconds. Attack to full level, settle to sustain,
+/// then release from the current value. Zero is an explicit hard edge.
+@derive(Copy)
+pub struct Envelope {
+    pub attack: f64
+    pub decay: f64
+    pub sustain: f64
+    pub release: f64
+}
+
+/// Set amount to 1 for a unit sine. Output is a signed linear mix send.
+/// Every input is in radians per unit of the earlier operator's signal.
+@derive(Copy)
+pub struct Operator {
+    pub ratio: f64
+    pub offset_hz: f64
+    pub amount: f64
+    pub velocity: f64
+    pub tracking: f64
+    pub feedback: f64
+    pub inputs: [f64; 6]
+    pub output: f64
+    pub env: Envelope
+}
+
+pub fn Operator.sine(ratio: f64, output: f64) -> Operator {
+    Operator {
+        ratio, offset_hz: 0.0, amount: 1.0, velocity: 0.0, tracking: 0.0,
+        feedback: 0.0, inputs: [0.0; 6], output,
+        env: Envelope { attack: 0.0, decay: 0.0, sustain: 1.0, release: 80.0 }
+    }
+}
+
+/// Operators run in array order. Fan in, fan out, mix and stack freely.
+@derive(Copy)
+pub struct Patch { pub ops: [Operator; 6] }
+
+pub fn Patch.empty() -> Patch {
+    let op = Operator.sine(1.0, 0.0)
+    op.amount = 0.0
+    Patch { ops: [op; 6] }
+}
+
+/// Pure two-operator PM. Constant sinusoidal modulation at index beta
+/// gives a deviation of beta times the modulator frequency, in Hz.
+pub fn Patch.pair(carrier: f64, modulator: f64, beta: f64) -> Patch {
+    let p = Patch.empty()
+    p.ops[0] = Operator.sine(modulator, 0.0)
+    p.ops[1] = Operator.sine(carrier, 1.0)
+    p.ops[1].inputs[0] = beta
+    p
+}

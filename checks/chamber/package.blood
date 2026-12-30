@@ -1,0 +1,7 @@
+Package {
+    name: "chamber"
+    entry: "chamber.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

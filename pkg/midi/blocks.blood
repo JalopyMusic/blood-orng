@@ -1,0 +1,142 @@
+namespace orng.midi
+
+/// Directions and UI hints are from the remote block's point of view.
+/// Bit 0 receives, bit 1 transmits. Hint 0 is unspecified. A MIDI 1 port
+/// spans one group. midi1 1 is unrestricted, 2 is DIN bandwidth.
+@derive(Copy, Eq)
+pub struct FunctionBlock {
+    pub number: u8
+    pub active: bool = true
+    pub direction: u8
+    pub hint: u8 = 0
+    pub midi1: u8 = 0
+    pub first: u8
+    pub groups: u8
+    pub ci: u8 = 0
+    pub streams: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub enum BlockControl { Query(u8, u8), Description(FunctionBlock), Invalid, Other }
+
+priv fn block_ok(b: FunctionBlock) -> bool {
+    b.number < 32 && b.direction > 0 && b.direction < 4 && (b.hint & b.direction) == b.hint &&
+        b.midi1 < 3 && (b.midi1 == 0 || b.groups == 1) &&
+        b.first < 16 && b.groups > 0 && b.groups <= 16 - b.first
+}
+
+/// 255 queries all blocks. Filter bit 0 asks for info and bit 1 for names.
+pub fn block_query(number: u8, selection: u8) -> Option<Ump> {
+    if (number >= 32 && number != 255) || selection >= 4 { return .None }
+    .Some(Ump { words: [0xf0100000 | (number.to_u32() << 8) | selection.to_u32(), 0, 0, 0] })
+}
+
+pub fn block_info(b: FunctionBlock) -> Option<Ump> {
+    if !block_ok(b) { return .None }
+    let active = if b.active { 128u8 } else { 0u8 }
+    let p = Ump { words: [0xf0110000, 0, 0, 0] }
+    put_octet(mut p, 2, active | b.number)
+    put_octet(mut p, 3, (b.hint << 4) | (b.midi1 << 2) | b.direction)
+    put_octet(mut p, 4, b.first)
+    put_octet(mut p, 5, b.groups)
+    put_octet(mut p, 6, b.ci)
+    put_octet(mut p, 7, b.streams)
+    .Some(p)
+}
+
+pub fn block_control(p: Ump) -> BlockControl {
+    if p.words[0] >> 28 != 15 { return .Other }
+    let status = (p.words[0] >> 16) & 1023
+    if status != 16 && status != 17 { return .Other }
+    if octet(p, 0) != 240 { return .Invalid }
+    let n = octet(p, 2)
+    let flags = octet(p, 3)
+    if status == 16 {
+        if n >= 32 && n != 255 { return .Invalid }
+        return .Query(n, flags & 3)
+    }
+    let b = FunctionBlock {
+        number: n & 127, active: n >= 128, direction: flags & 3, hint: (flags >> 4) & 3,
+        midi1: (flags >> 2) & 3, first: octet(p, 4), groups: octet(p, 5),
+        ci: octet(p, 6), streams: octet(p, 7)
+    }
+    if !block_ok(b) { return .Invalid }
+    .Description(b)
+}
+
+@derive(Copy, Eq)
+pub enum Revision { Stale, Ignored, Retired, Added, Same, Changed(FunctionBlock) }
+
+/// Each bit indexes a Function Block. Multiple blocks may overlap. A
+/// group's source mask describes candidates, never a unique sender ID.
+@derive(Copy, Eq)
+pub struct Routes { pub sources: u32, pub destinations: u32 }
+
+pub struct Topology {
+    priv session: u64
+    priv endpoint: Endpoint
+    priv entries: [Option<FunctionBlock>; 32]
+    priv count: u8 = 0
+}
+
+/// Use a lifetime-unique session for each subscription. Capture it in
+/// every callback. UMPs have no generation marker of their own.
+pub fn topology(session: u64, endpoint: Endpoint) -> Option<Topology> {
+    if session == 0 || !endpoint_ok(endpoint) { return .None }
+    .Some(Topology { session, endpoint, entries: [.None; 32] })
+}
+
+pub fn retire_topology(mut t: Topology, session: u64) -> bool {
+    if session == 0 || t.session != session { return false }
+    t.session = 0
+    true
+}
+
+/// Use one serialized subscription. Retire on loss or a changed Endpoint.
+/// Retired means drain all voices. On Changed drain the previous block's
+/// groups before dispatching further traffic. Unrelated UMPs are ignored.
+pub fn describe_block(mut t: Topology, session: u64, packet: Ump) -> Revision {
+    if t.session == 0 || session != t.session { return .Stale }
+    // Only an Info Notification claims to describe an actual route.
+    // A damaged incoming question cannot revoke our learned topology.
+    if (packet.words[0] & 0xf3ff0000) != 0xf0110000 { return .Ignored }
+    let decoded = block_control(packet)
+    if decoded is .Description(b) {
+        if b.number >= t.endpoint.blocks || (t.endpoint.fixed && !b.active) {
+            t.session = 0
+            return .Retired
+        }
+        let i = b.number.to_u64()
+        if t.entries[i] is .Some(before) {
+            if b == before { return .Same }
+            if t.endpoint.fixed { t.session = 0; return .Retired }
+            t.entries[i] = .Some(b)
+            return .Changed(before)
+        }
+        t.entries[i] = .Some(b)
+        t.count += 1
+        return .Added
+    }
+    if decoded == .Invalid { t.session = 0; return .Retired }
+    .Ignored
+}
+
+pub fn block_at(t: Topology, number: u8) -> Option<FunctionBlock> {
+    if t.session == 0 || t.count != t.endpoint.blocks || number >= t.count { return .None }
+    t.entries[number.to_u64()]
+}
+
+/// No route inference until every block has reported, including inactive
+/// blocks. A zero-block endpoint leaves routing to its transport.
+pub fn routes(t: Topology, group: u8) -> Option<Routes> {
+    if t.session == 0 || group >= 16 || t.count == 0 || t.count != t.endpoint.blocks { return .None }
+    let result = Routes { sources: 0, destinations: 0 }
+    for i in 0..t.count.to_u64() {
+        let b = t.entries[i] ?? return .None
+        if !b.active || group < b.first || group - b.first >= b.groups { continue }
+        let bit = 1u32 << b.number
+        if (b.direction & 2) != 0 { result.sources = result.sources | bit }
+        if (b.direction & 1) != 0 { result.destinations = result.destinations | bit }
+    }
+    .Some(result)
+}

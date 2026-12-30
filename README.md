@@ -90,6 +90,8 @@ sh examples/listen.sh
 
 This builds two more plug-ins, plays a tune through both and writes `build/listen/open.wav`, twelve seconds long. No audio device is opened. The bundles are beside the WAV.
 
+To hear them play something of yours, add a MIDI file: `sh examples/listen.sh YOUR.mid`. Every track and channel goes to Glint, which plays one note at a time.
+
 - [Glint](examples/glint) is a small synthesizer with one Brightness knob. On a Mac it draws its own window.
 - [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
 - [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
@@ -108,6 +110,17 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 4. Export `orng_process_held` in place of `orng_process_many`. It calls `orng.vst3.render_held` with your function, which receives the struct.
 
 Export `orng_tail` as well if the sound rings on after the input ends.
+
+## MIDI, FM and tests for sound
+
+| Package | What it does |
+| --- | --- |
+| [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
+| [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
+| [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
+| [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
+
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 41 short programs that use them, one line about each.
 
 ## Draw your own window on a Mac
 

@@ -1,0 +1,101 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum Label { EndpointName, Instance, BlockName(u8) }
+
+@derive(Eq)
+pub enum LabelEvent { More, Ready(str), Invalid, Other }
+
+/// Control thread. Allocate a separate reader per endpoint generation and
+/// label. Drop on loss. Multipart UMP text has no packet sequence numbers.
+pub struct LabelReader {
+    priv label: Label
+    priv bytes: [u8; 98]
+    priv used: u64 = 0
+}
+
+priv fn label_capacity(label: Label) -> u64 {
+    match label { .EndpointName => 98, .Instance => 42, .BlockName(n) => if n < 32 { 91 } else { 0 } }
+}
+
+priv fn label_status(label: Label) -> u8 {
+    match label { .EndpointName => 3, .Instance => 4, .BlockName(_) => 18 }
+}
+
+priv fn decode_label(label: Label, bytes: [u8]) -> Option<str> {
+    if bytes.len() == 0 || bytes.len() > label_capacity(label) { return .None }
+    for b in bytes {
+        if b == 0 || (label == .Instance && (b < 32 || b > 126)) { return .None }
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return .None }
+    .Some(text)
+}
+
+/// Nonempty UTF-8 endpoint and block names, printable ASCII instance IDs.
+/// Validate the entire label before generating any packets.
+pub fn label_packets(label: Label, bytes: [u8]) -> Option<Vec<Ump>> {
+    if decode_label(label, bytes) is .None { return .None }
+    let start = if label is .BlockName(_) { 3u64 } else { 2u64 }
+    let packets: Vec<Ump> = []
+    let offset = 0u64
+    while offset < bytes.len() {
+        let more = bytes.len() - offset > 16 - start
+        let form = if offset == 0 {
+            if more { 1u8 } else { 0u8 }
+        } else {
+            if more { 2u8 } else { 3u8 }
+        }
+        let p = Ump { words: [0; 4] }
+        put_octet(mut p, 0, 240 | (form << 2))
+        put_octet(mut p, 1, label_status(label))
+        if label is .BlockName(i) { put_octet(mut p, 2, i) }
+        for i in start..16 {
+            if offset == bytes.len() { break }
+            put_octet(mut p, i, bytes[offset])
+            offset += 1
+        }
+        packets.push(p)
+    }
+    .Some(packets)
+}
+
+pub fn label_reader(label: Label) -> Option<LabelReader> {
+    if label_capacity(label) == 0 { return .None }
+    .Some(LabelReader { label, bytes: [0; 98] })
+}
+
+/// Validate form and zero padding before appending. A broken sequence
+/// discards the partial label. A complete or start packet always starts
+/// fresh, including when the preceding name never finished.
+pub fn read_label(mut r: LabelReader, p: Ump) -> LabelEvent {
+    if (octet(p, 0) & 243) != 240 || octet(p, 1) != label_status(r.label) { return .Other }
+    let start = 2u64
+    if r.label is .BlockName(n) {
+        if octet(p, 2) != n { return .Other }
+        start = 3
+    }
+    let form = (octet(p, 0) >> 2) & 3
+    let initial = form <= 1
+    let final_packet = form == 0 || form == 3
+    let offset = if initial { 0u64 } else { r.used }
+    r.used = 0
+    if !initial && offset == 0 { return .Invalid }
+    let n = 0u64
+    let cap = label_capacity(r.label)
+    for i in start..16 {
+        let b = octet(p, i)
+        if b == 0 { continue }
+        if i != start + n || offset + n >= cap { return .Invalid }
+        if r.label == .Instance && (b < 32 || b > 126) { return .Invalid }
+        r.bytes[offset + n] = b
+        n += 1
+    }
+    if n == 0 { return .Invalid }
+    if !final_packet {
+        if n != 16 - start || offset + n >= cap { return .Invalid }
+        r.used = offset + n
+        return .More
+    }
+    let text = decode_label(r.label, r.bytes[..offset + n]) ?? return .Invalid
+    .Ready(text)
+}

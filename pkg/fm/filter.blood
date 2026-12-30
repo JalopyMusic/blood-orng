@@ -1,0 +1,60 @@
+namespace orng.fm
+
+/// Host frames to the centre of the impulse. Flush twice this after silence.
+pub const LATENCY: u64 = 44
+
+// Two linear-phase halfbands. 4x -> 2x rejects the images near 2 Fs,
+// 2x -> 1x makes the narrow final cut. Symmetry and the zero even taps
+// leave just 8 * 2 + 40 coefficient multiplies per output frame.
+@derive(Copy)
+struct Decimator {
+    first: [f64; 64]
+    last: [f64; 256]
+    a: [f64; 8]
+    b: [f64; 40]
+    cursor: u64
+}
+
+// Four-term Blackman-Harris window on sinc(n/2), normalized for unity DC.
+priv fn taps(mut half: [f64]) {
+    let sum = 0.0
+    for i in 0..half.len() {
+        let n = (2 * i + 1).to_f64()
+        let u = std.f64.PI * n / (2.0 * half.len().to_f64())
+        let w = 0.35875 + 0.48829 * u.cos() + 0.14128 * (2.0 * u).cos() + 0.01168 * (3.0 * u).cos()
+        half[i] = (if i % 2 == 0 { w } else { -w }) / n
+        sum += half[i]
+    }
+    for i in 0..half.len() { half[i] *= 0.25 / sum }
+}
+
+fn Decimator.new() -> Decimator {
+    let a = [0.0f64; 8]
+    let b = [0.0f64; 40]
+    taps(mut a)
+    taps(mut b)
+    Decimator { first: [0.0; 64], last: [0.0; 256], a, b, cursor: 0 }
+}
+
+// Cursor runs backward. Both histories are addressed from the EVEN input
+// so phase zero of the oscillator lands exactly on a host frame.
+priv fn stage(mut ring: [f64], half: [f64], start: u64, x: f64, y: f64) -> f64 {
+    let mask = ring.len() - 1
+    ring[start & mask] = x
+    ring[(start + mask) & mask] = y
+    let mid = start + 2 * half.len()
+    let out = 0.5 * ring[mid & mask]
+    for i in 0..half.len() {
+        let j = 2 * i + 1
+        out += half[i] * (ring[(mid - j) & mask] + ring[(mid + j) & mask])
+    }
+    out
+}
+
+fn Decimator.reduce(mut d: Decimator, samples: [f64; 4]) -> f64 {
+    let i = d.cursor
+    d.cursor = (i + 254) & 255
+    let x = stage(mut d.first, d.a, 2 * i, samples[0], samples[1])
+    let y = stage(mut d.first, d.a, 2 * i + 62, samples[2], samples[3])
+    stage(mut d.last, d.b, i, x, y)
+}

@@ -1,0 +1,13 @@
+namespace reload
+
+pub fn main() -> u8 needs { std.sys.Env } fails { orng.state.Error } {
+    let key = orng.state.Key { schema: 1, rate: 48000, revision: [7; 32] }
+    let packet = orng.state.seal(key, [64])?
+    let host_hz = std.num.parse_u64(std.sys.Env.arg(0) ?? "48000") ?? 0
+    if host_hz == 0 || host_hz > 4294967295 { return 2 }
+    let expected = orng.state.Key { rate: host_hz.to_u32(), ..key }
+    let gain = orng.state.open(expected, packet)?
+    if gain.len() != 1 || gain[0] > 127 { return 2 }
+    let output = 0.5 * gain[0].to_f64() / 128.0
+    if output == 0.25 { 0 } else { 1 }
+}

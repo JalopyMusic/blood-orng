@@ -1,0 +1,24 @@
+namespace firstbounce
+
+// Place one reflecting wall behind a mono source. Two receivers sit
+// one hundredth of a second apart along the normal to that wall.
+pub fn main() -> u8 fails { orng.sound.InvalidRate, orng.sound.RoomError } {
+    let room = orng.sound.Shoebox {
+        size: [12.0, 5.0, 3.0],
+        source: [3.43, 2.5, 1.5],
+        left: [3.43, 2.5, 1.5],
+        right: [6.86, 2.5, 1.5],
+        reflection: [0.686, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+    for hz in [48000u32, 44100, 96000] {
+        let e = orng.sound.Early.new(orng.sound.Rate.new(hz)?, room)?
+        let n = hz.to_u64()
+        for i in 0..(n/10) {
+            let (l, r) = e.step(if i == 0 { 1.0 } else { 0.0 })
+            let a = if i == n/50 { 0.1 } else { 0.0 }
+            let b = if i == n*3/100 { 1.0/15.0 } else { 0.0 }
+            if !(std.f64.abs(l-a) < 1.0e-12 && std.f64.abs(r-b) < 1.0e-12) { return 1 }
+        }
+    }
+    0
+}

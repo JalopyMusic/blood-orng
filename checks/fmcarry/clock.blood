@@ -1,0 +1,31 @@
+namespace fmcarry
+
+// Fixed host samples from an independent score, never recorded from Bank
+// or Voice. At 4x, integrate the linear slide starting at 113 by summing
+// 1..m for m ramp ticks. Evaluate the sine pair and exponential release at
+// each absolute tick, then convolve directly with the 353-tap impulse.
+// Frame 157 is 113 + 44 (filter centre). The three entries at 301, 307
+// and 370 depend on the high note release. Only Bank moves in late mode.
+const CLOCK_FRAMES: [u64; 12] = [74, 157, 200, 301, 307, 370, 508, 568, 768, 769, 770, 818]
+const NORMAL_48: [f64; 12] = [
+    3.291098268785721, -0.9982135503646077, 1.346925706109397,
+    -0.7491800644613563, -0.449031818030537, 0.9133156163481033,
+    -1.900726157680856, -0.3969516362115142, 0.5164064065595507,
+    0.1972116197839534, -0.04933099849254108, 0.3091928786382271
+]
+const NORMAL_96: [f64; 12] = [
+    3.954821644070097, 0.5977023316000983, 2.385626644993759,
+    -1.996991031210999, -0.6756489121859784, 0.5730590646392655,
+    0.0632006518962648, 1.227326541300845, 0.6211457662548003,
+    0.5829432714706322, 0.5498740428488622, 1.027554483610579
+]
+const LATE_48: [f64; 3] = [-0.845884480190315, -0.4240091755846056, 0.9133159114807265]
+const LATE_96: [f64; 3] = [-2.0209800025353, -0.6450262599739988, 0.573506754024196]
+
+fn at_clock(rate: u32, late: bool, i: u64, value: f64) -> bool {
+    let expected = if rate == 48000 { NORMAL_48[i] } else { NORMAL_96[i] }
+    if late && i >= 3 && i < 6 {
+        expected = if rate == 48000 { LATE_48[i - 3] } else { LATE_96[i - 3] }
+    }
+    value.is_finite() && (value - expected).abs() < 1.0e-10
+}

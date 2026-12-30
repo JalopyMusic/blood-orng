@@ -1,0 +1,135 @@
+namespace orng.fm
+
+// Compare the actual voice and a deliberately unfiltered PM oscillator.
+// Exact 100 ms windows, integral cycles. Keep both first sidebands.
+priv fn lines(fs: u32, c: f64, m: f64, beta: f64, filtered: bool) -> [f64; 5] fails { InvalidRate } {
+    let rate = fs.to_f64()
+    let v = Voice.new(fs, Patch.pair(c / 1000.0, m / 1000.0, beta))?
+    v.on(1000.0, 1.0)
+    let bins = [c, c - m, c + m, c - 2.0 * m, c + 2.0 * m - rate]
+    let x = [0.0f64; 5]
+    let y = [0.0f64; 5]
+    let n = fs.to_u64() / 10
+    for _ in 0..n { let _s = v.step() }
+    for i in 0..n {
+        let t = std.f64.TAU * i.to_f64() / rate
+        let z = if filtered { v.step() } else { (c * t + beta * (m * t).sin()).sin() }
+        for k in 0..5 {
+            x[k] += z * (bins[k] * t).cos()
+            y[k] += z * (bins[k] * t).sin()
+        }
+    }
+    for k in 0..5 { x[k] = (x[k] * x[k] + y[k] * y[k]).sqrt() * 2.0 / n.to_f64() }
+    x
+}
+
+priv fn preserves_index(a: [f64; 5]) -> bool {
+    // J0, J1 and J2 at 0.9 radians from their power series.
+    (a[0] - 0.8075237981).abs() < 0.00003 &&
+        (a[1] - 0.4059495461).abs() < 0.00003 &&
+        (a[2] - 0.4059495461).abs() < 0.00003 &&
+        (a[3] - 0.0945863043).abs() < 0.00003 && a[4].abs() < 0.00001
+}
+
+test "31 kHz folds to 17 kHz only on the broken twin" {
+    let bad = lines(48000, 11000.0, 10000.0, 0.9, false)?
+    assert bad[4] > 0.094
+    assert !preserves_index(bad)
+    assert preserves_index(lines(48000, 11000.0, 10000.0, 0.9, true)?)
+    assert !preserves_index(lines(48000, 11000.0, 10000.0, 0.0, true)?)
+    assert !preserves_index([0.0; 5])
+}
+
+// Compute independent references, without integrating oscillator increments.
+priv fn bessel(order: u64, beta: f64) -> f64 {
+    let term = 1.0
+    for j in 0..order { term *= 0.5 * beta / (j + 1).to_f64() }
+    let sum = term
+    for j in 1..20 {
+        term *= -0.25 * beta * beta / (j * (order + j)).to_f64()
+        sum += term
+    }
+    sum
+}
+
+test "high keys preserve both sides and reject the folded second upper partial" {
+    for fs in [44100u32, 48000, 88200, 96000, 192000] {
+        let m = (fs.to_f64() * 0.002).round() * 100.0
+        for delta in [-310.0f64, 370.0] {
+            let c = (fs.to_f64() * 0.0023).round() * 100.0 + delta
+            let a = lines(fs, c, m, 0.9, true)?
+            let b = lines(fs, c, m, 0.9, false)?
+            if 5.0 * m == fs.to_f64() {
+                // The desired order -3 sits EXACTLY at the folded +2 bin.
+                // Keep it. A notch at the image would destroy wanted audio.
+                assert (a[4] - bessel(3, 0.9)).abs() < 0.00001
+                assert (b[4] - (bessel(2, 0.9) - bessel(3, 0.9))).abs() < 0.00001
+                assert preserves_index([a[0], a[1], a[2], a[3], a[4] - bessel(3, 0.9)])
+            } else {
+                assert preserves_index(a)
+                assert b[4] > 0.09
+            }
+            let other = lines(fs, c, m - 130.0, 0.9, true)?
+            assert preserves_index(other)
+            assert !preserves_index(b)
+        }
+    }
+}
+
+test "index actually changes depth and a high-rate host keeps 31 kHz" {
+    for beta in [0.0f64, 0.3, 0.9, 1.5, 2.4] {
+        let a = lines(96000, 11000.0, 10000.0, beta, true)?
+        for j in 0..5 {
+            let order = (j + 1) / 2
+            assert (a[j] - bessel(order, beta).abs()).abs() < 0.00003
+        }
+    }
+}
+
+// During this glissando only orders -3 through +1 lie in the pass band.
+// Follow their phase analytically. A fixed-bin FFT would smear the evidence.
+priv fn chirp(fs: u32, rising: bool, filtered: bool) -> (f64, f64, f64) fails { InvalidRate } {
+    let rate = fs.to_f64()
+    let start = if rising { 0.0200 } else { 0.0212 }
+    let end = 0.0412 - start
+    let v = Voice.new(fs, Patch.pair(11.0, 10.0, 0.9))?
+    v.on(start * rate, 1.0)
+    v.pitch_to(end * rate, 100.0)
+    let n = fs.to_u64() / 10
+    let sq = 0.0
+    let image = 0.0
+    let power = 0.0
+    let j0 = bessel(0, 0.9)
+    let j1 = bessel(1, 0.9)
+    let j2 = bessel(2, 0.9)
+    let j3 = bessel(3, 0.9)
+    for i in 0..n {
+        let sample = v.step()
+        if i < 2 * LATENCY { continue }
+        let t = (i - LATENCY).to_f64()
+        let u = std.f64.TAU * (start * t + (end - start) * t * (t + 0.25) / (2.0 * n.to_f64()))
+        let wanted = j0 * (11.0 * u).sin() + j1 * ((21.0 * u).sin() - u.sin())
+            - j2 * (9.0 * u).sin() + j3 * (19.0 * u).sin()
+        let actual = if filtered { sample } else { (11.0 * u + 0.9 * (10.0 * u).sin()).sin() }
+        let error = actual - wanted
+        image += error * (31.0 * u).sin()
+        sq += error * error
+        power += actual * actual
+    }
+    let count = (n - 2 * LATENCY).to_f64()
+    ((sq / count).sqrt(), 2.0 * image / count, (power / count).sqrt())
+}
+
+test "ascending and descending glissandos track wanted phase without the moving image" {
+    for fs in [44100u32, 48000, 96000, 192000] {
+        for rising in [true, false] {
+            let (error, image, rms) = chirp(fs, rising, true)?
+            assert error < 0.00003
+            assert image.abs() < 0.00001
+            assert rms > 0.69
+            let (broken, fold, _level) = chirp(fs, rising, false)?
+            assert broken > 0.06
+            assert fold > 0.09
+        }
+    }
+}

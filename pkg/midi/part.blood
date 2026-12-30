@@ -1,0 +1,182 @@
+namespace orng.midi
+
+/// Full precision expression for one attack. The two indexed values track
+/// the selected registered and assignable per-note controls. None asks the
+/// instrument to use its own default. Attributes stay on the original events.
+@derive(Copy, Eq)
+pub struct Tone2 {
+    pub id: u64
+    pub on: Voice2
+    pub off: Option<Voice2> = .None
+    pub attached: bool = true
+    pub bend: u32 = 0x80000000
+    pub pressure: u32 = 0
+    pub registered: Option<u32> = .None
+    pub assignable: Option<u32> = .None
+}
+
+@derive(Copy, Eq)
+pub struct End2 { pub tone: Tone2, pub hard: bool }
+
+/// Initial pitch in units of 1/512 semitone, before pitch bend and tuning.
+/// Attribute 3 supplies absolute 7.9 pitch independent of the note number.
+pub fn pitch79(t: Tone2) -> u16 {
+    if t.on.detail == 3 { return (t.on.value & 65535).to_u16() }
+    t.on.index.to_u16() << 9
+}
+
+@derive(Copy)
+priv struct Axes {
+    priv bend: u32 = 0x80000000
+    priv pressure: u32 = 0
+    priv registered: Option<u32> = .None
+    priv assignable: Option<u32> = .None
+}
+
+/// One group and channel. Other groups and channels are never merged.
+/// Share the same press, pedal, saturation and disconnect rules as Keys.
+pub struct Part2 {
+    priv group: u8
+    priv channel: u8
+    priv registered: u8
+    priv assignable: u8
+    priv book: Keys
+    priv next: [Axes; 128] = [Axes {}; 128]
+    priv live: [Tone2; 128] = [Tone2 { id: 0, on: Voice2 { group: 0, status: 0 } }; 128]
+}
+
+pub fn part2(group: u8, channel: u8, registered: u8, assignable: u8) -> Option<Part2> {
+    if group > 15 || channel > 15 { return .None }
+    .Some(Part2 { group, channel, registered, assignable, book: keys() })
+}
+
+pub fn connect2(mut part: Part2, generation: u64) -> bool {
+    if !connect(mut part.book, generation) { return false }
+    part.next = [Axes {}; 128]
+    true
+}
+
+pub fn disconnect2(mut part: Part2, generation: u64) -> bool {
+    disconnect(mut part.book, generation)
+}
+
+pub fn sounding2(part: Part2) -> u64 { sounding(part.book) }
+
+pub fn panic2(mut part: Part2) {
+    part.next = [Axes {}; 128]
+    panic_keys(mut part.book)
+}
+
+pub fn tone2(part: Part2, id: u64) -> Option<Tone2> {
+    if id == 0 { return .None }
+    for i in 0..128 {
+        if part.live[i].id == id { return .Some(part.live[i]) }
+    }
+    .None
+}
+
+/// Drain immediately after every message and disconnect. A mode change
+/// can end an attack without an explicit Note Off. Silence DSP tails too
+/// when processing a hard stop.
+pub fn ended2(mut part: Part2) -> Option<End2> {
+    let e = ended(mut part.book) ?? return .None
+    for i in 0..128 {
+        if part.live[i].id == e.id {
+            let tone = part.live[i]
+            part.live[i].id = 0
+            return .Some(End2 { tone, hard: e.hard })
+        }
+    }
+    .None
+}
+
+priv fn set_axes(mut t: Tone2, a: Axes) {
+    t.bend = a.bend
+    t.pressure = a.pressure
+    t.registered = a.registered
+    t.assignable = a.assignable
+}
+
+priv fn axes_event(mut part: Part2, v: Voice2) {
+    let k = v.index.to_u64()
+    let op = v.status >> 4
+    let detach = op == 15 && (v.detail & 2) != 0
+    if op == 15 && (v.detail & 1) != 0 { part.next[k] = Axes {} }
+    if op == 6 { part.next[k].bend = v.value }
+    if op == 10 { part.next[k].pressure = v.value }
+    if op == 0 && part.registered == v.detail { part.next[k].registered = .Some(v.value) }
+    if op == 1 && part.assignable == v.detail { part.next[k].assignable = .Some(v.value) }
+    for i in 0..128 {
+        let t = part.live[i]
+        if t.id == 0 || t.on.index != v.index || !t.attached || part.book.voices[i].done { continue }
+        if detach { part.live[i].attached = false }
+        else { set_axes(mut part.live[i], part.next[k]) }
+    }
+}
+
+/// Native MIDI 2 voice and System Reset. Applied also covers unrelated
+/// channel controls, which remain available to the caller through decode2.
+/// A zero-velocity attack is an attack. One Note Off lifts the newest held
+/// press of that number. Detach freezes controllers before Reset takes effect.
+/// CC121 resets attached voices before releasing pedals. CC123 releases
+/// physical ownership immediately. A subsequent physical off is ambiguous
+/// if a new press of that same note number has already arrived.
+pub fn play2(mut part: Part2, generation: u64, p: Ump) -> Action {
+    if !connected(part.book, generation) { return .Stale }
+    if ump_group(p) != .Some(part.group) { return .Invalid }
+    if short_message(p, 0) is .Some(m) {
+        if m.status != 0xff { return .Invalid }
+        panic2(mut part)
+        return .Applied
+    }
+    let v = decode2(p) ?? return .Invalid
+    if (v.status & 15) != part.channel { return .Invalid }
+    let op = v.status >> 4
+    if op == 9 {
+        let a = start_voice(mut part.book, part.channel, v.index)
+        if a is .Begin(id) {
+            for i in 0..128 {
+                if part.book.voices[i].id == id {
+                    part.live[i] = Tone2 { id, on: v }
+                    set_axes(mut part.live[i], part.next[v.index.to_u64()])
+                    break
+                }
+            }
+        }
+        return a
+    }
+    if op == 8 {
+        let a = lift_voice(mut part.book, part.channel, v.index, (v.value >> 25).to_u8())
+        if a is .Lift(id) {
+            for i in 0..128 {
+                if part.live[i].id == id {
+                    part.live[i].off = .Some(v)
+                    break
+                }
+            }
+        }
+        return a
+    }
+    if op == 11 {
+        if v.index == 121 {
+            part.next = [Axes {}; 128]
+            for i in 0..128 {
+                if part.live[i].attached && !part.book.voices[i].done { set_axes(mut part.live[i], Axes {}) }
+            }
+        }
+        if v.index == 64 || v.index == 66 || v.index == 120 || v.index == 121 || v.index >= 123 {
+            pedals(mut part.book, part.channel, v.index, (v.value >> 25).to_u8())
+        }
+    }
+    if op == 0 || op == 1 || op == 6 || op == 10 || op == 15 { axes_event(mut part, v) }
+    .Applied
+}
+
+/// For DSP release envelopes already drained by ended2. Evaluate on this
+/// part only, before play2. Always kill tails separately at overflow or unplug.
+pub fn cut_tails2(part: Part2, generation: u64, p: Ump) -> bool {
+    if !connected(part.book, generation) || ump_group(p) != .Some(part.group) { return false }
+    if short_message(p, 0) is .Some(m) { return m.status == 0xff }
+    let v = decode2(p) ?? return false
+    v.status == 0xb0 + part.channel && v.index == 120
+}

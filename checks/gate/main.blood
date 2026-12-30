@@ -1,0 +1,21 @@
+namespace gate
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(48000)?
+    let voice = orng.sound.Envelope.new(rate)
+    let key = orng.sound.Contour {
+        attack_ms: 10.0, hold_ms: 1.0, decay_ms: 5.0,
+        sustain: 0.3, release_ms: 8.0, curve: .Linear
+    }
+    voice.on(key, .Restart)
+    for _ in 0..240 { let _ = voice.step() }
+    voice.off()
+    for _ in 0..192 { let _ = voice.step() }
+    voice.on(key, .Continue)
+    if std.f64.abs(voice.value() - 0.25) > 1.0e-9 { return 1 }
+    for _ in 0..768 { let _ = voice.step() }
+    if voice.step() != 0.3 { return 1 }
+    voice.off()
+    for _ in 0..384 { let _ = voice.step() }
+    if voice.stage() == .Idle && voice.value() == 0.0 { 0 } else { 1 }
+}

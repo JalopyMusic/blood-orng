@@ -1,0 +1,19 @@
+/// The two unequal magnitudes must contribute in either order, even
+/// when squaring either raw sample would overflow or underflow f64.
+namespace orng.judge
+
+test "compare rescales a nonzero sum and accepts the next smaller sample" {
+    let scales: [f64; 3] = [1e200, 1e-200, 1.0]
+    let silence: [f64; 4] = [0.0; 4]
+    for k in 0..scales.len() {
+        let s = scales[k]
+        let rising: [f64; 4] = [3.0 * s, 0.0, -4.0 * s, 0.0]
+        let falling: [f64; 4] = [-4.0 * s, 0.0, 3.0 * s, 0.0]
+        let up = compare_mono(48_000, rising, silence)?
+        let down = compare_mono(48_000, silence, falling)?
+        // The 3-4-5 triangle over four samples has RMS 5s/2.
+        assert std.f64.abs(up.rms_delta / s - 2.5) < 1e-12
+        assert std.f64.abs(down.rms_delta / s - 2.5) < 1e-12
+        assert up.differing_samples == 2 && down.differing_samples == 2
+    }
+}

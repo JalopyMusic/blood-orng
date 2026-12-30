@@ -1,0 +1,208 @@
+namespace orng.midi
+
+@derive(Copy, Eq, Show)
+pub enum BleError { Stale, Closed, Header, Status, Truncated, Clock, Capacity, Overflow }
+
+/// Expanded MIDI 1 bytes. Milliseconds are unwrapped remote time, not a
+/// local render deadline. Feed the bytes to a dedicated MIDI 1 parser.
+@derive(Copy, Eq)
+pub struct Stamped {
+    pub byte: u8 = 0
+    pub ms: u64 = 0
+}
+
+@derive(Copy)
+pub struct BleReader {
+    priv session: u64
+    priv tolerance: u64
+    priv online: bool = true
+    priv exclusive: bool = false
+    priv seen: bool = false
+    priv last: u64 = 0
+    priv arrival: u64 = 0
+    priv previous: u64 = 0
+}
+
+/// Tolerance bounds the difference between local arrival spacing and
+/// remote spacing of the final timestamps of successive timed packets.
+/// The two clocks must agree to better than half the 8192 ms wrap period.
+pub fn ble_reader(session: u64, tolerance_ms: u64) -> Option<BleReader> {
+    if session == 0 || tolerance_ms >= 4096 { return .None }
+    .Some(BleReader { session, tolerance: tolerance_ms })
+}
+
+pub fn close_ble(mut r: BleReader, session: u64) -> bool {
+    if !r.online || r.session != session { return false }
+    r.online = false
+    true
+}
+
+// Select the nearest number of whole wraps since the last timed packet.
+// Startup uses the remote epoch. An initial low-byte wrap can put the
+// last byte of the first packet beyond 8191.
+priv fn radio_end(r: BleReader, arrival: u64, first: u64, last: u64) -> u64 fails { BleError } {
+    if !r.seen { return last }
+    let gap = arrival - r.arrival
+    let minimal = (8192 + first - r.last % 8192) % 8192 + (last - first)
+    let delta = minimal
+    if gap > minimal {
+        let rem = (gap - minimal) % 8192
+        delta = gap - rem
+        if rem >= 4096 {
+            if delta > std.u64.MAX - 8192 { fail BleError.Overflow }
+            delta += 8192
+        }
+    }
+    let error = if delta >= gap { delta - gap } else { gap - delta }
+    if error > r.tolerance { fail BleError.Clock }
+    if delta > std.u64.MAX - r.last { fail BleError.Overflow }
+    r.last + delta
+}
+
+priv fn read_notification(mut r: BleReader, arrival: u64, packet: [u8], mut out: [Stamped]) -> u64 fails { BleError } {
+    if packet.len() < 2 || packet.len() > 512 || (packet[0] & 0xc0) != 0x80 { fail BleError.Header }
+    if r.seen && arrival < r.previous { fail BleError.Clock }
+    let high = (packet[0] & 63).to_u64() * 128
+    let stamp = std.u64.MAX
+    let first = std.u64.MAX
+    let wrapped = false
+    let running = 0u8
+    let need_time = true
+    let open = r.exclusive
+    let i = 1u64
+    let count = 0u64
+    // At worst one new status for every data byte. Stage locally so that
+    // malformed tails and retries can never leak the prefix of a packet.
+    let staged = [Stamped {}; 1024]
+    while i < packet.len() {
+        if open && packet[i] < 128 {
+            staged[count] = Stamped { byte: packet[i], ms: stamp }
+            count += 1
+            i += 1
+            continue
+        }
+        let timed = packet[i] >= 128
+        if timed {
+            let low = (packet[i] & 127).to_u64()
+            if first != std.u64.MAX && low < stamp % 128 {
+                if wrapped { fail BleError.Clock }
+                high += 128
+                wrapped = true
+            }
+            stamp = high + low
+            if first == std.u64.MAX { first = stamp }
+            i += 1
+            if i == packet.len() { fail BleError.Truncated }
+        } else if need_time { fail BleError.Status }
+        let status = packet[i]
+        if status >= 128 { i += 1 }
+        else {
+            if open || running == 0 { fail BleError.Status }
+            status = running
+        }
+        if open && status != 0xf7 && status < 0xf8 { fail BleError.Status }
+        if status == 0xf0 || status == 0xf7 {
+            if (status == 0xf7) != open { fail BleError.Status }
+            open = status == 0xf0
+            running = 0
+            need_time = true
+            staged[count] = Stamped { byte: status, ms: stamp }
+            count += 1
+            continue
+        }
+        let n = width(status).to_u64()
+        if n == 0 { fail BleError.Status }
+        if n - 1 > packet.len() - i { fail BleError.Truncated }
+        staged[count] = Stamped { byte: status, ms: stamp }
+        count += 1
+        for _ in 1..n {
+            if packet[i] >= 128 { fail BleError.Status }
+            staged[count] = Stamped { byte: packet[i], ms: stamp }
+            count += 1
+            i += 1
+        }
+        need_time = status >= 0xf0
+        if !need_time { running = status }
+    }
+    let last = r.last
+    if first != std.u64.MAX { last = radio_end(r, arrival, first, stamp)? }
+    if count > out.len() { fail BleError.Capacity }
+    for j in 0..count {
+        let raw = staged[j].ms
+        // Continuation bytes with no timestamp inherit the preceding
+        // timestamp, including when an entire packet contains only data.
+        let ms = if raw == std.u64.MAX { r.last } else { last - (stamp - raw) }
+        out[j] = Stamped { ms, byte: staged[j].byte }
+    }
+    if first != std.u64.MAX {
+        r.arrival = arrival
+        r.last = last
+        r.seen = true
+    }
+    r.previous = arrival
+    r.exclusive = open
+    count
+}
+
+/// One BLE-MIDI 1.0 characteristic value per call. Caller knows the arrival
+/// in monotonic milliseconds. At most 1024 expanded bytes per notification.
+/// Retry Capacity with the identical packet. Stale input is ignored. Other
+/// errors close this reader. On closure or reported loss retire the voices,
+/// discard the parser and partial SysEx, and use a fresh session.
+pub fn receive_ble(mut r: BleReader, session: u64, arrival_ms: u64, packet: [u8], mut out: [Stamped]) -> u64 fails { BleError } {
+    if r.session != session { fail BleError.Stale }
+    if !r.online { fail BleError.Closed }
+    try {
+        read_notification(mut r, arrival_ms, packet, mut out)?
+    } catch { e => {
+        if e != .Capacity { r.online = false }
+        fail e
+    } }
+}
+
+@derive(Copy, Eq)
+pub struct Packed {
+    pub messages: u64
+    pub size: u64
+}
+
+/// Encode a prefix into one negotiated payload buffer (ATT MTU minus
+/// three, up to 512 bytes). Milliseconds must be ordered. A gap of 128 ms
+/// or a second wrap starts a new packet. Pass only complete short messages.
+/// On a failure the output buffer is unchanged. Send only the returned prefix.
+pub fn pack_ble(input: [Message], mut packet: [u8]) -> Packed fails { BleError } {
+    if input.len() == 0 { return Packed { messages: 0, size: 0 } }
+    let cap = if packet.len() > 512 { 512u64 } else { packet.len() }
+    let staged = [0u8; 512]
+    let first = input[0].tick
+    let previous = first
+    let count = 0u64
+    let size = 1u64
+    let running = 0u8
+    let need_time = true
+    for j in 0..input.len() {
+        let m = input[j]
+        if !valid_short(m) { fail BleError.Status }
+        if m.tick < previous { fail BleError.Clock }
+        if m.tick - previous >= 128 || m.tick / 128 - first / 128 > 1 { break }
+        let omit = running == m.status
+        let timed = !omit || need_time || previous != m.tick
+        let n = width(m.status).to_u64()
+        let required = n - (if omit { 1u64 } else { 0u64 }) + (if timed { 1u64 } else { 0u64 })
+        if size + required > cap {
+            if j == 0 { fail BleError.Capacity }
+            break
+        }
+        if j == 0 { staged[0] = 128 + ((first / 128) % 64).to_u8() }
+        if timed { staged[size] = 128 + (m.tick % 128).to_u8(); size += 1 }
+        if !omit { staged[size] = m.status; size += 1 }
+        if n >= 2 { staged[size] = m.a; size += 1 }
+        if n >= 3 { staged[size] = m.b; size += 1 }
+        need_time = m.status >= 0xf0
+        if !need_time { running = m.status }
+        previous = m.tick
+        count += 1
+    }
+    for j in 0..size { packet[j] = staged[j] }
+    Packed { messages: count, size }
+}

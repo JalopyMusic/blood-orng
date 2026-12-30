@@ -1,0 +1,7 @@
+Package {
+    name: "loopgate"
+    entry: "loopgate.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

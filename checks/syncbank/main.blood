@@ -1,0 +1,49 @@
+namespace syncbank
+
+// Integrate each linear segment against sine and cosine directly. At
+// master Hz = rate/64 the bank keeps all groups through 24. Compare
+// outside the table nodes as well as at zero, at both signed pitches.
+fn reference(ratio: f64, t: f64) -> f64 {
+    let y = 0.0
+    for k in 1..25 {
+        let omega = std.f64.TAU*k.to_f64()
+        let sine = 0.0
+        let cosine = 0.0
+        for j in 0..16 {
+            if j.to_f64() >= ratio { break }
+            let a = j.to_f64()/ratio
+            let b = std.f64.min(1.0,(j+1).to_f64()/ratio)
+            let start = -1.0
+            let end = 2.0*(b*ratio-j.to_f64())-1.0
+            let (s1,c1) = std.f64.sin_cos(omega*a)
+            let (s2,c2) = std.f64.sin_cos(omega*b)
+            sine += (start*c1-end*c2+2.0*ratio*(s2-s1)/omega)/omega
+            cosine += (end*s2-start*s1+2.0*ratio*(c2-c1)/omega)/omega
+        }
+        y += 2.0*(sine*std.f64.sin(omega*t)+cosine*std.f64.cos(omega*t))
+    }
+    y
+}
+
+pub fn main() -> u8 fails { orng.sound.TableError, orng.sound.InvalidRate } {
+    for ratio in [0.0f64,0.9999,16.00001,std.f64.NAN,std.f64.INFINITY] {
+        if (try orng.sound.Bank.sync_saw(ratio)) is .Ok(_) { return 1 }
+    }
+    for ratio in [1.0f64,1.5,2.0,3.75,8.125,15.5,16.0] {
+        let bank = orng.sound.Bank.sync_saw(ratio)?
+        let oscillator = orng.sound.PartialOsc.new(0.0)
+        for hz in [8000u32,44100,48000,96000,384000] {
+            let rate = orng.sound.Rate.new(hz)?
+            for sign in [-1.0f64,1.0] {
+                let offset = if sign > 0.0 { 0.00312 } else { 0.0 }
+                oscillator.reset(offset)
+                for i in 0..64 {
+                    let x = oscillator.table(rate, sign*hz.to_f64()/64.0, bank)
+                    let expected = reference(ratio,offset+sign*i.to_f64()/64.0)
+                    if !(std.f64.abs(x-expected) < 1.0e-10) { return 1 }
+                }
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,212 @@
+namespace orng.fm
+
+@derive(Copy, Eq)
+pub struct InvalidRate { pub hz: u32 }
+
+@derive(Copy)
+struct Ramp {
+    value: f64
+    target: f64
+    increment: f64
+    left: u64
+}
+
+priv fn Ramp.new(value: f64) -> Ramp { Ramp { value, target: value, increment: 0.0, left: 0 } }
+
+priv fn Ramp.to(mut r: Ramp, value: f64, n: u64) {
+    r.target = value
+    r.left = n
+    if n == 0 { r.value = value } else { r.increment = (value - r.value) / n.to_f64() }
+}
+
+priv fn Ramp.tick(mut r: Ramp) -> f64 {
+    if r.left > 0 {
+        r.left -= 1
+        r.value = if r.left == 0 { r.target } else { r.value + r.increment }
+    }
+    r.value
+}
+
+@derive(Copy)
+struct Lane {
+    phase: f64
+    last: f64
+    older: f64
+    level: Level
+}
+
+priv fn Lane.new() -> Lane { Lane { phase: 0.0, last: 0.0, older: 0.0, level: Level.new() } }
+
+/// One note. All state belongs to the caller. No allocator or process clock.
+@derive(Copy)
+struct Note {
+    patch: Patch
+    lanes: [Lane; 6]
+    rate: f64
+    pitch: Ramp
+    expression: Ramp
+    index: Ramp
+    held: bool
+    tail: u64
+}
+
+fn Note.new(hz: u32, patch: Patch) -> Note fails { InvalidRate } {
+    if hz < 44100 || hz > 192000 { fail InvalidRate { hz } }
+    let p = patch
+    let scale = std.f64.TAU / (4.0 * hz.to_f64())
+    for i in 0..6 {
+        let op = p.ops[i]
+        op.ratio = bound(op.ratio, 0.0, 64.0)
+        op.amount = bound(op.amount, 0.0, 1.0)
+        op.velocity = bound(op.velocity, 0.0, 1.0)
+        op.tracking = signed(op.tracking, 2.0)
+        op.feedback = signed(op.feedback, 4.0)
+        op.offset_hz = signed(op.offset_hz, 20000.0)
+        op.output = signed(op.output, 1.0)
+        for j in 0..i { op.inputs[j] = signed(op.inputs[j], 16.0) }
+        // The private snapshot stores radians per subsample.
+        op.ratio *= scale
+        op.offset_hz *= scale
+        p.ops[i] = op
+    }
+    Note {
+        patch: p, lanes: [Lane.new(); 6], rate: 4.0 * hz.to_f64(),
+        pitch: Ramp.new(440.0), expression: Ramp.new(1.0), index: Ramp.new(1.0),
+        held: false, tail: 0
+    }
+}
+
+priv fn signed(x: f64, limit: f64) -> f64 {
+    if x.is_finite() { x.clamp(-limit, limit) } else { 0.0 }
+}
+
+fn Note.active(v: Note) -> bool { v.held || v.tail > 0 }
+
+fn Note.on(mut v: Note, hz: f64, velocity: f64) {
+    if !hz.is_finite() || hz <= 0.0 || !velocity.is_finite() { return }
+    if velocity <= 0.0 {
+        v.off()
+        return
+    }
+    let key = hz.clamp(1.0, 20000.0)
+    for i in 0..6 {
+        let op = v.patch.ops[i]
+        if op.amount == 0.0 { continue }
+        if !v.active() { v.lanes[i] = Lane.new() }
+        let gain = 1.0 - op.velocity * (1.0 - velocity.clamp(0.0, 1.0))
+        let scale = if op.tracking == 0.0 { 1.0 } else { (440.0 / key).pow(op.tracking) }
+        let peak = (op.amount * scale).clamp(0.0, 1.0) * gain
+        v.lanes[i].level.start(op.env, v.rate, peak)
+    }
+    v.pitch.to(key, 0)
+    v.held = true
+    v.tail = 0
+}
+
+fn Note.pitch_to(mut v: Note, hz: f64, ms: f64) {
+    if hz.is_finite() && hz > 0.0 && ms.is_finite() {
+        v.pitch.to(hz.clamp(1.0, 20000.0), length(ms, v.rate))
+    }
+}
+
+fn Note.perform(mut v: Note, expression: f64, index: f64, ms: f64) {
+    if !ms.is_finite() { return }
+    let n = length(ms, v.rate)
+    if expression.is_finite() { v.expression.to(expression.clamp(0.0, 1.0), n) }
+    if index.is_finite() { v.index.to(index.clamp(0.0, 4.0), n) }
+}
+
+fn Note.off(mut v: Note) {
+    if !v.held { return }
+    v.held = false
+    let remaining = 0u64
+    for i in 0..6 {
+        let op = v.patch.ops[i]
+        if op.amount == 0.0 { continue }
+        v.lanes[i].level.stop(op.env, v.rate)
+        let n = v.lanes[i].level.left
+        if n > remaining { remaining = n }
+    }
+    v.tail = (remaining + 3) / 4 + 2 * LATENCY
+}
+
+priv fn render(mut lane: Lane, op: Operator, rate: f64, pitch: f64, phase_mod: f64) -> f64 {
+    let amp = lane.level.tick(op.env, rate)
+    let feedback = (lane.last + lane.older) * (0.5 * op.feedback)
+    let y = amp * oscillator(lane.phase + phase_mod + feedback)
+    lane.phase += (pitch * op.ratio + op.offset_hz).clamp(0.0, 0.45 * std.f64.TAU)
+    if lane.phase >= std.f64.TAU { lane.phase -= std.f64.TAU }
+    lane.older = lane.last
+    lane.last = y
+    y
+}
+
+fn synth(mut v: Note) -> f64 {
+    let pitch = v.pitch.tick()
+    let index = v.index.tick()
+    let signals = [0.0f64; 6]
+    let mix = 0.0
+    for i in 0..6 {
+        let op = v.patch.ops[i]
+        if op.amount == 0.0 { continue }
+        let pm = 0.0
+        for j in 0..i { pm += signals[j] * op.inputs[j] }
+        signals[i] = render(mut v.lanes[i], op, v.rate, pitch, pm * index)
+        mix += signals[i] * op.output
+    }
+    mix * v.expression.tick()
+}
+
+/// A single note with its own decimator. Use Bank to mix before filtering.
+@derive(Copy)
+pub struct Voice {
+    priv note: Note
+    priv filter: Decimator
+}
+
+pub fn Voice.new(hz: u32, patch: Patch) -> Voice fails { InvalidRate } {
+    Voice { note: Note.new(hz, patch)?, filter: Decimator.new() }
+}
+
+/// True through release and filter drain. Safe to reclaim when false.
+pub fn Voice.active(v: Voice) -> bool { v.note.active() }
+
+/// Note-on during a note or its tail keeps phase and attacks from current levels.
+/// Velocity zero is note-off. Expression and modulation survive note boundaries.
+pub fn Voice.on(mut v: Voice, hz: f64, velocity: f64) { v.note.on(hz, velocity) }
+
+/// Ramp fundamental in Hz. Does not restart envelopes or rescale a struck key.
+pub fn Voice.pitch_to(mut v: Voice, hz: f64, ms: f64) { v.note.pitch_to(hz, ms) }
+
+/// Ramp output expression and feed-forward modulation independently of velocity.
+pub fn Voice.perform(mut v: Voice, expression: f64, index: f64, ms: f64) {
+    v.note.perform(expression, index, ms)
+}
+
+pub fn Voice.off(mut v: Voice) { v.note.off() }
+
+/// One host frame. No gain normalization, clipping or automatic index reduction.
+pub fn Voice.step(mut v: Voice) -> f64 {
+    if !v.active() { return 0.0 }
+    let samples = [0.0f64; 4]
+    for i in 0..4 { samples[i] = synth(mut v.note) }
+    if !v.note.held { v.note.tail -= 1 }
+    v.filter.reduce(samples)
+}
+
+// Fold once into [-pi/2, pi/2] then use the odd Taylor polynomial through
+// x^17. The neglected term is below 4.4e-14. Phase and routing are bounded.
+fn oscillator(angle: f64) -> f64 {
+    let turn = (angle * (1.0 / std.f64.TAU) + 0.5).floor()
+    let r = angle - turn * std.f64.TAU
+    let x = if r > 0.5 * std.f64.PI { std.f64.PI - r }
+        else if r < -0.5 * std.f64.PI { -std.f64.PI - r } else { r }
+    let z = x * x
+    let z2 = z * z
+    let z4 = z2 * z2
+    let a = z * (1.0 / 120.0) - 1.0 / 6.0
+    let b = z * (1.0 / 362880.0) - 1.0 / 5040.0
+    let c = z * (1.0 / 6227020800.0) - 1.0 / 39916800.0
+    let d = z * (1.0 / 355687428096000.0) - 1.0 / 1307674368000.0
+    x * (1.0 + z * ((a + b * z2) + z4 * (c + d * z2)))
+}

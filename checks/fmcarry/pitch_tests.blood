@@ -1,0 +1,33 @@
+namespace fmcarry
+
+// Check the packed path against known quarter cycles, without Voice.
+// Four carriers at 1/4 gain sum to a unit sine. Both pitches complete
+// an integer number of cycles in 128 frames at either rate.
+test "the carrier doubles at frame 512 and drains after the last key" {
+    for rate in [48000u32, 96000] {
+        let patch = orng.fm.Patch.empty()
+        patch.ops[0] = orng.fm.Operator.sine(1.0, 0.25)
+        patch.ops[0].env.release = 0.0
+        let bank = orng.fm.Bank.new(rate, patch)?
+        let keys = [1u64, 4, 11, 30]
+        let data = [0.0f64; 1112]
+        for key in keys { bank.on(key, 1500.0, 1.0) }
+        bank.render(mut data[0..209])
+        bank.render(mut data[209..512])
+        for key in keys { bank.pitch_to(key, 3000.0, 0.0) }
+        bank.render(mut data[512..513])
+        bank.render(mut data[513..1024])
+        for key in keys { bank.off(key) }
+        bank.render(mut data[1024..1111])
+        for key in keys { assert bank.active(key) }
+        bank.render(mut data[1111..1112])
+        for key in keys { assert !bank.active(key) }
+        for part in 0..2 {
+            let zero = 44 + 512 * part + 128
+            let quarter = rate.to_u64() / (4 * (1500 + part * 1500))
+            assert data[zero].abs() < 0.00001
+            assert (data[zero + quarter] - 1.0).abs() < 0.00001
+            assert (data[zero + 3 * quarter] + 1.0).abs() < 0.00001
+        }
+    }
+}

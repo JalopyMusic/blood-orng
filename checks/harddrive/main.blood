@@ -1,0 +1,17 @@
+namespace harddrive
+
+pub fn main() -> u8 {
+    let d = orng.sound.Drive.studio()
+    let alias = 0.0
+    let carrier = 0.0
+    for i in 0..10290 {
+        let angle = std.f64.TAU * (i % 147).to_f64() / 147.0
+        let y = d.step(std.f64.cos(65.0 * angle), 16.0)
+        if i >= 1470 {
+            let phase = std.f64.TAU * ((i - d.latency()) % 147).to_f64() / 147.0
+            alias += y * std.f64.cos(3.0 * phase)
+            carrier += y * std.f64.cos(65.0 * phase)
+        }
+    }
+    if d.factor() == 32 && carrier > 5000.0 && std.f64.abs(alias / carrier) < 0.0001 { 0 } else { 1 }
+}

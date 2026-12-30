@@ -1,0 +1,8 @@
+Package {
+    name: "undo"
+    entry: "undo.main"
+    deps: [
+        Dep { name: "orng.state" }
+        Dep { name: "orng.judge" }
+    ]
+}

@@ -1,0 +1,18 @@
+namespace echoes
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let a = orng.sound.Rate.new(44100)?
+    let b = orng.sound.Rate.new(96000)?
+    let d = orng.sound.Echo.new(a, 500.0, 125.0)
+    for i in 0..11026 {
+        let x = d.step(if i == 0 { 1.0 } else { 0.0 }, 0.5)
+        if (i == 5512 || i == 5513) && std.f64.abs(x - 0.5) > 1.0e-8 { return 1 }
+        if i == 11025 && std.f64.abs(x - 0.25) > 1.0e-8 { return 1 }
+    }
+    d.prepare(b)
+    for i in 0..12001 {
+        let y = d.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        if y != (if i == 12000 { 1.0 } else { 0.0 }) { return 1 }
+    }
+    0
+}

@@ -1,0 +1,22 @@
+namespace fmcarry
+
+test "one clock agrees through the last three frames and the release" {
+    for rate in [48000u32, 96000] {
+        for size in [1u64, 64, 257, 0] {
+            let r = compare(rate, size, false)?
+            assert r.valid()
+            assert r.first == END && r.state_errors == 0
+        }
+    }
+}
+
+test "a one-frame late high note release changes samples at both rates" {
+    for rate in [48000u32, 96000] {
+        for size in [1u64, 64, 257, 0] {
+            let r = compare(rate, size, true)?
+            assert r.complete() && !r.valid()
+            assert r.first >= 256 && r.first < 320 && r.peak > 0.001
+            if size == 1 { assert r.state_errors == 1 }
+        }
+    }
+}

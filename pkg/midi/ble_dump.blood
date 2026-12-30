@@ -1,0 +1,61 @@
+namespace orng.midi
+
+/// A snapshot prepared before any packet is published. Keep one transmitter
+/// per transfer and discard it after loss, cancellation or disconnect.
+pub struct BleDump {
+    priv data: Vec<u8>
+    priv pos: u64 = 0
+    priv started: bool = false
+    priv closed: bool = false
+    priv last: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct DumpPacket {
+    pub size: u64
+    pub done: bool
+}
+
+/// Control-thread preparation. Supply a complete seven-bit payload without
+/// the F0 or F7 delimiters. The input can be reused after this call.
+pub fn ble_dump(data: [u8]) -> Option<BleDump> {
+    if !can_frame(Flow { group: 0 }, data) { return .None }
+    let snapshot: Vec<u8> = []
+    for i in 0..data.len() { snapshot.push(data[i]) }
+    .Some(BleDump { data: snapshot })
+}
+
+/// Supply the negotiated ATT payload size (minimum five, maximum 512).
+/// Retry transport backpressure with the same output bytes before calling
+/// again. Send no unrelated messages until done. Only F0 and F7 carry
+/// timestamps. Leave at least one data byte for any following packet.
+pub fn send_dump(mut tx: BleDump, now_ms: u64, mut packet: [u8]) -> DumpPacket fails { BleError } {
+    if tx.closed { fail BleError.Closed }
+    if now_ms < tx.last { fail BleError.Clock }
+    if packet.len() < 5 { fail BleError.Capacity }
+    let limit = if packet.len() > 512 { 512u64 } else { packet.len() }
+    let stamp = 128u8 + (now_ms % 128).to_u8()
+    packet[0] = 128 + ((now_ms / 128) % 64).to_u8()
+    let n = 1u64
+    if !tx.started {
+        packet[1] = stamp
+        packet[2] = 0xf0
+        n = 3
+        tx.started = true
+    }
+    let remaining = tx.data.len() - tx.pos
+    let done = remaining <= limit - n - 2
+    let count = remaining
+    if !done { count = if remaining <= limit - n { remaining - 1 } else { limit - n } }
+    for j in 0..count { packet[n + j] = tx.data[tx.pos + j] }
+    tx.pos += count
+    n += count
+    if done {
+        packet[n] = stamp
+        packet[n + 1] = 0xf7
+        n += 2
+        tx.closed = true
+    }
+    tx.last = now_ms
+    DumpPacket { size: n, done }
+}

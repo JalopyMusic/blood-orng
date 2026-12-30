@@ -1,0 +1,99 @@
+namespace orng.midi
+
+priv fn measured(mut t: Tracker, at: u64) -> u32 {
+    let _ = track_clock(mut t, Message { status: 0xf8, tick: at })
+    let rate = estimate(t) ?? return 0u32
+    rate.milli_bpm
+}
+
+test "no stale tempo after a real change even if the next pulse is late or times are quantized" {
+    let checks = 0u64
+    for path in 0..3 {
+        let t = Tracker { silence_us: 500000 }
+        for i in 0..97 {
+            let us = i * 625000 / 24
+            let at = if path == 1 { us / 1000 * 1000 } else { us }
+            let r = measured(mut t, at)
+            if i >= 24 { assert r == 96000 }
+        }
+        for k in 1..97 {
+            let at = 2500000 + k * 500000 / 24
+            if k == 13 && path == 0 { at += 1000 }
+            if path == 1 { at = (at / 1000) * 1000 }
+            if path == 2 && k % 2 == 1 { at += 1000 }
+            let r = measured(mut t, at)
+            if k >= 12 { checks += 1; assert r >= 119000 && r <= 121000 }
+        }
+    }
+    assert checks == 3 * 85
+}
+
+test "equal-time groups preserve the long-term rate without division by zero" {
+    for batch in 1..17 {
+        let t = Tracker { silence_us: 500000 }
+        for i in 0..480 {
+            let at = (i / batch * batch + batch - 1) * 500000 / 24
+            let r = measured(mut t, at)
+            if i >= 95 { assert r == 120000 }
+        }
+    }
+    let t = Tracker { silence_us: 500000 }
+    for _ in 0..192 { assert measured(mut t, std.u64.MAX) == 0 }
+}
+
+test "late startup, 33-pulse stall and evenly compressed catch-up do not create a new tempo" {
+    let checks = 0u64
+    for path in 0..3 {
+        let t = Tracker { silence_us: 500000 }
+        for i in 0..384 {
+            let j = i
+            if path == 0 && i >= 24 && i < 32 { j = 32 }
+            if path == 1 && i >= 160 && i < 193 { j = 193 }
+            let at = j * 625000 / 24
+            if path == 0 { at += (j * 7919) % 12001 }
+            if path == 1 { at = j * 2500000 / 180 }
+            if path == 2 && i >= 180 && i < 192 { at += (192 - i) * 625000 / 48 }
+            let r = measured(mut t, at)
+            if path == 0 && i == 24 { assert r >= 94000 && r <= 98000 }
+            if path == 1 && i >= 96 { checks += 1; assert r >= 179990 && r <= 180010 }
+            if path == 2 && i >= 96 { assert r == 96000 }
+        }
+    }
+    assert checks == 288
+}
+
+test "steady tempo limits, boundary jitter and near-maximum timestamps" {
+    let checks = 0u64
+    for period in [6249u64, 6250, 125000, 125001] {
+        let clean = Tracker { silence_us: 500000 }
+        let noise = Tracker { silence_us: 500000 }
+        for i in 0..504 {
+            let r = measured(mut clean, std.u64.MAX - (503 - i) * period)
+            let jittered = measured(mut noise, i * period + (i % 5) * 100)
+            if i >= 24 {
+                checks += 1
+                if period == 6250 { assert r == 400000 && jittered > 0 }
+                if period == 125000 { assert r == 20000 && jittered > 0 }
+                if period == 6249 || period == 125001 { assert r == 0 }
+            }
+        }
+    }
+    assert checks == 4 * 480
+}
+
+test "elapsed silence clears tempo once, unrelated traffic cannot keep a clock alive" {
+    assert tracker(0) is .None
+    let t = Tracker { silence_us: 500000 }
+    for i in 0..25 { let _ = measured(mut t, i * 20000) }
+    assert track_clock(mut t, Message { status: 0xf8, a: 1, tick: 990000 }) == .Invalid
+    assert track_clock(mut t, Message { status: 0xfc, tick: 979999 }) == .Other
+    assert track_clock(mut t, Message { status: 0xf8, tick: 970000 }) == .Late
+    assert estimate(t) is .Some(_)
+    assert stalled(mut t, 980000)
+    assert !stalled(mut t, 980001)
+    assert estimate(t) is .None
+    assert track_clock(mut t, Message { status: 0xf8, tick: 990000 }) == .Waiting
+    assert track_clock(mut t, Message { status: 0xf8, tick: 1490000 }) == .Gap
+    assert track_clock(mut t, Message { status: 0xff, tick: 1490000 }) == .Reset
+    assert !stalled(mut t, 1990000)
+}

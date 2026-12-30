@@ -1,0 +1,73 @@
+namespace orng.midi
+
+test "every packet boundary up to 256 bytes across SysEx7, SysEx8 and stream zero" {
+    let out = [0u8; 256]
+    let data = [0u8; 256]
+    for stream in [Option<u8>.None, .Some(0), .Some(255)] {
+        let flow = Flow { group: 15, stream }
+        let cap = if stream is .None { 6u64 } else { 13u64 }
+        for i in 0..256 {
+            data[i] = if cap == 6 { (i % 128).to_u8() } else { i.to_u8() }
+        }
+        for n in 0..257 {
+            let a = assembler(flow) ?? fail FileError.State
+            let start = 0u64
+            loop {
+                let piece = fragment(flow, data[..n], start) ?? fail FileError.Data
+                let result = assemble(mut a, piece, mut out[..n])
+                if start + cap >= n {
+                    assert result == .Complete(n)
+                    assert std.bytes.cmp(out[..n], data[..n]) == .Equal
+                    break
+                }
+                assert result == .More
+                start += cap
+            }
+        }
+    }
+}
+
+test "short nonfinal packets, interrupted streams, bad counts, dirty padding and overflow" {
+    let out = [0u8; 4]
+    let a = assembler(Flow { group: 0 }) ?? fail FileError.State
+    let start = Ump { words: [0x30117d00, 0, 0, 0] }
+    let next = Ump { words: [0x30220102, 0, 0, 0] }
+    let end = Ump { words: [0x30310300, 0, 0, 0] }
+    assert assemble(mut a, start, mut out) == .More
+    assert assemble(mut a, next, mut out) == .More
+    assert assemble(mut a, end, mut out) == .Complete(4)
+    assert out == [125u8, 1, 2, 3]
+    assert assemble(mut a, start, mut out) == .More
+    assert assemble(mut a, start, mut out) == .Restarted
+    let one = Ump { words: [0x30010100, 0, 0, 0] }
+    assert assemble(mut a, one, mut out) == .Replaced(1)
+    assert assemble(mut a, next, mut out) == .Sequence
+    assert assemble(mut a, start, mut out) == .More
+    assert assemble(mut a, next, mut out[..2]) == .Overflow
+    assert assemble(mut a, end, mut out) == .Sequence
+    for p in [0x30070000u32, 0x30018000, 0x30010101, 0x30400000] {
+        assert assemble(mut a, Ump { words: [p, 0, 0, 0] }, mut out) == .Invalid
+    }
+    assert !can_frame(Flow { group: 0 }, [1, 0xf7])
+    assert fragment(Flow { group: 0 }, [1, 0xf7], 0) is .None
+    let b = assembler(Flow { group: 0, stream: .Some(7) }) ?? fail FileError.State
+    assert assemble(mut b, Ump { words: [0x50000700, 0, 0, 0] }, mut out) == .Invalid
+    assert assemble(mut b, Ump { words: [0x50010700, 0, 0, 0] }, mut out) == .Complete(0)
+}
+
+test "missing words need transport loss notices or an independent integrity check" {
+    let first = Ump { words: [0x30160102, 0, 0, 0] }
+    let end = Ump { words: [0x30310700, 0, 0, 0] }
+    let expected = std.hash.crc32c([1, 2, 3, 4, 5, 6, 7])
+    let out = [0u8; 7]
+    let a = assembler(Flow { group: 0 }) ?? fail FileError.State
+    assert assemble(mut a, first, mut out) == .More
+    assert assemble(mut a, end, mut out) == .Complete(7)
+    assert !verified_dump(out, 7, 7, expected)
+    assert assemble(mut a, first, mut out) == .More
+    assert abandon(mut a)
+    assert assemble(mut a, end, mut out) == .Sequence
+    assert assemble(mut a, Ump { words: [0x30160102, 0x03040506, 0, 0] }, mut out) == .More
+    assert assemble(mut a, end, mut out) == .Complete(7)
+    assert verified_dump(out, 7, 7, expected)
+}

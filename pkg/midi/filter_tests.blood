@@ -1,0 +1,107 @@
+namespace orng.midi
+
+test "isolated transport switches give every system command a separate route" {
+    let masks = [
+        Filter { quarter_frame: true }, Filter { position: true }, Filter { song: true }, Filter { tune: true },
+        Filter { clock: true }, Filter { start: true }, Filter { resume: true }, Filter { stop: true },
+        Filter { sensing: true }, Filter { reset: true }
+    ]
+    let statuses = [0xf1u8, 0xf2, 0xf3, 0xf6, 0xf8, 0xfa, 0xfb, 0xfc, 0xfe, 0xff]
+    for i in 0..statuses.len() {
+        let mask = Filter { channels: 0, groups: 32768, ..masks[i] }
+        for j in 0..statuses.len() {
+            let m = Message { status: statuses[j] }
+            assert pass(mask, 15, m) == (i == j)
+            assert !pass(mask, 14, m)
+            if short_ump(15, m) is .Some(p) {
+                assert pass_ump(mask, p) == (i == j)
+            } else { assert false }
+        }
+    }
+}
+
+test "every MIDI 1 CC has one class, banks and mode messages never pass as knobs" {
+    let switches = [
+        Filter { controllers: true }, Filter { banks: true }, Filter { parameters: true },
+        Filter { pedals: true }, Filter { modes: true }, Filter { increments: true }
+    ]
+    for i in 0..128 {
+        let expected = match i {
+            0 | 32 => 1u64
+            6 | 38 | 98 | 99 | 100 | 101 => 2u64
+            64 | 65 | 66 | 67 | 68 | 69 => 3u64
+            96 | 97 => 5u64
+            120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 => 4u64
+            _ => 0u64
+        }
+        let m = Message { status: 0xb0, a: i.to_u8(), b: 53 }
+        for j in 0..switches.len() {
+            assert pass(switches[j], 0, m) == (expected == j)
+            if short_ump(0, m) is .Some(p) {
+                assert pass_ump(switches[j], p) == (expected == j)
+            } else { assert false }
+        }
+        assert !pass(Filter { notes: true, programs: true }, 0, m)
+    }
+}
+
+test "channel and group masks preserve release symmetry including velocity-zero attacks" {
+    for g in 0..16 {
+        let active = (15 - g).to_u8()
+        let f = Filter { notes: true, groups: 1u16 << g.to_u8(), channels: 1u16 << active }
+        for group in 0..16 {
+            for c in 0..16 {
+                for s in [0x80u8, 0x90] {
+                    let m = Message { status: s + c.to_u8(), a: 66, b: 0 }
+                    let expected = g == group && c.to_u8() == active
+                    assert pass(f, group.to_u8(), m) == expected
+                    if note2(group.to_u8(), c.to_u8(), s == 0x90, 66, 0, 0, 0) is .Some(p) {
+                        assert pass_ump(f, p) == expected
+                    } else { assert false }
+                }
+            }
+        }
+    }
+}
+
+test "a banked MIDI 2 program needs both permissions and a native CC never steals a selector" {
+    let banked = Ump { words: [0x4fc00001, 0x55000000, 0, 0] }
+    let plain = Ump { words: [0x4fc00000, 0x55000000, 0, 0] }
+    for i in 0..4 {
+        let mask = Filter { banks: (i & 1) != 0, programs: (i & 2) != 0 }
+        assert pass_ump(mask, banked) == (i == 3)
+        assert pass_ump(mask, plain) == (i >= 2)
+    }
+    for n in [0u32, 32, 6, 38, 98, 99, 100, 101] {
+        let f = Filter { controllers: true, parameters: true, banks: true }
+        assert !pass_ump(f, Ump { words: [0x40b00000 | (n << 8), 0xffffffff, 0, 0] })
+    }
+}
+
+test "ordinary traffic never smuggles an unassembled exclusive transfer" {
+    let f = Filter { groups: 1, sysex7: true, sysex8: false, notes: true, per_note: true }
+    let flow = Flow { group: 0 }
+    let flow8 = Flow { group: 0, stream: .Some(0) }
+    assert pass_dump(f, flow, [125, 1])
+    assert !pass_dump(f, flow, [125, 128])
+    assert !pass_dump(f, flow8, [125, 1])
+    assert !pass_dump(f, Flow { group: 1 }, [125])
+    assert pass_dump(Filter { sysex8: true }, flow8, [255])
+    if fragment(flow, [125], 0) is .Some(p) { assert !pass_ump(f, p) } else { assert false }
+    assert !pass(f, 0, Message { status: 0xf0, size: 1 })
+    assert !pass(f, 16, Message { status: 0x90, a: 60, b: 60 })
+    assert !pass_ump(f, Ump { words: [0x4090ff00, 0, 0, 0] })
+}
+
+test "increment routing is invariant across the MIDI protocol boundary" {
+    let t = Translator { group: 0 }
+    for n in [96u8, 97] {
+        let m = Message { status: 0xbf, a: n, b: 65 }
+        if upgrade(mut t, m) is .Packet(p) {
+            for f in [Filter { increments: true }, Filter { parameters: true }, Filter { controllers: true }] {
+                assert pass(f, 0, m) == f.increments
+                assert pass_ump(f, p) == f.increments
+            }
+        } else { assert false }
+    }
+}

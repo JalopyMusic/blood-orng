@@ -1,0 +1,7 @@
+Package {
+    name: "phaser"
+    entry: "phaser.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

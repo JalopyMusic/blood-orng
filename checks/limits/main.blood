@@ -1,0 +1,10 @@
+namespace limits
+
+fn in_budget(change: orng.judge.CompareReport) -> bool {
+    change.peak_delta <= 0.001 && change.rms_delta <= 0.0005
+}
+
+pub fn main() -> u8 fails { orng.judge.CompareError } {
+    let change = orng.judge.compare_stereo(44100, [0.0], [0.0], [0.0], [0.0004])?
+    if in_budget(change) && !change.identical { 0 } else { 1 }
+}

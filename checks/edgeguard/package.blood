@@ -1,0 +1,7 @@
+Package {
+    name: "edgeguard"
+    entry: "edgeguard.main"
+    deps: [
+        Dep { name: "orng.sound" }
+    ]
+}

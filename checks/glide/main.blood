@@ -1,0 +1,18 @@
+namespace glide
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let a = orng.sound.Rate.new(48000)?
+    let b = orng.sound.Rate.new(96000)?
+    let cutoff = orng.sound.Glide.new(100.0)
+    cutoff.to(a, 1600.0, 10.0, .Octaves)
+    for _ in 0..240 {
+        cutoff.to(a, 1600.0, 10.0, .Octaves)
+        let _ = cutoff.step()
+    }
+    if std.f64.abs(cutoff.value() - 400.0) > 1.0e-9 { return 1 }
+    cutoff.retime(b)
+    if cutoff.remaining() != 480 { return 1 }
+    for _ in 0..480 { let _ = cutoff.step() }
+    cutoff.snap(250.0)
+    if cutoff.step() == 250.0 && cutoff.remaining() == 0 { 0 } else { 1 }
+}

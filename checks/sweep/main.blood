@@ -1,0 +1,20 @@
+namespace sweep
+
+pub fn main() -> u8 fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(44100)?
+    let f = orng.sound.Split.new()
+    let energy = 0.0
+    for i in 0..44100 {
+        let x = std.f64.sin(std.f64.TAU * 20000.0 * i.to_f64() / 44100.0)
+        let y = f.step(rate, x, 20000.0, 0.7071067811865476)
+        if i >= 4410 { energy += y.low * y.low }
+    }
+    // Sine RMS^2 of 1/2 at the -3 dB point gives 1/4.
+    if !(std.f64.abs(energy / 39690.0 - 0.25) < 1.0e-7) { return 1 }
+    for i in 0..100000 {
+        let fc = if i % 2 == 0 { 15.0 } else { 21000.0 }
+        let y = f.step(rate, 0.125, fc, 24.0)
+        if !(std.f64.abs(y.low + y.band + y.high - 0.125) < 1.0e-9) { return 1 }
+    }
+    0
+}

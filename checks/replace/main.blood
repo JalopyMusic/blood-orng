@@ -1,0 +1,12 @@
+namespace replace
+
+fn for_preview(r: orng.judge.CompareReport) -> bool { r.peak_delta < 0.01 }
+
+fn check(r: orng.judge.CompareReport, decide: |orng.judge.CompareReport| -> bool) -> bool {
+    decide(r)
+}
+
+pub fn main() -> u8 fails { orng.judge.CompareError } {
+    let r = orng.judge.compare_mono(48000, [0.0], [0.001])?
+    if check(r, for_preview) && !check(r, orng.judge.exact) { 0 } else { 1 }
+}

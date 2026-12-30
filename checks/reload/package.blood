@@ -1,0 +1,7 @@
+Package {
+    name: "reload"
+    entry: "reload.main"
+    deps: [
+        Dep { name: "orng.state" }
+    ]
+}

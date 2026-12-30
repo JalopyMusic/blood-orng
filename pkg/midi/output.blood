@@ -1,0 +1,259 @@
+namespace orng.midi
+
+@derive(Copy, Eq)
+pub enum Queue { Queued, Stale, Invalid, Late, Overflow, Recovering, Reselect }
+
+/// Treat as immutable. Commit only after the ordered driver accepts this
+/// message. A rejected write leaves the same delivery at the front.
+@derive(Copy, Eq)
+pub struct Delivery {
+    pub message: Message
+    pub panic: bool
+    priv device: u64
+    priv generation: u64
+    priv serial: u64
+}
+
+/// One serialized writer per dedicated destination. The normal FIFO and
+/// emergency sequence are separate so a full queue cannot block recovery.
+/// The player must cancel transport-owned pending sends before a panic.
+pub struct Outbox {
+    priv device: u64
+    priv online: bool = false
+    priv generation: u64 = 0
+    priv serial: u64 = 0
+    priv dirty: u16 = 0
+    priv book: Keys
+    priv controls: Controllers
+    priv selector_dirty: u16 = 0
+    priv bank_dirty: u16 = 0
+    priv require_bank: [u8; 16] = [0; 16]
+    priv queued_bank: [u8; 16] = [0; 16]
+    priv normal: [Message; 128] = [Message { status: 0 }; 128]
+    priv read: u64 = 0
+    priv count: u64 = 0
+    priv last: u64 = 0
+    priv stops: [Message; 273] = [Message { status: 0 }; 273]
+    priv next: u64 = 0
+    priv length: u64 = 0
+    priv pending: Option<Delivery> = .None
+    priv doubtful: Option<Message> = .None
+}
+
+pub fn outbox(device: u64) -> Option<Outbox> {
+    if device == 0 { return .None }
+    let book = keys()
+    let _ = connect(mut book, 1)
+    .Some(Outbox { device, book, controls: controllers() })
+}
+
+/// Persist the Outbox across device removal. Never reuse a generation.
+/// If disconnection interrupted a panic, resend it from the beginning.
+pub fn attach_output(mut o: Outbox, device: u64, generation: u64) -> bool {
+    if o.online || device != o.device || generation <= o.generation { return false }
+    o.online = true
+    o.generation = generation
+    o.serial = 0
+    o.next = 0
+    true
+}
+
+pub fn recovering(o: Outbox) -> bool { o.next < o.length }
+
+priv fn add_stop(mut o: Outbox, status: u8, a: u8) {
+    o.stops[o.length] = Message { status, a }
+    o.length += 1
+}
+
+priv fn touch_channel(mut o: Outbox, m: Message) {
+    if m.status < 0xf0 { o.dirty = o.dirty | (1u16 << (m.status & 15)) }
+}
+
+priv fn interrupted_cc(mut o: Outbox, m: Message) {
+    if m.status >> 4 != 11 { return }
+    let bit = 1u16 << (m.status & 15)
+    if m.a == 0 || m.a == 32 { o.bank_dirty = o.bank_dirty | bit }
+    if select_cc(m.a) { o.selector_dirty = o.selector_dirty | bit }
+}
+
+priv fn restore_cc(mut o: Outbox, c: u8, n: u8, value: u8) {
+    o.stops[o.length] = Message { status: 0xb0 + c, a: n, b: value }
+    o.length += 1
+}
+
+// A cable can disappear between individual messages of a transaction.
+// Restore the last fully confirmed bank without initiating a patch change.
+// If no such bank exists, reject bare Program Change until both halves
+// have been provided. Null the RPN selection to isolate later Data Entry.
+priv fn restore_selection(mut o: Outbox) {
+    for i in 0..16 {
+        let c = i.to_u8()
+        let bit = 1u16 << c
+        if (o.selector_dirty & bit) != 0 {
+            restore_cc(mut o, c, 101, 127)
+            restore_cc(mut o, c, 100, 127)
+        }
+        if (o.bank_dirty & bit) == 0 { continue }
+        o.require_bank[i] = 3
+        if current_patch(o.controls, c) is .Some(patch) {
+            if patch.known == 3 {
+                restore_cc(mut o, c, 0, (patch.bank >> 7).to_u8())
+                restore_cc(mut o, c, 32, (patch.bank & 127).to_u8())
+                o.require_bank[i] = 0
+            }
+        }
+    }
+    o.queued_bank = o.require_bank
+}
+
+priv fn offer_bank(mut need: [u8; 16], m: Message) -> bool {
+    let i = (m.status & 15).to_u64()
+    if m.status >> 4 == 12 { return need[i] == 0 }
+    if m.status >> 4 == 11 {
+        if m.a == 0 { need[i] = need[i] & 1 }
+        if m.a == 32 { need[i] = need[i] & 2 }
+    }
+    true
+}
+
+// 16 channels x 9 CCs + 128 live voices + one uncertain attack.
+// Mute every channel before sending any slower per-key fallback releases.
+priv fn emergency(mut o: Outbox, extra: u16) {
+    let uncertain = o.pending
+    o.pending = .None
+    o.count = 0
+    o.read = 0
+    o.last = 0
+    o.next = 0
+    if recovering(o) && extra == 0 { return }
+    if uncertain is .Some(d) {
+        if !d.panic {
+            touch_channel(mut o, d.message)
+            interrupted_cc(mut o, d.message)
+            if attack(d.message) { o.doubtful = .Some(d.message) }
+        }
+    }
+    o.dirty = o.dirty | extra
+    o.length = 0
+    for cc in [120u8, 64, 66, 69] {
+        for i in 0..16 {
+            if (o.dirty & (1u16 << i.to_u8())) != 0 { add_stop(mut o, 0xb0 + i.to_u8(), cc) }
+        }
+    }
+    for i in 0..128 {
+        let v = o.book.voices[i]
+        if v.id != 0 && !v.done { add_stop(mut o, 0x80 + v.channel, v.key) }
+    }
+    if o.doubtful is .Some(d) {
+        add_stop(mut o, 0x80 + (d.status & 15), d.a)
+    }
+    for i in 0..16 {
+        if (o.dirty & (1u16 << i.to_u8())) != 0 { add_stop(mut o, 0xb0 + i.to_u8(), 123) }
+    }
+    restore_selection(mut o)
+}
+
+/// Discard unsent data. Tick zero means send immediately. Include any
+/// additional channels in mask, for example at a cold connection.
+pub fn panic_output(mut o: Outbox, generation: u64, mask: u16) -> bool {
+    if !o.online || o.generation != generation { return false }
+    emergency(mut o, mask)
+    true
+}
+
+pub fn detach_output(mut o: Outbox, generation: u64) -> bool {
+    if !panic_output(mut o, generation, 0) { return false }
+    o.online = false
+    true
+}
+
+/// Reselect means recovery could not restore a known bank. Supply
+/// both CC0 and CC32 before sending a program on that channel.
+/// Validate the entire transaction before admission. A capacity or
+/// time-order failure retires queued data and schedules a hard stop.
+pub fn enqueue_batch(mut o: Outbox, generation: u64, batch: Batch) -> Queue {
+    if !o.online || generation != o.generation { return .Stale }
+    if recovering(o) { return .Recovering }
+    if batch.count == 0 || batch.count > 4 { return .Invalid }
+    let last = o.last
+    let need = o.queued_bank
+    for i in 0..batch.count {
+        let m = batch.events[i]
+        if !valid_short(m) { return .Invalid }
+        if !offer_bank(mut need, m) { return .Reselect }
+        if m.tick < last { emergency(mut o, 0); return .Late }
+        last = m.tick
+    }
+    if batch.count > 128 - o.count { emergency(mut o, 0); return .Overflow }
+    for i in 0..batch.count {
+        o.normal[(o.read + o.count) % 128] = batch.events[i]
+        o.count += 1
+    }
+    o.last = last
+    o.queued_bank = need
+    .Queued
+}
+
+pub fn enqueue(mut o: Outbox, generation: u64, m: Message) -> Queue {
+    enqueue_batch(mut o, generation, Batch { count: 1, events: [m; 4] })
+}
+
+/// A 129th unmatched attack replaces the queue with emergency releases
+/// before that attack can reach the instrument. Acknowledge even emergency
+/// writes one at a time. None means offline or idle.
+pub fn delivery(mut o: Outbox) -> Option<Delivery> {
+    if !o.online { return .None }
+    if o.pending is .Some(_) { return o.pending }
+    if !recovering(o) && o.count > 0 && attack(o.normal[o.read]) && sounding(o.book) >= 128 {
+        emergency(mut o, 0)
+    }
+    let panic = recovering(o)
+    if !panic && o.count == 0 { return .None }
+    if o.serial == std.u64.MAX {
+        let _ = detach_output(mut o, o.generation)
+        return .None
+    }
+    let message = if panic { o.stops[o.next] } else { o.normal[o.read] }
+    o.serial += 1
+    o.pending = .Some(Delivery { message, panic, device: o.device, generation: o.generation, serial: o.serial })
+    o.pending
+}
+
+pub fn sent(mut o: Outbox, d: Delivery) -> bool {
+    if !o.online || o.pending != .Some(d) { return false }
+    let _ = control(mut o.controls, d.message)
+    o.pending = .None
+    if d.panic {
+        o.next += 1
+        if o.next == o.length {
+            o.length = 0
+            o.next = 0
+            o.dirty = 0
+            o.bank_dirty = 0
+            o.selector_dirty = 0
+            o.doubtful = .None
+            panic_keys(mut o.book)
+            while ended(mut o.book) is .Some(_) {}
+        }
+    } else {
+        o.read = (o.read + 1) % 128
+        o.count -= 1
+        touch_channel(mut o, d.message)
+        let m = d.message
+        interrupted_cc(mut o, m)
+        let _ = offer_bank(mut o.require_bank, m)
+        if m.status >> 4 == 12 {
+            let bit = 1u16 << (m.status & 15)
+            o.bank_dirty = o.bank_dirty & (65535 - bit)
+        }
+        if m.status == 0xff {
+            o.bank_dirty = 0
+            o.selector_dirty = 0
+        }
+        // Some receivers only honor explicit key releases. Do not
+        // erase physical presses on a controller message or reset.
+        if attack(m) || release(m) { let _ = play(mut o.book, 1, m) }
+        while ended(mut o.book) is .Some(_) {}
+    }
+    true
+}
