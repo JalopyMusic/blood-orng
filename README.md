@@ -13,7 +13,7 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
 
 ```sh
-git clone --branch v0.2.1 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+git clone --branch v0.2.2 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
 sh get.sh
 python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
@@ -272,7 +272,7 @@ Each has a readme with a small program to start from. To use one in a project ma
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.2.1 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.2.2 --name orng.sound --path pkg/sound
 ```
 
 It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it.

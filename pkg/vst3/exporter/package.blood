@@ -1,6 +1,6 @@
 Package {
     name: "orng.vst3"
-    version: "0.2.1"
+    version: "0.2.2"
     caps: []
     ffi: Ffi {
         macos: Link { c_sources: ["wait.c"] }
