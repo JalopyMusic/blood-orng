@@ -1,0 +1,195 @@
+namespace orng.au
+
+// What a host says through Apple's Audio Unit calls, turned into the point
+// lanes the ORNG renderer takes. An event is six numbers:
+// control slot, kind, frame, first value, last value, length in frames.
+pub const WIDTH: u64 = 6
+/// The value changes at this frame and holds.
+pub const STEP: f64 = 0.0
+/// A line from first to last over length frames. The frame may lie before this block.
+pub const RAMP: f64 = 1.0
+/// The rest of a ramp from an earlier block. Any new event on its control replaces it.
+pub const CARRIED: f64 = 2.0
+priv const DROPPED: f64 = 9.0
+
+priv fn whole(x: f64) -> bool { x == x.floor() }
+priv fn unit(v: f64) -> bool { v >= 0.0 && v <= 1.0 }
+
+// First frame an event touches in this block.
+priv fn first(events: [f64], i: u64) -> f64 {
+    if events[i+1] != STEP && events[i+2] < 0.0 { 0.0 } else { events[i+2] }
+}
+
+priv fn accepted(events: [f64], slots: u64) -> bool {
+    if events.len() % WIDTH != 0 { return false }
+    let last = 0.0
+    let i = 0u64
+    while i < events.len() {
+        let kind = events[i+1]
+        let at = events[i+2]
+        if !whole(events[i]) || events[i] < 0.0 || events[i] >= slots.to_f64() { return false }
+        if !whole(at) || at < -4294967296.0 || at > 4294967296.0 || !unit(events[i+3]) { return false }
+        if kind == STEP {
+            if at < 0.0 { return false }
+        } else if kind == RAMP || kind == CARRIED {
+            if !unit(events[i+4]) || !whole(events[i+5]) || events[i+5] < 1.0 || events[i+5] > 4294967296.0 { return false }
+        } else {
+            return false
+        }
+        if first(events, i) < last { return false }
+        last = first(events, i)
+        i += WIDTH
+    }
+    true
+}
+
+priv fn line(a: f64, b: f64, start: f64, length: f64, at: f64) -> f64 {
+    if at >= start + length { return b }
+    a + (b - a) * ((at - start) / length)
+}
+
+/// Events must arrive ordered by the first frame they touch, ties in host order.
+/// `values` holds each control at the sample before this block. `ranges` has
+/// three entries per control; the third says 0 for a continuous control and 1 or 2
+/// for a switch, and is left alone. The first two are filled with the offset and
+/// count of that control's numbers in `points`, pairs of frame and value.
+///
+/// A step at frame k on a continuous control keeps the old value through k-1.
+/// A ramp is the straight line the host named, exact at its first and last frame
+/// in this block. A later event cuts an earlier ramp short at its own frame.
+/// What lies beyond this block is kept at the front of `events` for the next one.
+/// Returns how many numbers were kept, or -1 when refused; then drop the events.
+pub fn translate(mut events: [f64], values: [f64], mut ranges: [u32], mut points: [f64], frames: u32) -> i32 {
+    let slots = values.len()
+    if slots == 0 || slots > 32 || ranges.len() != 3*slots || !accepted(events, slots) { return -1 }
+    for j in 0..slots {
+        if ranges[3*j+2] > 2 || !unit(values[j]) { return -1 }
+        ranges[3*j] = 0
+        ranges[3*j+1] = 0
+    }
+    if frames == 0 { return events.len().to_i32() }
+    let n = frames.to_f64()
+    let used = 0u64
+    for j in 0..slots {
+        let fresh = false
+        let i = 0u64
+        while i < events.len() {
+            if events[i] == j.to_f64() && (events[i+1] == STEP || events[i+1] == RAMP) { fresh = true }
+            i += WIDTH
+        }
+        let begin = used
+        let switched = ranges[3*j+2] != 0
+        let value = values[j]
+        let pos = -1.0
+        // An open ramp still owes its last point: start, length, both ends, last frame here.
+        let open = false
+        let rs = 0.0
+        let rd = 1.0
+        let ra = 0.0
+        let rb = 0.0
+        let re = 0.0
+        // The ramp event kept for the next block, if any; a later event here ends it.
+        let none = events.len()
+        let held = none
+        i = 0
+        while i < events.len() {
+            if events[i] != j.to_f64() { i += WIDTH; continue }
+            let kind = events[i+1]
+            if kind == CARRIED && fresh { events[i+1] = DROPPED; i += WIDTH; continue }
+            let at = first(events, i)
+            if at >= n {
+                events[i+2] = events[i+2] - n
+                i += WIDTH
+                continue
+            }
+            if held != none {
+                events[held+1] = DROPPED
+                held = none
+            }
+            if open {
+                if used + 2 > points.len() { return -1 }
+                let stop = if at <= re { at - 1.0 } else { re }
+                if stop > pos {
+                    value = line(ra, rb, rs, rd, stop)
+                    points[used] = stop
+                    points[used+1] = value
+                    used += 2
+                    pos = stop
+                }
+                open = false
+            }
+            let target = if kind == STEP { events[i+3] } else { line(events[i+3], events[i+4], events[i+2], events[i+5], at) }
+            if used + 4 > points.len() { return -1 }
+            if switched {
+                let wanted = if kind == STEP { target } else { events[i+4] }
+                points[used] = at
+                points[used+1] = if wanted >= 0.5 { 1.0 } else { 0.0 }
+                used += 2
+                events[i+1] = DROPPED
+                i += WIDTH
+                continue
+            }
+            if at > pos + 1.0 {
+                points[used] = at - 1.0
+                points[used+1] = value
+                used += 2
+            }
+            points[used] = at
+            points[used+1] = target
+            used += 2
+            value = target
+            pos = at
+            if kind == STEP {
+                events[i+1] = DROPPED
+            } else {
+                rs = events[i+2]
+                rd = events[i+5]
+                ra = events[i+3]
+                rb = events[i+4]
+                let end = rs + rd
+                re = if end < n - 1.0 { end } else { n - 1.0 }
+                open = re > at
+                if end > n - 1.0 {
+                    events[i+1] = CARRIED
+                    events[i+2] = rs - n
+                    held = i
+                } else {
+                    events[i+1] = DROPPED
+                }
+            }
+            i += WIDTH
+        }
+        if open {
+            if used + 2 > points.len() { return -1 }
+            points[used] = re
+            points[used+1] = line(ra, rb, rs, rd, re)
+            used += 2
+        }
+        ranges[3*j] = begin.to_u32()
+        ranges[3*j+1] = (used - begin).to_u32()
+    }
+    // A ramp cut short by a later event in this block must not come back.
+    let kept = 0u64
+    let i = 0u64
+    while i < events.len() {
+        if events[i+1] != DROPPED {
+            for k in 0..WIDTH { events[kept+k] = events[i+k] }
+            kept += WIDTH
+        }
+        i += WIDTH
+    }
+    kept.to_i32()
+}
+
+/// A four-letter Audio Unit subtype made from the permanent 16-byte class ID,
+/// so that the same plug-in always gets the same code.
+pub fn code(id: [u8], mut out: [u8]) -> i32 {
+    if id.len() != 16 || out.len() != 4 { return 0 }
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let h = std.hash.crc32c(id).to_u64()
+    for i in 0..4 {
+        out[i] = letters[h % 62]
+        h = h / 62
+    }
+    1
+}

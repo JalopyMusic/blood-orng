@@ -7,7 +7,7 @@ No dates here. A line moves up when it works on a real machine.
 - Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
-- A window of your own on Mac and Windows, with knobs and switches, and VoiceOver for them.
+- A window of your own on Mac and Windows, with knobs and switches, and VoiceOver for them. The Audio Unit shows the host's controls.
 - MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
 
 ## Being built
@@ -15,7 +15,7 @@ No dates here. A line moves up when it works on a real machine.
 - **Older Macs.** Both Mac slices target macOS 13. The oldest systems tested are 13.7.4 on Apple silicon, in a virtual Mac, and 26.6.2 on Intel. An older system on an Intel Mac and removing a first-call allocation on new audio threads remain open.
 
 - **Windows desktop hosts.** Glint’s knob returned after restarting Helio. We still need playback reports and tests in other Windows DAWs.
-- **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
+- **Logic and GarageBand.** They load Audio Units, and `sh au.sh` now builds one, for Intel Macs too. It passes Apple's `auval` and works in REAPER. Nobody has opened it in Logic or GarageBand yet, so it stays on this list until somebody has.
 - **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
 - **Meters in a window.** In progress.
 - **More of the offline host.** Presets, tempo, side-chain and latency. Written, and next to be published.

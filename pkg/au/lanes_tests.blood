@@ -1,0 +1,149 @@
+namespace orng.au
+
+priv fn run(mut events: [f64], values: [f64], kinds: [u32], frames: u32, mut points: [f64], mut ranges: [u32]) -> i32 {
+    for j in 0..kinds.len() { ranges[3*j+2] = kinds[j] }
+    translate(mut events, values, mut ranges, mut points, frames)
+}
+
+test "a step at frame 7 holds the old value through frame 6" {
+    let events = [0.0f64, STEP, 7.0, 0.75, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.25], [0], 16, mut points, mut ranges) == 0
+    assert ranges[0] == 0 && ranges[1] == 4
+    assert points[..4] == [6.0, 0.25, 7.0, 0.75]
+}
+
+test "a step at frame zero needs no hold and a switch never gets one" {
+    let events = [0.0f64, STEP, 0.0, 0.5, 0.0, 0.0, 1.0, STEP, 9.0, 0.7, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 6]
+    assert run(mut events, [0.25, 0.0], [0, 2], 16, mut points, mut ranges) == 0
+    assert ranges[1] == 2 && points[..2] == [0.0, 0.5]
+    assert ranges[3] == 2 && ranges[4] == 2 && points[2..4] == [9.0, 1.0]
+}
+
+test "a ramp is exact at its first and last frame and continues in the next block" {
+    // Frames 4 through 20, from 0.0 to 1.0, in blocks of 8.
+    let events = [0.0f64, RAMP, 4.0, 0.0, 1.0, 16.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.5], [0], 8, mut points, mut ranges) == 6
+    assert points[..6] == [3.0, 0.5, 4.0, 0.0, 7.0, 0.1875]
+    assert events == [0.0, CARRIED, -4.0, 0.0, 1.0, 16.0]
+    assert run(mut events, [0.1875], [0], 8, mut points, mut ranges) == 6
+    assert ranges[1] == 4 && points[..4] == [0.0, 0.25, 7.0, 0.6875]
+    assert run(mut events, [0.6875], [0], 8, mut points, mut ranges) == 0
+    assert ranges[1] == 4 && points[..4] == [0.0, 0.75, 4.0, 1.0]
+}
+
+test "a host that sends the ramp again each block replaces the kept rest" {
+    let events = [0.0f64, CARRIED, -4.0, 0.0, 1.0, 16.0, 0.0, RAMP, -8.0, 1.0, 0.0, 16.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.5], [0], 8, mut points, mut ranges) == 6
+    assert ranges[1] == 4 && points[..4] == [0.0, 0.5, 7.0, 0.0625]
+    assert events[..6] == [0.0, CARRIED, -16.0, 1.0, 0.0, 16.0]
+}
+
+test "a later step cuts a ramp short one frame before it" {
+    let events = [0.0f64, RAMP, 0.0, 0.0, 1.0, 8.0, 0.0, STEP, 4.0, 0.25, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.0], [0], 16, mut points, mut ranges) == 0
+    assert ranges[1] == 6 && points[..6] == [0.0, 0.0, 3.0, 0.375, 4.0, 0.25]
+}
+
+test "a ramp that a later step ended does not come back in the next block" {
+    let events = [0.0f64, RAMP, 0.0, 0.0, 1.0, 64.0, 0.0, STEP, 7.0, 0.25, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.0], [0], 8, mut points, mut ranges) == 0
+    assert ranges[1] == 6 && points[..6] == [0.0, 0.0, 6.0, 0.09375, 7.0, 0.25]
+}
+
+test "a step beyond the block waits for its frame" {
+    let events = [0.0f64, STEP, 20.0, 0.75, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.25], [0], 16, mut points, mut ranges) == 6
+    assert ranges[1] == 0 && events[2] == 4.0
+    assert run(mut events, [0.25], [0], 16, mut points, mut ranges) == 0
+    assert points[..4] == [3.0, 0.25, 4.0, 0.75]
+}
+
+test "two steps at one frame keep host order and the last one wins" {
+    let events = [0.0f64, STEP, 5.0, 0.1, 0.0, 0.0, 0.0, STEP, 5.0, 0.9, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.5], [0], 8, mut points, mut ranges) == 0
+    assert ranges[1] == 6 && points[..6] == [4.0, 0.5, 5.0, 0.1, 5.0, 0.9]
+}
+
+test "every lane stays ordered, inside the block and inside zero to one" {
+    let events = [
+        0.0f64, RAMP, -3.0, 0.2, 0.8, 9.0,
+        1.0, STEP, 0.0, 1.0, 0.0, 0.0,
+        0.0, STEP, 2.0, 0.5, 0.0, 0.0,
+        0.0, RAMP, 2.0, 0.5, 0.0, 100.0,
+        1.0, STEP, 6.0, 0.0, 0.0, 0.0,
+        0.0, STEP, 7.0, 1.0, 0.0, 0.0
+    ]
+    let points = [0.0f64; 64]
+    let ranges = [0u32; 6]
+    assert run(mut events, [0.3, 0.0], [0, 1], 8, mut points, mut ranges) == 0
+    for j in 0..2u64 {
+        let last = 0.0
+        let at = ranges[3*j].to_u64()
+        let end = at + ranges[3*j+1].to_u64()
+        while at < end {
+            assert points[at] >= last && points[at] <= 7.0 && points[at+1] >= 0.0 && points[at+1] <= 1.0
+            last = points[at]
+            at += 2
+        }
+    }
+}
+
+test "damaged events are refused: unsorted, unknown control, out of range, not a number" {
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    let late = [0.0f64, STEP, 5.0, 0.1, 0.0, 0.0, 0.0, STEP, 4.0, 0.9, 0.0, 0.0]
+    assert run(mut late, [0.5], [0], 8, mut points, mut ranges) == -1
+    let stranger = [1.0f64, STEP, 5.0, 0.1, 0.0, 0.0]
+    assert run(mut stranger, [0.5], [0], 8, mut points, mut ranges) == -1
+    let loud = [0.0f64, STEP, 5.0, 1.5, 0.0, 0.0]
+    assert run(mut loud, [0.5], [0], 8, mut points, mut ranges) == -1
+    let broken = [0.0f64, STEP, 5.0, std.f64.NAN, 0.0, 0.0]
+    assert run(mut broken, [0.5], [0], 8, mut points, mut ranges) == -1
+    let endless = [0.0f64, RAMP, 0.0, 0.0, 1.0, 0.0]
+    assert run(mut endless, [0.5], [0], 8, mut points, mut ranges) == -1
+    let short = [0.0f64, STEP, 5.0]
+    assert run(mut short, [0.5], [0], 8, mut points, mut ranges) == -1
+}
+
+test "too little room for the points is refused, never written past the end" {
+    let events = [0.0f64, STEP, 5.0, 0.1, 0.0, 0.0]
+    let points = [7.0f64; 3]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.5], [0], 8, mut points, mut ranges) == -1
+}
+
+test "an empty block keeps every event for later" {
+    let events = [0.0f64, STEP, 5.0, 0.1, 0.0, 0.0]
+    let points = [0.0f64; 16]
+    let ranges = [0u32; 3]
+    assert run(mut events, [0.5], [0], 0, mut points, mut ranges) == 6
+    assert ranges[1] == 0 && events[2] == 5.0
+}
+
+test "the same class always gets the same four letters and another class other ones" {
+    let a = [0u8; 4]
+    let b = [0u8; 4]
+    let c = [0u8; 4]
+    assert code(b"ExampleClassId01", mut a) == 1 && code(b"ExampleClassId01", mut b) == 1
+    assert code(b"ExampleClassId02", mut c) == 1
+    assert a == b && a != c
+    for x in a { assert (x >= 48 && x <= 57) || (x >= 65 && x <= 90) || (x >= 97 && x <= 122) }
+    let small = [0u8; 3]
+    assert code(b"ExampleClassId01", mut small) == 0
+}

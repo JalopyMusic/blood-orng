@@ -1,0 +1,263 @@
+namespace orng.au.edge
+
+// A Mac Audio Unit (version 2) over the plug-in's own Blood exports. Apple's
+// interface is C: it calls through function addresses and reads records at
+// addresses. So one unit is a block of zeroed memory, and this file says where
+// each thing lies in it. Sizes and numbers come from the macOS SDK headers
+// AUComponent.h, AudioComponent.h, AudioUnitProperties.h, MusicDevice.h and
+// CoreAudioBaseTypes.h. No Apple sample code.
+
+/// Planted faults for tests/au/run.sh. 0 in everything that ships.
+const FAULT: u32 = 0
+
+const MAX_CONTROLS: u64 = 32
+const CONTROL_BYTES: u64 = 792
+const PRIVATE_WORDS: u64 = 256
+const MAX_EVENTS: u64 = 4096
+const RING_SLOTS: u64 = 4096
+const MESSAGE_BYTES: u64 = 48
+const MAX_NOTES: u64 = 8192
+const DEFAULT_FRAMES: u32 = 4096
+/// The C11 memory order that is one order for everybody.
+const ORDER: i32 = 5
+const STEP: u32 = 0
+const RAMP: u32 = 1
+const MIDI: u32 = 2
+
+// Apple calls through the first three words: open, close, lookup.
+const WHAT: u64 = 32        // type, subtype, maker, two flag words
+const SELF: u64 = 56
+// Control threads only, under the gate.
+const GATE: u64 = 64        // a system lock, 64 bytes
+const IN: u64 = 128         // stream format, 40 bytes
+const OUT: u64 = 168
+const MAX: u64 = 208
+const ALLOCATE: u64 = 212   // two words: input, output
+const KIND: u64 = 220       // 0 effect, 1 instrument
+const PRESET: u64 = 224
+const FEEDS: u64 = 232
+const ALL_TAPS: u64 = 240
+const CONTROLS: u64 = 248
+const COUNT: u64 = 256
+const BYPASS: u64 = 260
+// Shared. A control thread writes EDIT then raises STAMP. The render thread
+// copies what it used into TAKEN and what it reached into SHOWN.
+const RECALL: u64 = 264     // odd while a whole preset is being written
+const RESETS: u64 = 272
+const READY: u64 = 276
+const BUSY: u64 = 280
+const LAST_ERROR: u64 = 284
+const FEED: u64 = 288
+const TAPS: u64 = 296
+const HEAD: u64 = 304
+const TAIL: u64 = 312
+const RENDERER: u64 = 320   // the thread inside a render, else 0
+// Render thread, or a control thread while nothing renders.
+const MEMORY: u64 = 328
+const RECALLED: u64 = 336
+const RESET_SEEN: u64 = 344
+const RENDERED: u64 = 348
+const CHANNELS: u64 = 352
+const REAL: u64 = 356       // 1: the plug-in has memory of its own, 2: it names its tail
+const RATE: u64 = 360
+const IO: u64 = 368
+const POINTS: u64 = 376
+const EVENTS: u64 = 384
+const NOTES: u64 = 392
+const PLANES: u64 = 400
+const EVENT_WORDS: u64 = 408
+const NOTE_WORDS: u64 = 416
+const RING: u64 = 424
+const LISTENERS: u64 = 432  // 64 of: id, call, context
+const EDIT: u64 = 440
+const SHOWN: u64 = 696
+const STAMP: u64 = 952
+const TAKEN: u64 = 1080
+const SEEN: u64 = 1208
+const RANGES: u64 = 1336
+const STATE: u64 = 1720     // controls, bypass fade, private words
+const SOURCE: u64 = 4032    // a buffer list of two, for the pull
+const PULL_FLAGS: u64 = 4072
+const TAP_FLAGS: u64 = 4076
+const OWN_FLAGS: u64 = 4080
+// Where the queue of host calls ended at the last reset and at the last preset. Shared.
+const RESET_TAIL: u64 = 4088
+const RECALL_TAIL: u64 = 4096
+// Render thread: messages before these places are not used any more, all of them or the parameter ones.
+const DROP_ALL: u64 = 4104
+const DROP_EDITS: u64 = 4112
+// Only in a trace build: what the host did, and how many.
+const TRACE_AT: u64 = 4120
+const TRACE_N: u64 = 4128
+// Render thread: one byte for each key of each channel, 1 once it was pressed
+// and until "all notes off" has let it go.
+const HELD: u64 = 4136
+// Written once when the unit opens, then only read: for each control its lowest
+// and highest value as the host sees them, and how the scale runs between them.
+const RANGE: u64 = 6184
+const RANGE_BYTES: u64 = 24
+const STRAIGHT: u64 = 0
+const EVEN: u64 = 1 // every octave equally wide
+const ASKED: u64 = 2 // a scale this file does not know: the plug-in answers each time
+const UNIT_BYTES: u64 = 6952
+/// In a key message in place of the velocity: every pressed key of this channel lets go.
+const ALL_KEYS: f64 = -2.0
+
+// Apple's property numbers.
+const CLASS_INFO: u32 = 0
+const MAKE_CONNECTION: u32 = 1
+const SAMPLE_RATE: u32 = 2
+const PARAMETER_LIST: u32 = 3
+const PARAMETER_INFO: u32 = 4
+const STREAM_FORMAT: u32 = 8
+const ELEMENT_COUNT: u32 = 11
+const LATENCY: u32 = 12
+const SUPPORTED_CHANNELS: u32 = 13
+const MAX_FRAMES: u32 = 14
+const TAIL_TIME: u32 = 20
+const BYPASS_EFFECT: u32 = 21
+const LAST_RENDER_ERROR: u32 = 22
+const RENDER_CALLBACK: u32 = 23
+const PRESENT_PRESET: u32 = 36
+const SHOULD_ALLOCATE: u32 = 51
+const INSTRUMENT_COUNT: u32 = 1000
+
+// Apple's answers.
+const INVALID_PROPERTY: i32 = -10879
+const INVALID_PARAMETER: i32 = -10878
+const INVALID_ELEMENT: i32 = -10877
+const NO_CONNECTION: i32 = -10876
+const FAILED: i32 = -10875
+const TOO_MANY_FRAMES: i32 = -10874
+const FORMAT: i32 = -10868
+const UNINITIALIZED: i32 = -10867
+const INVALID_SCOPE: i32 = -10866
+const NOT_WRITABLE: i32 = -10865
+const CANNOT: i32 = -10863
+const INVALID_VALUE: i32 = -10851
+const INITIALIZED: i32 = -10849
+const INVALID_PARAMETER_VALUE: i32 = -66743
+const PARAM: i32 = -50
+const MEMORY_FULL: i32 = -108
+const UNIMPLEMENTED: i32 = -4
+
+fn g32(at: u64) -> u32 needs { std.Unsafe } { orng.native.get<u32>(at) }
+fn p32(at: u64, v: u32) needs { std.Unsafe } { orng.native.put<u32>(at, v) }
+fn g64(at: u64) -> u64 needs { std.Unsafe } { orng.native.get<u64>(at) }
+fn p64(at: u64, v: u64) needs { std.Unsafe } { orng.native.put<u64>(at, v) }
+fn gf(at: u64) -> f64 needs { std.Unsafe } { orng.native.get<f64>(at) }
+fn pf(at: u64, v: f64) needs { std.Unsafe } { orng.native.put<f64>(at, v) }
+/// The 32 bits of an answer, for a word two threads share.
+fn bits(status: i32) -> u32 { ((status.to_i64() + 4294967296) % 4294967296).to_u32() }
+fn one(yes: bool) -> u32 { if yes { 1 } else { 0 } }
+
+fn count(u: u64) -> u64 needs { std.Unsafe } { g32(u + COUNT).to_u64() }
+fn bypass(u: u64) -> u64 needs { std.Unsafe } { g32(u + BYPASS).to_u64() }
+fn effect(u: u64) -> bool needs { std.Unsafe } { g32(u + KIND) == 0 }
+// A control record as orng_controls fills it: id, three texts of 128 letters,
+// steps at 772, first value at 776, flags at 788.
+fn control(u: u64, i: u64) -> u64 needs { std.Unsafe } { g64(u + CONTROLS) + CONTROL_BYTES * i }
+fn switched(u: u64, i: u64) -> bool needs { std.Unsafe } { orng.native.get<i32>(control(u, i) + 772) == 1 }
+fn first_value(u: u64, i: u64) -> f64 needs { std.Unsafe } { gf(control(u, i) + 776) }
+/// The place of the control with this id, or MAX_CONTROLS.
+fn slot(u: u64, id: u32) -> u64 needs { std.Unsafe } {
+    for i in 0..count(u) {
+        if g32(control(u, i)) == id { return i }
+    }
+    MAX_CONTROLS
+}
+// The host sees a knob in the knob's own unit, -18 for -18 dB, as the VST3 host does,
+// a plain control as 0 to 100 and a switch as 0 or 1. The plug-in says what a
+// position means (orng_text, 2 from position to unit, 3 back). It is asked once,
+// when the unit opens: a host may set a value from its render thread, and there
+// the two scales the kit has are plain arithmetic, the same lines as in the plug-in.
+fn low(u: u64, i: u64) -> f64 needs { std.Unsafe } { gf(u + RANGE + RANGE_BYTES*i) }
+fn high(u: u64, i: u64) -> f64 needs { std.Unsafe } { gf(u + RANGE + RANGE_BYTES*i + 8) }
+fn scale(u: u64, i: u64) -> u64 needs { std.Unsafe } { g64(u + RANGE + RANGE_BYTES*i + 16) }
+fn ask(i: u64, v: f64, way: i32) -> f64 needs { orng.native.Plugin } {
+    let spare = [0u16; 24]
+    let value = [v]
+    let place = if FAULT == 10 { 0 } else { i.to_i32() }
+    if orng.native.Plugin.number(mut spare, mut value, 4*place + way) != 0 { value[0] } else { 0.0 }
+}
+fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.000000000001 * (1.0 + b.abs()) }
+fn straight(lo: f64, hi: f64, v: f64) -> f64 { lo + (hi - lo)*v }
+fn even(lo: f64, hi: f64, v: f64) -> f64 { lo * std.f64.exp(v * std.f64.ln(hi/lo)) }
+/// Once, when the unit opens.
+fn measure(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    for i in 0..count(u) {
+        let at = u + RANGE + RANGE_BYTES*i
+        pf(at, 0.0)
+        pf(at + 8, if switched(u, i) { 1.0 } else { 100.0 })
+        p64(at + 16, STRAIGHT)
+        if !switched(u, i) && FAULT != 11 {
+            let lo = ask(i, 0.0, 2)
+            let hi = ask(i, 1.0, 2)
+            // A plug-in that answers nothing sensible keeps 0 to 100.
+            if lo - lo == 0.0 && hi - hi == 0.0 && lo < hi {
+                let is_straight = true
+                let is_even = lo > 0.0
+                for k in 1..4u64 {
+                    let v = k.to_f64() / 4.0
+                    let x = ask(i, v, 2)
+                    if !near(x, straight(lo, hi, v)) { is_straight = false }
+                    if is_even && !near(x, even(lo, hi, v)) { is_even = false }
+                }
+                pf(at, lo)
+                pf(at + 8, hi)
+                p64(at + 16, if is_straight { STRAIGHT } else if is_even { EVEN } else { ASKED })
+            }
+        }
+    }
+}
+fn inward(u: u64, i: u64, plain: f64) -> f64 needs { std.Unsafe, orng.native.Plugin } {
+    if switched(u, i) { return if plain >= 0.5 { 1.0 } else { 0.0 } }
+    let lo = low(u, i)
+    let hi = high(u, i)
+    let x = if plain < lo { lo } else if plain > hi { hi } else { plain }
+    let v = if scale(u, i) == STRAIGHT { (x - lo) / (hi - lo) }
+            else if scale(u, i) == EVEN { std.f64.ln(x/lo) / std.f64.ln(hi/lo) }
+            else { ask(i, x, 3) }
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+fn outward(u: u64, i: u64, v: f64) -> f32 needs { std.Unsafe, orng.native.Plugin } {
+    if switched(u, i) { return v.to_f32() }
+    if scale(u, i) == STRAIGHT { return straight(low(u, i), high(u, i), v).to_f32() }
+    if scale(u, i) == EVEN { return even(low(u, i), high(u, i), v).to_f32() }
+    ask(i, v, 2).to_f32()
+}
+fn finite(v: f32) -> bool { v - v == 0.0 }
+
+/// What a control thread reads back: its own latest write until the render thread has used it.
+fn current(u: u64, i: u64) -> f64 needs { std.Unsafe, orng.native.Native } {
+    if orng.native.Native.load_4(u + STAMP + 4*i, ORDER) != orng.native.Native.load_4(u + TAKEN + 4*i, ORDER) {
+        return f64.from_bits(orng.native.Native.load_8(u + EDIT + 8*i, ORDER))
+    }
+    f64.from_bits(orng.native.Native.load_8(u + SHOWN + 8*i, ORDER))
+}
+fn direct(u: u64, i: u64, v: f64) needs { std.Unsafe, orng.native.Native } {
+    let kept = if switched(u, i) { if v >= 0.5 { 1.0 } else { 0.0 } } else { v }
+    orng.native.Native.store_8(u + EDIT + 8*i, kept.to_bits(), ORDER)
+    let _ = orng.native.Native.add_4(u + STAMP + 4*i, 1, ORDER)
+}
+/// One host call waiting for the render thread: full, kind, control, frame,
+/// two values, length. Many writers, one reader, no lock.
+fn send(u: u64, kind: u32, place: u64, at: i64, a: f64, b: f64, span: u32) -> bool needs { std.Unsafe, orng.native.Native } {
+    while true {
+        let h = orng.native.Native.load_8(u + HEAD, ORDER)
+        let t = orng.native.Native.load_8(u + TAIL, ORDER)
+        if t - h >= RING_SLOTS { return false }
+        let was = t
+        if !orng.native.Native.change_8(u + TAIL, mut was, t + 1, ORDER, ORDER) { continue }
+        let m = g64(u + RING) + MESSAGE_BYTES * (t % RING_SLOTS)
+        p32(m + 4, kind)
+        p32(m + 8, place.to_u32())
+        orng.native.put<i64>(m + 16, at)
+        pf(m + 24, a)
+        pf(m + 32, b)
+        p32(m + 40, span)
+        orng.native.Native.store_4(m, 1, ORDER)
+        return true
+    }
+    false
+}

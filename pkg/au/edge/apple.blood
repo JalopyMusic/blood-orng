@@ -1,0 +1,40 @@
+namespace orng.au.edge
+
+// Apple's functions the edge calls. Names and shapes from the macOS SDK headers
+// CFBase.h, CFDictionary.h, CFNumber.h, CFData.h, CFString.h and AUComponent.h.
+pub extern service Apple {
+    fn release(x: u64) = "CFRelease"
+    fn retain(x: u64) -> u64 = "CFRetain"
+    fn kind_of(x: u64) -> u64 = "CFGetTypeID"
+    fn dictionary_kind() -> u64 = "CFDictionaryGetTypeID"
+    fn number_kind() -> u64 = "CFNumberGetTypeID"
+    fn data_kind() -> u64 = "CFDataGetTypeID"
+    fn string_kind() -> u64 = "CFStringGetTypeID"
+    fn dictionary(allocator: u64, room: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    fn store(d: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    fn look(d: u64, key: u64) -> u64 = "CFDictionaryGetValue"
+    fn number(allocator: u64, kind: i64, from: u64) -> u64 = "CFNumberCreate"
+    fn is_float(n: u64) -> u8 = "CFNumberIsFloatType"
+    fn number_to(n: u64, kind: i64, to: u64) -> u8 = "CFNumberGetValue"
+    fn data(allocator: u64, bytes: u64, n: i64) -> u64 = "CFDataCreate"
+    fn length(d: u64) -> i64 = "CFDataGetLength"
+    fn bytes(d: u64) -> u64 = "CFDataGetBytePtr"
+    fn copy_string(allocator: u64, s: u64) -> u64 = "CFStringCreateCopy"
+    fn string(allocator: u64, text: u64, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    fn constant(text: std.ffi.CStr) -> u64 = "__CFStringMakeConstantString"
+    fn property(unit: u64, id: u32, scope: u32, element: u32, to: u64, size: u64) -> i32 = "AudioUnitGetProperty"
+    fn render(unit: u64, flags: u64, time: u64, bus: u32, frames: u32, buffers: u64) -> i32 = "AudioUnitRender"
+    // The addresses of two records of CoreFoundation, not functions to call.
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_rules() -> std.ffi.CFn<fn() -> ()>
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_rules() -> std.ffi.CFn<fn() -> ()>
+    // Calls into the host: its render callback and its property listener.
+    @indirect fn pull(f: u64, context: u64, flags: u64, time: u64, bus: u32, frames: u32, buffers: u64) -> i32
+    @indirect fn tell(f: u64, context: u64, unit: u64, id: u32, scope: u32, element: u32)
+}
+
+/// The host's parameter events become point lanes in orng.au. It takes lists,
+/// and raw memory is no list, so the edge goes through its C name.
+pub extern service Lanes {
+    fn points(events: u64, events_n: u64, values: u64, values_n: u64, ranges: u64, ranges_n: u64,
+              points: u64, points_n: u64, frames: u32) -> i32 = "orng_au_points"
+}

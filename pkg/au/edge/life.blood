@@ -1,0 +1,290 @@
+namespace orng.au.edge
+
+// The life of one unit, and the lists a host hangs on it.
+
+fn plain_format(f: u64) needs { std.Unsafe } {
+    pf(f, 44100.0)
+    p32(f + 8, 1819304813)  // linear PCM
+    p32(f + 12, 41)         // float, packed, one buffer per channel
+    p32(f + 16, 4)
+    p32(f + 20, 1)
+    p32(f + 24, 4)
+    p32(f + 28, 2)
+    p32(f + 32, 32)
+    p32(f + 36, 0)
+}
+fn settle_engine(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let n = count(u)
+    p32(u + RENDERED, 0)
+    let _ = orng.native.Native.fill(u + STATE + 8*(n + 1), 0, 8*PRIVATE_WORDS)
+    pf(u + STATE + 8*n, if gf(u + STATE + 8*bypass(u)) >= 0.5 { 1.0 } else { 0.0 })
+    p64(u + EVENT_WORDS, 0)
+    p64(u + NOTE_WORDS, 0)
+    let _ = orng.native.Native.fill(u + HELD, 0, 2048)
+}
+/// Messages the render thread will not use any more. Only the reader may call this.
+fn discard_messages(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let h = orng.native.Native.load_8(u + HEAD, ORDER)
+    while h != orng.native.Native.load_8(u + TAIL, ORDER) {
+        let m = g64(u + RING) + MESSAGE_BYTES * (h % RING_SLOTS)
+        if orng.native.Native.load_4(m, ORDER) == 0 { break }
+        orng.native.Native.store_4(m, 0, ORDER)
+        h += 1
+        orng.native.Native.store_8(u + HEAD, h, ORDER)
+    }
+}
+/// Wait for a render in flight. Never called from inside one.
+fn quiet(u: u64) needs { std.Unsafe, orng.native.Native } {
+    orng.native.Native.store_4(u + READY, 0, ORDER)
+    // Planted 5: do not wait.
+    while FAULT != 5 && orng.native.Native.load_4(u + BUSY, ORDER) != 0 { let _ = orng.native.Native.give_way() }
+}
+fn in_render(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    orng.native.Native.load_8(u + RENDERER, ORDER) == orng.native.Native.thread()
+}
+fn release_buffers(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let memory = g64(u + MEMORY)
+    if memory != 0 { orng.native.Plugin.close(memory) }
+    p64(u + MEMORY, 0)
+    orng.native.Native.free(g64(u + IO))
+    orng.native.Native.free(g64(u + PLANES))
+    p64(u + IO, 0)
+    p64(u + PLANES, 0)
+}
+
+@c_fn("orng_au_open") pub fn open_unit(u: u64, instance: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+        p64(u + SELF, instance)
+        let _ = orng.native.Native.lock_make(u + GATE, 0)
+        p64(u + PRESET, Apple.constant(c"Untitled"))
+        p32(u + MAX, DEFAULT_FRAMES)
+        p32(u + ALLOCATE, 1)
+        p32(u + ALLOCATE + 4, 1)
+        plain_format(u + IN)
+        plain_format(u + OUT)
+        trace_open(u)
+        measure(u)
+        for i in 0..count(u) {
+            let v = first_value(u, i)
+            pf(u + STATE + 8*i, v)
+            p64(u + SHOWN + 8*i, v.to_bits())
+            p64(u + EDIT + 8*i, v.to_bits())
+        }
+        0
+    }
+}
+/// Everything the factory allocated. The unit may never have been opened.
+fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
+    orng.native.Native.free(g64(u + CONTROLS))
+    orng.native.Native.free(g64(u + RING))
+    orng.native.Native.free(g64(u + LISTENERS))
+    orng.native.Native.free(u)
+}
+@c_fn("orng_au_close") pub fn close_unit(u: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Files } {
+        if in_render(u) { return CANNOT }
+        quiet(u)
+        trace_close(u)
+        release_buffers(u)
+        let feed = g64(u + FEEDS)
+        while feed != 0 {
+            let older = g64(feed + 32)
+            orng.native.Native.free(feed)
+            feed = older
+        }
+        let taps = g64(u + ALL_TAPS)
+        while taps != 0 {
+            let older = g64(taps)
+            orng.native.Native.free(taps)
+            taps = older
+        }
+        if g64(u + PRESET) != 0 {
+            Apple.release(g64(u + PRESET))
+            let _ = orng.native.Native.lock_end(u + GATE)
+        }
+        free_unit(u)
+        0
+    }
+}
+@c_fn("orng_au_initialize") pub fn initialize(u: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let _ = orng.native.Native.lock(u + GATE)
+        let status = 0i32
+        if g64(u + IO) == 0 {
+            if effect(u) && (gf(u + IN) != gf(u + OUT) || g32(u + IN + 28) != g32(u + OUT + 28)) {
+                status = FORMAT
+            } else {
+                let notes = if effect(u) { 0u64 } else { MAX_NOTES }
+                let events = MAX_EVENTS + MAX_CONTROLS
+                let max = g32(u + MAX).to_u64()
+                let io = orng.native.Native.calloc(2*max + 6*events + 8*events + 6*notes, 8)
+                p64(u + IO, io)
+                p64(u + PLANES, orng.native.Native.calloc(4*max, 4))
+                let held = true
+                // The one place that may allocate the plug-in's own memory.
+                if g32(u + REAL) & 1 != 0 && io != 0 && g64(u + PLANES) != 0 {
+                    p64(u + MEMORY, orng.native.Plugin.open(gf(u + OUT)))
+                    held = g64(u + MEMORY) != 0
+                }
+                if io == 0 || g64(u + PLANES) == 0 || !held {
+                    release_buffers(u)
+                    status = FAILED
+                } else {
+                    p64(u + EVENTS, io + 8*2*max)
+                    p64(u + POINTS, io + 8*(2*max + 6*events))
+                    p64(u + NOTES, io + 8*(2*max + 14*events))
+                    pf(u + RATE, gf(u + OUT))
+                    p32(u + CHANNELS, g32(u + OUT + 28))
+                    p64(u + EVENT_WORDS, 0)
+                    p64(u + NOTE_WORDS, 0)
+                    orng.native.Native.store_4(u + READY, 1, ORDER)
+                }
+            }
+        }
+        let _ = orng.native.Native.unlock(u + GATE)
+        status
+    }
+}
+@c_fn("orng_au_uninitialize") pub fn uninitialize(u: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if in_render(u) { return CANNOT }
+        let _ = orng.native.Native.lock(u + GATE)
+        quiet(u)
+        if g64(u + IO) != 0 {
+            settle_engine(u)
+            discard_messages(u)
+        }
+        release_buffers(u)
+        let _ = orng.native.Native.unlock(u + GATE)
+        0
+    }
+}
+@c_fn("orng_au_reset") pub fn reset(u: u64, scope: u32, element: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if scope > 2 { return INVALID_SCOPE }
+        if element != 0 { return INVALID_ELEMENT }
+        // The render thread clears its own memory at the next block. What the host
+        // sent before this moment goes with it, what it sends from now on stays.
+        orng.native.Native.store_8(u + RESET_TAIL, orng.native.Native.load_8(u + TAIL, ORDER), ORDER)
+        let _ = orng.native.Native.add_4(u + RESETS, 1, ORDER)
+        0
+    }
+}
+
+// ---- Listeners and render notifications ----
+@c_fn("orng_au_add_listener") pub fn add_listener(u: u64, id: u32, call: u64, context: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if call == 0 { return PARAM }
+        let status = CANNOT
+        let _ = orng.native.Native.lock(u + GATE)
+        for i in 0..64u64 {
+            let l = g64(u + LISTENERS) + 24*i
+            if g64(l + 8) == 0 {
+                p32(l, id)
+                p64(l + 8, call)
+                p64(l + 16, context)
+                status = 0
+                break
+            }
+        }
+        let _ = orng.native.Native.unlock(u + GATE)
+        status
+    }
+}
+fn drop_listeners(u: u64, id: u32, call: u64, context: u64, any: bool) needs { std.Unsafe, orng.native.Native } {
+    let _ = orng.native.Native.lock(u + GATE)
+    for i in 0..64u64 {
+        let l = g64(u + LISTENERS) + 24*i
+        if g32(l) == id && g64(l + 8) == call && (any || g64(l + 16) == context) { p64(l + 8, 0) }
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+}
+@c_fn("orng_au_remove_listener") pub fn remove_listener(u: u64, id: u32, call: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        drop_listeners(u, id, call, 0, true)
+        0
+    }
+}
+@c_fn("orng_au_remove_listener_with") pub fn remove_listener_with(u: u64, id: u32, call: u64, context: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        drop_listeners(u, id, call, context, false)
+        0
+    }
+}
+/// Tell the listeners of one property. They are called outside the gate.
+fn changed(u: u64, id: u32, scope: u32, element: u32) needs { std.Unsafe, orng.native.Native, Apple } {
+    let calls = [0u64; 64]
+    let contexts = [0u64; 64]
+    let _ = orng.native.Native.lock(u + GATE)
+    for i in 0..64u64 {
+        let l = g64(u + LISTENERS) + 24*i
+        if g32(l) == id {
+            calls[i] = g64(l + 8)
+            contexts[i] = g64(l + 16)
+        }
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+    for i in 0..64u64 {
+        if calls[i] != 0 { Apple.tell(calls[i], contexts[i], g64(u + SELF), id, scope, element) }
+    }
+}
+// The render thread reads one finished list: older, count, 16 of call and
+// context. A change publishes a new one; old ones stay until close.
+fn change_taps(u: u64, call: u64, context: u64, add: bool) -> i32 needs { std.Unsafe, orng.native.Native } {
+    if call == 0 { return PARAM }
+    let next = orng.native.Native.calloc(1, 272)
+    if next == 0 { return MEMORY_FULL }
+    let status = 0i32
+    let _ = orng.native.Native.lock(u + GATE)
+    let now = orng.native.Native.load_8(u + TAPS, ORDER)
+    let n = 0u64
+    if now != 0 {
+        for i in 0..g32(now + 8).to_u64() {
+            let tap = now + 16 + 16*i
+            if add || g64(tap) != call || g64(tap + 8) != context {
+                p64(next + 16 + 16*n, g64(tap))
+                p64(next + 24 + 16*n, g64(tap + 8))
+                n += 1
+            }
+        }
+    }
+    if add && n == 16 {
+        status = CANNOT
+    } else if add {
+        p64(next + 16 + 16*n, call)
+        p64(next + 24 + 16*n, context)
+        n += 1
+    }
+    p32(next + 8, n.to_u32())
+    if status != 0 {
+        orng.native.Native.free(next)
+    } else {
+        p64(next, g64(u + ALL_TAPS))
+        p64(u + ALL_TAPS, next)
+        orng.native.Native.store_8(u + TAPS, next, ORDER)
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+    status
+}
+@c_fn("orng_au_add_notify") pub fn add_notify(u: u64, call: u64, context: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } { change_taps(u, call, context, true) }
+}
+@c_fn("orng_au_remove_notify") pub fn remove_notify(u: u64, call: u64, context: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } { change_taps(u, call, context, false) }
+}
+/// Where an effect gets its input: a callback, or another unit's output.
+/// A record of pull, context, source, bus, older.
+fn set_feed(u: u64, pull: u64, context: u64, source: u64, bus: u32) -> i32 needs { std.Unsafe, orng.native.Native } {
+    let next = orng.native.Native.calloc(1, 40)
+    if next == 0 { return MEMORY_FULL }
+    p64(next, pull)
+    p64(next + 8, context)
+    p64(next + 16, source)
+    p32(next + 24, bus)
+    let _ = orng.native.Native.lock(u + GATE)
+    p64(next + 32, g64(u + FEEDS))
+    p64(u + FEEDS, next)
+    orng.native.Native.store_8(u + FEED, next, ORDER)
+    let _ = orng.native.Native.unlock(u + GATE)
+    0
+}

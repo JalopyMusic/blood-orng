@@ -6,7 +6,7 @@ Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
-[Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[Build script](build.sh) · [Audio Unit script](au.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 ## Make your own, alone or with a coding agent
 
@@ -79,7 +79,7 @@ sh examples/listen.sh --universal
 
 Each VST3 contains both architectures in one file. Copy the entire bundle. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the bundle.
 
-To move a project made with an earlier `new.py` to this kit, make a new project in another place with this kit's `new.py`. Give it the same folder name, title, company and identifier. Then replace its `starter` and `check` folders with yours. They hold your sound and both IDs, so a DAW opens old songs with the new build. Do not copy the old `pkg` folder. Packages you added yourself go along and into `members` in `workspace.blood`. If the build stops with a message about `allow_ffi`, write `Dep { name: "orng.vst3", allow_ffi: true }` in `starter/package.blood`.
+To move a project made with an earlier `new.py` to this kit, make a new project in another place with this kit's `new.py`. Give it the same folder name, title, company and identifier, and the same `--maker` if you gave one: a DAW takes an Audio Unit with another maker code for another plug-in. Then replace its `starter` and `check` folders with yours. They hold your sound and both IDs, so a DAW opens old songs with the new build. Do not copy the old `pkg` folder. Packages you added yourself go along and into `members` in `workspace.blood`. If the build stops with a message about `allow_ffi`, write `Dep { name: "orng.vst3", allow_ffi: true }` in `starter/package.blood`.
 
 The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
 
@@ -108,6 +108,43 @@ Run the same clone command as above, or `sh build.sh` in an existing checkout.
 The same two processes check recall. The bundle contains `Contents/x86_64-linux/dualgain.so`, or `aarch64-linux` on arm64. The x86_64 file also runs on processors without AVX. To build it you need one with AVX2, because Blood does. To use it in a DAW, copy the whole `build/dualgain.vst3` directory to `~/.vst3/` and rescan.
 
 For a trusted bundle on a Mac or x86_64 Linux, run `sh check.sh --vst3 build/dualgain.vst3` from this checkout. It needs two external validators and opens REAPER if found. Use `--no-reaper` to skip the DAW. See the [setup, failure example and Mac and Linux results](tools/check-vst3/README.md).
+
+## Build an Audio Unit
+
+Logic Pro and GarageBand load Audio Units, not VST3. The same starter builds as one.
+
+```sh
+sh au.sh
+```
+
+The result is **`build/dualgain.component`**, an Audio Unit (version 2) made from the same `starter/main.blood`, signed locally like the VST3. The part that talks to the host is Blood too ([`pkg/au/edge`](pkg/au/edge)): there is no C in the unit. It runs from macOS 13 like the VST3, and `sh au.sh --universal` makes one file for Apple silicon and Intel Macs. Look for this line before the bundle path.
+
+```text
+Same samples and the same saved bytes as the VST3.
+```
+
+A [small host](tests/au/host.c) calls the unit through Apple's own functions, with the VST3 beside it. Both get the same input and the same knob moves in blocks of changing size, and every output sample has to be equal. A state saved by one has to open in the other and come back as the same bytes. It opens no window and no audio device.
+
+To use it, copy the whole bundle to `~/Library/Audio/Plug-Ins/Components/` and rescan in your DAW. The script prints the line for Apple's own validator, `auval`.
+
+| The host sees | Where it comes from |
+| --- | --- |
+| An effect or an instrument | `describe` in `starter/main.blood` |
+| Maker `OrnG` and four characters for the plug-in | `maker` in `au.sh`. `new.py` makes yours from the vendor name, or takes `--maker Abcd`. The four characters come from the class ID, so they stay the same across builds |
+| One parameter for each control, with the VST3 parameter ID | A knob made with `knob` speaks in its own unit, -18 for -18 dB, with the same range as in the VST3. A plain control runs from 0 to 100, a switch is 0 or 1. Bypass is also the host's own bypass |
+| Saved state | The same bytes as the VST3 state, inside Apple's preset dictionary |
+
+A change that the host sends with a position inside a block lands on that sample, and a scheduled ramp is a straight line. A knob with a bent scale (`knob_log`) tells the host that it cannot ramp: a host ramps in hertz, the knob moves in octaves. REAPER 7.86 also moves such a knob evenly in hertz as an Audio Unit, where it moves the VST3 evenly in octaves; the number it shows is right in both. How exact recorded automation is then depends on the host: REAPER 7.86 gives an Audio Unit one value at the start of each block, where its VST3 gets positions inside the block. So in REAPER a drawn line reaches the Audio Unit as small stairs.
+
+**What we tried.** Apple's `auval -strict` passes, and REAPER 7.86 on macOS 15.7 finds the unit, plays it and brings the knobs back after reopening. **Logic Pro and GarageBand have not been tried yet.** If you have one of them, a row in [HOSTS.md](HOSTS.md) is the most useful thing you can send us.
+
+On an Intel Mac with macOS 26.6.2 the three universal Audio Units gave the same samples and saved bytes as their VST3 in the small host. **`auval` and a DAW have not run there:** both ran the Apple silicon half on macOS 15.7 only.
+
+Not there yet: your own window inside the Audio Unit (the host shows its controls), and signing for other people's Macs.
+
+`sh tests/au/run.sh /absolute/new/folder` checks all three plug-ins of this repository as Audio Units, also under Blood's address and thread sanitizers and with faults planted on purpose, runs the Intel half of the starter through Rosetta if the Mac has it, checks knobs in dB and Hz against the VST3, and builds a product with `new.py` to try `sh au.sh` there. It needs about ten minutes.
+
+**See what your DAW sends.** `ORNG_AU_TRACE=1 sh pkg/au/edge/component.sh dualgain music.jalopy.orng.dualgain /absolute/new/folder` makes a unit that notes every block, parameter change and key. When the DAW closes it, the list is written to `orng-au-trace-PID.tsv` in your temporary folder (`echo $TMPDIR`), and `python3 tests/au/trace.py FILE` sums it up. Use it to find out how a host automates. Do not give a trace build to anyone else.
 
 ## Change the gain
 

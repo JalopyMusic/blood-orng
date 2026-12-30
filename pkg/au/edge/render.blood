@@ -1,0 +1,288 @@
+namespace orng.au.edge
+
+// One block of sound. Nothing here allocates, locks or waits.
+
+// An event is six numbers: control, kind, frame, first value, last value, length.
+fn first_frame(kind: f64, at: f64) -> f64 { if kind != 0.0 && at < 0.0 { 0.0 } else { at } }
+fn queue_event(u: u64, place: f64, kind: f64, at: f64, a: f64, b: f64, span: f64) needs { std.Unsafe, orng.native.Native } {
+    let words = g64(u + EVENT_WORDS)
+    if words + 6 > 6*(MAX_EVENTS + MAX_CONTROLS) { return }
+    let e = g64(u + EVENTS)
+    let i = words
+    // Keep host order among equals.
+    while i > 0 && first_frame(gf(e + 8*(i - 5)), gf(e + 8*(i - 4))) > first_frame(kind, at) {
+        let _ = orng.native.Native.copy(e + 8*i, e + 8*(i - 6), 48)
+        i -= 6
+    }
+    pf(e + 8*i, place)
+    pf(e + 8*(i + 1), kind)
+    pf(e + 8*(i + 2), at)
+    pf(e + 8*(i + 3), a)
+    pf(e + 8*(i + 4), b)
+    pf(e + 8*(i + 5), span)
+    p64(u + EVENT_WORDS, words + 6)
+}
+// A note is six numbers: frame, velocity, pitch, channel and two the plug-in owns.
+fn queue_note(u: u64, at: f64, velocity: f64, pitch: f64, channel: f64) needs { std.Unsafe, orng.native.Native } {
+    let words = g64(u + NOTE_WORDS)
+    if words + 6 > 6*MAX_NOTES { return }
+    let n = g64(u + NOTES)
+    let i = words
+    while i > 0 && gf(n + 8*(i - 6)) > at {
+        let _ = orng.native.Native.copy(n + 8*i, n + 8*(i - 6), 48)
+        i -= 6
+    }
+    pf(n + 8*i, at)
+    pf(n + 8*(i + 1), velocity)
+    pf(n + 8*(i + 2), pitch)
+    pf(n + 8*(i + 3), channel)
+    pf(n + 8*(i + 4), -1.0)
+    pf(n + 8*(i + 5), 0.0)
+    p64(u + NOTE_WORDS, words + 6)
+}
+/// A key from the host, or "all keys of this channel let go".
+fn key_message(u: u64, at: f64, velocity: f64, pitch: f64, channel: u64) needs { std.Unsafe, orng.native.Native } {
+    let held = u + HELD + 128*channel
+    if velocity != ALL_KEYS {
+        if velocity > 0.0 && pitch >= 0.0 && pitch < 128.0 { orng.native.put<u8>(held + pitch.to_u64(), 1u8) }
+        queue_note(u, at, velocity, pitch, channel.to_f64())
+        return
+    }
+    for key in 0..128u64 {
+        if orng.native.get<u8>(held + key) != 0u8 {
+            orng.native.put<u8>(held + key, 0u8)
+            queue_note(u, at, -1.0, key.to_f64(), channel.to_f64())
+        }
+    }
+    // A key the host has already sent for a later frame is pressed after this.
+    let notes = g64(u + NOTES)
+    let words = g64(u + NOTE_WORDS)
+    let i = 0u64
+    while i < words {
+        let pitch = gf(notes + 8*(i + 2))
+        if gf(notes + 8*i) > at && gf(notes + 8*(i + 1)) > 0.0 && gf(notes + 8*(i + 3)) == channel.to_f64() && pitch >= 0.0 && pitch < 128.0 {
+            orng.native.put<u8>(held + pitch.to_u64(), 1u8)
+        }
+        i += 6
+    }
+}
+/// False while a control thread is in the middle of writing a preset: then this
+/// block uses none of its values, so that a preset never arrives in pieces.
+fn take_recall(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let r = orng.native.Native.load_8(u + RECALL, ORDER)
+    if r % 2 == 1 { return false }
+    if r == g64(u + RECALLED) { return orng.native.Native.load_8(u + RECALL, ORDER) == r }
+    let n = count(u)
+    let next = [0.0f64; 32]
+    let stamps = [0u32; 32]
+    for i in 0..n {
+        stamps[i] = orng.native.Native.load_4(u + STAMP + 4*i, ORDER)
+        next[i] = f64.from_bits(orng.native.Native.load_8(u + EDIT + 8*i, ORDER))
+    }
+    let before = orng.native.Native.load_8(u + RECALL_TAIL, ORDER)
+    if orng.native.Native.load_8(u + RECALL, ORDER) != r { return false }
+    if before > g64(u + DROP_EDITS) { p64(u + DROP_EDITS, before) }
+    // As in the VST3: the same preset again must not cut a running bypass fade short.
+    let settle = g32(u + RENDERED) == 0
+    for i in 0..n {
+        if gf(u + STATE + 8*i) != next[i] { settle = true }
+        pf(u + STATE + 8*i, next[i])
+        p32(u + SEEN + 4*i, stamps[i])
+    }
+    if settle { pf(u + STATE + 8*n, gf(u + STATE + 8*bypass(u))) }
+    p64(u + EVENT_WORDS, 0) // edits scheduled before the preset no longer apply
+    p64(u + RECALLED, r)
+    true
+}
+// The sound has left and right in turn, the host one list for each channel.
+// These two take lists, so the compiler can check the lengths once and then
+// run the loop without a check for each sample.
+pub extern service Loop {
+    fn take(io: u64, io_n: u64, from: u64, from_n: u64, k: u64) = "orng_au_take"
+    fn give(io: u64, io_n: u64, to: u64, to_n: u64, k: u64, mix: bool) = "orng_au_give"
+}
+@overflow(wrap) @export("orng_au_take")
+pub fn take(mut io: [f64], from: [f32], k: u64) {
+    let n = from.len()
+    if io.len() != 2*n || k > 1 { return }
+    for i in 0..n { io[2*i + k] = from[i].to_f64() }
+}
+/// Side `k` of the sound, or half of both for a host with one channel.
+@overflow(wrap) @export("orng_au_give")
+pub fn give(io: [f64], mut to: [f32], k: u64, mix: bool) {
+    let n = to.len()
+    if io.len() != 2*n || k > 1 { return }
+    if mix {
+        for i in 0..n { to[i] = (0.5*io[2*i] + 0.5*io[2*i + 1]).to_f32() }
+    } else {
+        for i in 0..n { to[i] = io[2*i + k].to_f32() }
+    }
+}
+fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Lanes, Loop } {
+    let channels = g32(u + CHANNELS).to_u64()
+    let n = frames.to_u64()
+    let count = count(u)
+    let max = g32(u + MAX).to_u64()
+    let planes = g64(u + PLANES)
+    let source = u + SOURCE
+    let silent = true
+    if effect(u) {
+        let feed = orng.native.Native.load_8(u + FEED, ORDER)
+        p32(source, channels.to_u32())
+        for k in 0..channels {
+            p32(source + 8 + 16*k, 1)
+            p32(source + 12 + 16*k, (4*n).to_u32())
+            p64(source + 16 + 16*k, if g32(u + ALLOCATE) != 0 { planes + 4*max*k } else { 0 })
+        }
+        let pulled = NO_CONNECTION
+        p32(u + PULL_FLAGS, 0)
+        if feed != 0 && g64(feed) != 0 {
+            pulled = Apple.pull(g64(feed), g64(feed + 8), u + PULL_FLAGS, time, 0, frames, source)
+        } else if feed != 0 && g64(feed + 16) != 0 {
+            pulled = Apple.render(g64(feed + 16), u + PULL_FLAGS, time, g32(feed + 24), frames, source)
+        }
+        if pulled != 0 && pulled != NO_CONNECTION { return pulled }
+        silent = pulled != 0
+        if !silent {
+            for k in 0..channels {
+                if g64(source + 16 + 16*k) == 0 || g32(source + 12 + 16*k).to_u64() < 4*n { return PARAM }
+            }
+        }
+    }
+    for k in 0..channels {
+        let b = io + 8 + 16*k
+        if g64(b + 8) == 0 {
+            if g32(u + ALLOCATE + 4) == 0 { return PARAM }
+            p64(b + 8, planes + 4*max*(2 + k))
+            p32(b + 4, (4*n).to_u32())
+        } else if g32(b + 4).to_u64() < 4*n {
+            return PARAM
+        }
+    }
+    let work = g64(u + IO)
+    if silent {
+        let _ = orng.native.Native.fill(work, 0, 16*n)
+    } else {
+        for k in 0..2u64 { Loop.take(work, 2*n, g64(source + 16 + 16*(k % channels)), n, k) }
+    }
+
+    let resets = orng.native.Native.load_4(u + RESETS, ORDER)
+    if resets != g32(u + RESET_SEEN) {
+        p32(u + RESET_SEEN, resets)
+        settle_engine(u)
+        if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) } // forget the sound, keep the memory
+        let _ = orng.native.Native.fill(u + HELD, 0, 2048)
+        // What was queued before the reset is gone. Planted 4: also what came after it.
+        let before = orng.native.Native.load_8(u + (if FAULT == 4 { TAIL } else { RESET_TAIL }), ORDER)
+        if before > g64(u + DROP_ALL) { p64(u + DROP_ALL, before) }
+    }
+    if take_recall(u) {
+        for i in 0..count {
+            let s = orng.native.Native.load_4(u + STAMP + 4*i, ORDER)
+            if s != g32(u + SEEN + 4*i) {
+                p32(u + SEEN + 4*i, s)
+                queue_event(u, i.to_f64(), 0.0, 0.0, f64.from_bits(orng.native.Native.load_8(u + EDIT + 8*i, ORDER)), 0.0, 0.0)
+            }
+        }
+    }
+    let h = orng.native.Native.load_8(u + HEAD, ORDER)
+    while h != orng.native.Native.load_8(u + TAIL, ORDER) {
+        let m = g64(u + RING) + MESSAGE_BYTES * (h % RING_SLOTS)
+        if orng.native.Native.load_4(m, ORDER) == 0 { break } // a writer is still filling this one: next block
+        let at = orng.native.get<i64>(m + 16).to_f64()
+        if h < g64(u + DROP_ALL) {
+            // from before a reset
+        } else if g32(m + 4) == MIDI {
+            key_message(u, at, gf(m + 24), gf(m + 32), g32(m + 8).to_u64() % 16)
+        } else if h >= g64(u + DROP_EDITS) || FAULT == 8 { // planted 8: a waiting change lands on a later preset
+            queue_event(u, g32(m + 8).to_f64(), g32(m + 4).to_f64(), at, gf(m + 24), gf(m + 32), g32(m + 40).to_f64())
+        }
+        orng.native.Native.store_4(m, 0, ORDER)
+        h += 1
+        orng.native.Native.store_8(u + HEAD, h, ORDER)
+    }
+    let ranges = u + RANGES
+    for j in 0..count { p32(ranges + 4*(3*j + 2), if j == bypass(u) { 2 } else { one(switched(u, j)) }) }
+    let room = 8*(MAX_EVENTS + MAX_CONTROLS)
+    let kept = Lanes.points(g64(u + EVENTS), g64(u + EVENT_WORDS), u + STATE, count, ranges, 3*count, g64(u + POINTS), room, frames)
+    if kept < 0 { // refused events are dropped, the sound goes on with the values it has
+        for j in 0..count {
+            p32(ranges + 12*j, 0)
+            p32(ranges + 12*j + 4, 0)
+        }
+        orng.native.Native.store_4(u + LAST_ERROR, bits(INVALID_PARAMETER_VALUE), ORDER)
+        kept = 0
+    }
+    p64(u + EVENT_WORDS, kept.to_u64())
+    let points = g64(u + POINTS)
+    if FAULT == 1 { // planted: every edit lands at the block start
+        for j in 0..count {
+            let k = 0u64
+            while k < g32(ranges + 12*j + 4).to_u64() {
+                pf(points + 8*(g32(ranges + 12*j).to_u64() + k), 0.0)
+                k += 2
+            }
+        }
+    }
+    let notes = g64(u + NOTES)
+    let words = g64(u + NOTE_WORDS)
+    let now = 0u64
+    while now < words && gf(notes + 8*now) < n.to_f64() { now += 6 }
+
+    let used = (g32(ranges + 12*(count - 1)) + g32(ranges + 12*(count - 1) + 4)).to_u64()
+    let memory = g64(u + MEMORY)
+    let ok = if memory != 0 {
+        orng.native.Plugin.process_held(memory, u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
+    } else {
+        orng.native.Plugin.process(u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
+    }
+    // Notes of later blocks move to the front, counted from the next block.
+    for i in now..words { pf(notes + 8*(i - now), gf(notes + 8*i) - (if (i - now) % 6 == 0 { n.to_f64() } else { 0.0 })) }
+    p64(u + NOTE_WORDS, words - now)
+    if ok == 0 { return CANNOT }
+    p32(u + RENDERED, 1)
+    for i in 0..count {
+        orng.native.Native.store_8(u + SHOWN + 8*i, gf(u + STATE + 8*i).to_bits(), ORDER)
+        orng.native.Native.store_4(u + TAKEN + 4*i, g32(u + SEEN + 4*i), ORDER)
+    }
+    for k in 0..channels { Loop.give(work, 2*n, g64(io + 16 + 16*k), n, k, channels == 1) }
+    0
+}
+@c_fn("orng_au_render") pub fn render(u: u64, flags: u64, time: u64, bus: u32, frames: u32, io: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Lanes, Loop } {
+        let _ = orng.native.Native.add_4(u + BUSY, 1, ORDER)
+        let status = 0i32
+        if orng.native.Native.load_4(u + READY, ORDER) == 0 {
+            status = UNINITIALIZED
+        } else if bus != 0 {
+            status = INVALID_ELEMENT
+        } else if frames > g32(u + MAX) && FAULT != 7 { // planted 7: no limit
+            status = TOO_MANY_FRAMES
+        } else if io == 0 || time == 0 || g32(io) != g32(u + CHANNELS) {
+            status = PARAM
+        } else {
+            orng.native.Native.store_8(u + RENDERER, orng.native.Native.thread(), ORDER)
+            trace(u, 66, 0, gf(time), frames.to_f64(), 0.0, 0.0)
+            let own = flags
+            if own == 0 {
+                own = u + OWN_FLAGS
+                p32(own, 0)
+            }
+            let taps = orng.native.Native.load_8(u + TAPS, ORDER)
+            for stage in 0..2u32 {
+                if taps != 0 {
+                    for i in 0..g32(taps + 8).to_u64() { // 4 before the render, 8 after it, 256 after one that failed
+                        p32(u + TAP_FLAGS, g32(own) | (if stage == 0 { 4 } else { 8 }) | (if status != 0 { 256 } else { 0 }))
+                        let _ = Apple.pull(g64(taps + 16 + 16*i), g64(taps + 24 + 16*i), u + TAP_FLAGS, time, bus, frames, io)
+                    }
+                }
+                if stage == 0 && frames != 0 { status = process(u, time, frames, io) }
+            }
+            p32(own, g32(own) & 4294967279) // never "output is silence"
+            orng.native.Native.store_8(u + RENDERER, 0, ORDER)
+        }
+        if status != 0 { orng.native.Native.store_4(u + LAST_ERROR, bits(status), ORDER) }
+        let _ = orng.native.Native.sub_4(u + BUSY, 1, ORDER)
+        status
+    }
+}

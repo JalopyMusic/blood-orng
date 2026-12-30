@@ -2,14 +2,15 @@
 # sh check.sh            Everything a pull request has to pass, side by side. One to five minutes.
 # sh check.sh --window   Also the Mac window with its planted faults.
 # sh check.sh --vst3 PATH   Check one trusted bundle, including REAPER if installed.
+# sh check.sh --au       Also the Mac Audio Unit with its planted faults. About five minutes more.
 set -eu
 if test "${1:-}" = --vst3; then
     shift
     exec python3 -EsB "$(dirname "$0")/tools/check-vst3/check.py" "$@"
 fi
 cd "$(dirname "$0")"
-if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --window; }; then
-    echo "Usage: sh check.sh [--window | --vst3 PATH]" >&2
+if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --window && test "$1" != --au; }; then
+    echo "Usage: sh check.sh [--window | --au | --vst3 PATH]" >&2
     exit 2
 fi
 . ./tools.sh
@@ -43,10 +44,11 @@ part give python3 -EsB tests/give/run.py
 if test "$(uname -s)-$(uname -m)" = Linux-x86_64; then
     part cpu python3 -EsB tests/cpu/run.py build/dualgain.vst3 build/listen/glint.vst3 build/listen/stairwell.vst3
 fi
-if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
+if test "${1:-}" = --window; then part window sh tests/window/run.sh "$logs/window"; fi
 if test -n "$mode" && test "$(cat "$logs/build.result")" = ok && test "$(cat "$logs/listen.result")" = ok; then
     part mac sh tests/mac/prepare.sh "$logs/transfer"
 fi
+if test "${1:-}" = --au; then part au sh tests/au/run.sh "$logs/au"; fi
 wait
 part checks sh checks/run.sh
 wait

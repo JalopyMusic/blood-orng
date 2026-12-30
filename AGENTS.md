@@ -33,7 +33,9 @@ When the sound is ready, finish like this:
 
 6. For memory beyond 256 numbers follow `examples/stairwell/main.blood`: allocate in `orng_open`, never in the callback. For a window follow `examples/glint`, with several knobs `examples/duet`. After editing `pkg/vst3/edge` or either example, run the listen and editor checks in [WINDOWS.md](WINDOWS.md#check-a-change) on Windows. On Mac or Linux run `sh examples/listen.sh`. On Mac also run `sh tests/window/run.sh` with an absolute path to a new folder.
 
-7. If you had to change a file under `pkg/` to get a plug-in right, the kit was wrong and the next person will meet it too. Tell your person in one sentence and offer to give the repair back. If they want that, work in a clone of this repository:
+7. For an Audio Unit on a Mac run `sh au.sh`. Require exit 0, the line `Same samples and the same saved bytes as the VST3.` and `build/dualgain.component`. After editing `pkg/au` or `tests/au`, run `sh tests/au/run.sh` with an absolute path to a new folder. Do not run `auval` or install the bundle unless the developer asks: say that Logic Pro and GarageBand were not tried.
+
+8. If you had to change a file under `pkg/` to get a plug-in right, the kit was wrong and the next person will meet it too. Tell your person in one sentence and offer to give the repair back. If they want that, work in a clone of this repository:
    - Choose one number that shows the fault. `python3 give.py --new NAME` (`py -3` on Windows) starts a program in `checks/NAME` that prints it. Run it before you repair anything. It must exit 1.
    - Repair, commit both, and say in the commit message what was wrong and how a person notices it.
    - `python3 give.py NAME --with "your name and version"` measures without and with the change, runs the full checks for your platform and writes the report. If it stops, it says what to do. Do not weaken the measurement to get past it.

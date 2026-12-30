@@ -1,0 +1,124 @@
+namespace orng.au.edge
+
+// The function table Apple calls through, and the one function that makes a unit.
+
+pub extern service Own {
+    @c_symbol("orng_au_open") fn open() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("orng_au_close") fn close() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("orng_au_lookup") fn lookup() -> std.ffi.CFn<fn(i16) -> u64>
+    @c_symbol("orng_au_initialize") fn initialize() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("orng_au_uninitialize") fn uninitialize() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("orng_au_property_info") fn property_info() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u64) -> i32>
+    @c_symbol("orng_au_get_property") fn get_property() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u64) -> i32>
+    @c_symbol("orng_au_set_property") fn set_property() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64, u32) -> i32>
+    @c_symbol("orng_au_add_listener") fn add_listener() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("orng_au_remove_listener") fn remove_listener() -> std.ffi.CFn<fn(u64, u32, u64) -> i32>
+    @c_symbol("orng_au_remove_listener_with") fn remove_listener_with() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("orng_au_add_notify") fn add_notify() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("orng_au_remove_notify") fn remove_notify() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("orng_au_get_parameter") fn get_parameter() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @c_symbol("orng_au_set_parameter") fn set_parameter() -> std.ffi.CFn<fn(u64, u32, u32, u32, f32, u32) -> i32>
+    @c_symbol("orng_au_schedule") fn schedule() -> std.ffi.CFn<fn(u64, u64, u32) -> i32>
+    @c_symbol("orng_au_render") fn render() -> std.ffi.CFn<fn(u64, u64, u64, u32, u32, u64) -> i32>
+    @c_symbol("orng_au_reset") fn reset() -> std.ffi.CFn<fn(u64, u32, u32) -> i32>
+    @c_symbol("orng_au_midi") fn midi() -> std.ffi.CFn<fn(u64, u32, u32, u32, u32) -> i32>
+    @c_symbol("orng_au_sysex") fn sysex() -> std.ffi.CFn<fn(u64, u64, u32) -> i32>
+}
+
+/// Apple asks for each of its calls by number. An effect answers the two
+/// instrument calls with "not implemented", which is what Apple says itself
+/// when a unit has no such call.
+@c_fn("orng_au_lookup") pub fn lookup(selector: i16) -> u64 {
+    provide { Own } {
+        match selector {
+            1 => Own.initialize().raw()
+            2 => Own.uninitialize().raw()
+            3 => Own.property_info().raw()
+            4 => Own.get_property().raw()
+            5 => Own.set_property().raw()
+            6 => Own.get_parameter().raw()
+            7 => Own.set_parameter().raw()
+            9 => Own.reset().raw()
+            10 => Own.add_listener().raw()
+            11 => Own.remove_listener().raw()
+            14 => Own.render().raw()
+            15 => Own.add_notify().raw()
+            16 => Own.remove_notify().raw()
+            17 => Own.schedule().raw()
+            18 => Own.remove_listener_with().raw()
+            257 => Own.midi().raw()
+            258 => Own.sysex().raw()
+            _ => 0
+        }
+    }
+}
+
+/// Read what the plug-in is and what it can be turned by. False when it is nothing this edge can carry.
+fn describe(u: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
+    // The description record: two class ids, two names of 64 letters, then 0 for an effect and 1 for an instrument.
+    let d = g64(u + CONTROLS) + MAX_CONTROLS*CONTROL_BYTES
+    if orng.native.Plugin.describe(d, 161) == 0 || orng.native.get<u8>(d + 160) > 1 { return false }
+    p32(u + KIND, orng.native.get<u8>(d + 160).to_u32())
+    let n = orng.native.Plugin.controls(g64(u + CONTROLS), MAX_CONTROLS*CONTROL_BYTES)
+    if n < 2 || n > 32 { return false }
+    p32(u + COUNT, n.to_u32())
+    let found = false
+    for i in 0..count(u) {
+        if (orng.native.get<i32>(control(u, i) + 788) & 65536) != 0 { // the bypass switch, exactly one
+            if found { return false }
+            found = true
+            p32(u + BYPASS, i.to_u32())
+        }
+        for j in 0..i {
+            if g32(control(u, i)) == g32(control(u, j)) { return false }
+        }
+    }
+    found
+}
+
+/// A new unit for the component Apple names, or 0. The build's `wrap` package
+/// exports this under the name its Info.plist gives as factoryFunction.
+pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Own } {
+    if wanted == 0 { return 0 }
+    let u = orng.native.Native.calloc(1, UNIT_BYTES)
+    if u == 0 { return 0 }
+    p64(u + CONTROLS, orng.native.Native.calloc(1, MAX_CONTROLS*CONTROL_BYTES + 168))
+    p64(u + RING, orng.native.Native.calloc(RING_SLOTS, MESSAGE_BYTES))
+    p64(u + LISTENERS, orng.native.Native.calloc(64, 24))
+    let whole = g64(u + CONTROLS) != 0 && g64(u + RING) != 0 && g64(u + LISTENERS) != 0
+    // 'aufx' for an effect, 'aumu' for an instrument.
+    if !whole || !describe(u) || g32(wanted) != (if effect(u) { 1635083896 } else { 1635085685 }) {
+        free_unit(u)
+        return 0
+    }
+    p64(u, Own.open().raw())
+    p64(u + 8, Own.close().raw())
+    p64(u + 16, Own.lookup().raw())
+    let _ = orng.native.Native.copy(u + WHAT, wanted, 20)
+    p32(u + REAL, one(features.memory) + 2*one(features.tail))
+    u
+}
+
+/// For the build script: 0 for an effect or 1 for an instrument, the four
+/// characters made from the class ID, then the name. Gives the bytes written,
+/// or 0 when the plug-in does not say who it is.
+pub fn who(mut out: [u8]) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let at = orng.native.Native.calloc(1, 168)
+    if at == 0 || out.len() < 70 { return 0 }
+    let d = [0u8; 161]
+    let known = orng.native.Plugin.describe(at, 161) != 0
+    let _ = orng.native.Native.read_bytes(mut d, at, 161)
+    orng.native.Native.free(at)
+    let id = [0u8; 16]
+    for i in 0..16u64 { id[i] = d[i] }
+    let code = [0u8; 4]
+    if !known || orng.au.code(id, mut code) == 0 { return 0 }
+    out[0] = d[160]
+    for i in 0..4u64 { out[1 + i] = code[i] }
+    let n = 5u64
+    while n < 68 && d[27 + n] != 0 {
+        out[n] = d[27 + n]
+        n += 1
+    }
+    n.to_u32()
+}

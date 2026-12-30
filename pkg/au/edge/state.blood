@@ -1,0 +1,87 @@
+namespace orng.au.edge
+
+// State: the same packet bytes as the VST3 component state, inside Apple's dictionary.
+// Work memory of 1024 bytes: the packet from 0, the values from 512, one number at 1016.
+
+fn packet_size(u: u64) -> u64 needs { std.Unsafe } { 28 + 12*count(u) }
+fn put_number(d: u64, key: u64, n: u32, work: u64) needs { std.Unsafe, Apple } {
+    p32(work + 1016, n)
+    let number = Apple.number(0, 3, work + 1016)
+    Apple.store(d, key, number)
+    Apple.release(number)
+}
+fn number_is(d: u64, key: u64, wanted: u32, work: u64) -> bool needs { std.Unsafe, Apple } {
+    let v = Apple.look(d, key)
+    if v == 0 || Apple.kind_of(v) != Apple.number_kind() || Apple.is_float(v) != 0 { return false }
+    Apple.number_to(v, 3, work + 1016) != 0 && g32(work + 1016) == wanted
+}
+fn save_state(u: u64, out: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    let work = orng.native.Native.calloc(1, 1024)
+    if work == 0 { return MEMORY_FULL }
+    let n = count(u)
+    let _ = orng.native.Native.lock(u + GATE)
+    for i in 0..n { pf(work + 512 + 8*i, current(u, i)) }
+    let name = Apple.retain(g64(u + PRESET))
+    let _ = orng.native.Native.unlock(u + GATE)
+    if orng.native.Plugin.packet(work + 512, n, work, packet_size(u), 1) == 0 {
+        Apple.release(name)
+        orng.native.Native.free(work)
+        return INVALID_VALUE
+    }
+    let d = Apple.dictionary(0, 0, Apple.key_rules().raw(), Apple.value_rules().raw())
+    let bytes = Apple.data(0, work, packet_size(u).to_i64())
+    put_number(d, Apple.constant(c"version"), 0, work)
+    put_number(d, Apple.constant(c"type"), g32(u + WHAT), work)
+    put_number(d, Apple.constant(c"subtype"), g32(u + WHAT + 4), work)
+    put_number(d, Apple.constant(c"manufacturer"), g32(u + WHAT + 8), work)
+    Apple.store(d, Apple.constant(c"name"), name)
+    Apple.store(d, Apple.constant(c"data"), bytes)
+    Apple.release(bytes)
+    Apple.release(name)
+    orng.native.Native.free(work)
+    p64(out, d)
+    0
+}
+/// True when the dictionary is this unit's and its packet is whole. The values are then at work + 512.
+fn state_ok(u: u64, d: u64, work: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    if !number_is(d, Apple.constant(c"version"), 0, work) || !number_is(d, Apple.constant(c"type"), g32(u + WHAT), work) { return false }
+    if !number_is(d, Apple.constant(c"subtype"), g32(u + WHAT + 4), work) { return false }
+    if !number_is(d, Apple.constant(c"manufacturer"), g32(u + WHAT + 8), work) { return false }
+    let bytes = Apple.look(d, Apple.constant(c"data"))
+    let size = packet_size(u)
+    if bytes == 0 || Apple.kind_of(bytes) != Apple.data_kind() || Apple.length(bytes) != size.to_i64() { return false }
+    let _ = orng.native.Native.copy(work, Apple.bytes(bytes), size)
+    let accepted = orng.native.Plugin.packet(work + 512, count(u), work, size, 0) != 0
+    if FAULT == 3 && !accepted { // planted: a damaged packet is taken as it stands
+        for i in 0..count(u) { let _ = orng.native.Native.copy(work + 512 + 8*i, work + 28 + 12*i, 8) }
+        accepted = true
+    }
+    accepted
+}
+/// Everything is checked before anything changes. A refused state leaves the unit as it was.
+fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    if plist == 0 || Apple.kind_of(plist) != Apple.dictionary_kind() { return INVALID_VALUE }
+    let work = orng.native.Native.calloc(1, 1024)
+    if work == 0 { return MEMORY_FULL }
+    let status = INVALID_VALUE
+    if state_ok(u, plist, work) {
+        status = 0
+        let name = Apple.look(plist, Apple.constant(c"name"))
+        let _ = orng.native.Native.lock(u + GATE)
+        let _ = orng.native.Native.add_8(u + RECALL, 1, ORDER)
+        for i in 0..count(u) {
+            // Planted 2: the first control is forgotten.
+            direct(u, i, if FAULT == 2 && i == 0 { first_value(u, 0) } else { gf(work + 512 + 8*i) })
+        }
+        // A change the host scheduled before this preset must not land on top of it.
+        orng.native.Native.store_8(u + RECALL_TAIL, orng.native.Native.load_8(u + TAIL, ORDER), ORDER)
+        let _ = orng.native.Native.add_8(u + RECALL, 1, ORDER)
+        if name != 0 && Apple.kind_of(name) == Apple.string_kind() {
+            Apple.release(g64(u + PRESET))
+            p64(u + PRESET, Apple.copy_string(0, name))
+        }
+        let _ = orng.native.Native.unlock(u + GATE)
+    }
+    orng.native.Native.free(work)
+    status
+}

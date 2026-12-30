@@ -1,0 +1,1182 @@
+// Checks one ORNG Audio Unit through Apple's own entry points (AudioUnitRender,
+// AudioUnitSetProperty and so on), with the VST3 of the same plug-in beside it.
+// No audio device, no window, nothing installed: the factory is registered for
+// this process only.
+//   host UNIT VST3 [test-name]
+// UNIT is the path of the program inside NAME.component, or "linked" when au.c
+// is compiled into this program (sanitizer and planted-fault builds, tests/au/run.sh).
+#include <AudioToolbox/AudioToolbox.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "vst3.h"
+
+#ifdef LINKED
+extern void *OrngAUFactory(const AudioComponentDescription *);
+#endif
+static V3 *told; // the VST3's controller says what its host is told about each knob
+
+static AudioComponent component;
+static const char *vst3_path, *test_name = "";
+static int failures, instrument, plain_gain;
+static AudioUnitParameterID ids[32], continuous[32], bypass_id;
+static int id_count, continuous_count;
+#define CHECK(ok, ...) do { if (!(ok)) { failures++; printf("  FAIL %s line %d: ", test_name, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#define G kAudioUnitScope_Global
+#define P(x) kAudioUnitProperty_##x
+
+// ---- One Audio Unit instance with its input ----
+typedef struct {
+    AudioUnit u;
+    double rate, time;
+    int channels, max;
+    const float *feed; // interleaved stereo source, or NULL for a constant
+    size_t fed;
+    float steady;
+} Rig;
+static OSStatus pull(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
+                     UInt32 frames, AudioBufferList *io) {
+    (void)flags; (void)time; (void)bus;
+    Rig *r = context;
+    for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
+        float *dst = io->mBuffers[k].mData;
+        for (UInt32 i = 0; i < frames; i++) dst[i] = r->feed ? r->feed[2 * (r->fed + i) + k] : r->steady;
+    }
+    if (r->feed) r->fed += frames;
+    return noErr;
+}
+static AudioStreamBasicDescription format(double rate, int channels) {
+    return (AudioStreamBasicDescription){rate, kAudioFormatLinearPCM,
+        kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved, 4, 1, 4, (UInt32)channels, 32, 0};
+}
+static Rig *rig_new(double rate, int channels, int max) {
+    Rig *r = calloc(1, sizeof *r);
+    r->rate = rate; r->channels = channels; r->max = max; r->steady = 1;
+    if (AudioComponentInstanceNew(component, &r->u)) { free(r); return NULL; }
+    AudioStreamBasicDescription f = format(rate, channels);
+    UInt32 frames = (UInt32)max;
+    OSStatus s = AudioUnitSetProperty(r->u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f);
+    if (!instrument) {
+        AURenderCallbackStruct cb = {pull, r};
+        s |= AudioUnitSetProperty(r->u, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f);
+        s |= AudioUnitSetProperty(r->u, P(SetRenderCallback), kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    }
+    s |= AudioUnitSetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &frames, sizeof frames);
+    s |= AudioUnitInitialize(r->u);
+    if (s) { AudioComponentInstanceDispose(r->u); free(r); return NULL; }
+    return r;
+}
+static void rig_free(Rig *r) {
+    if (!r) return;
+    AudioComponentInstanceDispose(r->u);
+    free(r);
+}
+static OSStatus rig_render(Rig *r, float *left, float *right, UInt32 frames) {
+    struct { AudioBufferList list; AudioBuffer second; } io = {.list.mNumberBuffers = (UInt32)r->channels};
+    io.list.mBuffers[0] = (AudioBuffer){1, frames * 4, left};
+    if (r->channels == 2) io.list.mBuffers[1] = (AudioBuffer){1, frames * 4, right};
+    AudioTimeStamp t = {.mSampleTime = r->time, .mFlags = kAudioTimeStampSampleTimeValid};
+    AudioUnitRenderActionFlags flags = 0;
+    OSStatus s = AudioUnitRender(r->u, &flags, &t, 0, frames, &io.list);
+    r->time += frames;
+    return s;
+}
+static float get(Rig *r, AudioUnitParameterID id) {
+    AudioUnitParameterValue v = NAN;
+    AudioUnitGetParameter(r->u, id, G, 0, &v);
+    return v;
+}
+static OSStatus set(Rig *r, AudioUnitParameterID id, float plain, UInt32 offset) {
+    return AudioUnitSetParameter(r->u, id, G, 0, plain, offset);
+}
+static bool switch_id(AudioUnitParameterID id) {
+    for (int i = 0; i < continuous_count; i++) if (continuous[i] == id) return false;
+    return true;
+}
+// From the knob's position, 0 to 1, to what the host sees: its own unit, -18 for -18 dB.
+static double to_unit(AudioUnitParameterID id, double position) { return switch_id(id) ? position : v3_plain(told, id, position); }
+// What the plug-in makes of a host's value: the knob's position, or 0 or 1 for a switch.
+static double inward(AudioUnitParameterID id, float plain) { return switch_id(id) ? plain >= 0.5f : v3_normalized(told, id, plain); }
+static bool about(double got, double want) { return fabs(got - want) <= 1e-6 * (1 + fabs(want)); }
+
+// ---- State helpers ----
+static CFDictionaryRef class_info(AudioUnit u) {
+    CFPropertyListRef plist = NULL;
+    UInt32 size = sizeof plist;
+    if (AudioUnitGetProperty(u, P(ClassInfo), G, 0, &plist, &size)) return NULL;
+    return plist;
+}
+static OSStatus set_class_info(AudioUnit u, CFPropertyListRef plist) {
+    return AudioUnitSetProperty(u, P(ClassInfo), G, 0, &plist, sizeof plist);
+}
+static int packet_of(CFDictionaryRef d, uint8_t *out, int capacity) {
+    CFDataRef data = d ? CFDictionaryGetValue(d, CFSTR(kAUPresetDataKey)) : NULL;
+    if (!data || CFGetTypeID(data) != CFDataGetTypeID() || CFDataGetLength(data) > capacity) return -1;
+    CFDataGetBytes(data, CFRangeMake(0, CFDataGetLength(data)), out);
+    return (int)CFDataGetLength(data);
+}
+static CFMutableDictionaryRef with_packet(CFDictionaryRef d, const uint8_t *bytes, long size) {
+    CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(NULL, 0, d);
+    CFDataRef data = CFDataCreate(NULL, bytes, size);
+    CFDictionarySetValue(copy, CFSTR(kAUPresetDataKey), data);
+    CFRelease(data);
+    return copy;
+}
+static uint32_t crc32c(const uint8_t *p, size_t n) {
+    uint32_t c = ~0u;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0x82F63B78u : c >> 1;
+    }
+    return ~c;
+}
+static void seal(uint8_t *packet, int size) {
+    uint32_t sum = crc32c(packet, (size_t)size - 4);
+    memcpy(packet + size - 4, &sum, 4);
+}
+
+// ---- The same performance through both formats ----
+typedef struct { long frame; AudioUnitParameterID id; float plain; } Edit;
+typedef struct { long frame; int status, pitch, velocity; } Key;
+typedef struct { const Edit *edits; int edit_count; const Key *keys; int key_count; long frames; const int *blocks; int block_count; } Score;
+static float *noise(long frames) {
+    float *x = malloc(sizeof(float) * 2 * (size_t)frames);
+    uint32_t seed = 12345;
+    for (long i = 0; i < 2 * frames; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        x[i] = (float)((seed >> 8) / 8388608.0 - 1.0);
+    }
+    return x;
+}
+static bool play_unit(Rig *r, const Score *s, float *left, float *right) {
+    long at = 0;
+    for (int b = 0; at < s->frames; b++) {
+        long n = s->blocks[b % s->block_count];
+        if (n > s->frames - at) n = s->frames - at;
+        for (int i = 0; i < s->edit_count; i++)
+            if (s->edits[i].frame >= at && s->edits[i].frame < at + n)
+                if (set(r, s->edits[i].id, s->edits[i].plain, (UInt32)(s->edits[i].frame - at))) return false;
+        for (int i = 0; i < s->key_count; i++)
+            if (s->keys[i].frame >= at && s->keys[i].frame < at + n)
+                if (MusicDeviceMIDIEvent(r->u, (UInt32)s->keys[i].status, (UInt32)s->keys[i].pitch, (UInt32)s->keys[i].velocity,
+                                         (UInt32)(s->keys[i].frame - at))) return false;
+        if (rig_render(r, left + at, right + at, (UInt32)n)) return false;
+        at += n;
+    }
+    return true;
+}
+// The VST3 host's side of the same edits: a step at k is "old value at k-1, new value at k".
+static bool play_vst3(V3 *v, const Score *s, const float *input, int channels, double *held, float *left, float *right) {
+    long at = 0;
+    float *in_l = malloc(sizeof(float) * (size_t)s->frames), *in_r = malloc(sizeof(float) * (size_t)s->frames);
+    for (long i = 0; i < s->frames; i++) {
+        in_l[i] = input ? input[2 * i] : 0;
+        in_r[i] = input ? input[2 * i + 1] : 0;
+    }
+    bool ok = true;
+    for (int b = 0; ok && at < s->frames; b++) {
+        long n = s->blocks[b % s->block_count];
+        if (n > s->frames - at) n = s->frames - at;
+        V3Point points[256];
+        V3Note notes[64];
+        int pc = 0, nc = 0;
+        for (int c = 0; c < id_count; c++) {
+            long last = -1;
+            for (int i = 0; i < s->edit_count; i++) {
+                const Edit *e = &s->edits[i];
+                if (e->id != ids[c] || e->frame < at || e->frame >= at + n) continue;
+                long k = e->frame - at;
+                if (!switch_id(e->id) && k > last + 1) points[pc++] = (V3Point){e->id, (int32_t)(k - 1), held[c]};
+                held[c] = inward(e->id, e->plain);
+                points[pc++] = (V3Point){e->id, (int32_t)k, held[c]};
+                last = k;
+            }
+        }
+        for (int i = 0; i < s->key_count; i++) {
+            const Key *k = &s->keys[i];
+            if (k->frame < at || k->frame >= at + n) continue;
+            bool on = (k->status & 0xf0) == 0x90 && k->velocity;
+            notes[nc++] = (V3Note){(int32_t)(k->frame - at), on ? k->velocity / 127.0f : 0, k->pitch, k->status & 15};
+        }
+        float *in[2] = {in_l + at, in_r + at}, *out[2] = {left + at, right + at};
+        (void)channels;
+        ok = v3_process(v, in, out, (int)n, points, pc, notes, nc);
+        at += n;
+    }
+    free(in_l); free(in_r);
+    return ok;
+}
+static long first_difference(const float *a, const float *b, long n) {
+    for (long i = 0; i < n; i++) if (memcmp(&a[i], &b[i], 4)) return i;
+    return -1;
+}
+static void defaults(double *held) {
+    Rig *r = rig_new(48000, 2, 512);
+    for (int c = 0; c < id_count; c++) held[c] = inward(ids[c], get(r, ids[c]));
+    rig_free(r);
+}
+// Plays the score through a fresh unit and a fresh VST3 and compares every sample.
+static void compare(const Score *s, double rate, int channels, const char *what) {
+    float *input = instrument ? NULL : noise(s->frames);
+    float *ul = calloc((size_t)s->frames, 4), *ur = calloc((size_t)s->frames, 4), *vl = calloc((size_t)s->frames, 4), *vr = calloc((size_t)s->frames, 4);
+    double held[32];
+    int before = failures;
+    defaults(held);
+    Rig *r = rig_new(rate, channels, 512);
+    V3 *v = v3_open(vst3_path, rate, 512, channels);
+    CHECK(r && v, "%s: could not open both formats", what);
+    if (r && v) {
+        r->feed = input;
+        if (channels == 1 && input) for (long i = 0; i < s->frames; i++) input[2 * i + 1] = input[2 * i];
+        CHECK(play_unit(r, s, ul, ur), "%s: the Audio Unit refused a call", what);
+        CHECK(play_vst3(v, s, input, channels, held, vl, vr), "%s: the VST3 refused a block", what);
+        long d = first_difference(ul, vl, s->frames);
+        CHECK(d < 0, "%s: left differs from the VST3 at frame %ld: %.9g against %.9g", what, d, ul[d < 0 ? 0 : d], vl[d < 0 ? 0 : d]);
+        if (channels == 2) {
+            d = first_difference(ur, vr, s->frames);
+            CHECK(d < 0, "%s: right differs from the VST3 at frame %ld", what, d);
+        }
+        double energy = 0;
+        for (long i = 0; i < s->frames; i++) energy += fabs(ul[i]);
+        CHECK(energy > 1, "%s: the output is silent, so the comparison says nothing", what);
+        if (failures == before) printf("  %s: %ld frames, %d channel(s), %.0f Hz, every sample equal to the VST3\n", what, s->frames, channels, rate);
+    }
+    rig_free(r); v3_close(v);
+    free(input); free(ul); free(ur); free(vl); free(vr);
+}
+static const int mixed_blocks[] = {1, 7, 64, 512, 3, 256, 100, 511, 2};
+static Score main_score(Edit *edits, Key *keys) {
+    Score s = {.edits = edits, .keys = keys, .frames = 6000, .blocks = mixed_blocks, .block_count = 9};
+    AudioUnitParameterID a = continuous[0], b = continuous[continuous_count > 1 ? 1 : 0];
+    Edit e[] = {{0, a, 25}, {700, a, 80}, {701, a, 10}, {1500, bypass_id, 1}, {1510, bypass_id, 0},
+                {2600, b, 62.5f}, {3000, bypass_id, 1}, {3500, bypass_id, 0}, {5999, a, 100}};
+    memcpy(edits, e, sizeof e);
+    s.edit_count = 9;
+    if (instrument) {
+        Key k[] = {{10, 0x90, 60, 100}, {10, 0x91, 64, 90}, {777, 0x90, 67, 127}, {2000, 0x80, 60, 0},
+                   {2500, 0x91, 64, 0}, {4000, 0x90, 67, 0}, {4100, 0x92, 48, 1}};
+        memcpy(keys, k, sizeof k);
+        s.key_count = 7;
+    }
+    return s;
+}
+
+// ---- Tests ----
+static void test_parameters(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    CHECK(r, "no instance");
+    if (!r) return;
+    CHECK(id_count >= 2 && continuous_count >= 1 && bypass_id, "expected a continuous control and a bypass switch");
+    for (int i = 0; i < id_count; i++) {
+        AudioUnitParameterInfo info;
+        UInt32 size = sizeof info;
+        CHECK(!AudioUnitGetProperty(r->u, P(ParameterInfo), G, ids[i], &info, &size), "no info for %u", (unsigned)ids[i]);
+        bool sw = info.unit == kAudioUnitParameterUnit_Boolean;
+        double lo = to_unit(ids[i], 0), hi = to_unit(ids[i], 1);
+        CHECK(info.minValue == (float)lo && info.maxValue == (float)hi, "range of %u is %g to %g, the VST3 says %g to %g",
+              (unsigned)ids[i], info.minValue, info.maxValue, lo, hi);
+        CHECK((info.flags & kAudioUnitParameterFlag_IsWritable) && (info.flags & kAudioUnitParameterFlag_IsReadable), "flags");
+        bool is_straight = !sw && about(to_unit(ids[i], 0.5), (lo + hi) / 2);
+        CHECK(!!(info.flags & kAudioUnitParameterFlag_CanRamp) == is_straight, "only a knob with a straight scale says it can ramp (%u)", (unsigned)ids[i]);
+        CHECK(sw || is_straight == !(info.flags & kAudioUnitParameterFlag_DisplayLogarithmic), "a bent scale is shown bent (%u)", (unsigned)ids[i]);
+        CHECK(get(r, ids[i]) == info.defaultValue, "a fresh unit starts at its defaults");
+        if (info.cfNameString) CFRelease(info.cfNameString);
+    }
+    AudioUnitParameterValue v;
+    CHECK(AudioUnitGetParameter(r->u, 99999, G, 0, &v) == kAudioUnitErr_InvalidParameter, "unknown parameter");
+    CHECK(set(r, continuous[0], NAN, 0) == kAudioUnitErr_InvalidParameterValue, "not a number");
+    CHECK(!set(r, continuous[0], 250, 0) && get(r, continuous[0]) == 100, "a value above the range is held at the top");
+    CHECK(!set(r, continuous[0], 37.5f, 0) && get(r, continuous[0]) == 37.5f, "read back at once without a render");
+    float l[64], rr[64];
+    CHECK(!rig_render(r, l, rr, 64) && get(r, continuous[0]) == 37.5f, "and after one");
+    if (!instrument) {
+        UInt32 on = 1, size = sizeof on;
+        CHECK(!AudioUnitSetProperty(r->u, P(BypassEffect), G, 0, &on, sizeof on) && get(r, bypass_id) == 1, "bypass property moves the switch");
+        CHECK(!set(r, bypass_id, 0, 0) && !AudioUnitGetProperty(r->u, P(BypassEffect), G, 0, &on, &size) && on == 0, "and the switch moves the property");
+    }
+    rig_free(r);
+}
+// A knob speaks to the host in its own unit: the same number the person reads and the VST3 host gets.
+static void test_units(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    V3 *v = v3_open(vst3_path, 48000, 512, 2);
+    CHECK(r && v, "could not open both formats");
+    if (!r || !v) return;
+    static const struct { const char *letters; UInt32 unit; } known[] = {
+        {"", kAudioUnitParameterUnit_Generic}, {"%", kAudioUnitParameterUnit_Percent}, {"s", kAudioUnitParameterUnit_Seconds},
+        {"Hz", kAudioUnitParameterUnit_Hertz}, {"dB", kAudioUnitParameterUnit_Decibels}, {"ms", kAudioUnitParameterUnit_Milliseconds}};
+    V3Point points[32];
+    int own = 0;
+    for (int c = 0; c < id_count; c++) {
+        AudioUnitParameterID id = ids[c];
+        points[c] = (V3Point){id, 0, 0};
+        if (switch_id(id)) continue;
+        char shown[128] = "";
+        V3Knob knob = {0};
+        for (int k = 0; v3_knob(told, k, &knob) && knob.id != id; k++) {}
+        CHECK(knob.id == id, "the VST3 has no control %u", (unsigned)id);
+        const char *letters = knob.unit;
+        AudioUnitParameterInfo info = {0};
+        UInt32 size = sizeof info, want = kAudioUnitParameterUnit_CustomUnit;
+        CHECK(!AudioUnitGetProperty(r->u, P(ParameterInfo), G, id, &info, &size), "no info for %u", (unsigned)id);
+        for (size_t k = 0; k < sizeof known / sizeof known[0]; k++) if (!strcmp(known[k].letters, letters)) want = known[k].unit;
+        CHECK(info.unit == want, "control %u with the unit \"%s\" has Apple's unit %u, expected %u", (unsigned)id, letters, (unsigned)info.unit, (unsigned)want);
+        if (info.unit == kAudioUnitParameterUnit_CustomUnit) {
+            CHECK(info.unitName && CFStringGetCString(info.unitName, shown, sizeof shown, kCFStringEncodingUTF8) && !strcmp(shown, letters),
+                  "control %u: the host is shown \"%s\" as the unit, the plug-in says \"%s\"", (unsigned)id, shown, letters);
+        } else CHECK(!info.unitName, "a unit Apple knows needs no letters");
+        if (info.unitName) CFRelease(info.unitName);
+        if (info.cfNameString) CFRelease(info.cfNameString);
+        double lo = to_unit(id, 0), hi = to_unit(id, 1);
+        if (lo != 0 || hi != 100) own++;
+        // There and back at six places, and outside both ends.
+        static const double places[] = {0, 0.1, 0.37, 0.5, 0.9, 1};
+        for (int k = 0; k < 6; k++) {
+            float plain = (float)to_unit(id, places[k]);
+            CHECK(!set(r, id, plain, 0) && about(get(r, id), plain), "control %u set to %g %s reads %g", (unsigned)id, plain, letters, get(r, id));
+        }
+        CHECK(!set(r, id, (float)(hi + (hi - lo)), 0) && get(r, id) == (float)hi, "control %u above its range is held at the top", (unsigned)id);
+        CHECK(!set(r, id, (float)(lo - (hi - lo)), 0) && get(r, id) == (float)lo, "control %u below its range is held at the bottom", (unsigned)id);
+        // The value the host wrote lands where the VST3 puts the same value.
+        float plain = (float)to_unit(id, 0.2 + 0.6 * c / id_count);
+        set(r, id, plain, 0);
+        points[c].value = inward(id, plain);
+        printf("  %u: %g to %g %s, %s scale; %g %s is the knob at %.6f\n", (unsigned)id, lo, hi, letters,
+               about(to_unit(id, 0.5), (lo + hi) / 2) ? "straight" : "bent", plain, letters, points[c].value);
+    }
+    for (int c = 0; c < id_count; c++) if (switch_id(ids[c])) set(r, ids[c], 0, 0);
+    float silence[64] = {0}, out_l[64], out_r[64], *in[2] = {silence, silence}, *out[2] = {out_l, out_r};
+    uint8_t a[512], b[512];
+    CHECK(v3_process(v, in, out, 64, points, id_count, NULL, 0), "VST3 block");
+    CFDictionaryRef d = class_info(r->u);
+    int na = packet_of(d, a, sizeof a), nb = v3_save(v, b, sizeof b);
+    CHECK(d && na > 0 && na == nb && !memcmp(a, b, (size_t)na), "values set in their units save other bytes than the same values in the VST3");
+    if (d) CFRelease(d);
+    printf("  %d of %d knobs have a range of their own\n", own, continuous_count);
+    v3_close(v);
+    rig_free(r);
+}
+static void test_same_samples(void) {
+    Edit edits[16];
+    Key keys[16];
+    Score s = main_score(edits, keys);
+    compare(&s, 48000, 2, "mixed block sizes");
+    compare(&s, 44100, 1, "mono");
+    static const int small[] = {32};
+    s.blocks = small; s.block_count = 1;
+    compare(&s, 96000, 2, "blocks of 32");
+}
+// The measured part: where inside a block does a change land, and how straight is a ramp.
+static void test_automation(void) {
+    if (!plain_gain) { // only a plain gain shows its control in the level of a constant input
+        printf("  not run: reading the landing frame off the output needs a plain gain; here the comparison with the VST3 covers timing\n");
+        return;
+    }
+    AudioUnitParameterID id = continuous[0];
+    Rig *r = rig_new(48000, 2, 512);
+    float l[1024], rr[1024];
+    static const int spots[] = {0, 1, 2, 31, 63, 64, 255, 256, 509, 510, 511};
+    int wrong = 0, tried = 0;
+    for (int way = 0; way < 2; way++) for (int k = 0; k < 11; k++) {
+        set(r, id, 50, 0);
+        rig_render(r, l, rr, 512);
+        if (way == 0) set(r, id, 100, (UInt32)spots[k]);
+        else {
+            AudioUnitParameterEvent e = {.scope = G, .parameter = id, .eventType = kParameterEvent_Immediate,
+                                         .eventValues.immediate = {(UInt32)spots[k], 100}};
+            CHECK(!AudioUnitScheduleParameters(r->u, &e, 1), "schedule refused");
+        }
+        rig_render(r, l, rr, 512);
+        int landed = 512;
+        for (int i = 0; i < 512; i++) if (l[i] != 1.0f) { landed = i; break; }
+        for (int i = landed; i < 512; i++) if (l[i] != 2.0f) wrong++;
+        tried++;
+        if (landed != spots[k]) wrong++;
+    }
+    CHECK(!wrong, "a step landed on the wrong frame %d time(s)", wrong);
+    printf("  step inside a block: %d positions through SetParameter and ScheduleParameters, error 0 frames\n", tried);
+    // Beyond the block: it waits for its frame.
+    set(r, id, 50, 0);
+    rig_render(r, l, rr, 512);
+    set(r, id, 100, 700);
+    rig_render(r, l, rr, 512);
+    rig_render(r, l + 512, rr + 512, 512);
+    int landed = -1;
+    for (int i = 0; i < 1024; i++) if (l[i] != 1.0f) { landed = i; break; }
+    CHECK(landed == 700, "an edit 700 frames ahead landed at %d", landed);
+    // A ramp in one block, from 0 to 100 percent over 256 frames starting at frame 100.
+    double worst = 0;
+    for (int shape = 0; shape < 3; shape++) {
+        int block = shape == 0 ? 512 : 64;
+        set(r, id, 50, 0);
+        rig_render(r, l, rr, 512);
+        for (int at = 0; at < 512; at += block) {
+            bool running = at < 100 + 256 && at + block > 100;
+            // 0: whole ramp in one block. 1: sent again in every block it touches, as Apple describes.
+            // 2: sent once and left to run.
+            if (shape == 2 ? (at <= 100 && at + block > 100) : running) {
+                AudioUnitParameterEvent e = {.scope = G, .parameter = id, .eventType = kParameterEvent_Ramped,
+                                             .eventValues.ramp = {100 - at, 256, 0, 100}};
+                CHECK(!AudioUnitScheduleParameters(r->u, &e, 1), "ramp refused");
+            }
+            rig_render(r, l + at, rr + at, (UInt32)block);
+        }
+        for (int i = 0; i < 512; i++) {
+            double ideal = i < 100 ? 1.0 : i >= 356 ? 2.0 : 2.0 * (i - 100) / 256.0;
+            double error = fabs(l[i] - ideal);
+            if (error > worst) worst = error;
+        }
+        CHECK(l[99] == 1.0f && l[100] == 0.0f && l[356] == 2.0f && l[511] == 2.0f, "ramp shape %d misses its ends: %g %g %g", shape, l[99], l[100], l[356]);
+        CHECK(get(r, id) == 100, "the control shows the ramp's end");
+    }
+    CHECK(worst == 0, "ramp error %.3g where every value is a binary fraction", worst);
+    printf("  ramp 0 to 100 percent over 256 frames, three ways of sending it: every frame exact\n");
+    // A ramp with awkward numbers, 13 to 71 percent over 300 frames from frame 37, in blocks of 64 and sent once.
+    for (int shape = 0; shape < 2; shape++) {
+        set(r, id, 50, 0);
+        rig_render(r, l, rr, 512);
+        for (int at = 0; at < 512; at += 64) {
+            if (shape ? at == 0 : (at < 337 && at + 64 > 37)) {
+                AudioUnitParameterEvent e = {.scope = G, .parameter = id, .eventType = kParameterEvent_Ramped,
+                                             .eventValues.ramp = {37 - at, 300, 13, 71}};
+                AudioUnitScheduleParameters(r->u, &e, 1);
+            }
+            rig_render(r, l + at, rr + at, 64);
+        }
+        for (int i = 0; i < 512; i++) {
+            double ideal = i < 37 ? 1.0 : i >= 337 ? 1.42 : 2.0 * (0.13 + (0.71 - 0.13) * (i - 37) / 300.0);
+            double error = fabs(l[i] - ideal);
+            if (error > worst) worst = error;
+        }
+    }
+    CHECK(worst < 2.5e-7, "ramp error %.3g", worst);
+    printf("  ramp 13 to 71 percent over 300 frames: largest distance from the straight line %.3g (one step of a 32-bit float near 1.4 is 1.2e-7)\n", worst);
+    rig_free(r);
+}
+static void test_state(void) {
+    uint8_t a[512], b[512];
+    int before = failures;
+    Rig *r = rig_new(48000, 2, 512);
+    V3 *v = v3_open(vst3_path, 48000, 512, 2);
+    CHECK(r && v, "could not open both formats");
+    if (!r || !v) return;
+    float silence[512] = {0}, out_l[512], out_r[512], *in[2] = {silence, silence}, *out[2] = {out_l, out_r};
+    // 1. The same values give the same bytes.
+    V3Point points[32];
+    for (int c = 0; c < id_count; c++) {
+        float plain = switch_id(ids[c]) ? 0 : (float)to_unit(ids[c], 0.125 + 0.25 * (c % 4));
+        set(r, ids[c], plain, 0);
+        points[c] = (V3Point){ids[c], 0, inward(ids[c], plain)};
+    }
+    CHECK(v3_process(v, in, out, 64, points, id_count, NULL, 0), "VST3 block");
+    CFDictionaryRef d = class_info(r->u);
+    int na = packet_of(d, a, sizeof a), nb = v3_save(v, b, sizeof b);
+    CHECK(d && na > 0 && na == nb && !memcmp(a, b, (size_t)na), "the Audio Unit's state bytes differ from the VST3's (%d against %d bytes)", na, nb);
+    printf("  same values: %d state bytes, identical in both formats\n", na);
+    CHECK(d && CFDictionaryGetValue(d, CFSTR(kAUPresetNameKey)) && CFDictionaryGetValue(d, CFSTR(kAUPresetVersionKey)) &&
+          CFDictionaryGetValue(d, CFSTR(kAUPresetTypeKey)) && CFDictionaryGetValue(d, CFSTR(kAUPresetSubtypeKey)) &&
+          CFDictionaryGetValue(d, CFSTR(kAUPresetManufacturerKey)), "Apple's keys are all there");
+    // 2. A state saved by the VST3 opens in a fresh Audio Unit.
+    for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? 0 : 0.3 + 0.21 * c;
+    v3_process(v, in, out, 64, points, id_count, NULL, 0);
+    nb = v3_save(v, b, sizeof b);
+    Rig *fresh = rig_new(48000, 2, 512);
+    CFMutableDictionaryRef from_vst3 = with_packet(d, b, nb);
+    CHECK(!set_class_info(fresh->u, from_vst3), "the Audio Unit refused the VST3's state");
+    for (int c = 0; c < id_count; c++)
+        CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? 0 : to_unit(ids[c], 0.3 + 0.21 * c)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
+    CFDictionaryRef again = class_info(fresh->u);
+    na = packet_of(again, a, sizeof a);
+    CHECK(na == nb && !memcmp(a, b, (size_t)nb), "saved again from the Audio Unit, the bytes changed");
+    // 3. And back: the Audio Unit's state opens in a fresh VST3, which saves the same bytes.
+    V3 *other = v3_open(vst3_path, 48000, 512, 2);
+    CHECK(v3_load(other, a, na), "the VST3 refused the Audio Unit's state");
+    v3_process(other, in, out, 64, NULL, 0, NULL, 0);
+    uint8_t c2[512];
+    int nc = v3_save(other, c2, sizeof c2);
+    CHECK(nc == na && !memcmp(c2, a, (size_t)na), "after the round trip the VST3 saves other bytes");
+    // 4. Through a preset file's two encodings.
+    for (int form = 0; form < 2; form++) {
+        CFDataRef file = CFPropertyListCreateData(NULL, again, form ? kCFPropertyListBinaryFormat_v1_0 : kCFPropertyListXMLFormat_v1_0, 0, NULL);
+        CFPropertyListRef parsed = file ? CFPropertyListCreateWithData(NULL, file, kCFPropertyListImmutable, NULL, NULL) : NULL;
+        Rig *reader = rig_new(48000, 2, 512);
+        CHECK(parsed && !set_class_info(reader->u, parsed), "preset file form %d refused", form);
+        for (int c = 0; c < id_count; c++) CHECK(get(reader, ids[c]) == get(fresh, ids[c]), "preset file form %d changed control %u", form, (unsigned)ids[c]);
+        rig_free(reader);
+        if (parsed) CFRelease(parsed);
+        if (file) CFRelease(file);
+    }
+    // 5. The sound after a recall is the VST3's sound after the same recall.
+    Edit edits[16];
+    Key keys[16];
+    Score s = main_score(edits, keys);
+    s.edit_count = 0; // only the recalled values
+    float *input = instrument ? NULL : noise(s.frames);
+    float *ul = calloc((size_t)s.frames, 4), *ur = calloc((size_t)s.frames, 4), *vl = calloc((size_t)s.frames, 4), *vr = calloc((size_t)s.frames, 4);
+    double held[32] = {0};
+    V3 *recalled = v3_open(vst3_path, 48000, 512, 2);
+    v3_load(recalled, a, na);
+    fresh->feed = input;
+    CHECK(play_unit(fresh, &s, ul, ur) && play_vst3(recalled, &s, input, 2, held, vl, vr), "playing after recall");
+    long diff = first_difference(ul, vl, s.frames);
+    CHECK(diff < 0 && first_difference(ur, vr, s.frames) < 0, "after the same recall the sound differs at frame %ld", diff);
+    double energy = 0;
+    for (long i = 0; i < s.frames; i++) energy += fabs(ul[i]);
+    CHECK(energy > 1, "silent after recall");
+    if (failures == before) printf("  VST3 state into the Audio Unit and back: same values, same bytes, same %ld samples\n", s.frames);
+    free(input); free(ul); free(ur); free(vl); free(vr);
+    v3_close(recalled); v3_close(other); v3_close(v);
+    CFRelease(from_vst3);
+    if (again) CFRelease(again);
+    if (d) CFRelease(d);
+    rig_free(fresh); rig_free(r);
+}
+static void test_hostile_state(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    set(r, continuous[0], 40, 0);
+    CFDictionaryRef good = class_info(r->u);
+    uint8_t packet[512], bad[512], now[512];
+    int n = packet_of(good, packet, sizeof packet);
+    CHECK(good && n > 0, "no state to start from");
+    if (!good || n <= 0) return;
+    uint32_t sum;
+    memcpy(&sum, packet + n - 4, 4);
+    CHECK(sum == crc32c(packet, (size_t)n - 4), "this test no longer knows the packet's checksum");
+    int value_at = 28, tried = 0, taken = 0;
+#define REFUSED(plist, what) do { \
+        CFTypeRef candidate = (plist); tried++; \
+        OSStatus status = set_class_info(r->u, candidate); \
+        CFDictionaryRef after = class_info(r->u); \
+        int kept = packet_of(after, now, sizeof now); \
+        if (!status) taken++; \
+        CHECK(status, "hostile state accepted: %s", what); \
+        CHECK(kept == n && !memcmp(now, packet, (size_t)n) && get(r, continuous[0]) == 40, "%s changed the unit", what); \
+        if (after) CFRelease(after); \
+        if (candidate) CFRelease(candidate); \
+    } while (0)
+    REFUSED(NULL, "no object at all");
+    REFUSED(CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks), "an array");
+    REFUSED(CFStringCreateWithCString(NULL, "state", kCFStringEncodingASCII), "a string");
+    CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+    CFDictionaryRemoveValue(m, CFSTR(kAUPresetDataKey));
+    REFUSED(m, "no data");
+    m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+    CFDictionarySetValue(m, CFSTR(kAUPresetDataKey), CFSTR("text"));
+    REFUSED(m, "data that is text");
+    REFUSED(with_packet(good, packet, 0), "empty data");
+    REFUSED(with_packet(good, packet, n - 1), "one byte short");
+    memcpy(bad, packet, (size_t)n); bad[n] = 0;
+    REFUSED(with_packet(good, bad, n + 1), "one byte long");
+    uint8_t *huge = calloc(1, 1 << 20);
+    REFUSED(with_packet(good, huge, 1 << 20), "a megabyte");
+    free(huge);
+    memcpy(bad, packet, (size_t)n); bad[value_at + 3] ^= 0x10;
+    REFUSED(with_packet(good, bad, n), "one flipped bit in a value");
+    memcpy(bad, packet, (size_t)n); bad[n - 1] ^= 1;
+    REFUSED(with_packet(good, bad, n), "a wrong checksum");
+    memcpy(bad, packet, (size_t)n); bad[0] ^= 1; seal(bad, n);
+    REFUSED(with_packet(good, bad, n), "another plug-in's class, checksum right");
+    double two = 2.0, nan = NAN, minus = -0.25;
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &two, 8); seal(bad, n);
+    REFUSED(with_packet(good, bad, n), "a value of 2.0, checksum right");
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &nan, 8); seal(bad, n);
+    REFUSED(with_packet(good, bad, n), "not a number, checksum right");
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &minus, 8); seal(bad, n);
+    REFUSED(with_packet(good, bad, n), "a negative value, checksum right");
+    memcpy(bad, packet, (size_t)n); bad[16] ^= 7; seal(bad, n);
+    REFUSED(with_packet(good, bad, n), "an unknown packet version, checksum right");
+    const void *keys[] = {CFSTR(kAUPresetVersionKey), CFSTR(kAUPresetTypeKey), CFSTR(kAUPresetSubtypeKey), CFSTR(kAUPresetManufacturerKey)};
+    for (int k = 0; k < 4; k++) {
+        SInt32 other = 77;
+        CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &other);
+        m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+        CFDictionarySetValue(m, keys[k], number);
+        CFRelease(number);
+        REFUSED(m, "a wrong version, type, subtype or maker");
+        m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+        CFDictionarySetValue(m, keys[k], CFSTR("aufx"));
+        REFUSED(m, "text where a number belongs");
+        m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+        CFDictionaryRemoveValue(m, keys[k]);
+        REFUSED(m, "a missing number");
+    }
+    CFPropertyListRef pointer = good;
+    CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), G, 0, &pointer, 4), "a wrong size for the property");
+    CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), kAudioUnitScope_Input, 0, &pointer, sizeof pointer), "the wrong scope");
+    // A wrong name is only a name: the state itself still loads.
+    set(r, continuous[0], 90, 0);
+    m = CFDictionaryCreateMutableCopy(NULL, 0, good);
+    SInt32 seven = 7;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &seven);
+    CFDictionarySetValue(m, CFSTR(kAUPresetNameKey), number);
+    CFRelease(number);
+    CHECK(!set_class_info(r->u, m) && get(r, continuous[0]) == 40, "a good state with a damaged name must still load");
+    CFRelease(m);
+    float l[64], rr[64];
+    CHECK(!rig_render(r, l, rr, 64) && isfinite(l[0]), "still renders");
+    printf("  %d damaged states offered, %d accepted\n", tried, taken);
+    CFRelease(good);
+    rig_free(r);
+}
+static void test_formats(void) {
+    AudioUnit u;
+    CHECK(!AudioComponentInstanceNew(component, &u), "no instance");
+    AudioStreamBasicDescription good = format(48000, 2), now;
+    UInt32 size = sizeof now;
+    CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &good, sizeof good), "plain stereo float refused");
+    int tried = 0, taken = 0;
+    for (int k = 0; k < 9; k++) {
+        AudioStreamBasicDescription f = good;
+        switch (k) {
+        case 0: f.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved; f.mBitsPerChannel = 16; f.mBytesPerFrame = f.mBytesPerPacket = 2; break;
+        case 1: f.mFormatFlags = kAudioFormatFlagsNativeFloatPacked; f.mBytesPerFrame = f.mBytesPerPacket = 8; break; // interleaved stereo
+        case 2: f.mChannelsPerFrame = 3; break;
+        case 3: f.mSampleRate = 0; break;
+        case 4: f.mSampleRate = NAN; break;
+        case 5: f.mFormatFlags |= kAudioFormatFlagIsBigEndian; break;
+        case 6: f.mBitsPerChannel = 64; f.mBytesPerFrame = f.mBytesPerPacket = 8; break;
+        case 7: f.mFormatID = kAudioFormatMPEG4AAC; break;
+        case 8: f.mChannelsPerFrame = 0; break;
+        }
+        tried++;
+        OSStatus s = AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f);
+        if (!s) taken++;
+        CHECK(s, "wrong stream format %d accepted", k);
+        size = sizeof now;
+        AudioUnitGetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &now, &size);
+        CHECK(!memcmp(&now, &good, sizeof good), "wrong stream format %d changed the format", k);
+    }
+    printf("  %d wrong stream formats offered, %d accepted\n", tried, taken);
+    Float64 bad_rate = -1;
+    CHECK(AudioUnitSetProperty(u, P(SampleRate), kAudioUnitScope_Output, 0, &bad_rate, sizeof bad_rate), "a negative rate");
+    if (!instrument) {
+        AudioStreamBasicDescription mono = format(48000, 1);
+        CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &mono, sizeof mono), "mono input alone is a valid format");
+        CHECK(AudioUnitInitialize(u) == kAudioUnitErr_FormatNotSupported, "one channel in and two out must not start");
+        CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &good, sizeof good), "back to stereo");
+    } else {
+        CHECK(AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &good, sizeof good), "an instrument has no input to format");
+    }
+    CHECK(!AudioUnitInitialize(u), "matching formats start");
+    AudioStreamBasicDescription other = format(96000, 2);
+    CHECK(AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &other, sizeof other) == kAudioUnitErr_Initialized, "a format change while running");
+    CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &good, sizeof good), "the same format again is no change");
+    AudioComponentInstanceDispose(u);
+    static const double rates[] = {11025, 22050, 44100, 48000, 88200, 96000, 192000};
+    for (int k = 0; k < 7; k++) for (int channels = 1; channels <= 2; channels++) {
+        Rig *r = rig_new(rates[k], channels, 256);
+        float l[256], rr[256];
+        CHECK(r && !rig_render(r, l, rr, 256), "%g Hz with %d channel(s)", rates[k], channels);
+        rig_free(r);
+    }
+}
+static void test_blocks(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    float *l = malloc(4 * 4096), *rr = malloc(4 * 4096);
+    AudioUnitParameterID id = continuous[0];
+    // Nothing happens in an empty block, and an edit waiting for a frame still arrives.
+    set(r, id, 50, 0);
+    rig_render(r, l, rr, 512);
+    set(r, id, 100, 5);
+    CHECK(!rig_render(r, l, rr, 0), "an empty block is not an error");
+    CHECK(!rig_render(r, l, rr, 0), "nor a second one");
+    CHECK(!rig_render(r, l, rr, 64), "the next real block");
+    if (plain_gain) CHECK(l[4] == 1.0f && l[5] == 2.0f, "the edit for frame 5 arrived at the wrong place after empty blocks: %g %g", l[4], l[5]);
+    // Too long a block is refused and writes nothing.
+    for (int i = 0; i < 4096; i++) l[i] = rr[i] = 7;
+    OSStatus s = rig_render(r, l, rr, 513);
+    CHECK(s == kAudioUnitErr_TooManyFramesToProcess, "513 frames with a limit of 512 gave %d", (int)s);
+    CHECK(l[0] == 7 && l[512] == 7, "a refused block wrote samples");
+    OSStatus last = 0;
+    UInt32 size = sizeof last;
+    CHECK(!AudioUnitGetProperty(r->u, P(LastRenderError), G, 0, &last, &size) && last == s, "the last render error is kept for the host");
+    CHECK(!rig_render(r, l, rr, 512), "and the unit goes on afterwards");
+    // Buffers: none given, too small, too many.
+    struct { AudioBufferList list; AudioBuffer second; } io = {.list.mNumberBuffers = 2};
+    io.list.mBuffers[0] = io.list.mBuffers[1] = (AudioBuffer){1, 64 * 4, NULL};
+    AudioTimeStamp t = {.mSampleTime = 1e6, .mFlags = kAudioTimeStampSampleTimeValid};
+    AudioUnitRenderActionFlags flags = 0;
+    CHECK(!AudioUnitRender(r->u, &flags, &t, 0, 64, &io.list) && io.list.mBuffers[0].mData && io.list.mBuffers[1].mData, "without buffers the unit lends its own");
+    io.list.mBuffers[0] = (AudioBuffer){1, 8, l};
+    io.list.mBuffers[1] = (AudioBuffer){1, 64 * 4, rr};
+    CHECK(AudioUnitRender(r->u, &flags, &t, 0, 64, &io.list), "a buffer of 8 bytes for 64 frames");
+    io.list.mNumberBuffers = 1;
+    io.list.mBuffers[0] = (AudioBuffer){1, 64 * 4, l};
+    CHECK(AudioUnitRender(r->u, &flags, &t, 0, 64, &io.list), "one buffer for two channels");
+    io.list.mNumberBuffers = 2;
+    CHECK(AudioUnitRender(r->u, &flags, &t, 1, 64, &io.list) == kAudioUnitErr_InvalidElement, "an output that does not exist");
+    AudioBufferList *none = NULL;
+    CHECK(AudioUnitRender(r->u, &flags, &t, 0, 64, none), "no buffer list");
+    // The limit changes only while stopped.
+    UInt32 max = 64;
+    CHECK(AudioUnitSetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &max, sizeof max) == kAudioUnitErr_Initialized, "the limit changed while running");
+    CHECK(!AudioUnitUninitialize(r->u), "stop");
+    CHECK(rig_render(r, l, rr, 64) == kAudioUnitErr_Uninitialized, "a render while stopped");
+    max = 0;
+    CHECK(AudioUnitSetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &max, sizeof max), "a limit of zero");
+    max = 4096;
+    CHECK(!AudioUnitSetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &max, sizeof max) && !AudioUnitInitialize(r->u), "a larger limit and start");
+    CHECK(!rig_render(r, l, rr, 4096) && rig_render(r, l, rr, 4097) == kAudioUnitErr_TooManyFramesToProcess, "the new limit holds");
+    CHECK(get(r, id) == 100, "values survive stop and start");
+    rig_free(r);
+    free(l); free(rr);
+}
+static void test_two_copies(void) {
+    // Every knob differs between the two copies: the first 10 against 90, the next 15 against 85 and so on.
+    Edit ea[32], eb[32];
+    for (int i = 0; i < continuous_count; i++) {
+        ea[i] = (Edit){0, continuous[i], (float)(10 + 5 * (i % 8))};
+        eb[i] = (Edit){0, continuous[i], (float)(90 - 5 * (i % 8))};
+    }
+    Key ka[] = {{5, 0x90, 60, 100}}, kb[] = {{5, 0x90, 72, 100}};
+    static const int blocks[] = {64};
+    int before = failures;
+    Score a = {ea, continuous_count, ka, instrument, 2048, blocks, 1}, b = {eb, continuous_count, kb, instrument, 2048, blocks, 1};
+    float *input = instrument ? NULL : noise(2048);
+    float al[2048], ar[2048], bl[2048], br[2048], vl[2048], vr[2048];
+    Rig *ra = rig_new(48000, 2, 512), *rb = rig_new(48000, 2, 512);
+    CHECK(ra && rb, "two instances");
+    ra->feed = rb->feed = input;
+    // Interleaved, block by block, as a host with two tracks does.
+    for (int i = 0; i < continuous_count; i++) {
+        set(ra, ea[i].id, ea[i].plain, 0);
+        set(rb, eb[i].id, eb[i].plain, 0);
+    }
+    for (int at = 0; at < 2048; at += 64) {
+        if (instrument && at == 0) {
+            MusicDeviceMIDIEvent(ra->u, 0x90, 60, 100, 5);
+            MusicDeviceMIDIEvent(rb->u, 0x90, 72, 100, 5);
+        }
+        CHECK(!rig_render(ra, al + at, ar + at, 64) && !rig_render(rb, bl + at, br + at, 64), "render");
+    }
+    CHECK(get(ra, continuous[0]) == 10 && get(rb, continuous[0]) == 90, "each copy keeps its own value: %g and %g", get(ra, continuous[0]), get(rb, continuous[0]));
+    CHECK(first_difference(al, bl, 2048) >= 0, "two copies with different settings sound the same");
+    for (int which = 0; which < 2; which++) {
+        double held[32];
+        defaults(held);
+        V3 *v = v3_open(vst3_path, 48000, 512, 2);
+        CHECK(play_vst3(v, which ? &b : &a, input, 2, held, vl, vr), "VST3 twin");
+        long d = first_difference(which ? bl : al, vl, 2048);
+        CHECK(d < 0, "copy %d differs from a VST3 alone with the same settings at frame %ld", which + 1, d);
+        v3_close(v);
+    }
+    // A state loaded into one does not reach the other, and closing one leaves the other whole.
+    CFDictionaryRef state = class_info(ra->u);
+    CHECK(!set_class_info(rb->u, state) && get(rb, continuous[0]) == 10, "state from the first into the second");
+    set(ra, continuous[0], 55, 0);
+    CHECK(get(rb, continuous[0]) == 10, "an edit on the first moved the second");
+    CFRelease(state);
+    rig_free(ra);
+    rb->feed = NULL; // the noise is used up: a constant from here
+    CHECK(!rig_render(rb, bl, br, 64) && get(rb, continuous[0]) == 10, "the second copy after the first closed");
+    if (failures == before) printf("  two copies, rendered in turn: each equals a VST3 alone with its settings\n");
+    rig_free(rb);
+    free(input);
+}
+// A render is held inside the unit while another thread stops or closes it.
+typedef struct { atomic_int inside, go, returned; AudioUnit u; int dispose; } Latch;
+static OSStatus hold(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *t, UInt32 bus, UInt32 n, AudioBufferList *io) {
+    (void)t; (void)bus; (void)n; (void)io;
+    Latch *l = context;
+    if (*flags & kAudioUnitRenderAction_PreRender) {
+        atomic_store(&l->inside, 1);
+        while (!atomic_load(&l->go)) usleep(200);
+    }
+    return noErr;
+}
+static void *closer(void *context) {
+    Latch *l = context;
+    if (l->dispose) AudioComponentInstanceDispose(l->u);
+    else AudioUnitUninitialize(l->u);
+    atomic_store(&l->returned, 1);
+    return NULL;
+}
+typedef struct { Rig *r; OSStatus status; float l[256], rr[256]; } Job;
+static void *one_render(void *context) {
+    Job *j = context;
+    j->status = rig_render(j->r, j->l, j->rr, 256);
+    return NULL;
+}
+static void test_close_during_render(void) {
+    for (int dispose = 0; dispose < 2; dispose++) {
+        Rig *r = rig_new(48000, 2, 512);
+        Latch latch = {.u = r->u, .dispose = dispose};
+        Job job = {.r = r};
+        pthread_t renderer, other;
+        CHECK(!AudioUnitAddRenderNotify(r->u, hold, &latch), "notify");
+        if (instrument) MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
+        pthread_create(&renderer, NULL, one_render, &job);
+        while (!atomic_load(&latch.inside)) usleep(200);
+        pthread_create(&other, NULL, closer, &latch);
+        usleep(100000);
+        int early = atomic_load(&latch.returned);
+        CHECK(!early, "%s returned while a render was still inside the unit", dispose ? "close" : "stop");
+        atomic_store(&latch.go, 1);
+        pthread_join(renderer, NULL);
+        pthread_join(other, NULL);
+        CHECK(job.status == noErr, "the held render failed with %d", (int)job.status);
+        double energy = 0;
+        for (int i = 0; i < 256; i++) energy += fabs(job.l[i]);
+        CHECK(energy > 0.01 && isfinite(energy), "the held render gave no sound");
+        printf("  %s during a render: waited for it, the render finished whole\n", dispose ? "close" : "stop");
+        if (!dispose) {
+            CHECK(rig_render(r, job.l, job.rr, 64) == kAudioUnitErr_Uninitialized, "render after stop");
+            AudioComponentInstanceDispose(r->u);
+        }
+        free(r);
+    }
+}
+// Two control threads against a running render thread. The thread sanitizer is the judge.
+typedef struct { Rig *r; atomic_int stop; atomic_long blocks; int bad; } Race;
+static OSStatus nothing(void *c, AudioUnitRenderActionFlags *f, const AudioTimeStamp *t, UInt32 b, UInt32 n, AudioBufferList *io) {
+    (void)c; (void)f; (void)t; (void)b; (void)n; (void)io;
+    return noErr;
+}
+static void listener(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)u; (void)id; (void)s; (void)e;
+    atomic_fetch_add((atomic_int *)c, 1);
+}
+static void *race_render(void *context) {
+    Race *x = context;
+    float l[64], rr[64];
+    while (!atomic_load(&x->stop)) {
+        OSStatus s = rig_render(x->r, l, rr, 64);
+        if (s) x->bad++;
+        for (int i = 0; i < 64; i++) if (!isfinite(l[i]) || fabsf(l[i]) > 4) x->bad++;
+        atomic_fetch_add(&x->blocks, 1);
+    }
+    return NULL;
+}
+static void *race_keys(void *context) {
+    Race *x = context;
+    for (int i = 0; i < 3000; i++) {
+        if (instrument) MusicDeviceMIDIEvent(x->r->u, i & 1 ? 0x90 : 0x80, 60 + i % 12, 100, (UInt32)(i % 64));
+        set(x->r, continuous[0], (float)(i % 101), (UInt32)(i % 64));
+        (void)get(x->r, continuous[0]);
+    }
+    return NULL;
+}
+static void test_threads(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    Race race = {.r = r};
+    r->steady = 0.25f;
+    atomic_int heard = 0;
+    pthread_t renderer, keys;
+    CHECK(!AudioUnitAddPropertyListener(r->u, P(PresentPreset), listener, &heard), "listener");
+    pthread_create(&renderer, NULL, race_render, &race);
+    pthread_create(&keys, NULL, race_keys, &race);
+    int refused = 0;
+    for (int i = 0; i < 1500; i++) {
+        set(r, continuous[0], (float)(i % 100), 0);
+        set(r, bypass_id, (float)(i & 1), 0);
+        float v = get(r, continuous[0]);
+        if (!(v >= 0 && v <= 100)) race.bad++;
+        AudioUnitParameterEvent e = {.scope = G, .parameter = continuous[0], .eventType = kParameterEvent_Ramped,
+                                     .eventValues.ramp = {i % 64, 200, 0, 100}};
+        AudioUnitScheduleParameters(r->u, &e, 1);
+        CFDictionaryRef d = class_info(r->u);
+        if (!d || set_class_info(r->u, d)) refused++;
+        if (d) CFRelease(d);
+        if (!instrument) {
+            UInt32 on = (UInt32)(i & 1);
+            AURenderCallbackStruct cb = {pull, r};
+            AudioUnitSetProperty(r->u, P(BypassEffect), G, 0, &on, sizeof on);
+            AudioUnitSetProperty(r->u, P(SetRenderCallback), kAudioUnitScope_Input, 0, &cb, sizeof cb);
+        }
+        AudioUnitAddRenderNotify(r->u, nothing, &race);
+        AudioUnitRemoveRenderNotify(r->u, nothing, &race);
+        if (i % 50 == 0) AudioUnitReset(r->u, G, 0);
+        AUPreset preset = {-1, CFSTR("Race")};
+        AudioUnitSetProperty(r->u, P(PresentPreset), G, 0, &preset, sizeof preset);
+    }
+    pthread_join(keys, NULL);
+    while (atomic_load(&race.blocks) < 200) usleep(1000);
+    atomic_store(&race.stop, 1);
+    pthread_join(renderer, NULL);
+    CHECK(!race.bad, "%d bad results while three threads worked on one unit", race.bad);
+    CHECK(!refused, "%d of the unit's own states were refused", refused);
+    CHECK(atomic_load(&heard) == 1500, "the property listener heard %d of 1500 changes", atomic_load(&heard));
+    printf("  three threads on one unit: %ld blocks rendered beside 1500 rounds of edits, states and resets\n", atomic_load(&race.blocks));
+    rig_free(r);
+}
+static void test_properties(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    UInt32 size = 0, word = 0;
+    Boolean writable = 0;
+    CHECK(AudioUnitGetPropertyInfo(r->u, 0x7fff0001, G, 0, &size, &writable) == kAudioUnitErr_InvalidProperty, "unknown property");
+    CHECK(AudioUnitGetPropertyInfo(r->u, P(ClassInfo), 9, 0, &size, &writable) == kAudioUnitErr_InvalidScope, "unknown scope");
+    CHECK(AudioUnitGetPropertyInfo(r->u, P(StreamFormat), kAudioUnitScope_Output, 3, &size, &writable) == kAudioUnitErr_InvalidElement, "unknown element");
+    size = 2;
+    CHECK(AudioUnitGetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &word, &size), "too little room for the answer");
+    CHECK(AudioUnitSetProperty(r->u, P(ElementCount), G, 0, &word, sizeof word) == kAudioUnitErr_PropertyNotWritable, "writing a read-only property");
+    size = sizeof word;
+    CHECK(!AudioUnitGetProperty(r->u, P(ElementCount), kAudioUnitScope_Input, 0, &word, &size) && word == (instrument ? 0u : 1u), "inputs");
+    Float64 seconds = -1;
+    size = sizeof seconds;
+    CHECK(!AudioUnitGetProperty(r->u, P(Latency), G, 0, &seconds, &size) && seconds == 0, "latency");
+    size = sizeof seconds;
+    CHECK(!AudioUnitGetProperty(r->u, P(TailTime), G, 0, &seconds, &size) && seconds >= 0 && seconds <= 86400, "tail %g", seconds);
+    AUPreset preset = {-1, CFSTR("Morning take")}, back = {0, NULL};
+    size = sizeof back;
+    CHECK(!AudioUnitSetProperty(r->u, P(PresentPreset), G, 0, &preset, sizeof preset) &&
+          !AudioUnitGetProperty(r->u, P(PresentPreset), G, 0, &back, &size) && back.presetName &&
+          CFStringCompare(back.presetName, CFSTR("Morning take"), 0) == kCFCompareEqualTo, "the preset name comes back");
+    if (back.presetName) CFRelease(back.presetName);
+    CFDictionaryRef d = class_info(r->u);
+    CFStringRef name = d ? CFDictionaryGetValue(d, CFSTR(kAUPresetNameKey)) : NULL;
+    CHECK(name && CFStringCompare(name, CFSTR("Morning take"), 0) == kCFCompareEqualTo, "and is saved with the state");
+    if (d) CFRelease(d);
+    preset.presetNumber = 3;
+    CHECK(AudioUnitSetProperty(r->u, P(PresentPreset), G, 0, &preset, sizeof preset), "a factory preset that does not exist");
+    CHECK(AudioUnitReset(r->u, 9, 0) == kAudioUnitErr_InvalidScope && !AudioUnitReset(r->u, G, 0), "reset");
+    rig_free(r);
+}
+// A key sent for frame k has to give the sound of a key at frame 0, k frames later.
+static void test_keys(void) {
+    if (!instrument) return;
+    static const int spots[] = {1, 17, 255, 510, 511};
+    float first[1024], other[1024], l[1024], rr[1024];
+    Rig *r = rig_new(48000, 2, 512);
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 69, 100, 0), "key refused");
+    rig_render(r, first, rr, 512);
+    rig_render(r, first + 512, rr, 512);
+    rig_free(r);
+    double energy = 0;
+    for (int i = 0; i < 512; i++) energy += fabs(first[i]);
+    CHECK(energy > 0.01, "a key gives no sound");
+    int wrong = 0;
+    for (int k = 0; k < 5; k++) {
+        r = rig_new(48000, 2, 512);
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 69, 100, (UInt32)spots[k]), "key refused");
+        rig_render(r, l, other, 512);
+        rig_render(r, l + 512, other + 512, 512);
+        rig_free(r);
+        int bad = 0;
+        for (int i = 0; i < spots[k]; i++) if (l[i] != 0) bad++;
+        for (int i = 0; i < 512; i++) if (memcmp(&l[i + spots[k]], &first[i], 4)) bad++;
+        CHECK(!bad, "a key for frame %d is not the frame-0 sound moved by %d frames (%d samples differ)", spots[k], spots[k], bad);
+        if (bad) wrong++;
+    }
+    r = rig_new(48000, 2, 512);
+    CHECK(MusicDeviceMIDIEvent(r->u, 0x90, 200, 100, 0) && MusicDeviceMIDIEvent(r->u, 0x10, 60, 100, 0), "broken MIDI");
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0xb0, 7, 100, 0), "a controller is taken and ignored");
+    rig_free(r);
+    printf("  key at 5 positions inside a block: the same 512 samples, moved by exactly that many frames, in %d cases\n", 5 - wrong);
+}
+
+// What the host sends after a Reset belongs to the time after it.
+static void test_after_reset(void) {
+    float l[512], rr[512];
+    Rig *r = rig_new(48000, 2, 512);
+    if (instrument) {
+        rig_render(r, l, rr, 512);
+        AudioUnitReset(r->u, G, 0);
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0), "key refused");
+        rig_render(r, l, rr, 512);
+        double heard = 0;
+        for (int i = 0; i < 512; i++) heard += fabs(l[i]);
+        CHECK(heard > 0.01, "a key sent after Reset gives no sound");
+        // And a key from before the Reset is gone.
+        rig_free(r);
+        r = rig_new(48000, 2, 512);
+        MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
+        AudioUnitReset(r->u, G, 0);
+        rig_render(r, l, rr, 512);
+        heard = 0;
+        for (int i = 0; i < 512; i++) heard += fabs(l[i]);
+        CHECK(heard == 0, "a key sent before Reset still sounds after it");
+        if (failures == 0) printf("  Reset, key, block: sound. Key, Reset, block: silence\n");
+    } else {
+        AudioUnitParameterID id = continuous[0];
+        rig_render(r, l, rr, 512);
+        AudioUnitReset(r->u, G, 0);
+        set(r, id, 80, 100);
+        rig_render(r, l, rr, 512);
+        CHECK(get(r, id) == 80.0f, "a change at frame 100 sent after Reset is lost: the control shows %g", get(r, id));
+        if (get(r, id) == 80.0f) printf("  Reset, change at frame 100, block: the control shows 80\n");
+    }
+    rig_free(r);
+}
+// A preset wins over a change that was still waiting for its frame when the preset came.
+static void test_preset_order(void) {
+    if (!continuous_count) return;
+    float l[512], rr[512];
+    AudioUnitParameterID id = continuous[0];
+    Rig *r = rig_new(48000, 2, 512);
+    set(r, id, 30, 0);
+    rig_render(r, l, rr, 512);
+    CFDictionaryRef saved = class_info(r->u);
+    set(r, id, 90, 100);
+    CHECK(!set_class_info(r->u, saved), "state refused");
+    CFRelease(saved);
+    rig_render(r, l, rr, 512);
+    CHECK(get(r, id) == 30.0f, "a waiting change overrides a preset loaded after it: the control shows %g, the preset says 30", get(r, id));
+    // The other way round the change wins: it was sent after the preset.
+    saved = class_info(r->u);
+    set_class_info(r->u, saved);
+    CFRelease(saved);
+    set(r, id, 70, 100);
+    rig_render(r, l, rr, 512);
+    CHECK(get(r, id) == 70.0f, "a change sent after a preset is lost: the control shows %g", get(r, id));
+    if (get(r, id) == 70.0f) printf("  change then preset: the preset holds. Preset then change: the change holds\n");
+    rig_free(r);
+}
+// A host that stops says "all notes off". The keys have to let go.
+static void test_notes_off(void) {
+    if (!instrument) return;
+    static float l[512], rr[512];
+    for (int controller = 120; controller <= 123; controller += 3) {
+        Rig *r = rig_new(48000, 2, 512);
+        Rig *held = rig_new(48000, 2, 512);
+        MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
+        MusicDeviceMIDIEvent(held->u, 0x90, 60, 100, 0);
+        rig_render(r, l, rr, 512);
+        rig_render(held, l, rr, 512);
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0xb0, (UInt32)controller, 0, 0), "controller %d refused", controller);
+        double after = 0, still = 0;
+        for (int block = 0; block < 400; block++) {
+            rig_render(r, l, rr, 512);
+            if (block == 399) for (int i = 0; i < 512; i++) after += fabs(l[i]);
+            rig_render(held, l, rr, 512);
+            if (block == 399) for (int i = 0; i < 512; i++) still += fabs(l[i]);
+        }
+        if (still > 0.001) CHECK(after < still / 100, "controller %d: the key still sounds four seconds later (%g, held key %g)", controller, after, still);
+        else printf("  not run: a held key has faded by itself after four seconds, controller %d shows nothing here\n", controller);
+        rig_free(r);
+        rig_free(held);
+    }
+}
+// A panic button sends "all sound off" and "all notes off" on all sixteen channels at once.
+// None of it may be refused, and a key pressed right after it has to sound.
+static void test_panic(void) {
+    if (!instrument) return;
+    static float l[512], rr[512];
+    Rig *r = rig_new(48000, 2, 512);
+    for (UInt32 key = 40; key < 48; key++) MusicDeviceMIDIEvent(r->u, 0x90, key, 100, 0);
+    rig_render(r, l, rr, 512);
+    int refused = 0;
+    for (UInt32 round = 0; round < 3; round++) // three times in a row, as an impatient hand does
+        for (UInt32 channel = 0; channel < 16; channel++)
+            for (UInt32 controller = 120; controller <= 123; controller += 3)
+                refused += MusicDeviceMIDIEvent(r->u, 0xb0 | channel, controller, 0, 0) != noErr;
+    CHECK(refused == 0, "%d of 96 panic messages refused", refused);
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 72, 100, 100), "the key after a panic is refused");
+    rig_render(r, l, rr, 512);
+    for (int block = 0; block < 400; block++) rig_render(r, l, rr, 512);
+    // Beside it: a unit that only ever got the new key, at the same frame.
+    static float bl[512], br[512];
+    Rig *alone = rig_new(48000, 2, 512);
+    rig_render(alone, bl, br, 512);
+    MusicDeviceMIDIEvent(alone->u, 0x90, 72, 100, 100);
+    for (int block = 0; block < 401; block++) rig_render(alone, bl, br, 512);
+    double after = 0, only = 0;
+    for (int i = 0; i < 512; i++) { after += fabs(l[i]); only += fabs(bl[i]); }
+    if (only > 0.001) {
+        CHECK(after > only / 2 && after < only * 2, "four seconds after a panic and one new key: %g, a unit with only that key: %g", after, only);
+        if (after > only / 2 && after < only * 2) printf("  panic on 16 channels three times, then one key: nothing refused, only that key sounds\n");
+    } else printf("  not run: a held key has faded by itself after four seconds, so who still sounds after a panic cannot be heard\n");
+    rig_free(alone);
+    // A key the host has sent for a later frame of the block is pressed after the panic, and the next one lets it go.
+    Rig *late = rig_new(48000, 2, 512);
+    MusicDeviceMIDIEvent(late->u, 0x90, 60, 100, 300);
+    MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
+    rig_render(late, l, rr, 512);
+    double heard = 0;
+    for (int i = 300; i < 512; i++) heard += fabs(l[i]);
+    CHECK(heard > 0.01, "a key at frame 300 is silent because of all notes off at frame 0");
+    MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
+    Rig *held = rig_new(48000, 2, 512);
+    MusicDeviceMIDIEvent(held->u, 0x90, 60, 100, 300);
+    rig_render(held, bl, br, 512);
+    for (int block = 0; block < 400; block++) { rig_render(late, l, rr, 512); rig_render(held, bl, br, 512); }
+    double let_go = 0, still = 0;
+    for (int i = 0; i < 512; i++) { let_go += fabs(l[i]); still += fabs(bl[i]); }
+    if (still > 0.001) CHECK(let_go < still / 100, "a key pressed after an earlier all notes off is not let go by the next one (%g, held %g)", let_go, still);
+    rig_free(held);
+    rig_free(late);
+    rig_free(r);
+}
+static void run(const char *name, void (*test)(void), const char *only) {
+    if (only && strcmp(only, name)) return;
+    int before = failures;
+    test_name = name;
+    test();
+    printf("%s %s\n", failures == before ? "PASS" : "FAIL", name);
+    fflush(stdout);
+}
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: host UNIT-PROGRAM|linked VST3-PROGRAM [test]\n"); return 2; }
+    vst3_path = argv[2];
+    const char *only = argc > 3 ? argv[3] : NULL;
+    AudioComponentFactoryFunction factory = NULL;
+#ifdef LINKED
+    factory = (AudioComponentFactoryFunction)OrngAUFactory;
+#else
+    void *image = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (image) factory = (AudioComponentFactoryFunction)dlsym(image, "OrngAUFactory");
+#endif
+    if (!factory) { fprintf(stderr, "no Audio Unit factory in %s\n", argv[1]); return 2; }
+    told = v3_open(vst3_path, 48000, 512, 2);
+    if (!told) { fprintf(stderr, "could not open the VST3 %s\n", vst3_path); return 2; }
+    // The unit says which kind it is by which description it accepts.
+    AudioComponentDescription d = {kAudioUnitType_Effect, 'Test', 'OrnG', 0, 0};
+    AudioComponentPlugInInterface *probe = factory(&d);
+    if (!probe) {
+        d.componentType = kAudioUnitType_MusicDevice;
+        probe = factory(&d);
+        instrument = 1;
+    }
+    if (!probe) { fprintf(stderr, "the factory makes neither an effect nor an instrument\n"); return 2; }
+    probe->Close(probe); // never opened: only asked which kind it is
+    component = AudioComponentRegister(&d, CFSTR("ORNG: Under test"), 0x100, factory);
+    if (!component) { fprintf(stderr, "could not register the factory in this process\n"); return 2; }
+    Rig *r = rig_new(48000, 2, 512);
+    if (!r) { fprintf(stderr, "could not open an instance\n"); return 2; }
+    UInt32 size = sizeof ids;
+    AudioUnitGetProperty(r->u, P(ParameterList), G, 0, ids, &size);
+    id_count = (int)(size / sizeof ids[0]);
+    for (int i = 0; i < id_count; i++) {
+        AudioUnitParameterInfo info;
+        size = sizeof info;
+        AudioUnitGetProperty(r->u, P(ParameterInfo), G, ids[i], &info, &size);
+        if (info.cfNameString) CFRelease(info.cfNameString);
+        if (info.unit == kAudioUnitParameterUnit_Boolean) { if (!bypass_id) bypass_id = ids[i]; }
+        else continuous[continuous_count++] = ids[i];
+    }
+    // A plain gain shows its first control in the level of a constant input: 50 gives 1, 100 gives 2.
+    if (!instrument && continuous_count) {
+        float l[64], rr[64], m[64];
+        set(r, continuous[0], 50, 0);
+        rig_render(r, l, rr, 64);
+        set(r, continuous[0], 100, 0);
+        rig_render(r, m, rr, 64);
+        plain_gain = l[63] == 1.0f && m[63] == 2.0f && l[0] == 1.0f;
+    }
+    rig_free(r);
+    printf("%s with %d controls, %s\n", instrument ? "instrument" : "effect", id_count, argv[1]);
+    run("parameters", test_parameters, only);
+    run("units", test_units, only);
+    run("same-samples", test_same_samples, only);
+    run("automation", test_automation, only);
+    run("keys", test_keys, only);
+    run("state", test_state, only);
+    run("hostile-state", test_hostile_state, only);
+    run("formats", test_formats, only);
+    run("blocks", test_blocks, only);
+    run("two-copies", test_two_copies, only);
+    run("after-reset", test_after_reset, only);
+    run("preset-order", test_preset_order, only);
+    run("notes-off", test_notes_off, only);
+    run("panic", test_panic, only);
+    run("properties", test_properties, only);
+    run("close-during-render", test_close_during_render, only);
+    run("threads", test_threads, only);
+    printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
+    return failures ? 1 : 0;
+}

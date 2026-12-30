@@ -1,0 +1,184 @@
+#!/bin/sh
+# sh tests/au/run.sh /absolute/new/folder
+# Dual Gain, Glint and Stairwell as Audio Units, checked through Apple's own calls
+# with the VST3 of each beside it: every sample, saved state in both directions,
+# the frame a change lands on, damaged states, wrong stream formats, block sizes,
+# two copies, stop and close during a render. Then the same under the address
+# and thread sanitizers, and with faults planted on purpose that each have to be
+# caught. Then a plug-in whose knobs speak in dB and Hz, and a product made with
+# new.py. Apple silicon. No window, no audio device, nothing installed.
+set -eu
+if test "$#" -ne 1; then
+    echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
+    exit 2
+fi
+out=$1
+case "$out" in /*) ;; *) echo "Give an absolute path." >&2; exit 2 ;; esac
+cd "$(dirname "$0")/../.."
+if test "$(uname -s)-$(uname -m)" != Darwin-arm64; then
+    echo "The Audio Unit checks need an Apple silicon Mac." >&2
+    exit 2
+fi
+mkdir "$out"
+export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 RAYON_NUM_THREADS=4 MACOSX_DEPLOYMENT_TARGET=15.0
+tests=tests/au
+edge=pkg/au/edge
+flags="-std=c11 -g -Wall -Wextra -Werror"
+frameworks="-framework AudioToolbox -framework CoreFoundation"
+linked="$frameworks -framework AppKit" # the whole archive is linked in, the window code of orng.native too
+asan=detect_leaks=0:abort_on_error=0 # a finding ends the run with an exit code, not with an abort
+status=0
+say() { printf '%s\n' "$*"; }
+
+say "== Blood tests of the event translation"
+blood test orng.au --engine native --offline --frozen --db "$out/test-db" | tail -n 1
+# The same tests have to fail when the translation is broken: no hold before a step.
+mkdir "$out/broken" "$out/broken/au"
+cp pkg/au/package.blood pkg/au/exports.blood pkg/au/lanes_tests.blood "$out/broken/au/"
+sed 's/if at > pos + 1.0 {/if false {/' pkg/au/lanes.blood >"$out/broken/au/lanes.blood"
+if cmp -s pkg/au/lanes.blood "$out/broken/au/lanes.blood"; then say "FAIL could not plant the fault in lanes.blood"; status=1; fi
+printf 'Workspace { members: ["au"], toolchain: "0.0.28" }\n' >"$out/broken/workspace.blood"
+if (cd "$out/broken" && blood test orng.au --engine native --offline --db "$out/broken/db" >"$out/broken/log" 2>&1); then
+    say "FAIL the Blood tests passed with the hold before a step removed"; status=1
+else
+    say "caught: with the hold before a step removed, $(grep -c 'fail cases' "$out/broken/log") Blood tests fail"
+fi
+
+export ORNG_AU_WORKSPACE="$out/workspace" # one copy of the workspace for every build below
+built() { # sanitizer, new folder: this plug-in's unit as an archive built with that sanitizer
+    ORNG_AU_SANITIZE="$1" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$2" >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+for pkg in dualgain glint stairwell; do
+    say "== $pkg"
+    how=native
+    if test "$pkg" = dualgain; then how=universal; fi # the starter also for Intel Macs
+    sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-au" $how 2>"$out/$pkg-au.log" || { cat "$out/$pkg-au.log"; exit 1; }
+    sh pkg/vst3/edge/bundle.sh "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-vst3" $how 2>"$out/$pkg-vst3.log" || { cat "$out/$pkg-vst3.log"; exit 1; }
+    say "built: $(cat "$out/$pkg-au/codes")  $(sed -n 3p "$out/$pkg-au/identity")  ($(lipo -archs "$out/$pkg-au/$pkg.component/Contents/MacOS/$pkg"))"
+    unit="$out/$pkg-au/$pkg.component/Contents/MacOS/$pkg"
+    vst3="$out/$pkg-vst3/$pkg.vst3/Contents/MacOS/$pkg"
+    clang $flags -O1 -Itests -c "$tests/vst3.c" -o "$out/$pkg-vst3.o"
+    clang $flags -O1 -fsanitize=thread -Itests -c "$tests/vst3.c" -o "$out/$pkg-vst3-tsan.o"
+
+    say "-- the built component, as a host loads it"
+    clang $flags -O1 -I"$tests" "$tests/host.c" "$out/$pkg-vst3.o" $frameworks -o "$out/$pkg-host"
+    "$out/$pkg-host" "$unit" "$vst3" >"$out/$pkg-plain.log" 2>&1 || status=1
+    grep -v '^PASS' "$out/$pkg-plain.log"
+
+    if test "$how" = universal; then
+        say "-- the Intel half, translated by Rosetta on this Mac"
+        if test "${ORNG_AU_INTEL:-}" = skip; then
+            say "not run: the Intel half, because ORNG_AU_INTEL=skip was given."
+        elif arch -x86_64 /usr/bin/true 2>/dev/null; then
+            clang $flags -O1 -arch x86_64 -Itests -I"$tests" "$tests/host.c" "$tests/vst3.c" $frameworks -o "$out/$pkg-host-intel"
+            # With a limit: we have seen Rosetta stop translating new programs on a
+            # loaded Mac, and a program that hangs there cannot even be ended.
+            arch -x86_64 "$out/$pkg-host-intel" "$unit" "$vst3" >"$out/$pkg-intel.log" 2>&1 &
+            intel=$!
+            waited=0
+            while kill -0 "$intel" 2>/dev/null && test "$waited" -lt 300; do sleep 2; waited=$((waited + 2)); done
+            if kill -0 "$intel" 2>/dev/null; then
+                kill -9 "$intel" 2>/dev/null || true
+                say "not run: Rosetta did not finish the Intel half within five minutes on this Mac. ORNG_AU_INTEL=skip leaves it out; try it on an Intel Mac."
+            else
+                wait "$intel" || status=1
+                grep -v '^PASS' "$out/$pkg-intel.log"
+            fi
+        else
+            say "not run: this Mac has no Rosetta. The Intel half is built and not tried."
+        fi
+    fi
+
+    # The sanitizer runs link the unit into the test host: Blood builds it with
+    # its own sanitizer, clang builds the host with the same one.
+    say "-- address sanitizer"
+    built asan "$out/$pkg-asan-unit"
+    clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+        "$tests/host.c" "$out/$pkg-vst3.o" -Wl,-force_load,"$out/$pkg-asan-unit/unit.a" $linked -o "$out/$pkg-asan"
+    if ASAN_OPTIONS=$asan "$out/$pkg-asan" linked "$vst3" >"$out/$pkg-asan.log" 2>&1; then
+        say "clean: $(tail -n 1 "$out/$pkg-asan.log")"
+    else
+        say "FAIL under the address sanitizer, see $out/$pkg-asan.log"; tail -n 5 "$out/$pkg-asan.log"; status=1
+    fi
+
+    say "-- thread sanitizer"
+    built tsan "$out/$pkg-tsan-unit"
+    clang $flags -O1 -fsanitize=thread -DLINKED -I"$tests" "$tests/host.c" "$tests/atomics.c" "$out/$pkg-vst3-tsan.o" \
+        -Wl,-force_load,"$out/$pkg-tsan-unit/unit.a" $linked -o "$out/$pkg-tsan"
+    if "$out/$pkg-tsan" linked "$vst3" >"$out/$pkg-tsan.log" 2>&1 && ! grep -q 'ThreadSanitizer' "$out/$pkg-tsan.log"; then
+        say "clean: $(tail -n 1 "$out/$pkg-tsan.log")"
+    else
+        say "FAIL under the thread sanitizer, see $out/$pkg-tsan.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/$pkg-tsan.log" || tail -n 5 "$out/$pkg-tsan.log"; status=1
+    fi
+
+    say "-- planted faults: each has to make its own check fail"
+    # fault number, the check that has to notice, what was broken. No fault makes
+    # two copies share a value: Blood has no variable that two copies could share.
+    while IFS='|' read -r fault check what; do
+        # Keys reach only an instrument.
+        if test "$check" = panic && test "$(sed -n 1p "$out/$pkg-au/identity")" != instrument; then continue; fi
+        ORNG_FAULT="$fault" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-fault$fault" >"$out/$pkg-fault$fault.build" 2>&1 || { cat "$out/$pkg-fault$fault.build"; exit 1; }
+        if "$out/$pkg-host" "$out/$pkg-fault$fault/$pkg.component/Contents/MacOS/$pkg" "$vst3" "$check" >"$out/$pkg-fault$fault.log" 2>&1; then
+            say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
+        else
+            say "caught by $check: $what"
+        fi
+    done <<FAULTS
+1|same-samples|every edit lands at the start of its block
+2|state|a recalled state forgets the first control
+3|hostile-state|a damaged state is taken as it stands
+4|after-reset|a reset also throws away what the host sent after it
+5|close-during-render|stop and close do not wait for a render in flight
+6|formats|any stream format is accepted
+7|blocks|a block longer than the agreed limit is rendered
+8|preset-order|a change that was waiting lands on top of a preset loaded later
+9|panic|all notes off is one message for each key, so a panic button fills the queue
+FAULTS
+done
+say "== knobs in their own units: the plug-in of tests/life, with dB in third place and Hz in fourth"
+# It is no member of the workspace, so it gets a copy of the kit beside it, as in tests/life/run.sh.
+mkdir "$out/kit"
+{ tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
+while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
+cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
+cp -R tests/life/teller "$out/kit/"
+sed 's/members: \[/members: ["teller", /' workspace.blood >"$out/kit/workspace.blood"
+(cd "$out/kit" && blood pkg lock --offline >/dev/null)
+export ORNG_AU_WORKSPACE="$out/kit-workspace"
+teller() { # fault number, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" sh pkg/au/edge/component.sh teller org.example.teller "$2") >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+teller 0 "$out/teller-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh teller org.example.teller "$out/teller-vst3") >"$out/teller-vst3.log" 2>&1 || { cat "$out/teller-vst3.log"; exit 1; }
+vst3="$out/teller-vst3/teller.vst3/Contents/MacOS/teller"
+"$out/dualgain-host" "$out/teller-au/teller.component/Contents/MacOS/teller" "$vst3" >"$out/teller-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/teller-plain.log"
+while IFS='|' read -r fault check what; do
+    teller "$fault" "$out/teller-fault$fault"
+    if "$out/dualgain-host" "$out/teller-fault$fault/teller.component/Contents/MacOS/teller" "$vst3" "$check" >"$out/teller-fault$fault.log" 2>&1; then
+        say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
+    else
+        say "caught by $check: $what"
+    fi
+done <<FAULTS
+10|units|every knob is asked about as if it were the first in the list
+11|parameters|every knob is shown as 0 to 100 percent, whatever its unit
+FAULTS
+
+say "== a product made with new.py, by a vendor with an ampersand"
+unset ORNG_AU_WORKSPACE
+# new.py wants a place outside this workspace, and the folder given above may lie inside it.
+product=$(mktemp -d "${TMPDIR:-/tmp}/orng-au-product.XXXXXX")/mylevel
+python3 -EsB new.py "$product" "My Level" "Smith & Sons" com.example.mylevel >"$out/product.log" 2>&1 || { cat "$out/product.log"; exit 1; }
+if (cd "$product" && sh au.sh >"$out/product-au.log" 2>&1) && grep -q '^Same samples and the same saved bytes as the VST3.$' "$out/product-au.log"; then
+    shown=$(plutil -extract AudioComponents.0.name raw "$product/build/mylevel.component/Contents/Info.plist")
+    if test "$shown" = "Smith & Sons: My Level"; then
+        say "sh au.sh passes in the new product ($product), and the system will show: $shown"
+    else
+        say "FAIL the new product's name is: $shown"; status=1
+    fi
+else
+    say "FAIL sh au.sh in a product made with new.py, see $out/product-au.log"; tail -n 5 "$out/product-au.log"; status=1
+fi
+if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
+exit "$status"

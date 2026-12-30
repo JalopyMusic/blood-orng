@@ -1,0 +1,366 @@
+namespace orng.au.edge
+
+// What a host may ask and set.
+
+@derive(Copy) struct About { status: i32, size: u32, writable: bool }
+fn refuse(status: i32) -> About { About { status: status, size: 0, writable: false } }
+
+fn format_ok(f: u64) -> bool needs { std.Unsafe } {
+    if FAULT == 6 { return true } // planted: any stream format is taken
+    let flags = g32(f + 12)
+    // Float and packed, never big-endian or integer.
+    if g32(f + 8) != 1819304813 || (flags & 9) != 9 || (flags & 6) != 0 { return false }
+    let channels = g32(f + 28)
+    if channels != 1 && channels != 2 { return false }
+    if channels == 2 && (flags & 32) == 0 { return false }
+    g32(f + 32) == 32 && g32(f + 24) == 4 && g32(f + 16) == 4 && g32(f + 20) == 1 && gf(f) > 0.0 && gf(f) <= 10000000.0
+}
+fn about(u: u64, id: u32, scope: u32, element: u32) -> About needs { std.Unsafe } {
+    let size = 0u32
+    let write = false
+    let place = 2u32 // 0 any scope, 1 input, 2 global
+    if id == STREAM_FORMAT {
+        size = 40
+        write = true
+        place = 0
+    } else if id == SAMPLE_RATE {
+        size = 8
+        write = true
+        place = 0
+    } else if id == SHOULD_ALLOCATE {
+        size = 4
+        write = true
+        place = 0
+    } else if id == ELEMENT_COUNT {
+        size = 4
+        place = 0
+    } else if id == PARAMETER_LIST {
+        size = if scope != 0 { 0 } else { (4*count(u)).to_u32() }
+        place = 0
+    } else if id == PARAMETER_INFO {
+        size = 104
+    } else if id == RENDER_CALLBACK || id == MAKE_CONNECTION {
+        if !effect(u) { return refuse(INVALID_PROPERTY) }
+        size = 16
+        write = true
+        place = 1
+    } else if id == CLASS_INFO {
+        size = 8
+        write = true
+    } else if id == MAX_FRAMES {
+        size = 4
+        write = true
+    } else if id == BYPASS_EFFECT {
+        if !effect(u) { return refuse(INVALID_PROPERTY) }
+        size = 4
+        write = true
+    } else if id == LAST_RENDER_ERROR {
+        size = 4
+    } else if id == LATENCY || id == TAIL_TIME || id == SUPPORTED_CHANNELS {
+        size = 8
+    } else if id == PRESENT_PRESET {
+        size = 16
+        write = true
+    } else if id == INSTRUMENT_COUNT {
+        if effect(u) { return refuse(INVALID_PROPERTY) }
+        size = 4
+    } else {
+        return refuse(INVALID_PROPERTY)
+    }
+    if scope > 2 || (place == 2 && scope != 0) || (place == 1 && scope != 1) { return refuse(INVALID_SCOPE) }
+    if id == PARAMETER_INFO {
+        if slot(u, element) == MAX_CONTROLS { return refuse(INVALID_PARAMETER) }
+    } else if id != ELEMENT_COUNT && id != PARAMETER_LIST {
+        // One element per scope, and an instrument has no input at all.
+        if element != 0 || (scope == 1 && !effect(u)) { return refuse(INVALID_ELEMENT) }
+    }
+    About { status: 0, size: size, writable: write }
+}
+@c_fn("orng_au_property_info") pub fn property_info(u: u64, id: u32, scope: u32, element: u32, size: u64, writable: u64) -> i32 {
+    provide { std.Unsafe } {
+        let a = about(u, id, scope, element)
+        if a.status != 0 { return a.status }
+        if size != 0 { p32(size, a.size) }
+        if writable != 0 { orng.native.put<u8>(writable, if a.writable { 1 } else { 0 }) }
+        0
+    }
+}
+fn tail_seconds(u: u64, rate: f64) -> f64 needs { std.Unsafe, orng.native.Plugin } {
+    if (g32(u + REAL) & 2) == 0 { return if effect(u) { 0.0 } else { 0.15 } }
+    let frames = orng.native.Plugin.tail(rate)
+    // The endless tail of a held pedal, as one day.
+    if frames == 4294967295 { 86400.0 } else { frames.to_f64() / rate }
+}
+/// Apple's number for the unit a knob names, or 26 for one Apple has no number for:
+/// then the host shows the letters themselves. A switch never comes here.
+fn unit_number(letters: u64, n: u64) -> u32 needs { std.Unsafe } {
+    let a = if n > 0 { orng.native.get<u8>(letters) } else { 0 }
+    let b = if n > 1 { orng.native.get<u8>(letters + 1) } else { 0 }
+    if n == 0 { 0 } // none
+    else if n == 1 && a == 37 { 3 } // %
+    else if n == 1 && a == 115 { 4 } // s
+    else if n == 2 && a == 72 && b == 122 { 8 } // Hz
+    else if n == 2 && a == 100 && b == 66 { 13 } // dB
+    else if n == 2 && a == 109 && b == 115 { 24 } // ms
+    else { 26 }
+}
+/// Apple's parameter record: a short name, the unit's letters as an object at 56,
+/// a name object at 72, unit at 80, lowest, highest and first value from 84, flags at 96.
+fn parameter_info(u: u64, i: u64, p: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    let _ = orng.native.Native.fill(p, 0, 104)
+    let name = orng.native.Native.calloc(1, 128)
+    if name == 0 { return }
+    let n = 0u64
+    while n < 127 && orng.native.get<u16>(control(u, i) + 4 + 2*n) != 0 {
+        orng.native.put<u8>(name + n, (orng.native.get<u16>(control(u, i) + 4 + 2*n) % 256).to_u8())
+        n += 1
+    }
+    let _ = orng.native.Native.copy(p, name, if n < 51 { n } else { 51 })
+    p64(p + 72, Apple.string(0, name, 1536)) // ASCII
+    let unit = 2u32 // a switch
+    if !switched(u, i) {
+        n = 0
+        while FAULT != 11 && n < 127 && orng.native.get<u16>(control(u, i) + 516 + 2*n) != 0 {
+            orng.native.put<u8>(name + n, (orng.native.get<u16>(control(u, i) + 516 + 2*n) % 256).to_u8())
+            n += 1
+        }
+        orng.native.put<u8>(name + n, 0)
+        unit = if FAULT == 11 { 3 } else { unit_number(name, n) }
+        if unit == 26 { p64(p + 56, Apple.string(0, name, 1536)) }
+    }
+    orng.native.Native.free(name)
+    p32(p + 80, unit)
+    orng.native.put<f32>(p + 84, low(u, i).to_f32())
+    orng.native.put<f32>(p + 88, high(u, i).to_f32())
+    orng.native.put<f32>(p + 92, outward(u, i, first_value(u, i)))
+    // Readable, writable, with objects for its names that the host releases. A knob is
+    // fine-grained too. Only a straight scale says it can ramp: a host ramps in the unit,
+    // the plug-in in the knob's position, and those are the same line only there.
+    let knob = if switched(u, i) { 0 } else { 8388608 + (if scale(u, i) == STRAIGHT { 33554432 } else { 4194304 }) }
+    p32(p + 96, 1073741824 + 2147483648 + 134217728 + 16 + knob)
+}
+@c_fn("orng_au_get_property") pub fn get_property(u: u64, id: u32, scope: u32, element: u32, out: u64, size: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+        let a = about(u, id, scope, element)
+        if a.status != 0 { return a.status }
+        if size == 0 || g32(size) < a.size || (out == 0 && a.size != 0) { return PARAM }
+        p32(size, a.size)
+        if id == CLASS_INFO { return save_state(u, out) }
+        let input = scope == 1
+        let _ = orng.native.Native.lock(u + GATE)
+        let f = if input { u + IN } else { u + OUT }
+        let feed = orng.native.Native.load_8(u + FEED, ORDER)
+        if id == STREAM_FORMAT {
+            let _ = orng.native.Native.copy(out, f, 40)
+        } else if id == SAMPLE_RATE {
+            pf(out, gf(f))
+        } else if id == SHOULD_ALLOCATE {
+            p32(out, g32(u + ALLOCATE + (if input { 0 } else { 4 })))
+        } else if id == ELEMENT_COUNT {
+            p32(out, one(!input || effect(u)))
+        } else if id == MAX_FRAMES {
+            p32(out, g32(u + MAX))
+        } else if id == BYPASS_EFFECT {
+            p32(out, one(current(u, bypass(u)) >= 0.5))
+        } else if id == LAST_RENDER_ERROR {
+            p32(out, orng.native.Native.swap_4(u + LAST_ERROR, 0, ORDER))
+        } else if id == RENDER_CALLBACK {
+            p64(out, if feed != 0 { g64(feed) } else { 0 })
+            p64(out + 8, if feed != 0 { g64(feed + 8) } else { 0 })
+        } else if id == MAKE_CONNECTION {
+            p64(out, if feed != 0 { g64(feed + 16) } else { 0 })
+            p32(out + 8, if feed != 0 { g32(feed + 24) } else { 0 })
+            p32(out + 12, 0)
+        } else if id == SUPPORTED_CHANNELS { // mono to mono and stereo to stereo; an instrument has no input
+            orng.native.put<i16>(out, if effect(u) { 1 } else { 0 })
+            orng.native.put<i16>(out + 2, 1)
+            orng.native.put<i16>(out + 4, if effect(u) { 2 } else { 0 })
+            orng.native.put<i16>(out + 6, 2)
+        } else if id == LATENCY {
+            pf(out, 0.0)
+        } else if id == TAIL_TIME {
+            pf(out, tail_seconds(u, gf(u + OUT)))
+        } else if id == INSTRUMENT_COUNT {
+            p32(out, 0)
+        } else if id == PARAMETER_LIST {
+            if scope == 0 {
+                for i in 0..count(u) { p32(out + 4*i, g32(control(u, i))) }
+            }
+        } else if id == PARAMETER_INFO {
+            parameter_info(u, slot(u, element), out)
+        } else if id == PRESENT_PRESET {
+            orng.native.put<i32>(out, -1)
+            p64(out + 8, Apple.retain(g64(u + PRESET)))
+        }
+        let _ = orng.native.Native.unlock(u + GATE)
+        0
+    }
+}
+/// Stream format, sample rate, block limit and who allocates. Under the gate.
+fn set_shape(u: u64, id: u32, input: bool, from: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
+    let busy = g64(u + IO) != 0
+    if id == MAX_FRAMES {
+        let max = g32(from)
+        if max == 0 || max > 1048576 { return INVALID_VALUE }
+        if busy && max != g32(u + MAX) { return INITIALIZED }
+        p32(u + MAX, max)
+        return 0
+    }
+    if id == SHOULD_ALLOCATE {
+        if busy { return INITIALIZED }
+        p32(u + ALLOCATE + (if input { 0 } else { 4 }), one(g32(from) != 0))
+        return 0
+    }
+    if id != STREAM_FORMAT && id != SAMPLE_RATE { return INVALID_PROPERTY }
+    let now = if input { u + IN } else { u + OUT }
+    let next = orng.native.Native.calloc(1, 40)
+    if next == 0 { return MEMORY_FULL }
+    let _ = orng.native.Native.copy(next, if id == SAMPLE_RATE { now } else { from }, 40)
+    if id == SAMPLE_RATE { pf(next, gf(from)) }
+    let same = true
+    for w in 0..5u64 {
+        if g64(next + 8*w) != g64(now + 8*w) { same = false }
+    }
+    let status = 0i32
+    if !format_ok(next) {
+        status = FORMAT
+    } else if !same && busy {
+        status = INITIALIZED
+    } else {
+        let _ = orng.native.Native.copy(now, next, 40)
+    }
+    orng.native.Native.free(next)
+    status
+}
+fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    let a = about(u, id, scope, element)
+    if a.status != 0 { return a.status }
+    if !a.writable { return NOT_WRITABLE }
+    if from == 0 || size != a.size { return INVALID_VALUE }
+    let status = 0i32
+    if id == CLASS_INFO {
+        status = load_state(u, g64(from))
+    } else if id == BYPASS_EFFECT {
+        direct(u, bypass(u), if g32(from) != 0 { 1.0 } else { 0.0 })
+    } else if id == RENDER_CALLBACK {
+        status = set_feed(u, g64(from), g64(from + 8), 0, 0)
+    } else if id == MAKE_CONNECTION {
+        let source = g64(from)
+        if g32(from + 12) != 0 || source == g64(u + SELF) { return INVALID_ELEMENT }
+        if source != 0 { // take the other unit's output format as this input's
+            let f = orng.native.Native.calloc(1, 48)
+            if f == 0 { return MEMORY_FULL }
+            p32(f + 40, 40)
+            status = Apple.property(source, STREAM_FORMAT, 2, g32(from + 8), f, f + 40)
+            if status == 0 { status = set_value(u, STREAM_FORMAT, 1, 0, f, 40) }
+            orng.native.Native.free(f)
+            if status != 0 { return status }
+        }
+        status = set_feed(u, 0, 0, source, g32(from + 8))
+    } else if id == PRESENT_PRESET {
+        let name = g64(from + 8)
+        if orng.native.get<i32>(from) >= 0 || name == 0 || Apple.kind_of(name) != Apple.string_kind() { return INVALID_VALUE }
+        let _ = orng.native.Native.lock(u + GATE)
+        Apple.release(g64(u + PRESET))
+        p64(u + PRESET, Apple.copy_string(0, name))
+        let _ = orng.native.Native.unlock(u + GATE)
+    } else {
+        let _ = orng.native.Native.lock(u + GATE)
+        status = set_shape(u, id, scope == 1, from)
+        let _ = orng.native.Native.unlock(u + GATE)
+    }
+    if status == 0 { changed(u, id, scope, element) }
+    status
+}
+@c_fn("orng_au_set_property") pub fn set_property(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } { set_value(u, id, scope, element, from, size) }
+}
+
+// ---- Parameters ----
+@c_fn("orng_au_get_parameter") pub fn get_parameter(u: u64, id: u32, scope: u32, element: u32, value: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let i = slot(u, id)
+        if scope != 0 { return INVALID_SCOPE }
+        if element != 0 || i == MAX_CONTROLS { return INVALID_PARAMETER }
+        if value == 0 { return PARAM }
+        orng.native.put<f32>(value, outward(u, i, current(u, i)))
+        0
+    }
+}
+@c_fn("orng_au_set_parameter") pub fn set_parameter(u: u64, id: u32, scope: u32, element: u32, value: f32, offset: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let i = slot(u, id)
+        if scope != 0 { return INVALID_SCOPE }
+        if element != 0 || i == MAX_CONTROLS { return INVALID_PARAMETER }
+        if !finite(value) { return INVALID_PARAMETER_VALUE }
+        trace(u, 83, id, value.to_f64(), offset.to_f64(), 0.0, 0.0)
+        if offset == 0 {
+            direct(u, i, inward(u, i, value.to_f64()))
+            return 0
+        }
+        if send(u, STEP, i, offset.to_i64(), inward(u, i, value.to_f64()), 0.0, 0) { 0 } else { CANNOT }
+    }
+}
+/// A list of parameter events, 32 bytes each: scope, element, id, kind, then
+/// either frame and value, or first frame, length, first and last value.
+@c_fn("orng_au_schedule") pub fn schedule(u: u64, events: u64, n: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if n != 0 && events == 0 { return PARAM }
+        for k in 0..n.to_u64() {
+            let e = events + 32*k
+            if g32(e) != 0 || g32(e + 4) != 0 || slot(u, g32(e + 8)) == MAX_CONTROLS { return INVALID_PARAMETER }
+            let kind = g32(e + 12)
+            if kind != 1 && kind != 2 { return INVALID_PARAMETER }
+            if !finite(orng.native.get<f32>(e + (if kind == 2 { 24 } else { 20 }))) { return INVALID_PARAMETER_VALUE }
+            if kind == 2 && !finite(orng.native.get<f32>(e + 28)) { return INVALID_PARAMETER_VALUE }
+        }
+        for k in 0..n.to_u64() {
+            let e = events + 32*k
+            let i = slot(u, g32(e + 8))
+            let sent = false
+            if g32(e + 12) == 1 {
+                trace(u, 73, g32(e + 8), orng.native.get<f32>(e + 20).to_f64(), g32(e + 16).to_f64(), 0.0, 0.0)
+                sent = send(u, STEP, i, g32(e + 16).to_i64(), inward(u, i, orng.native.get<f32>(e + 20).to_f64()), 0.0, 0)
+            } else {
+                let start = orng.native.get<i32>(e + 16).to_i64()
+                let first = inward(u, i, orng.native.get<f32>(e + 24).to_f64())
+                let last = inward(u, i, orng.native.get<f32>(e + 28).to_f64())
+                trace(u, 82, g32(e + 8), start.to_f64(), g32(e + 20).to_f64(), orng.native.get<f32>(e + 24).to_f64(), orng.native.get<f32>(e + 28).to_f64())
+                if g32(e + 20) == 0 { // a ramp without length is its end value
+                    sent = send(u, STEP, i, if start < 0 { 0 } else { start }, last, 0.0, 0)
+                } else {
+                    sent = send(u, RAMP, i, start, first, last, g32(e + 20))
+                }
+            }
+            if !sent { return CANNOT }
+        }
+        0
+    }
+}
+@c_fn("orng_au_midi") pub fn midi_event(u: u64, status: u32, first: u32, second: u32, offset: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if effect(u) { return UNIMPLEMENTED }
+        if status < 128 || status > 255 || first > 127 || second > 127 { return PARAM }
+        trace(u, 77, status, first.to_f64(), second.to_f64(), offset.to_f64(), 0.0)
+        let kind = status & 240
+        if kind == 176 && (first == 120 || first == 123) { // all sound off, all notes off: let every key go
+            if FAULT == 9 { // planted: one message for each key, so a panic button fills the queue
+                for key in 0..128u32 {
+                    if !send(u, MIDI, (status & 15).to_u64(), offset.to_i64(), -1.0, key.to_f64(), 0) { return CANNOT }
+                }
+                return 0
+            }
+            // One message. The render thread knows which keys are pressed.
+            return if send(u, MIDI, (status & 15).to_u64(), offset.to_i64(), ALL_KEYS, 0.0, 0) { 0 } else { CANNOT }
+        }
+        if kind != 128 && kind != 144 { return 0 } // of the rest only keys reach the Blood callback today
+        // A VST3 host hands the same key over as the float velocity/127: take the same number.
+        let velocity = if kind == 144 && second != 0 { (second.to_f32() / 127.0f32).to_f64() } else { -1.0 }
+        if send(u, MIDI, (status & 15).to_u64(), offset.to_i64(), velocity, first.to_f64(), 0) { 0 } else { CANNOT }
+    }
+}
+@c_fn("orng_au_sysex") pub fn sysex(u: u64, data: u64, length: u32) -> i32 {
+    provide { std.Unsafe } {
+        if effect(u) { UNIMPLEMENTED } else { 0 }
+    }
+}

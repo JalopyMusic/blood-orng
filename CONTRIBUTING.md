@@ -8,7 +8,7 @@ You need Git and [Blood 0.0.28](README.md#build-and-reopen-the-vst3-on-apple-sil
 4. Commit the repair and the program. In the message, say what was wrong and how a person notices it.
 5. Run `python3 give.py hiss`. It measures without and with your change, runs the full checks (`sh check.sh`, or `.\build.cmd --check` on Windows), looks for private paths and addresses and writes the report. It takes one to five minutes, needs Python 3.9 or later and the network only to find your starting point, and **sends nothing**. Read it, then open the pull request with the three commands it prints.
 
-A change of text only needs `python3 give.py --words`. For anything in `pkg/vst3/edge` also run `sh check.sh --window` on a Mac or the [window test](WINDOWS.md#check-a-change) on Windows. GitHub runs the same checks on a Mac, Linux and Windows after we have looked at your change and let them start.
+A change of text only needs `python3 give.py --words`. For anything in `pkg/vst3/edge` also run `sh check.sh --window` on a Mac or the [window test](WINDOWS.md#check-a-change) on Windows. For anything in `pkg/au` or `tests/au` also run `sh check.sh --au` on a Mac. GitHub runs the same checks on a Mac, Linux and Windows after we have looked at your change and let them start.
 
 ## No patch, only an idea
 

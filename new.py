@@ -9,6 +9,8 @@ parser.add_argument("directory", type=Path, help="unused path ending in a lowerc
 parser.add_argument("title", help="display name, e.g. Stereo Level")
 parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
+parser.add_argument("--maker", help="four letters or digits with a capital: your Audio Unit maker code. "
+                    "Made from the vendor name if left out")
 parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell"), default="starter",
                     help="what to copy: the gain effect (default), an effect with one Mix knob, or the echo in examples/stairwell")
 args = parser.parse_args()
@@ -27,15 +29,23 @@ for label in (args.title, args.vendor):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .&'_-]{0,62}", label):
         parser.error("Use 1–63 ASCII letters, digits, spaces or . & ' _ - in names. Start with a letter or digit.")
 
+# Mac hosts tell Audio Units apart by a four-character maker code. All lowercase belongs to Apple.
+maker = args.maker or (re.sub("[^A-Za-z0-9]", "", args.vendor) + "xxxx")[:4].capitalize()
+if not re.fullmatch("[A-Za-z0-9]{4}", maker) or maker.lower() == maker or maker == "OrnG":
+    parser.error("Give --maker four letters or digits with at least one capital, such as Abcd.")
+if ":" in args.vendor:
+    parser.error("Leave the colon out of the vendor name.")
+
 # Give the processor and controller independent UUIDs once. The test pins both.
 ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSOR", "CONTROLLER")}
 files = [
     ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
     "get.sh", "report.sh", "hear.sh", "next.sh", "facts.txt", "build.cmd", "windows.py",
+    "au.sh", "pkg/au/edge/who.py", "tests/au/host.c", "tests/au/vst3.c", "tests/au/vst3.h", "tests/abi.h",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
-for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host"):
+for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/au", "pkg/au/edge"):
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
@@ -64,11 +74,14 @@ def transform(path, text):
             parser.error("Expected one vendor name.")
         return text.replace('b"Jalopy Music"', f'b"{args.vendor}"')
     if path == "workspace.blood":
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "starter", "check", "hear"]', text)
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "starter", "check", "hear"]', text)
     if path == "windows.py":
         return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
         return once(once(text, "pkg=dualgain", "pkg=" + name), "music.jalopy.orng.dualgain", args.identifier)
+    if path == "au.sh":
+        text = once(text, "maker=OrnG", "maker=" + maker) # the vendor comes from the VST3 edge
+        return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)
     if args.base == "one-knob" and path == "starter/main.blood":
         example = (source / "starter/one-knob.blood.in").read_text(encoding="utf-8")
         text = section(text, "const CONTROLS:", '@export("orng_describe")', example + "\n")

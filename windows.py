@@ -113,7 +113,8 @@ def wrap(work, name, header, project=ROOT):
     for pattern in re.findall(r'"([^"]+)"', members[1]):
         for member in project.glob(pattern):
             if member.is_dir():
-                shutil.copytree(member, root / member.relative_to(project))
+                # One member may lie inside another, as pkg/au/edge does in pkg/au.
+                shutil.copytree(member, root / member.relative_to(project), dirs_exist_ok=True)
     text = workspace[:members.start(1)] + '"orng_wrap", ' + workspace[members.start(1):]
     (root / "workspace.blood").write_text(text, encoding="utf-8")
     shutil.copyfile(project / "package.lock", root / "package.lock")

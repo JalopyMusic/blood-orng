@@ -89,7 +89,7 @@ elif test -n "$vst"; then
 else
     echo "  No music program that loads VST3 was found in the usual places."
 fi
-if test -n "$au"; then echo "  Found, but unable to load it: $(line "$au"). They take Audio Units."; fi
+if test -n "$au"; then echo "  Found, and they take Audio Units, not VST3: $(line "$au"). sh au.sh builds one, build/$name.component. It has not been tried in Logic Pro or GarageBand yet."; fi
 if test -n "$helper" && test -n "$vst" && test -z "$wsl"; then echo "  Found, and may be able to try it in $first the way a musician would: $helper."; fi
 if test "$(echo "$agents" | awk 'NF' | wc -l)" -gt 1; then echo "  Found, and may be able to review the sound code with fresh eyes: $(line "$agents")."; fi
 if test -f build/hear/picture.png; then

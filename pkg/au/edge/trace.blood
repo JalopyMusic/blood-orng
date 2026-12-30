@@ -1,0 +1,93 @@
+namespace orng.au.edge
+
+// A build for finding out how a host automates:
+// ORNG_AU_TRACE=1 sh pkg/au/edge/component.sh PACKAGE BUNDLE_ID NEW_FOLDER
+// It notes each render, parameter call and key, and writes the list when the
+// unit closes: to the file named in the environment as ORNG_AU_TRACE, else
+// orng-au-trace-PID.tsv in the user's temporary directory. Never for release.
+const TRACE: bool = false
+const TRACE_ROOM: u64 = 65536
+
+pub extern service Files {
+    fn named(name: std.ffi.CStr) -> u64 = "getenv"
+    fn system_text(which: i32, to: u64, room: u64) -> u64 = "confstr"
+    fn process() -> i32 = "getpid"
+    fn length(text: u64) -> u64 = "strlen"
+    fn open(path: u64, how: std.ffi.CStr) -> u64 = "fopen"
+    fn write(from: u64, size: u64, n: u64, file: u64) -> u64 = "fwrite"
+    fn close(file: u64) -> i32 = "fclose"
+}
+
+/// One thing the host did: 66 a block, 83 a set, 73 an immediate event, 82 a ramp, 77 a MIDI message.
+fn trace(u: u64, kind: u32, id: u32, a: f64, b: f64, c: f64, d: f64) needs { std.Unsafe, orng.native.Native } {
+    if !TRACE || g64(u + TRACE_AT) == 0 { return }
+    let i = orng.native.Native.add_4(u + TRACE_N, 1, ORDER).to_u64()
+    if i >= TRACE_ROOM { return }
+    let r = g64(u + TRACE_AT) + 40*i
+    p32(r, kind)
+    p32(r + 4, id)
+    pf(r + 8, a)
+    pf(r + 16, b)
+    pf(r + 24, c)
+    pf(r + 32, d)
+}
+fn trace_open(u: u64) needs { std.Unsafe, orng.native.Native } {
+    if TRACE { p64(u + TRACE_AT, orng.native.Native.calloc(TRACE_ROOM, 40)) }
+}
+fn line(file: u64, room: u64, text: str) needs { std.Unsafe, orng.native.Native, Files } {
+    let bytes = std.bytes.of_str(text)
+    let n = if bytes.len() < 250 { bytes.len() } else { 250 }
+    let _ = orng.native.Native.write_bytes(room, bytes, n)
+    let _ = Files.write(room, 1, n, file)
+}
+fn trace_close(u: u64) needs { std.Unsafe, orng.native.Native, Files } {
+    let seen = g64(u + TRACE_AT)
+    if !TRACE || seen == 0 { return }
+    let path = orng.native.Native.calloc(1, 1536) // the path, then room for one line from 1280
+    if path != 0 {
+        let named = Files.named(c"ORNG_AU_TRACE")
+        let n = 0u64
+        if named != 0 {
+            n = Files.length(named)
+            if n > 1200 { n = 0 }
+            let _ = orng.native.Native.copy(path, named, n)
+        } else {
+            n = Files.system_text(65537, path, 1024) // the user's temporary directory, with its zero
+            if n > 1 && n <= 1024 {
+                let name = std.bytes.of_str("orng-au-trace-${Files.process()}.tsv")
+                let _ = orng.native.Native.write_bytes(path + n - 1, name, name.len())
+            } else {
+                n = 0
+            }
+        }
+        let file = if n == 0 { 0 } else { Files.open(path, c"a") }
+        if file != 0 {
+            let room = path + 1280
+            let count = orng.native.Native.swap_4(u + TRACE_N, 0, ORDER).to_u64()
+            if count > TRACE_ROOM {
+                line(file, room, "lost\t${count - TRACE_ROOM}\n")
+                count = TRACE_ROOM
+            }
+            for i in 0..count {
+                let r = seen + 40*i
+                let id = g32(r + 4)
+                let a = gf(r + 8)
+                let b = gf(r + 16)
+                let c = gf(r + 24)
+                let d = gf(r + 32)
+                match g32(r) {
+                    66 => line(file, room, "block\t$a\t$b\n")              // sample time, frames
+                    83 => line(file, room, "set\t$id\t$a\t$b\n")           // id, value, offset
+                    73 => line(file, room, "immediate\t$id\t$a\t$b\n")     // id, value, offset
+                    82 => line(file, room, "ramp\t$id\t$a\t$b\t$c\t$d\n")  // id, start, length, from, to
+                    _ => line(file, room, "midi\t$id\t$a\t$b\t$c\n")       // status, data 1, data 2, offset
+                }
+            }
+            line(file, room, "closed\n")
+            let _ = Files.close(file)
+        }
+        orng.native.Native.free(path)
+    }
+    orng.native.Native.free(seen)
+    p64(u + TRACE_AT, 0)
+}

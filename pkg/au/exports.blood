@@ -1,0 +1,11 @@
+namespace orng.au
+
+@export("orng_au_points")
+pub fn points_entry(mut events: [f64], values: [f64], mut ranges: [u32], mut points: [f64], frames: u32) -> i32 {
+    translate(mut events, values, mut ranges, mut points, frames)
+}
+
+@export("orng_au_code")
+pub fn code_entry(id: [u8], mut out: [u8]) -> i32 {
+    code(id, mut out)
+}
