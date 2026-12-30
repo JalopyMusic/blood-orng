@@ -7,6 +7,7 @@ namespace listen
 // The two runs use different block sizes. Their WAVs must be the same bytes.
 const RATE: u32 = 48000
 const BEAT: u64 = 28800 // samples, 100 beats per minute
+const LAST: u64 = 28800000 // samples, ten minutes
 
 // Quarter beats from the start, length in quarter beats, pitch, velocity.
 @derive(Copy)
@@ -78,7 +79,8 @@ fn from_file(bytes: [u8]) -> Vec<Hit> fails { orng.midi.FileError } {
             let end = if i+1 < tempos.len() { std.num.min(tempos[i+1].tick, e.tick) } else { e.tick }
             micros += (end - tempos[i].tick).to_f64() * tempos[i].micros.to_f64()
         }
-        let at = (micros / file.division.to_f64() * RATE.to_f64() / 1000000.0).round().to_u64()
+        // Ten minutes are played. What comes later only has to stay later.
+        let at = (micros / file.division.to_f64() * RATE.to_f64() / 1000000.0).round().min(LAST.to_f64()).to_u64()
         let down = e.status >= 0x90 && e.b > 0
         let id = (e.status & 15).to_i32()*128 + e.a.to_i32()
         hits.push(Hit { at, down, id, pitch: e.a.to_i16(), loud: if down { e.b.to_f32()/127.0 } else { 0.0 } })
@@ -114,7 +116,7 @@ fn knobs(mut fx: orng.vst3host.Instance, edits: [(u32, f64)], file: str)
 fn play(mut synth: orng.vst3host.Instance, mut fx: orng.vst3host.Instance, hits: [Hit], block: u64) -> Vec<f32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
     // Two seconds after the last key is up, at least twelve in all and at most ten minutes.
-    let end = std.num.clamp(hits[hits.len()-1].at + 2*RATE.to_u64(), 12*RATE.to_u64(), 600*RATE.to_u64())
+    let end = std.num.clamp(hits[hits.len()-1].at + 2*RATE.to_u64(), 12*RATE.to_u64(), LAST)
     let next = 0u64
     let sound: Vec<f32> = []
     let dry = Vec.filled(2*block, 0.0f32)
@@ -154,14 +156,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     let folder = a[3]
     let hits = written()
     if a.len() == 5 {
-        let read: Option<Vec<Hit>> = try from_file(std.sys.Fs.read(a[4])?)
-        if read is .Some(found) { hits = found } else {
-            std.sys.Stdio.write_out("This is not a MIDI file we can read.\n")?
+        let bytes = std.sys.Fs.read(a[4])?
+        let why = ""
+        hits = try { from_file(bytes)? } catch { e => {
+            why = "$e"
+            []
+        } }
+        if why != "" {
+            std.sys.Stdio.write_out("We cannot read this MIDI file. Reason: $why. The reasons are listed in pkg/midi/README.md.\n")?
             return 4
         }
     }
     if hits.len() == 0 {
         std.sys.Stdio.write_out("The MIDI file has no notes.\n")?
+        return 5
+    }
+    if hits[0].at >= LAST {
+        std.sys.Stdio.write_out("The first note comes after ten minutes. Only the first ten are played.\n")?
         return 5
     }
     let synth_file = "$folder/glint.state"

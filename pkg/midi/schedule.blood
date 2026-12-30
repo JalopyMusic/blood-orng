@@ -25,7 +25,7 @@ priv fn tempo_value(file: [u8], pos: u64) -> u64 {
 
 /// Merge SMF 0/1 tracks. For format 2 supply exactly one zero-based sequence.
 /// Maximum includes meta, EOT and SysEx events. Fail before sizing the plan.
-/// Stable order by tick then track then file order. Format 1 takes tempo from the first
+/// Stable order by tick then track then file order. Format 1 takes tempo from every
 /// track. In SMPTE mode ignore tempo and use 30000/1001 for division -29.
 pub fn schedule(file: [u8], rate: u32, sequence: Option<u16>, maximum: u64) -> Vec<Timed> fails { FileError } {
     if rate == 0 { fail FileError.Division }

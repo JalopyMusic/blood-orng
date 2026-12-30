@@ -86,3 +86,17 @@ test "one cable refuses a split SysEx interrupted across tracks and a mid-packet
     assert port_seek(single, 100) is .None
     assert port_seek(single, 101) == .Some(2)
 }
+
+test "tempo in the second track moves the notes of the first" {
+    let bytes = [
+        77u8, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,
+        77, 84, 114, 107, 0, 0, 0, 13, 0, 144, 60, 90, 129, 64, 128, 60, 0, 0, 255, 47, 0,
+        77, 84, 114, 107, 0, 0, 0, 11, 96, 255, 81, 3, 3, 208, 144, 0, 255, 47, 0
+    ]
+    // One beat at 120 beats per minute, then one at 240.
+    let last = 0u64
+    for t in schedule(bytes, 48000, .None, 10)? {
+        if t.event.status == 0x80 { last = t.frame }
+    }
+    assert last == 36000
+}

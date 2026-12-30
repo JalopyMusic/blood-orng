@@ -120,7 +120,7 @@ pub fn read_event(mut it: Cursor, bytes: [u8]) -> Option<Event> fails { FileErro
         let data = bytes[pos..end]
         if s == 0xff {
             check_meta(a, data)?
-            if (a == 0 || a == 0x54) && (it.sent || tick != 0) { fail FileError.Meta }
+            if a == 0 && (it.sent || tick != 0) { fail FileError.Meta }
             if a == 0x2f {
                 if it.split || end != it.end { fail FileError.End }
                 it.done = true
@@ -150,6 +150,9 @@ pub fn read_event(mut it: Cursor, bytes: [u8]) -> Option<Event> fails { FileErro
 
 /// Index SMF 0/1/2 on the control thread. Skip unknown chunks by their
 /// declared lengths. Validate all events before exposing any track.
+/// Format 1 files from other programs can have tempo in any track and a
+/// SMPTE offset at any tick. Both are read. The writer keeps to the standard,
+/// so collect tempo from every track, not only the first.
 pub fn read_file(bytes: [u8]) -> FileIndex fails { FileError } {
     if bytes.len() < 14 || std.bytes.cmp(bytes[..4], b"MThd") != .Equal { fail FileError.Header }
     let r = std.bytes.Reader.new(bytes[4..14])
@@ -176,10 +179,7 @@ pub fn read_file(bytes: [u8]) -> FileIndex fails { FileError } {
             let t = Track { start, end: pos, count: 0, end_tick: 0 }
             let it = events(t)
             while !it.done {
-                let event = read_event(mut it, bytes)? ?? fail FileError.End
-                if format == 1 && !tracks.is_empty() && event.status == 0xff {
-                    if event.a == 0x51 || event.a == 0x54 { fail FileError.Meta }
-                }
+                let _ = read_event(mut it, bytes)? ?? fail FileError.End
                 t.count += 1
             }
             t.end_tick = it.time

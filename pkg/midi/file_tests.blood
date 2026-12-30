@@ -137,10 +137,9 @@ test "reject impossible key signatures and SMPTE offsets before playback" {
     assert bytes.len() == 26
 }
 
-test "sequence and offset precede wire events, conductor owns format 1 tempo" {
+test "a sequence number comes first, and we write format 1 tempo only in the first track" {
     assert bad_track([1, 255, 0, 2, 0, 1]) == .Some(.Meta)
     assert bad_track([0, 192, 1, 0, 255, 0, 2, 0, 1]) == .Some(.Meta)
-    assert bad_track([1, 255, 84, 5, 0, 0, 0, 0, 0]) == .Some(.Meta)
     let w = smf(1, 480)?
     begin_track(mut w)?
     end_track(mut w, 0)?
@@ -154,4 +153,37 @@ test "sequence and offset precede wire events, conductor owns format 1 tempo" {
     let b = finish_file(move w)?
     for v in [77u8, 84, 104, 100, 0, 0, 0, 0] { b.push(v) }
     assert file_rejection(b) == .Some(.Header)
+}
+
+// Two kinds of file that other programs write and play.
+test "read an offset after the start, after a note and in a later track" {
+    assert bad_track([1, 255, 84, 5, 0, 0, 0, 0, 0]) is .None
+    assert bad_track([0, 144, 60, 90, 0, 255, 84, 5, 96, 1, 0, 0, 0, 96, 128, 60, 0]) is .None
+    assert bad_track([1, 255, 84, 5, 0, 60, 0, 0, 0]) == .Some(.Meta)
+    let bytes = [
+        77u8, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,
+        77, 84, 114, 107, 0, 0, 0, 4, 0, 255, 47, 0,
+        77, 84, 114, 107, 0, 0, 0, 13, 48, 255, 84, 5, 96, 1, 0, 0, 0, 0, 255, 47, 0
+    ]
+    let index = read_file(bytes)?
+    assert index.tracks.len() == 2 && index.tracks[1].count == 2
+}
+
+test "read tempo in a later format 1 track at its own tick" {
+    let bytes = [
+        77u8, 84, 104, 100, 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,
+        77, 84, 114, 107, 0, 0, 0, 11, 0, 255, 81, 3, 7, 161, 32, 0, 255, 47, 0,
+        77, 84, 114, 107, 0, 0, 0, 19, 0, 144, 60, 90, 96, 255, 81, 3, 3, 208, 144, 96, 128, 60, 0, 0, 255, 47, 0
+    ]
+    let index = read_file(bytes)?
+    let it = events(index.tracks[1])
+    let _ = read_event(mut it, bytes)?
+    let found = read_event(mut it, bytes)? ?? fail FileError.End
+    assert found.tick == 96 && found.a == 0x51 && found.size == 3
+    assert std.bytes.cmp(bytes[found.data..found.data + 3], [3, 208, 144]) == .Equal
+    assert index.tracks[1].end_tick == 192
+    bytes[bytes.len() - 12] = 0
+    bytes[bytes.len() - 11] = 0
+    bytes[bytes.len() - 10] = 0
+    assert file_rejection(bytes) == .Some(.Meta)
 }

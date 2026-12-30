@@ -41,7 +41,20 @@ pub fn main() -> u8 fails { orng.midi.FileError } {
 
 A damaged file fails with a `FileError` that says where the trouble is, such as `Truncated`. It never returns half a file.
 
-[`examples/listen`](../../examples/listen/main.blood) turns a file into notes at sample times, tempo changes included, and plays it: `sh examples/listen.sh YOUR.mid`.
+Some programs write tempo in a later track of a format 1 file, or a SMPTE offset after the start. The standard asks for neither, but both are read, so collect tempo from every track. We never write them.
+
+| `FileError` | What is wrong |
+| --- | --- |
+| `Header`, `Division`, `TrackCount` | The first 14 bytes, the time division, or fewer or more tracks than the header says |
+| `Chunk`, `Truncated` | A length that runs past the end, or a file that stops too early |
+| `Variable`, `Overflow` | A time or length longer than four bytes, or a total time too large to count |
+| `Status`, `Data` | A byte that cannot start an event there, or a data byte above 127 |
+| `Exclusive` | A System Exclusive message that is broken off |
+| `Meta` | Tempo zero, an impossible key or time code, or a sequence number that is not first |
+| `End` | No end mark, or one in the wrong place |
+| `Order`, `State` | Only when writing: time runs backwards, or calls come in the wrong order |
+
+[`examples/listen`](../../examples/listen/main.blood) turns a file into notes at sample times, tempo changes included, and plays it: `sh examples/listen.sh YOUR.mid`. It also answers `Division` to a file that counts film frames or holds separate songs (format 2), because it cannot play those.
 
 ## What it has not been tried with
 
