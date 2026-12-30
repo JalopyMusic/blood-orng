@@ -370,6 +370,7 @@ def main():
     run("blood.exe", "check", "--offline", "--frozen", "--db", stage / "check-db")
     if args.check:
         run(sys.executable, "-I", "tests/native/run.py")
+        run(sys.executable, "-I", "tests/native/callbacks.py")
         run(sys.executable, "-I", "tests/rude/windows.py", stage / "rude")
     if args.duet or args.check:
         promote(bundle(stage, dist, "duet"))
