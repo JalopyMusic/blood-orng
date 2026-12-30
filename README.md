@@ -1,10 +1,16 @@
-# Blood ORNG • Make a VST3 audio plug-in on Mac or Linux
+# Blood ORNG • Make a VST3 audio plug-in on Mac, Windows or Linux
 
 Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-ins in the Blood language. Try it in your browser at https://bloodorng.com.
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
 [Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+
+## Hear Glint on Windows 11 x64
+
+[Set up Blood, Python and the Windows compiler tools](WINDOWS.md). From PowerShell in this repository, run `.\build.cmd --listen`. Play `build\listen\open.wav` or add `build\listen` to your DAW's VST3 scan folders. Rescan and play **Glint** on a MIDI track.
+
+For Dual Gain or a project made with `new.py`, use `.\build.cmd` instead of `sh build.sh`. Add `--test` for the sound check.
 
 ## Build and reopen the VST3 on Apple silicon
 
@@ -41,7 +47,7 @@ Reopened at 96 kHz. Controls and saved bytes match.
 
 The offline host scans the factory, loads the effect and moves one control at a time at 48 kHz. It saves the component state to `build/run.*/settings.bin` and exits. A second process loads that file at 96 kHz, checks both values **before and after** processing and saves the same bytes again. Only load trusted bundles. The host runs native code in its own process.
 
-This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build. Windows plug-in builds are unsupported here.
+This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build.
 
 ### Build for Intel and Apple silicon
 
@@ -113,7 +119,7 @@ Add `--from stairwell` to start from the echo below instead of the gain effect.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.
 - The offline check edits every writable continuous control, skipping switches. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
 - [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL unless the plug-in draws its own window, so the host provides the controls.
-- The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The factory has its own [ABI declarations](pkg/vst3/edge/abi.h). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
+- The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac, `LoadLibraryExW` on Windows and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The factory has its own [ABI declarations](pkg/vst3/edge/abi.h). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
 ### Make a one-knob gain effect
 
@@ -129,7 +135,7 @@ This builds two more plug-ins, plays a tune through both and writes `build/liste
 
 To hear them play something of yours, add a MIDI file: `sh examples/listen.sh YOUR.mid`. Every track and channel goes to Glint, which plays one note at a time.
 
-- [Glint](examples/glint) is a small synthesizer with one Brightness knob. On a Mac it draws its own window.
+- [Glint](examples/glint) is a small synthesizer with one Brightness knob. On Mac and Windows it draws its own window.
 - [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
 - [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
 
@@ -159,7 +165,17 @@ Export `orng_tail` as well if the sound rings on after the input ends.
 
 Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 41 short programs that use them, one line about each.
 
-## Draw your own window on a Mac
+### Use one library in your own Blood program
+
+Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
+
+```sh
+blood pkg add github:JalopyMusic/blood-orng@v0.1.0 --name orng.sound --path pkg/sound
+```
+
+It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it.
+
+## Draw your own window on Mac or Windows
 
 [`examples/glint/editor.blood`](examples/glint/editor.blood) sets the window size, decides where a press turns the knob and paints the pixels. The rest is shared. To give a one-knob effect a window, copy `editor.blood`, `draw.blood` and `legend.blood` from there into `starter/`, change their first line to your package's namespace and add `orng_editor_size`, `orng_gesture` and `orng_paint` to `symbols` in `starter/package.blood`. The word under the number is drawn as dots in `legend.blood`, so replace BRIGHTNESS there. This works for plug-ins with exactly one knob besides switches. With more knobs, or on Linux, the host shows its own controls.
 

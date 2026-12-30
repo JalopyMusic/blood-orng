@@ -1,10 +1,11 @@
-// Between the VST3 view in C and its NSView in child.m. Main thread only.
+// Between the VST3 view and the native child. Main thread only.
 #pragma once
 #include <stdint.h>
 
 // Events of orng_gesture below zero. exporter/gesture.blood gives the meaning.
 enum { PRESS=-1,DRAG=-2,RELEASE=-3,CANCEL=-4,REFUSED=-5,CHARACTER=-6 };
 
+#ifndef _WIN32
 typedef struct {
     // Nonzero consumes the event. The editor may be gone when this returns.
     int32_t (*input)(void *panel,int32_t event,int32_t x,int32_t y,double time);
@@ -23,3 +24,4 @@ void orng_child_close(void *child);
 void orng_child_redraw(void *child);
 // Timestamp of the key-down AppKit is dispatching now, or -1. Zero is a real one.
 double orng_child_key_time(void);
+#endif

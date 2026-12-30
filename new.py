@@ -33,6 +33,7 @@ files = [
     ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
     "pkg/vst3/edge/bundle.sh", "pkg/vst3/edge/target.sh", "pkg/vst3/edge/abi.h", "pkg/vst3/edge/export.c", "pkg/vst3/edge/view.h",
+    "build.cmd", "windows.py", "pkg/vst3/edge/windows-loader.h", "pkg/vst3/edge/windows-view.h",
     "pkg/vst3/edge/child.h", "pkg/vst3/edge/child.m",
 ]
 files += sorted(str(p.relative_to(source)) for p in (source / "pkg/sound").glob("*.blood"))
@@ -60,6 +61,8 @@ def transform(path, text):
         return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
     if path == "workspace.blood":
         return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check"]', text)
+    if path == "windows.py":
+        return text.replace('STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
         return text.replace("music.jalopy.orng.dualgain", args.identifier).replace("pkg=dualgain", "pkg=" + name)
     if path.startswith("starter/"):
@@ -75,4 +78,4 @@ for path, content in data.items():
     dest = target / path
     dest.parent.mkdir(exist_ok=True, parents=True)
     dest.write_text(content, encoding="utf-8")
-print(f"Created {target}\nKeep both IDs. Build from that directory with sh build.sh.")
+print(f"Created {target}\nKeep both IDs. Build there with build.cmd on Windows or sh build.sh on Mac and Linux.")

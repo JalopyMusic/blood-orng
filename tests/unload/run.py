@@ -5,17 +5,34 @@ import os
 import sys
 from pathlib import Path
 
-lib = c.CDLL(None)
 ptr = c.c_void_p
-worker = c.CFUNCTYPE(ptr, ptr)
-lib.pthread_create.argtypes = [c.POINTER(ptr), ptr, worker, ptr]
-lib.pthread_join.argtypes = [ptr, ptr]
-lib.dlopen.argtypes = [c.c_char_p, c.c_int]
-lib.dlopen.restype = ptr
-lib.dlsym.argtypes = [ptr, c.c_char_p]
-lib.dlsym.restype = ptr
-lib.dlclose.argtypes = [ptr]
-lib.dladdr.argtypes = [ptr, ptr]
+windows = sys.platform == "win32"
+if windows:
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.SetErrorMode(0x8007)
+    kernel.LoadLibraryExW.argtypes = [c.c_wchar_p, ptr, c.c_uint32]
+    kernel.LoadLibraryExW.restype = ptr
+    kernel.GetProcAddress.argtypes = [ptr, c.c_char_p]
+    kernel.GetProcAddress.restype = ptr
+    kernel.FreeLibrary.argtypes = [ptr]
+    kernel.GetModuleHandleW.argtypes = [c.c_wchar_p]
+    kernel.GetModuleHandleW.restype = ptr
+    worker = c.WINFUNCTYPE(c.c_uint32, ptr)
+    kernel.CreateThread.argtypes = [ptr, c.c_size_t, worker, ptr, c.c_uint32, ptr]
+    kernel.CreateThread.restype = ptr
+    kernel.WaitForSingleObject.argtypes = [ptr, c.c_uint32]
+    kernel.CloseHandle.argtypes = [ptr]
+else:
+    lib = c.CDLL(None)
+    worker = c.CFUNCTYPE(ptr, ptr)
+    lib.pthread_create.argtypes = [c.POINTER(ptr), ptr, worker, ptr]
+    lib.pthread_join.argtypes = [ptr, ptr]
+    lib.dlopen.argtypes = [c.c_char_p, c.c_int]
+    lib.dlopen.restype = ptr
+    lib.dlsym.argtypes = [ptr, c.c_char_p]
+    lib.dlsym.restype = ptr
+    lib.dlclose.argtypes = [ptr]
+    lib.dladdr.argtypes = [ptr, ptr]
 mac = sys.platform == "darwin"
 
 
@@ -30,6 +47,9 @@ def exercise(factory):
     # every thread, even when the loader reuses an already initialized image.
     info = c.create_string_buffer(16 + 4 + 32 + 64)
     iid = bytes.fromhex("dcd7bbe37742448da874aacc979c759e")
+    if windows:
+        import uuid
+        iid = uuid.UUID(bytes=iid).bytes_le
     obj = ptr()
     if method(factory, 4)(factory) != 2 or method(factory, 5, c.c_int, ptr)(factory, 1, info):
         raise ValueError("missing controller class")
@@ -47,6 +67,38 @@ def exercise(factory):
                 raise ValueError("terminate failed")
     finally:
         method(obj, 2)(obj)
+
+
+def scan_windows(bundle):
+    contents = bundle / "Contents"
+    handle = kernel.LoadLibraryExW(str(contents / "x86_64-win/dualgain.vst3"), None, 0x900)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        def call(name, result):
+            address = kernel.GetProcAddress(handle, name)
+            if not address:
+                raise ValueError(f"missing {name}")
+            return c.WINFUNCTYPE(result)(address)()
+        if not call(b"InitDll", c.c_bool):
+            raise ValueError("InitDll failed")
+        try:
+            factory = call(b"GetPluginFactory", ptr)
+            if not factory:
+                raise ValueError("missing factory")
+            try:
+                exercise(factory)
+            finally:
+                method(factory, 2)(factory)
+        finally:
+            if not call(b"ExitDll", c.c_bool):
+                raise ValueError("ExitDll failed")
+    finally:
+        if not kernel.FreeLibrary(handle):
+            raise c.WinError(c.get_last_error())
+    if not kernel.GetModuleHandleW(str(contents / "Resources/engine.dll")):
+        os.write(2, b"engine unloaded before thread exit\n")
+        os._exit(3)
 
 
 def scan(path):
@@ -87,7 +139,8 @@ def scan(path):
 
 
 def run(bundle):
-    path = bundle / "Contents" / ("MacOS/dualgain" if mac else os.uname().machine + "-linux/dualgain.so")
+    if not windows:
+        path = bundle / "Contents" / ("MacOS/dualgain" if mac else os.uname().machine + "-linux/dualgain.so")
     errors = []
     visits = 0
 
@@ -95,15 +148,23 @@ def run(bundle):
     def visit(_):
         nonlocal visits
         try:
-            scan(path)
+            if windows:
+                scan_windows(bundle)
+            else:
+                scan(path)
             visits += 1
         except (OSError, ValueError, TypeError, c.ArgumentError) as exc:
             errors.append(exc)
+        return 0 if windows else None
 
     # pthread_join waits for native thread destructors as well as Python.
     for _ in range(1000):
         thread = ptr()
-        if lib.pthread_create(c.byref(thread), None, visit, None) or lib.pthread_join(thread, None):
+        if windows:
+            thread = kernel.CreateThread(None, 0, visit, None, 0, None)
+            if not thread or kernel.WaitForSingleObject(thread, 30000) or not kernel.CloseHandle(thread):
+                raise RuntimeError("Windows thread create or join failed")
+        elif lib.pthread_create(c.byref(thread), None, visit, None) or lib.pthread_join(thread, None):
             raise RuntimeError("pthread create or join failed")
         if errors:
             raise errors[0]

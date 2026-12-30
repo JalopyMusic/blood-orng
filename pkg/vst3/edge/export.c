@@ -3,7 +3,9 @@
 #include "abi.h"
 #include <stdbool.h>
 #include "native.h"
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -11,7 +13,9 @@
 
 typedef struct {Byte cid[2][16]; char name[64],control[64]; Byte kind;} Description;
 static Description desc;
+#ifndef _WIN32
 static pthread_once_t once=PTHREAD_ONCE_INIT;
+#endif
 static int ready;
 enum { MAX_CONTROLS=32, PRIVATE_WORDS=256, MIN_POINTS=4096, WORDS=259 };
 static Param controls[MAX_CONTROLS];
@@ -22,10 +26,14 @@ static I knob,knobs; // the editor needs exactly one continuous control
 
 static void describe(void){
     if(!orng_describe((Byte *)&desc,sizeof desc) || desc.kind==2)return;
+#ifdef _WIN32
+    ov3_swap_uid(desc.cid[0]);ov3_swap_uid(desc.cid[1]);
+#endif
     control_count=orng_controls((Byte *)controls,sizeof controls);
     if(control_count<2 || control_count>MAX_CONTROLS)return;
     bypass_slot=-1;
 #if ORNG_GESTURE
+    knobs=0;
     for(I i=0;i<control_count;i++)if(!controls[i].steps){knob=i;knobs++;}
 #endif
     for(I i=0;i<control_count;i++){
@@ -55,6 +63,9 @@ typedef struct { Preset slots[3]; I front,back; _Atomic I middle; } Mailbox;
 struct Unit {
     Face main,audio,context,mapping;
 #if ORNG_GESTURE
+#ifdef _WIN32
+    _Atomic DWORD ui_thread;
+#endif
     void *handler;
     void *next;          // replaces handler once the running edit has ended
     struct Panel *panel; // borrowed; the view owns a controller reference
@@ -112,6 +123,9 @@ static I query(void *p,ID id,void **out){
 static I init(void *p,void *host){
     (void)host;
     if(unit(p)->initialized)return NO;
+#if defined(_WIN32) && ORNG_GESTURE
+    unit(p)->ui_thread=GetCurrentThreadId();
+#endif
     unit(p)->initialized=1;return OK;
 }
 #if ORNG_GESTURE
@@ -486,6 +500,9 @@ static I create(void *p,ID cid,ID iid,void **out){
 }
 static const Factory factory={fq,fixed,fixed,info,classes,klass,create,klass2};
 static const Factory *handle=&factory;
+#ifdef _WIN32
+#include "windows-loader.h"
+#else
 #ifdef __linux__
 bool ModuleEntry(void *handle_in){(void)handle_in;return true;}
 bool ModuleExit(void){return true;}
@@ -494,3 +511,4 @@ bool bundleEntry(void *bundle){(void)bundle;return true;}
 bool bundleExit(void){return true;}
 #endif
 void *GetPluginFactory(void){pthread_once(&once,describe);return ready?&handle:NULL;}
+#endif

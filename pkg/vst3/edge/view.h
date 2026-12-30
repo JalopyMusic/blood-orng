@@ -1,6 +1,14 @@
 // 64-bit IPlugView dispatch and the host edits an editor makes. Main thread
 // only. Never infer editor input from a host setter.
+#ifdef _WIN32
+#include <commctrl.h>
+#define PLATFORM "HWND"
+static bool on_ui(Unit *u){return GetCurrentThreadId()==u->ui_thread;}
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#define PLATFORM "NSView"
+static bool on_ui(Unit *u){(void)u;return pthread_main_np();}
+#endif
 #include "child.h"
 GUID(viewID,0x5bc32507,0xd06049ea,0xa6151b52,0x2b755b29);
 typedef struct { I left,top,right,bottom; } ViewRect;
@@ -26,9 +34,15 @@ typedef struct Panel {
     const PlugView *vt;
     _Atomic U refs;
     _Atomic int fate;
+#ifdef _WIN32
+    _Atomic(HWND) wake;
+    const void *scale_vt;
+    float scale;
+#else
     CFRunLoopSourceRef wake; // runs `turn` on the main thread when signalled
+#endif
     Unit *owner;         // holds one controller reference
-    void *frame,*child;  // host's IPlugFrame, our NSView
+    void *frame,*child;  // host's IPlugFrame, our native child
     orng_vst3_Dial dial;
     bool open;           // the host accepted begin and still waits for end
     bool stop;           // end as soon as the running host call returns
@@ -38,6 +52,12 @@ typedef struct Panel {
 } Panel;
 static U view_add(void *p){return atomic_fetch_add(&((Panel *)p)->refs,1)+1;}
 static U view_drop(void *p);
+static bool extent(I size[2]);
+#ifdef _WIN32
+static void orng_child_close(void *child);
+static void orng_child_redraw(void *child);
+static double orng_child_key_time(void);
+#endif
 
 // Hand over to the latest handler the host gave us, once no edit uses the old.
 static void settle(Unit *u){
@@ -117,7 +137,7 @@ static I virtual_key(const Panel *v,I character){
     (void)orng_gesture(&asked,CHARACTER,character,0,0.5);
     return asked.key;
 }
-// AppKit and the host can both deliver one physical key. The first to arrive
+// The operating system and the host can both deliver one physical key. The first to arrive
 // edits. The other gets the same answer: same key, same time, other way in.
 static Outcome edit_key(Panel *v,I event,I character,double time,bool native){
     I key=event==CHARACTER?virtual_key(v,character):event;
@@ -135,7 +155,7 @@ static Outcome edit_key(Panel *v,I event,I character,double time,bool native){
 }
 static I handler(void *p,void *h){
     Unit *u=unit(p);
-    if(!pthread_main_np())return NO;
+    if(!on_ui(u))return NO;
     if(h==(u->swap?u->next:u->handler))return OK;
     retain(p);
     if(h)VT(Unknown,h)->retain(h);
@@ -159,20 +179,36 @@ static void close_view(Panel *v){
 }
 // Leave the last reference to the main thread, unless terminate was first.
 static bool park(Panel *v){
+#ifdef _WIN32
+    HWND wake=v->wake;
+#else
     CFRunLoopSourceRef wake=(CFRunLoopSourceRef)CFRetain(v->wake);
+#endif
     int ours=OURS;
     bool parked=atomic_compare_exchange_strong(&v->fate,&ours,PARKED);
     // From here the main thread can free the view. Use only our own `wake`.
+#ifdef _WIN32
+    if(parked)PostMessageW(wake,WM_APP,0,0);
+#else
     if(parked){
         CFRunLoopSourceSignal(wake);
         CFRunLoopWakeUp(CFRunLoopGetMain());
     }
     CFRelease(wake);
+#endif
     return parked;
+}
+static void stop_wake(Panel *v){
+#ifdef _WIN32
+    if(v->wake)DestroyWindow(v->wake);
+    v->wake=NULL;
+#else
+    CFRunLoopSourceInvalidate(v->wake);
+#endif
 }
 static U view_drop(void *p){
     Panel *v=p;
-    bool here=pthread_main_np();
+    bool here=on_ui(v->owner);
     U n=atomic_load(&v->refs);
     do{
         if(n==1 && !here && park(v))return 0;
@@ -183,10 +219,12 @@ static U view_drop(void *p){
         atomic_store(&v->refs,1); // closing can pin the view around endEdit
         close_view(v);
         if(u->panel==v)u->panel=NULL;
-        CFRunLoopSourceInvalidate(v->wake); // our code leaves the host's run loop
+        stop_wake(v); // our code leaves the host's run loop
         if(v->frame)VT(Unknown,v->frame)->release(v->frame);
     }
+#ifndef _WIN32
     CFRelease(v->wake);
+#endif
     free(v);release(&u->main);
     return 0;
 }
@@ -195,18 +233,20 @@ static U view_drop(void *p){
 // PARKED claims it once, so host code that calls us from in here cannot repeat it.
 static void reap(Unit *u){
     int parked=PARKED;
-    if(!pthread_main_np() || !u->panel)return;
+    if(!on_ui(u) || !u->panel)return;
     Panel *v=u->panel;
     if(!atomic_compare_exchange_strong(&v->fate,&parked,OURS))return;
     close_view(v);view_drop(v); // the reference the other thread left
 }
+#ifndef _WIN32
 static void turn(void *p){reap(((Panel *)p)->owner);}
+#endif
 static void redraw(Unit *u){
-    if(pthread_main_np() && u->panel && u->panel->child)orng_child_redraw(u->panel->child);
+    if(on_ui(u) && u->panel && u->panel->child)orng_child_redraw(u->panel->child);
 }
 static I set_frame(void *p,void *frame){
-    if(!pthread_main_np())return NO;
     Panel *v=p;
+    if(!on_ui(v->owner))return NO;
     if(frame && v->owner->panel!=v)return NO; // terminated, hold nothing new
     if(frame)VT(Unknown,frame)->retain(frame);
     void *old=v->frame;
@@ -217,7 +257,7 @@ static I set_frame(void *p,void *frame){
 // terminate. Let go of every host object now. A handler still inside one of
 // our calls follows when that call has returned.
 static I retire(Unit *u){
-    if(!pthread_main_np())return NO;
+    if(!on_ui(u))return NO;
     retain(&u->main);
     Panel *v=u->panel;
     if(v){
@@ -231,7 +271,7 @@ static I retire(Unit *u){
         close_view(v);
         u->panel=NULL; // A surviving view must stay retired after reinitialization.
         set_frame(v,NULL);
-        CFRunLoopSourceInvalidate(v->wake);
+        stop_wake(v);
         // From here another thread frees the view itself. One that has parked
         // it left us its reference.
         if(atomic_exchange(&v->fate,LOOSE)==PARKED)view_drop(v);
@@ -244,7 +284,7 @@ static I retire(Unit *u){
 static I child_input(void *p,I event,I x,I y,double time){
     Panel *v=p;
     if(atomic_load(&v->fate)==PARKED){reap(v->owner);return 0;}
-    return (event==CHARACTER?edit_key(v,event,x,time,true):edit(v,event,x,y))!=IGNORED;
+    return (event==CHARACTER || event>0?edit_key(v,event,x,time,true):edit(v,event,x,y))!=IGNORED;
 }
 static I child_paint(void *p,U *rgb,U width,U height){
     Panel *v=p;
@@ -252,16 +292,24 @@ static I child_paint(void *p,U *rgb,U width,U height){
     double value=v->open?v->dial.value:get(&v->owner->main,controls[knob].id);
     return orng_paint(rgb,(size_t)width*height,width,height,value);
 }
+#ifdef _WIN32
+#include "windows-view.h"
+#else
 static const ChildEvents child_events={child_input,child_paint};
+static bool pixels(Panel *v,I size[2]){(void)v;return extent(size);}
+#endif
 
 static I view_query(void *p,ID id,void **out){
     if(!out)return INVALID;
     *out=NULL;
+#ifdef _WIN32
+    if(eq(id,scaleID)){view_add(p);*out=&((Panel *)p)->scale_vt;return OK;}
+#endif
     if(!eq(id,unknownID) && !eq(id,viewID))return NO_INTERFACE;
     view_add(p);*out=p;return OK;
 }
 static I supports_view(void *p,const char *name){
-    (void)p;return name && !strcmp(name,"NSView")?OK:NO;
+    (void)p;return name && !strcmp(name,PLATFORM)?OK:NO;
 }
 static bool extent(I size[2]){
     return orng_editor_size(size,2) && size[0]>0 && size[1]>0 && size[0]<=4096 && size[1]<=4096;
@@ -270,13 +318,19 @@ static I attach_view(void *p,void *parent,const char *name){
     Panel *v=p;
     Unit *u=v->owner;
     I size[2];
-    if(!pthread_main_np() || !parent || supports_view(p,name)!=OK || !extent(size))return NO;
+    if(!on_ui(u) || !parent || supports_view(p,name)!=OK || !pixels(v,size))return NO;
     if(!u->initialized || u->panel!=v || u->calling || v->child || v->attaching)return NO;
+#ifdef _WIN32
+    view_add(v);
+    v->attaching=true;v->closed=false;
+    bool placed=place_child(v,parent,size);
+#else
     v->child=orng_child_open(size[0],size[1],v,&child_events);
     if(!v->child)return NO;
     view_add(v);
     v->attaching=true;
     bool placed=orng_child_place(v->child,parent);
+#endif
     v->attaching=false;
     // Removed and terminate work in there too. Then the child has gone by now.
     if(placed)v->closed=false;
@@ -285,7 +339,7 @@ static I attach_view(void *p,void *parent,const char *name){
     return placed?OK:NO;
 }
 static I remove_view(void *p){
-    if(!pthread_main_np())return NO;
+    if(!on_ui(((Panel *)p)->owner))return NO;
     view_add(p);close_view(p);view_drop(p);
     return OK;
 }
@@ -293,7 +347,7 @@ static I wheel(void *p,float d){(void)p;(void)d;return NO;}
 static I key_down(void *p,W ch,int16_t key,int16_t mods){
     Panel *v=p;
     (void)ch;
-    if(!pthread_main_np() || v->closed || key<=0 || mods)return NO;
+    if(!on_ui(v->owner) || v->closed || key<=0 || mods)return NO;
     return edit_key(v,key,0,orng_child_key_time(),false)==DONE?OK:NO;
 }
 static I key_up(void *p,W ch,int16_t key,int16_t mods){
@@ -303,7 +357,7 @@ static I view_size(void *p,ViewRect *r){
     I size[2];
     (void)p;
     if(!r)return INVALID;
-    if(!extent(size))return NO;
+    if(!pixels(p,size))return NO;
     *r=(ViewRect){0,0,size[0],size[1]};return OK;
 }
 // The size is fixed. A host may still place the view anywhere in its window.
@@ -311,18 +365,25 @@ static I constrain_view(void *p,ViewRect *r){
     I size[2];
     (void)p;
     if(!r)return INVALID;
-    if(!extent(size) || r->left>INT32_MAX-size[0] || r->top>INT32_MAX-size[1])return NO;
+    if(!pixels(p,size) || r->left>INT32_MAX-size[0] || r->top>INT32_MAX-size[1])return NO;
     r->right=r->left+size[0];r->bottom=r->top+size[1];return OK;
 }
 static I resize_view(void *p,ViewRect *r){
     ViewRect fixed;
     if(!r)return INVALID;
     fixed=*r;
-    return constrain_view(p,&fixed)==OK && !memcmp(&fixed,r,sizeof fixed)?OK:NO;
+    if(constrain_view(p,&fixed)!=OK || memcmp(&fixed,r,sizeof fixed))return NO;
+#ifdef _WIN32
+    Panel *v=p;
+    if(!on_ui(v->owner))return NO;
+    if(v->child && !SetWindowPos(v->child,NULL,0,0,r->right-r->left,r->bottom-r->top,
+                                 SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOZORDER))return NO;
+#endif
+    return OK;
 }
 static I fixed_size(void *p){(void)p;return NO;}
 static I focus_view(void *p,Byte on){
-    if(!pthread_main_np())return NO;
+    if(!on_ui(((Panel *)p)->owner))return NO;
     if(!on)edit(p,CANCEL,0,0);
     return OK;
 }
@@ -340,16 +401,22 @@ static bool paintable(Unit *u){
     return ok;
 }
 static void *view(void *p,const char *name){
-    if(!pthread_main_np() || !name || strcmp(name,"editor"))return NULL;
+    if(!on_ui(unit(p)) || !name || strcmp(name,"editor"))return NULL;
     Unit *u=unit(p);
     reap(u);
     if(!u->initialized || u->panel || u->calling || !paintable(u))return NULL;
     Panel *v=calloc(1,sizeof *v);
     if(!v)return NULL;
+#ifdef _WIN32
+    v->scale_vt=&scale_table;v->scale=1;
+    v->wake=make_wake(v);
+    if(!v->wake){free(v);return NULL;}
+#else
     CFRunLoopSourceContext next_turn={.info=v,.perform=turn};
     v->wake=CFRunLoopSourceCreate(NULL,0,&next_turn);
     if(!v->wake){free(v);return NULL;}
     CFRunLoopAddSource(CFRunLoopGetMain(),v->wake,kCFRunLoopCommonModes);
+#endif
     v->vt=&panel_vt;v->refs=1;v->owner=u;
     retain(p);u->panel=v;
     return v;

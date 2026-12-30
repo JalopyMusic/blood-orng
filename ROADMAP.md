@@ -4,17 +4,17 @@ No dates here. A line moves up when it works on a real machine.
 
 ## Works now
 
-- Effects and small instruments as VST3 on Apple silicon, Intel Macs and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
+- Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
-- A window of your own on the Mac, for plug-ins with one knob.
+- A window of your own on Mac and Windows, for plug-ins with one knob.
 - MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
 
 ## Being built
 
 - **Older Macs.** Both Mac slices target macOS 13. The oldest systems tested are 13.7.4 on Apple silicon, in a virtual Mac, and 26.6.2 on Intel. An older system on an Intel Mac and removing a first-call allocation on new audio threads remain open.
 
-- **Windows.** Not supported yet. You cannot build a Windows plug-in from this repository today. It goes on the list above when one builds and reopens in a DAW on a real Windows PC.
+- **Windows desktop hosts.** Offline patches and renders work. We still need project save and reopen reports from desktop DAWs.
 - **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
 - **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
 - **More than one knob in a window.** In progress.
@@ -32,7 +32,7 @@ No dates here. A line moves up when it works on a real machine.
 Tell us in an [issue](https://github.com/JalopyMusic/blood-orng/issues/new/choose), best with the plug-in you have in mind.
 
 1. **What stopped you?** If you tried the README and gave up, the line where it happened is worth more to us than anything else here.
-2. **Which DAW on Windows should work first?** We will test that one before the others.
+2. **Which desktop DAW on Windows should we check first?** We will test that one before the others.
 3. **How should a knob get its own range?** Today every knob runs from 0 to 100 and your code turns that into milliseconds or hertz. Would you rather declare the range, the curve and the unit beside the name?
 4. **What should happen to one bad automation value?** Today a value outside 0 to 1 makes the plug-in refuse the whole block. It could be clamped instead, which hides the host's mistake but keeps the sound going.
 5. **How do you want to draw?** Glint paints its pixels one by one. Is that what you want, or shapes and text to place, or a finished set of knobs?
