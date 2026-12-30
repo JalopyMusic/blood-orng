@@ -2,6 +2,8 @@
 
 Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-ins in the Blood language. Try it in your browser at https://bloodorng.com.
 
+[![checks on Mac, Linux and Windows](https://github.com/JalopyMusic/blood-orng/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/JalopyMusic/blood-orng/actions/workflows/check.yml) [![code scanning of the C and Python files](https://github.com/JalopyMusic/blood-orng/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/JalopyMusic/blood-orng/actions/workflows/github-code-scanning/codeql) [![MIT license](https://img.shields.io/github/license/JalopyMusic/blood-orng)](LICENSE)
+
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
 [Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
