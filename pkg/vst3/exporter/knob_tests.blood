@@ -1,0 +1,104 @@
+namespace orng.vst3
+
+fn shown(controls: [Control], which: i32, position: f64) -> str {
+    let chars = [0u16; 128]
+    let value = [position]
+    if text(controls, Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which) != 1 { return "refused" }
+    let bytes: Vec<u8> = []
+    for c in chars { if c == 0 { break }; bytes.push(c.to_u8()) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+fn typed(controls: [Control], which: i32, words: str) -> f64 {
+    let chars = [0u16; 128]
+    let bytes = std.bytes.of_str(words)
+    for i in 0..bytes.len() { chars[i] = bytes[i].to_u16() }
+    let value = [-1.0f64]
+    if text(controls, Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which+1) != 1 { return -1.0 }
+    value[0]
+}
+
+fn set() -> Vec<Control> {
+    [
+        knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1), knob(101, "Ratio", 1.0, 20.0, 4.0, ":1", 1),
+        knob_log(102, "Attack", 0.1, 100.0, 10.0, "ms", 1), control(103, "Mix", 1.0), toggle(104, "Bypass", true)
+    ]
+}
+
+test "each knob speaks its own unit" {
+    let c = set()
+    assert shown(c, 0, c[0].initial) == "-18"
+    assert shown(c, 1, c[1].initial) == "4"
+    assert shown(c, 2, c[2].initial) == "10"
+    assert shown(c, 3, 0.625) == "62.5"
+    assert shown(c, 0, 0.0) == "-60" && shown(c, 0, 1.0) == "0"
+    assert shown(c, 2, 0.0) == "0.1" && shown(c, 2, 1.0) == "100"
+    assert shown(c, 9, 0.5) == "refused" && shown(c, 0, 1.5) == "refused"
+}
+
+test "what a person types finds its place, outside the range it is refused" {
+    let c = set()
+    assert (real(c[0], typed(c, 0, "-24 dB")) + 24.0).abs() < 0.000001
+    assert (real(c[0], typed(c, 0, "-7.5")) + 7.5).abs() < 0.000001
+    assert (real(c[2], typed(c, 2, "2.5ms")) - 2.5).abs() < 0.000001
+    assert typed(c, 0, "3") == -1.0 && typed(c, 0, "loud") == -1.0 && typed(c, 2, "5 dB") == -1.0
+    assert typed(c, 3, "50") == 0.5
+}
+
+test "shown text reads back as the same text at a thousand places" {
+    let c = set()
+    for which in 0i32..3 {
+        for i in 0..1001 {
+            let words = shown(c, which, i.to_f64()/1000.0)
+            assert shown(c, which, typed(c, which, words)) == words
+        }
+    }
+}
+
+test "the host gets the unit of each knob, a wrong range is refused" {
+    let info = [0u8; 3960]
+    assert parameters(set(), mut info) == 5
+    assert info[516] == 100 && info[518] == 66           // dB
+    assert info[2*792+516] == 109 && info[2*792+518] == 115 // ms
+    assert info[3*792+516] == 37                         // the shared %
+    assert parameters([knob_log(1, "Time", 0.0, 10.0, 1.0, "ms", 1), toggle(2, "Bypass", true)], mut info) == 0
+    assert parameters([knob(1, "Gain", 6.0, -6.0, 0.0, "dB", 1), toggle(2, "Bypass", true)], mut info) == 0
+    assert parameters([knob(1, "Gain", -6.0, 6.0, 9.0, "dB", 1), toggle(2, "Bypass", true)], mut info) == 0
+}
+
+// The number a host reads is the number a person reads, both ways.
+fn asked(controls: [Control], which: i32, ask: i32, x: f64) -> f64 {
+    let chars = [0u16; 24]
+    let value = [x]
+    if text(controls, Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which+ask) != 1 { return -999.0 }
+    value[0]
+}
+
+test "host reads the unit of the knob" {
+    let controls = [knob(1, "Threshold", -60.0, 0.0, -18.0, "dB", 1), knob_log(2, "Attack", 0.1, 100.0, 8.0, "ms", 1), control(3, "Mix", 0.5)]
+    assert (asked(controls, 0, 2, controls[0].initial) + 18.0).abs() < 0.000001
+    assert (asked(controls, 1, 2, controls[1].initial) - 8.0).abs() < 0.000001
+    assert asked(controls, 2, 2, 0.25) == 25.0
+    assert asked(controls, 2, 3, 25.0) == 0.25
+    assert asked(controls, 0, 3, -60.0) == 0.0 && asked(controls, 0, 3, 5.0) == 1.0
+    for i in 0..101u64 {
+        let x = i.to_f64()/100.0
+        for which in 0i32..3 { assert (asked(controls, which, 3, asked(controls, which, 2, x)) - x).abs() < 0.000000001 }
+    }
+    assert asked(controls, 0, 2, 0.0/0.0) == -999.0
+    assert asked(controls, 3, 2, 0.5) == -999.0
+}
+
+// A project from before real units passes every call straight to parameter_text.
+test "older plug-ins still read typed values" {
+    for which in 0i32..3 {
+        let chars = [0u16; 24]
+        chars[0] = 53
+        chars[1] = 48
+        let value = [0.0f64]
+        assert parameter_text(Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which+1) == 1 && value[0] == 0.5
+        assert parameter_text(Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which+2) == 1 && value[0] == 50.0
+        assert parameter_text(Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which+3) == 1 && value[0] == 0.5
+        assert parameter_text(Display { unit: "%", decimals: 1 }, mut chars, mut value, 4*which) == 1 && chars[0] == 53
+    }
+}

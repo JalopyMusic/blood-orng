@@ -1,0 +1,128 @@
+namespace orng.vst3
+
+/// A knob in its real unit. Low, high and start are what a person reads,
+/// so knob(103, "Threshold", -60.0, 0.0, -18.0, "dB", 1) shows "-18 dB".
+/// Read it in your sound code with real(CONTROLS[3], p[3]).
+pub fn knob(id: u32, name: str, low: f64, high: f64, start: f64, unit: str, decimals: u32) -> Control {
+    Control { id, name: name.clone(), initial: place(low, high, false, start), switched: false, bypass: false,
+              low, high, even: false, unit: unit.clone(), decimals }
+}
+
+/// The same, with every octave or decade equally wide. For times and
+/// frequencies, whose low end needs the room. Low must be above zero.
+pub fn knob_log(id: u32, name: str, low: f64, high: f64, start: f64, unit: str, decimals: u32) -> Control {
+    Control { id, name: name.clone(), initial: place(low, high, true, start), switched: false, bypass: false,
+              low, high, even: true, unit: unit.clone(), decimals }
+}
+
+priv fn place(low: f64, high: f64, even: bool, x: f64) -> f64 {
+    if even { return std.f64.ln(x/low) / std.f64.ln(high/low) }
+    (x-low) / (high-low)
+}
+
+// A plain control() has no range of its own and shows 0 to 100.
+priv fn ranged(c: Control) -> bool { c.low != 0.0 || c.high != 0.0 }
+
+priv fn sensible(c: Control) -> bool {
+    if !ranged(c) { return true }
+    c.low.is_finite() && c.high.is_finite() && c.low < c.high && c.low.abs() < 1000000.0 &&
+        c.high.abs() < 1000000.0 && (!c.even || c.low > 0.0) && c.decimals <= 6 && !c.switched &&
+        (c.unit == "" || label(std.bytes.of_str(c.unit)))
+}
+
+/// What a knob position means in its own unit. Position is 0 to 1, as in p.
+/// A plain control() gives 0 to 100.
+pub fn real(c: Control, position: f64) -> f64 {
+    if !ranged(c) { return 100.0*position }
+    if c.even { return c.low * std.f64.exp(position * std.f64.ln(c.high/c.low)) }
+    c.low + (c.high-c.low)*position
+}
+
+fn write_real(mut text: [u16], c: Control, position: f64) -> i32 {
+    if text.len() < 24 || !unit(position) { return 0 }
+    let scale = 1u64
+    for i in 0..c.decimals.to_u64() { scale *= 10 }
+    let x = real(c, position)
+    let ticks = (x.abs()*scale.to_f64() + 0.5).floor().to_u64()
+    let pos = 0u64
+    if x < 0.0 && ticks > 0 { text[pos] = 45; pos += 1 }
+    let whole = ticks / scale
+    let size = 1u64
+    while whole/size >= 10 { size *= 10 }
+    while size > 0 {
+        text[pos] = 48 + (whole/size%10).to_u16()
+        pos += 1
+        size /= 10
+    }
+    if ticks%scale != 0 {
+        text[pos] = 46
+        pos += 1
+        while scale > 1 {
+            scale /= 10
+            text[pos] = 48 + (ticks/scale%10).to_u16()
+            pos += 1
+        }
+    }
+    text[pos] = 0
+    1
+}
+
+// Read what a person types: a sign, a decimal, and the unit if they add it.
+fn read_real(text: [u16], c: Control, mut value: [f64]) -> i32 {
+    let i = 0u64
+    while i < text.len() && text[i] == 32 { i += 1 }
+    let minus = i < text.len() && text[i] == 45
+    if i < text.len() && (text[i] == 45 || text[i] == 43) { i += 1 }
+    let digits = 0u64
+    let number = 0u64
+    let scale = 1u64
+    let dot = false
+    while i < text.len() {
+        let t = text[i]
+        if t == 46 && !dot { dot = true; i += 1; continue }
+        if t < 48 || t > 57 { break }
+        digits += 1
+        if digits > 15 { return 0 }
+        if dot { scale *= 10 }
+        number = number*10 + (t-48).to_u64()
+        i += 1
+    }
+    if digits == 0 || (dot && scale == 1) { return 0 }
+    while i < text.len() && text[i] == 32 { i += 1 }
+    if i < text.len() && text[i] != 0 {
+        for b in std.bytes.of_str(c.unit) {
+            if i >= text.len() || text[i] != b.to_u16() { return 0 }
+            i += 1
+        }
+        while i < text.len() && text[i] == 32 { i += 1 }
+    }
+    if i == text.len() || text[i] != 0 { return 0 }
+    let x = number.to_f64() / scale.to_f64()
+    if minus { x = -x }
+    // The shown end of the scale may be rounded a little past the real one.
+    let slack = 0.5 / 10.0f64.pow(c.decimals.to_f64()) + 0.000000001
+    if x < c.low-slack || x > c.high+slack { return 0 }
+    value[0] = place(c.low, c.high, c.even, x.clamp(c.low, c.high)).clamp(0.0, 1.0)
+    1
+}
+
+/// What the host asks about a knob, answered in one place so that the text and
+/// the number it reads always agree. call is four times the knob's place in the
+/// list, plus 0 write its text, 1 read a text, 2 position to unit, 3 unit to position.
+pub fn text(controls: [Control], style: Display, mut chars: [u16], mut value: [f64], call: i32) -> i32 {
+    if call < 0 || value.len() != 1 { return 0 }
+    let which = (call/4).to_u64()
+    if which >= controls.len() { return 0 }
+    let c = controls[which]
+    let ask = call%4
+    if !ranged(c) { return parameter_text(style, mut chars, mut value, ask) }
+    if ask >= 2 {
+        if !value[0].is_finite() { return 0 }
+        value[0] = if ask == 2 { real(c, value[0]) } else {
+            place(c.low, c.high, c.even, value[0].clamp(c.low, c.high)).clamp(0.0, 1.0)
+        }
+        return 1
+    }
+    if ask == 1 { return read_real(chars, c, mut value) }
+    write_real(mut chars, c, value[0])
+}

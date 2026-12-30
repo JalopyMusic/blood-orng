@@ -1,0 +1,50 @@
+namespace hear
+
+// Eight seconds the kit makes itself: drums, bass and a chord at 100 beats per
+// minute. The first half is played softly, the second half loudly, so that
+// anything that reacts to level has something to react to.
+const RATE: u32 = 48000
+const FRAMES: u64 = 384000
+
+fn wave(turns: f64) -> f64 { std.f64.sin(6.283185307179586 * (turns - turns.floor())) }
+
+fn tune() -> Vec<f32> {
+    let sound: Vec<f32> = []
+    let seed = 1u32
+    let last = 0.0
+    let low = 0.0
+    let bass = [55.0f64, 55.0, 43.65, 49.0]
+    let chord = [220.0f64, 261.63, 329.63]
+    for n in 0..FRAMES {
+        let t = n.to_f64() / RATE.to_f64()
+        let beat = t / 0.6
+        let part = beat - beat.floor()
+        let count = beat.floor().to_u64()
+        // A different noise sample every frame, the same ones every time.
+        seed ^= seed << 13
+        seed ^= seed >> 17
+        seed ^= seed << 5
+        let noise = seed.to_f64()/2147483648.0 - 1.0
+        let hiss = noise - last
+        last = noise
+        let s = part*0.6
+        let kick = if count%2 == 0 { std.f64.exp(-s*9.0) * wave(48.0*s + 2.2*(1.0-std.f64.exp(-s*38.0))) } else { 0.0 }
+        let snare = if count%2 == 1 { std.f64.exp(-s*16.0) * (0.55*noise + 0.5*wave(190.0*s)) } else { 0.0 }
+        let half = (2.0*beat - (2.0*beat).floor())*0.3
+        let hat = std.f64.exp(-half*60.0) * hiss * 0.18
+        let pitch = bass[(count/2%4)]
+        let saw = 2.0*(pitch*t - (pitch*t).floor()) - 1.0
+        low += (saw - low)*0.05
+        let keys = 0.0
+        for f in chord { keys += wave(f*t) }
+        let swell = 0.5 + 0.5*std.f64.exp(-s*3.0)
+        let level = if n < FRAMES/2 { 0.22 } else { 0.75 }
+        let middle = 0.75*kick + 0.45*snare + 0.5*low*swell
+        let edge = (t*20.0).min((8.0-t)*20.0).clamp(0.0, 1.0)
+        let left = level*edge*(middle + hat*0.8 + 0.07*keys)
+        let right = level*edge*(middle + hat*0.5 + 0.09*keys)
+        sound.push(left.clamp(-0.95, 0.95).to_f32())
+        sound.push(right.clamp(-0.95, 0.95).to_f32())
+    }
+    sound
+}

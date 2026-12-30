@@ -6,7 +6,7 @@ body:
     id: steps
     attributes:
       label: What did you run, and what happened?
-      description: The command or the action in your DAW, then the first line that looks wrong. Anyone can read this, so leave out personal paths, projects and recordings.
+      description: The command or the action in your DAW, then the first line that looks wrong. `sh report.sh` writes most of this into build/report.md, without names, paths or code. Anyone can read this, so leave out personal paths, projects and recordings.
     validations:
       required: true
   - type: input

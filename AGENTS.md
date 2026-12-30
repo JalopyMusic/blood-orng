@@ -1,6 +1,29 @@
 # Make a VST3 audio plug-in with Blood ORNG
 
-Read [README.md](README.md) and `blood guide style`. Use the whole Blood 0.0.28 release directory on PATH. Run the README workspace checks sequentially. Keep all package members under one workspace and use only the declared FFI. The lockfile needs no downloads.
+**Somebody asked you for a plug-in ("build me a compressor")?** This is the whole road. Run it from this folder with a name of your own.
+
+```sh
+sh get.sh                                                     # Blood, and clang on Linux, into the home folder, no password
+python3 new.py ../mycomp "My Comp" "Their Name" com.theirname.mycomp   # an own project beside this one
+cd ../mycomp && sh build.sh                                   # build, check, play music through it, say what comes next
+```
+
+- Write the sound in `stereo` in `starter/main.blood`. One struct of up to 31 knobs and the Bypass switch is above it. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows real units, and `knob_log` does times and frequencies. Nothing in `pkg/vst3/edge` has to change for that.
+- Pick starting values that do something good at once. A plug-in that seems to do nothing gets thrown away.
+- `sh build.sh` ends with two sounds (an instrument gives one), a picture (not for an instrument), lines that begin with LOOK, and the programs found on this computer that can help. It sends nothing and opens nothing.
+- **On Windows** build in Windows itself with `.\build.cmd`, also in the new project. The setup in [WINDOWS.md](WINDOWS.md) installs Git, Python and Microsoft's compiler, so ask your person before it. It also writes the two sounds and the picture. `get.sh`, `hear.sh`, `next.sh` and `report.sh` are for Mac and Linux. A build inside WSL makes a Linux plug-in that no Windows music program loads.
+- Your person may never have made a plug-in. Ask them about taste, never about compilers. `sh get.sh` belongs to what they asked for, so run it without a question, unless they or your own rules want one. Mention afterwards that it put about 150 MB into their home folder, on Linux up to 150 MB more, and that deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. Ask, and wait for the yes, before you copy anything into a plug-in folder (also the ones in the home folder), open a program, use the screen or spend anything.
+
+When the sound is ready, finish like this:
+
+1. Run `sh build.sh` without `--build-only`. Look at `build/hear/picture.png` yourself, without opening a window on their screen. An instrument has none. Repair every LOOK line, or say why it is meant to be so.
+2. Tell your person in plain words what they have, and give them the two sounds from `build/hear` to compare, or the one sound of an instrument. No file talk beyond that. If they have a recording of their own, a guitar or a drum loop, `sh hear.sh their-file.wav` plays that through the plug-in.
+3. Say which of their music programs can load it, and what nobody has tried yet.
+4. End with a question: which of the two sounds they like better, or how they like the one sound of an instrument, and what bothers them. If a music program was found, offer to put it in there. If the build also names something that can use the screen, offer to have it tried there the way a musician would. Say that this uses their screen for some minutes, that the maker of that tool sees the screen, and that it may count against their plan. Wait for the yes, and have private windows closed first.
+5. Give a screen helper a person and a goal, no clicks: "You make music at home. Load it on a drum loop, make the drums better, compare it on and off, save, close, open the project again. Tell me what confused you and whether your settings came back." With two versions, do not say which is new.
+6. Write what they want for the sound and what you learned into NOTES.md. No names, nothing private: it goes along when the project is shared. If the kit got in your way, `sh report.sh` writes a report without names, paths or code. Add one sentence, show it to them, and they decide about posting it.
+
+**The rest of this page is for changing the kit itself or going deeper.** See [README.md](README.md) and `blood guide style`. Use Blood 0.0.28. Run the README workspace checks sequentially. Keep all package members under one workspace and use only the declared FFI. The lockfile needs no downloads.
 
 1. On Windows 11 x64 read [WINDOWS.md](WINDOWS.md). Use `.\build.cmd` for the starter, `--test` for samples, `--listen` for Glint and `--check` for the whole workspace. Run the Windows editor check separately. On an Apple silicon Mac with macOS 15 or later or on Linux (x86_64 or arm64), run `sh build.sh` from the root. Require exit 0, the save and reopen messages and `build/dualgain.vst3`. On Mac also verify with `codesign --verify --strict --verbose=2 build/dualgain.vst3`. A failed build may leave an older bundle.
 2. For a new product run `python3 new.py ../mylevel "My Level" "Example Audio" com.example.mylevel` with the developer’s names. For an effect with one control add `--from one-knob`. On Windows replace `python3` with `py -3` or `python`. Work in the new folder. Its output is `build/mylevel.vst3`. For updates, preserve both class IDs, the bundle identifier, parameter IDs and state format.

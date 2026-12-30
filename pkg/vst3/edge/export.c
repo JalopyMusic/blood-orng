@@ -445,18 +445,18 @@ static I param_info(void *p,I i,Param *a){
     (void)p;if(!a || i<0 || i>=control_count)return INVALID;
     *a=controls[i];return OK;
 }
-static double plain(void *p,U id,double v){
-    (void)p;I j=slot(id);
-    return j<0?0:controls[j].steps?(v>=0.5):v*100;
+/* The knob's own unit, from the same Blood function that writes its text. */
+static double asked(U id,double v,I ask){
+    I j=slot(id);W spare[24];
+    if(j>=0 && controls[j].steps)return v>=0.5;
+    return j>=0 && orng_text(spare,24,&v,1,4*j+ask)?v:0;
 }
-static double norm(void *p,U id,double v){
-    (void)p;I j=slot(id);
-    return j<0?0:controls[j].steps?(v>=0.5):v/100;
-}
+static double plain(void *p,U id,double v){(void)p;return asked(id,v,2);}
+static double norm(void *p,U id,double v){(void)p;return asked(id,v,3);}
 static I format(void *p,U id,double v,W *dst){
     I j=slot(id);
     if(!dst || j<0 || !(v>=0 && v<=1))return INVALID;
-    if(!controls[j].steps)return orng_text(dst,128,&v,1,0)?OK:NO;
+    if(!controls[j].steps)return orng_text(dst,128,&v,1,4*j)?OK:NO;
     char text[64];snprintf(text,sizeof text,"%.12g",plain(p,id,v));
     ov3_wide(dst,text);return OK;
 }
@@ -467,7 +467,7 @@ static I parse(void *p,U id,W *src,double *dst){
         double value=0;
         size_t n=0;
         while(n<128 && src[n])n++;
-        if(n==128 || !orng_text(src,n+1,&value,1,1))return NO;
+        if(n==128 || !orng_text(src,n+1,&value,1,4*j+1))return NO;
         *dst=value;return OK;
     }
     char text[128],*end;

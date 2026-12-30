@@ -8,6 +8,23 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 
 [Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
+## Make your own, alone or with a coding agent
+
+You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
+
+```sh
+git clone https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+sh get.sh
+python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
+cd ../mycomp && sh build.sh
+```
+
+[`get.sh`](get.sh) puts Blood, and on Debian or Ubuntu also clang, into your home folder. [`build.sh`](build.sh) builds the plug-in, checks that its settings come back, then plays eight seconds of music through it. You get `build/hear/1-before.wav` and `2-after.wav`, brought to the same average level, a [picture](hear.sh) of what changed, and the [next step](next.sh) for the music program on your computer. Nothing is sent anywhere and nothing opens by itself.
+
+Knobs can speak their own units. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows −18 dB, and `orng.vst3.real(CONTROLS[0], p[0])` gives your sound code that same number. `knob_log` does times and frequencies.
+
+On Windows the tools need a one-time setup, then `.\build.cmd` builds and checks. It writes the same two sounds and the picture. The list of music programs comes on Mac and Linux only. A build inside WSL makes a Linux plug-in, which Windows music programs do not load.
+
 ## Hear Glint on Windows 11 x64
 
 [Set up Blood, Python and the Windows compiler tools](WINDOWS.md). From PowerShell in this repository, run `.\build.cmd --listen`. Play `build\listen\open.wav` or add `build\listen` to your DAW's VST3 scan folders. Rescan and play **Glint** on a MIDI track.

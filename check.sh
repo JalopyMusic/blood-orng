@@ -24,13 +24,16 @@ part test env BLOOD_TEST_TIMEOUT_MS=120000 blood test --engine native --offline 
 mode=
 if test "$(uname -s)" = Darwin; then mode=--universal; fi
 starter() {
-    sh build.sh ${mode:+"$mode"} --test && python3 -EsB tests/unload/run.py build/dualgain.vst3 &&
-        sh tests/save/run.sh "$logs/save"
+    sh build.sh ${mode:+"$mode"} --test && sh hear.sh build/hear/1-before.wav | grep "own recording" &&
+        python3 -EsB tests/unload/run.py build/dualgain.vst3 && sh tests/save/run.sh "$logs/save"
 }
 part build starter
 part listen sh examples/listen.sh ${mode:+"$mode"}
+part facts sh next.sh --facts
+part report python3 -EsB tests/report/run.py
 wait
 part gameinput sh examples/gameinput/check.sh
+part hear python3 -EsB tests/hear/run.py
 part rude sh tests/rude/run.sh "$logs/rude"
 part new python3 -EsB tests/new/run.py
 part native python3 -EsB tests/native/run.py

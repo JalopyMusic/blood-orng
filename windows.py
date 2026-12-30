@@ -183,10 +183,27 @@ def starter(stage, dist, sound):
     for step in ("save", "open"):
         run(recall, step, plug, state)
     print("Reopened at 96 kHz. Controls and saved bytes match.")
+    # Sounds and picture belong to one build. They leave before the next one takes its place.
+    if (OUT / "hear").exists():
+        move(OUT / "hear", stage / "previous-hear")
     promote(plug)
     if sound:
         run(recall, "sound", OUT / plug.name, state)
         print("Stereo samples and bypass fade match check/sound.blood.")
+
+
+def hear(stage):
+    # The same listening as hear.sh: a short piece through the plug-in, two sounds and a picture.
+    folder = stage / "hear"
+    folder.mkdir()
+    play = stage / "play-hear.exe"
+    build(stage, "hear.main", play, "--release")
+    code = subprocess.run([play, OUT / (STARTER + ".vst3"), folder]).returncode
+    if code:
+        sys.exit(f"Listening to the plug-in failed (exit {code}).")
+    promote(folder)
+    print("Play build\\hear\\1-before.wav and 2-after.wav, or sound.wav of an instrument. picture.png shows what changed.")
+    print("Nothing was opened. AGENTS.md says how to finish with your person.")
 
 
 def checks(stage):
@@ -244,6 +261,7 @@ def main():
         print("Built without the recall check.")
         if (OUT / made.name).exists():
             print(OUT / made.name, "is still the last checked one.")
+        print("Nobody has heard or seen this quick build. Before you answer your person, run build.cmd without --build-only.")
         return
     run("blood.exe", "check", "--offline", "--frozen", "--db", stage / "check-db")
     if args.check:
@@ -251,6 +269,7 @@ def main():
         run(sys.executable, "-I", "tests/rude/windows.py", stage / "rude")
     if not args.listen:
         starter(stage, dist, args.test or args.check)
+        hear(stage)
     if args.listen or args.check:
         listen(stage, dist)
     if args.check:

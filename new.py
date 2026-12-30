@@ -30,12 +30,12 @@ for label in (args.title, args.vendor):
 # Give the processor and controller independent UUIDs once. The test pins both.
 ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSOR", "CONTROLLER")}
 files = [
-    ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
+    ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
-    "build.cmd", "windows.py",
+    "get.sh", "report.sh", "hear.sh", "next.sh", "facts.txt", "build.cmd", "windows.py",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
-for folder in ("pkg/sound", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host"):
+for folder in ("hear", "pkg/sound", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host"):
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
@@ -64,7 +64,7 @@ def transform(path, text):
             parser.error("Expected two factory vendor fields.")
         return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
     if path == "workspace.blood":
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check"]', text)
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check", "hear"]', text)
     if path == "windows.py":
         return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
@@ -83,13 +83,48 @@ def transform(path, text):
         return text.replace(f'b"{old_title}"', f'b"{args.title}"').replace(old_name, name)
     return text
 
+NOTES_FOR_AGENTS = """# TITLE, a VST3 plug-in made with ORNG
+
+Read NOTES.md first. It says what the person wants and what was tried.
+
+- The sound is `stereo` in `starter/main.blood`, in the language Blood. `export PATH="$HOME/blood-0.0.28:$PATH"`, then `blood guide style` and `blood map --sig pkg/sound` before you write.
+- `sh get.sh` once on a new computer. It belongs to what your person asked for and needs no question, unless they or your own rules want one. Mention that it put about 150 MB into the home folder, on Linux up to 150 MB more, and that deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. Then `sh build.sh`. It finds Blood in ~/blood-0.0.28, builds, checks that settings come back, plays music through the plug-in and lists what this computer has to hear and try it. Lines that begin with LOOK need a repair or a reason.
+- Knobs with real units: `orng.vst3.knob` and `knob_log`, read with `orng.vst3.real`. See the comment above `CONTROLS`.
+- **On Windows** build in Windows itself with `.\\build.cmd`, also in the new project. The setup in https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md installs Git, Python and Microsoft's compiler, so ask your person before it. It also writes the two sounds and the picture. `get.sh`, `hear.sh`, `next.sh` and `report.sh` are for Mac and Linux. A build inside WSL makes a Linux plug-in that no Windows music program loads.
+- Never change the class IDs, the control IDs or the bundle identifier. Saved projects find the plug-in by them.
+- In the sound code: no allocation, no locks, no files.
+- `sh build.sh --test` compares with `check/sound.blood`. Write the samples your design should give, worked out apart from the code.
+- Your person may not be a programmer. Ask, and wait for the yes, before you copy anything into a plug-in folder (also the ones in the home folder), open a program, use the screen or spend anything. Say what you did not check.
+
+When the sound is ready, finish like this:
+
+1. Run `sh build.sh` without `--build-only`. Look at `build/hear/picture.png` yourself, without opening a window on their screen. An instrument has none. Repair every LOOK line, or say why it is meant to be so.
+2. Tell your person in plain words what they have, and give them the two sounds from `build/hear` to compare, or the one sound of an instrument. No file talk beyond that. If they have a recording of their own, a guitar or a drum loop, `sh hear.sh their-file.wav` plays that through the plug-in.
+3. Say which of their music programs can load it, and what nobody has tried yet.
+4. End with a question: which of the two sounds they like better, or how they like the one sound of an instrument, and what bothers them. If a music program was found, offer to put it in there. If the build also names something that can use the screen, offer to have it tried there the way a musician would. Say that this uses their screen for some minutes, that the maker of that tool sees the screen, and that it may count against their plan. Wait for the yes, and have private windows closed first.
+5. Give a screen helper a person and a goal, no clicks: "You make music at home. Load it on a drum loop, make the drums better, compare it on and off, save, close, open the project again. Tell me what confused you and whether your settings came back." With two versions, do not say which is new.
+6. Write what they want for the sound and what you learned into NOTES.md. No names, nothing private: it goes along when the project is shared. If the kit got in your way, `sh report.sh` writes a report without names, paths or code. Add one sentence, show it to them, and they decide about posting it.
+"""
+
 data = {}
 for p in files:
     origin = p.replace("starter/", base + "/", 1) if p.startswith("starter/") else p
     data[p] = transform(p, (source / origin).read_text(encoding="utf-8"))
+data["AGENTS.md"] = NOTES_FOR_AGENTS.replace("TITLE", args.title).replace("KIT", source.name)
+data["CLAUDE.md"] = "@AGENTS.md\n"
+data["NOTES.md"] = f"""# {args.title}: what we know so far
+
+What the person wants, in their own words:
+
+What they liked and disliked when they heard it:
+
+What was tried and did not work:
+
+What nobody has checked yet: a real music program, other systems.
+"""
 target.mkdir()
 for path, content in data.items():
     dest = target / path
     dest.parent.mkdir(exist_ok=True, parents=True)
     dest.write_text(content, encoding="utf-8")
-print(f"Created {target}\nKeep both IDs. Build there with build.cmd on Windows or sh build.sh on Mac and Linux.")
+print(f"Created {target}\nKeep both IDs. Write the sound in starter/main.blood, then build there with sh build.sh, on Windows with build.cmd. AGENTS.md there has the rest.")

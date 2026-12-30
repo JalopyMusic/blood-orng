@@ -1,0 +1,145 @@
+namespace hear
+
+// Up to twenty seconds, left and right in turn. Empty when the file cannot be read.
+struct Recording { rate: u32, sound: Vec<f32> }
+
+fn number(b: [u8], at: u64, bytes: u64) -> u32 {
+    let x = 0u32
+    for i in 0..bytes { x |= b[at+i].to_u32() << (8*i).to_u32() }
+    x
+}
+
+// WAV with 16, 24 or 32 bit whole numbers or 32 bit floats, one channel or more.
+fn recording(b: [u8]) -> Recording {
+    let sound: Vec<f32> = []
+    let rate = RATE
+    let kind = 0u32
+    let channels = 0u64
+    let bytes = 0u64
+    if b.len() < 44 || number(b, 0, 4) != 0x46464952 || number(b, 8, 4) != 0x45564157 { return Recording { rate, sound } }
+    let at = 12u64
+    while at+8 <= b.len() {
+        let name = number(b, at, 4)
+        let size = std.num.min(number(b, at+4, 4).to_u64(), b.len()-at-8)
+        at += 8
+        if name == 0x20746d66 && size >= 16 {
+            kind = number(b, at, 2)
+            channels = number(b, at+2, 2).to_u64()
+            rate = number(b, at+4, 4)
+            bytes = number(b, at+14, 2).to_u64()/8
+            if kind == 0xfffe && size >= 26 { kind = number(b, at+24, 2) }
+        }
+        if name == 0x61746164 {
+            let good = (kind == 1 && bytes >= 2 && bytes <= 4) || (kind == 3 && bytes == 4)
+            if !good || channels == 0 || rate < 8000 || rate > 384000 { break }
+            let frames = std.num.min(size/(channels*bytes), 20*rate.to_u64())
+            for n in 0..frames {
+                for c in 0..2u64 {
+                    let from = at + (n*channels + std.num.min(c, channels-1))*bytes
+                    let raw = number(b, from, bytes)
+                    let x = if kind == 3 { std.f32.from_bits(raw) } else {
+                        // Put the sign bit on top, then scale to one.
+                        ((raw << (32-8*bytes).to_u32()).cast_signed().to_f64()/2147483648.0).to_f32()
+                    }
+                    sound.push(x)
+                }
+            }
+            break
+        }
+        at += size + size%2
+    }
+    Recording { rate, sound }
+}
+
+fn wav(sound: [f32], rate: u32, gain: f64) -> Vec<u8> {
+    let bytes = (2*sound.len()).to_u32()
+    let w: Vec<u8> = []
+    w.push_bytes(b"RIFF")
+    w.push_u32_le(36+bytes)
+    w.push_bytes(b"WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00")
+    w.push_u32_le(rate)
+    w.push_u32_le(4*rate)
+    w.push_bytes(b"\x04\x00\x10\x00data")
+    w.push_u32_le(bytes)
+    for x in sound {
+        let v = ((x.to_f64()*gain).clamp(-1.0, 1.0)*32767.0).round().to_i32()
+        w.push((v & 255).to_u8())
+        w.push(((v >> 8) & 255).to_u8())
+    }
+    w
+}
+
+// A grey and orange picture, one byte per pixel, three shades.
+struct Picture { width: u64, height: u64, dots: Vec<u8> }
+
+fn picture(width: u64, height: u64) -> Picture { Picture { width, height, dots: Vec.filled(width*height, 0u8) } }
+
+fn Picture.column(mut p: Picture, x: u64, from: u64, to: u64, shade: u8) {
+    let y = from
+    while y <= to && y < p.height { p.dots[y*p.width+x] = shade; y += 1 }
+}
+
+fn table() -> Vec<u32> {
+    let t: Vec<u32> = []
+    for i in 0..256u64 {
+        let c = i.to_u32()
+        for k in 0..8 { c = if c & 1 == 1 { 0xedb88320u32 ^ (c >> 1) } else { c >> 1 } }
+        t.push(c)
+    }
+    t
+}
+
+fn push_be(mut w: Vec<u8>, x: u32) {
+    w.push((x >> 24).to_u8())
+    w.push(((x >> 16) & 255).to_u8())
+    w.push(((x >> 8) & 255).to_u8())
+    w.push((x & 255).to_u8())
+}
+
+fn chunk(mut w: Vec<u8>, crc: [u32], kind: [u8], body: [u8]) {
+    push_be(mut w, body.len().to_u32())
+    let sum = 0xffffffffu32
+    for b in kind { sum = crc[((sum ^ b.to_u32()) & 255).to_u64()] ^ (sum >> 8) }
+    for b in body { sum = crc[((sum ^ b.to_u32()) & 255).to_u64()] ^ (sum >> 8) }
+    w.push_bytes(kind)
+    w.push_bytes(body)
+    push_be(mut w, sum ^ 0xffffffffu32)
+}
+
+// PNG with stored, uncompressed blocks. Every viewer reads it.
+fn Picture.png(p: Picture) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    for y in 0..p.height {
+        raw.push(0u8)
+        for x in 0..p.width { raw.push(p.dots[y*p.width+x]) }
+    }
+    let packed: Vec<u8> = [0x78u8, 1]
+    let a = 1u32
+    let b = 0u32
+    for d in raw { a = (a + d.to_u32()) % 65521; b = (b + a) % 65521 }
+    let at = 0u64
+    while at < raw.len() {
+        let n = std.num.min(65535u64, raw.len()-at)
+        packed.push(if at+n == raw.len() { 1u8 } else { 0u8 })
+        packed.push((n & 255).to_u8())
+        packed.push((n >> 8).to_u8())
+        packed.push(((65535-n) & 255).to_u8())
+        packed.push(((65535-n) >> 8).to_u8())
+        packed.push_bytes(raw[at..at+n])
+        at += n
+    }
+    push_be(mut packed, (b << 16) | a)
+    let crc = table()
+    let head: Vec<u8> = []
+    push_be(mut head, p.width.to_u32())
+    push_be(mut head, p.height.to_u32())
+    head.push_bytes(b"\x08\x03\x00\x00\x00")
+    let w: Vec<u8> = []
+    w.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut w, crc, b"IHDR", head)
+    // Background, guide line, before, after, change in level.
+    chunk(mut w, crc, b"PLTE", b"\xfb\xf6\xee\xd8\xcf\xc2\x6b\x72\x80\xe8\x5d\x0c\xa3\x14\x2a")
+    chunk(mut w, crc, b"IDAT", packed)
+    chunk(mut w, crc, b"IEND", b"")
+    w
+}

@@ -1,0 +1,16 @@
+# What next.sh knows about other people's programs. One per line, fields split by |
+# kind | name | where to look, several split by ; | what it means for a plug-in | when we last saw it be true, and how
+# Names and places only. next.sh never opens these programs and never reads anything inside them.
+# sh next.sh --facts lists the lines that are older than 180 days. It only warns: an old line is no fault of yours. A line without a date is an error.
+daw-mac|REAPER|/Applications/REAPER.app|vst3|2026-12-30 plug-ins of this kit loaded, saved and reopened
+daw-mac|Bitwig Studio|/Applications/Bitwig Studio.app|vst3|2026-12-30 found in this place
+daw-mac|Ableton Live|/Applications/Ableton Live*.app|vst3|2026-12-30 found in this place
+daw-mac|Logic Pro|/Applications/Logic Pro.app|au|2026-12-30 found in this place, takes Audio Units only
+daw-mac|GarageBand|/Applications/GarageBand.app|au|2026-12-30 found in this place, takes Audio Units only
+daw-linux|REAPER|/opt/REAPER/reaper;~/opt/REAPER/reaper;~/REAPER/reaper|vst3|2026-12-30 a usual place, not seen by us yet
+daw-linux|Bitwig Studio|/opt/bitwig-studio|vst3|2026-12-30 a usual place, not seen by us yet
+screen-mac|Skydive in the ChatGPT app|~/.codex/skydive/Skydive.app|sees the screen as video|2026-12-30 found in this place
+screen-mac|Claude desktop app|/Applications/Claude.app|has computer use, when its person turns it on|2026-12-30 found in this place
+screen-any|cua-driver|cua-driver|clicks and reads windows in the background|2026-12-30 used on a Mac
+agent-any|Claude Code|claude|another maker's eyes|2026-12-30 this command name
+agent-any|Codex|codex|another maker's eyes|2026-12-30 this command name

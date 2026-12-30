@@ -4,12 +4,29 @@ case "$(uname -s)-$(uname -m)" in
     Darwin-arm64|Linux-x86_64|Linux-aarch64) ;;
     *) echo "Use Apple silicon on macOS 15 or later, or Linux on x86_64 or arm64." >&2; exit 2 ;;
 esac
+# A whole release on PATH comes first. If one of its files is missing there, the one from get.sh counts.
+parts="std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt"
+whole=yes
+blood --version 2>/dev/null | grep -q '^blood 0\.0\.28 ' || whole=
+for part in $parts; do test -r "$(dirname "$(command -v blood || echo ./none)")/$part" || whole=; done
+if test -z "$whole" && test -x "$HOME/blood-0.0.28/blood"; then
+    export PATH="$HOME/blood-0.0.28:$PATH"
+fi
+if test "$(uname -s)" = Linux && ! { command -v clang && command -v ld.lld && { command -v llvm-ar || command -v ar; }; } >/dev/null; then
+    for clang_bin in "$HOME"/.local/share/orng/clang/usr/lib/llvm-*/bin; do
+        if test -x "$clang_bin/clang"; then PATH="$clang_bin:$PATH"; export PATH; fi
+    done
+    if ! { command -v clang && command -v ld.lld; } >/dev/null; then
+        echo "clang and lld are missing. Run sh get.sh here. It needs no password." >&2
+        exit 2
+    fi
+fi
 tool=$(command -v blood || true)
 if ! test -x "$tool" || ! "$tool" --version | grep '^blood 0\.0\.28 '; then
-    echo "Put the unpacked Blood 0.0.28 directory on PATH." >&2
+    echo "Blood 0.0.28 is missing. Run sh get.sh here. It needs no password. Or put its unpacked folder on PATH." >&2
     exit 2
 fi
-for part in std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
+for part in $parts; do
     if ! test -r "$(dirname "$tool")/$part"; then
         echo "Missing $part beside blood. Use the full release directory on PATH." >&2
         exit 2
@@ -17,15 +34,9 @@ for part in std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
 done
 if test "$(uname -s)" = Linux; then
     export BLOOD_CPU=generic  # The tests run the same code as the plug-in.
-    for part in clang ld.lld; do
-        if ! command -v "$part" >/dev/null; then
-            echo "Cannot find $part. Install Clang 16 or newer and LLD, on Ubuntu 24.04 or newer with: sudo apt install clang lld" >&2
-            exit 2
-        fi
-    done
     version=$(clang -dumpversion)
     if test "${version%%.*}" -lt 16; then
-        echo "This is Clang $version. Blood needs 16 or newer." >&2
+        echo "This is Clang $version. Blood needs 16 or newer, which Ubuntu has from 24.04 on." >&2
         exit 2
     fi
 fi

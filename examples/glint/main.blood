@@ -21,7 +21,7 @@ pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLA
 
 @export("orng_text")
 pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
-    orng.vst3.parameter_text(DISPLAY, mut chars, mut value, parse)
+    orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse)
 }
 
 @export("orng_packet")

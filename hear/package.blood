@@ -1,0 +1,5 @@
+Package {
+    name: "hear"
+    entry: "hear.main"
+    deps: [Dep { name: "orng.vst3host", allow_ffi: true }]
+}

@@ -29,6 +29,42 @@ fn settings(fx: orng.vst3host.Instance) -> bool
     ids.len() > 0
 }
 
+// The number a knob shows, and half of its last digit. Words such as "off" have none.
+fn figure(text: str) -> Option<(f64, f64)> {
+    let whole = 0.0f64
+    let step = 1.0f64
+    let digits = 0u64
+    let dot = false
+    for i in 0..std.text.len(text) {
+        let c = std.text.byte(text, i)
+        if c == 45 && i == 0 { continue }
+        if c == 46 && !dot { dot = true; continue }
+        if c < 48 || c > 57 { return .None }
+        digits += 1
+        whole = whole*10.0 + (c-48).to_f64()
+        if dot { step /= 10.0 }
+    }
+    if digits == 0 { return .None }
+    let x = whole*step
+    .Some((if std.text.byte(text, 0) == 45 { -x } else { x }, 0.5*step))
+}
+
+// A host may show the text of a knob or its plain number. Both have to say the same.
+fn agrees(fx: orng.vst3host.Instance) -> bool
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    for id in knobs(fx)? {
+        for x in [0.0f64, 0.25, 0.5, 0.75, 1.0] {
+            let plain = fx.plain(id, x)?
+            if (fx.normalized(id, plain)? - x).abs() > 0.000001 { return false }
+            match figure(fx.display(id, x)?) {
+                .Some(shown) => { if (shown.0 - plain).abs() > shown.1 + 0.000001 { return false } }
+                .None => {}
+            }
+        }
+    }
+    true
+}
+
 fn save(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let classes = orng.vst3host.scan(path)?
@@ -37,6 +73,7 @@ fn save(path: str, file: str) -> u8
     defer orng.vst3host.Instance.close(move fx)
     let ids = knobs(fx)?
     if ids.len() == 0 { return 4 }
+    if !agrees(fx)? { return 14 }
     let out = [0.0f32; 4]
     for i in 0..ids.len() {
         fx.edit(ids[i], target(i))?

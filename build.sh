@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build a new bundle, check it in two processes and only then replace the last result.
-# --build-only leaves out the check and writes to build/preview instead.
+# Then play music through it (hear.sh) and say what comes next (next.sh).
+# --build-only leaves out the check and the listening and writes to build/preview instead.
 set -eu
 cd "$(dirname "$0")"
 mode=native
@@ -29,6 +30,7 @@ if test "${1:-}" = --build-only; then
     place "$out/preview"
     echo "Built without the recall check: $out/preview/$pkg.vst3"
     if test -e "$out/$pkg.vst3"; then echo "$out/$pkg.vst3 is still the last checked one."; fi
+    echo 'Nobody has heard or seen this quick build. Before you answer your person, run sh build.sh without --build-only.'
     exit
 fi
 blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
@@ -39,6 +41,7 @@ verify() {
             save/3) echo "The class IDs differ between the starter and check/main.blood." >&2 ;;
             save/4) echo "No editable continuous control was found. Add a knob in starter/main.blood." >&2 ;;
             save/8) echo "The control edits did not reach the controller before saving." >&2 ;;
+            save/14) echo "A knob shows one number and tells the host another." >&2 ;;
             open/9) echo "The saved control values were missing before the first audio block." >&2 ;;
             open/11) echo "The restored controls changed during the first audio block." >&2 ;;
             open/12) echo "Saving again produced different state bytes." >&2 ;;
@@ -52,10 +55,15 @@ verify() {
 verify save
 verify open
 echo 'Reopened at 96 kHz. Controls and saved bytes match.'
+# Sounds and picture belong to one build. They leave before the next one takes its place.
+if test -e "$out/hear"; then mv "$out/hear" "$stage/previous-hear"; fi
 place "$out"
 echo "Built $out/$pkg.vst3"
-if test "$#" -eq 1; then
+if test "${1:-}" = --test; then
     bundle="$out/$pkg.vst3"
     verify sound
     echo 'Stereo samples and bypass fade match check/sound.blood.'
 fi
+echo
+sh hear.sh
+sh next.sh

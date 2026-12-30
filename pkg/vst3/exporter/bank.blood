@@ -1,6 +1,6 @@
 namespace orng.vst3
 
-/// Continuous controls map normalized 0..1 to 0..100 percent. Switches
+/// A control() shows 0 to 100. For dB, ms, Hz or 4:1 use knob(). Switches
 /// have two values. Choose IDs once and keep them when reordering controls.
 pub struct Control {
     pub id: u32
@@ -8,14 +8,20 @@ pub struct Control {
     pub initial: f64
     pub switched: bool
     pub bypass: bool
+    // The real range and unit, for knob() and knob_log(). See knob.blood.
+    pub low: f64
+    pub high: f64
+    pub even: bool
+    pub unit: str
+    pub decimals: u32
 }
 
 pub fn control(id: u32, name: str, initial: f64) -> Control {
-    Control { id, name: name.clone(), initial, switched: false, bypass: false }
+    Control { id, name: name.clone(), initial, switched: false, bypass: false, low: 0.0, high: 0.0, even: false, unit: "", decimals: 0 }
 }
 
 pub fn toggle(id: u32, name: str, bypass: bool) -> Control {
-    Control { id, name: name.clone(), initial: 0.0, switched: true, bypass }
+    Control { id, name: name.clone(), initial: 0.0, switched: true, bypass, low: 0.0, high: 0.0, even: false, unit: "", decimals: 0 }
 }
 
 priv fn accepted(c: Control, v: f64) -> bool {
@@ -27,7 +33,7 @@ priv fn schema(controls: [Control]) -> bool {
     let switches = 0u64
     for i in 0..controls.len() {
         let c = controls[i]
-        if c.id > 0x7fffffff || !label(std.bytes.of_str(c.name)) || !accepted(c, c.initial) { return false }
+        if c.id > 0x7fffffff || !label(std.bytes.of_str(c.name)) || !sensible(c) || !accepted(c, c.initial) { return false }
         if c.bypass {
             if !c.switched || c.initial != 0.0 { return false }
             switches += 1
@@ -101,7 +107,15 @@ fn read_number(text: [u16], suffix: [u8], mut value: [f64]) -> i32 {
 
 pub fn parameter_text(style: Display, mut text: [u16], mut value: [f64], parse: i32) -> i32 {
     if value.len() != 1 { return 0 }
-    if parse == 1 { return read_number(text, std.bytes.of_str(style.unit), mut value) }
+    // The edge sends four times the knob's place plus what it asks, see text().
+    // A plug-in whose knobs all look alike may pass that on as it is.
+    let ask = parse%4
+    if ask >= 2 {
+        if !value[0].is_finite() { return 0 }
+        value[0] = if ask == 2 { value[0]*100.0 } else { value[0]/100.0 }
+        return 1
+    }
+    if ask == 1 { return read_number(text, std.bytes.of_str(style.unit), mut value) }
     write_number(mut text, value[0], style.decimals)
 }
 
@@ -125,7 +139,12 @@ pub fn parameters_as(controls: [Control], style: Display, mut data: [u8]) -> i32
             data[at+260+2*j] = text[j]
         }
         if c.switched { data[at+772] = 1 } else {
-            for j in 0..suffix.len() { data[at+516+2*j] = suffix[j] }
+            let own = std.bytes.of_str(c.unit)
+            if ranged(c) {
+                for j in 0..own.len() { data[at+516+2*j] = own[j] }
+            } else {
+                for j in 0..suffix.len() { data[at+516+2*j] = suffix[j] }
+            }
         }
         put(mut data, at+776, c.initial.to_bits(), 8)
         data[at+788] = 1
