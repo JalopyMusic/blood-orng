@@ -19,8 +19,9 @@ pub struct Open {
     tops: Vec<f64> // for a choice its last option, otherwise 0
     width: f64
     height: f64
-    lift: Option<u32> = .None // a pad that a helper pressed comes up with the next picture
-    down: Vec<u32> = [] // the parameters that are pads and down now: a finger and the space bar can be on the same one
+    lift: Option<u32> = .None // a pad that a helper pressed comes up with the next picture, a note a little later
+    lift_at: u64 = 0
+    down: Vec<u32> = [] // the parameters and notes that are pads and down now: a finger and the space bar can be on the same one
 }
 
 /// What keeps this window from working in a plug-in, or "" when nothing does. For a test.
@@ -28,6 +29,7 @@ pub fn hostable(win: Window) -> str {
     let items = (win.items)(win.width, win.height, win.values[..])
     if !orng.hands.valid(items[..]) { return "two controls have the same ID" }
     for i in 0..win.values.len() { if !(win.values[i] >= 0.0) { return "value ${i} is not a number from 0 on" } }
+    if win.notes > 0 && win.notes.to_u64() < win.values.len() { return "the notes begin at ID ${win.notes}, and that is a value" }
     let most = tops(win)
     for i in 0..win.values.len() { if win.values[i] > most[i].max(1.0) { return "value ${i} starts at ${win.values[i]}, and the host knows 0 to 1 only" } }
     ""
@@ -103,15 +105,15 @@ fn happened(mut o: Open, win: Window, e: orng.vst3.WindowEvent, values: [f64], m
             orng.hands.refuse(mut o.hands, mut items[..], e.control.to_u32(), mine[e.control.to_u64()])
         }
         orng.vst3.WINDOW_FRAME => {
-            lifted(mut o, mut mine, mut reply)
+            if o.lift is .Some(id) && note(win, id) is .Some(_) && short(mut o, e.time_ns) { reply.again = 1 } else { lifted(mut o, win, mut mine, mut reply) }
             heard(mut o, win, items[..], meters, mut reply)
         }
         _ => if translated(e) is .Some(event) {
             // The next picture may never come.
-            if e.kind == orng.vst3.WINDOW_CANCEL_ALL { lifted(mut o, mut mine, mut reply) }
+            if e.kind == orng.vst3.WINDOW_CANCEL_ALL { lifted(mut o, win, mut mine, mut reply) }
             let actions = orng.hands.handle(mut o.hands, mut items[..], event)
             if o.hands.used { reply.used = 1 }
-            asked(mut o, actions[..], mut mine, mut reply)
+            asked(mut o, win, actions[..], mut mine, mut reply)
             if e.kind == orng.vst3.WINDOW_WHEEL { reply.used = 0; turned(o, items[..], actions[..], mut mine, mut reply) }
         }
     }
@@ -171,9 +173,10 @@ fn translated(e: orng.vst3.WindowEvent) -> Option<orng.hands.Event> {
 }
 
 // The calls for the host, and the new values for the picture.
-fn asked(mut o: Open, actions: [orng.hands.Action], mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
+fn asked(mut o: Open, win: Window, actions: [orng.hands.Action], mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
     for a in actions {
         let i = a.id.to_u64()
+        if note(win, a.id) is .Some(key) { played(mut o, a, key, mut reply); continue }
         if i >= mine.len() { continue }
         match a.kind {
             .Begin => { let _ = reply.begin(a.id.to_i32()) }
@@ -201,6 +204,24 @@ fn asked(mut o: Open, actions: [orng.hands.Action], mut mine: Vec<f64>, mut repl
             _ => {}
         }
     }
+}
+
+// The note of a pad, when it has one.
+fn note(win: Window, id: u32) -> Option<u32> { if win.notes > 0 && id >= win.notes && id - win.notes < 128 { .Some(id - win.notes) } else { .None } }
+const FIRM: f64 = 0.8 // a mouse does not say how hard
+fn played(mut o: Open, a: orng.hands.Action, key: u32, mut reply: orng.vst3.WindowReply) {
+    if a.kind == .Down {
+        if !o.down.contains(a.id) { o.down.push(a.id) }
+        let _ = reply.play(key, if a.pressure > 0.0 { a.pressure } else { FIRM })
+    } else if (a.kind == .Up || a.kind == .Cancel) && !orng.hands.held(o.hands, a.id, -1) {
+        o.down = [k for k in o.down if k != a.id]
+        let _ = reply.stop(key)
+    }
+}
+// A helper presses for one moment. A note needs a fifth of a second to be heard.
+fn short(mut o: Open, now: u64) -> bool {
+    if o.lift_at == 0 { o.lift_at = now + 200000000 }
+    now < o.lift_at
 }
 
 // Asks for what looks different from the last time.
@@ -322,6 +343,13 @@ fn helped(mut o: Open, win: Window, id: u32, option: i32, what: u32, value: f64,
         let k = id.to_u64()
         if k >= mine.len() {
             if what != orng.vst3.ACT_PRESS { return false }
+            if note(win, id) is .Some(key) {
+                let _ = reply.play(key, FIRM)
+                o.lift = .Some(id)
+                o.lift_at = 0
+                reply.again = 1
+                return true
+            }
             pressed(mut o, mut all[..], i)
         } else {
             let to = match what {
@@ -359,9 +387,11 @@ fn pressed(mut o: Open, mut all: [orng.hands.Control], i: u64) {
     let _ = orng.hands.handle(mut o.hands, mut all, key)
     o.hands = before
 }
-fn lifted(mut o: Open, mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
+fn lifted(mut o: Open, win: Window, mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
     let id = o.lift ?? return
     o.lift = .None
+    if orng.hands.held(o.hands, id, -1) { return } // a hand took it over, and lets it go itself
+    if note(win, id) is .Some(key) { let _ = reply.stop(key); return }
     mine[id.to_u64()] = 0.0
     // The edge ended the press together with the request, so this is an edit of its own.
     let _ = reply.begin(id.to_i32())

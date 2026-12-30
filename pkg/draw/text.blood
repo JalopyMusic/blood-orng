@@ -1,8 +1,9 @@
 namespace orng.draw
 
-/// Text in Inter, any size. Letters, digits and punctuation of ASCII, and ° · – × ∞ −.
+/// Text at any size: `Regular` and `Bold` for names and values, `Black` for the name of the instrument, `Mono` for
+/// displays, scales and numbers, each as wide as the next. Letters, digits and punctuation of ASCII, and ° · – × ∞ −.
 @derive(Copy)
-pub enum Weight { Regular, Bold }
+pub enum Weight { Regular, Bold, Black, Mono }
 
 @derive(Copy)
 pub enum Align { Left, Center, Right }
@@ -40,6 +41,46 @@ pub fn Canvas.best(mut c: Canvas, tries: [str], a: orng.hands.Area, size: f64, w
     false
 }
 
+/// The largest circle in the area that leaves room for these numbers all round, for `Canvas.scale`. It always keeps room for
+/// three characters at the sides, so knobs of one row come out alike whatever their numbers are.
+pub fn reach(marks: [str], a: orng.hands.Area, size: f64) -> f64 {
+    let r = a.h*0.5 - size*1.16
+    for i in 0..marks.len() {
+        let turn = (-0.375 + 0.75*i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0))*std.f64.TAU
+        let out = turn.sin().abs()
+        if out < 0.1 { continue }
+        let wide = width(marks[i], size, .Mono).max(width("000", size, .Mono))
+        r = r.min((a.w*0.5 - wide*0.5)/out - size*0.45 - wide*0.5)
+    }
+    r.max(1.0)
+}
+
+/// Numbers round a dial in the middle of `a`, evenly from its lower left end to its lower right one, just outside the circle of
+/// radius `r` round x, y. A number that leaves the area is `spilled`, since the next dial may stand there.
+pub fn Canvas.scale(mut c: Canvas, marks: [str], a: orng.hands.Area, x: f64, y: f64, r: f64, size: f64, color: u32) {
+    for i in 0..marks.len() {
+        let turn = (-0.375 + 0.75*i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0))*std.f64.TAU
+        let wide = width(marks[i], size, .Mono)
+        let left = x + turn.sin()*(r + size*0.45 + wide*0.5) - wide*0.5
+        if (left < a.x - 1.0 || left + wide > a.x + a.w + 1.0) && c.spilled == "" { c.spilled = marks[i].clone() }
+        c.write(marks[i], left, y - turn.cos()*(r + size*0.8) + size*0.36, size, .Mono, color)
+    }
+}
+
+/// A sound in the area, louder upwards and downwards from its middle. `wave` has the lowest and the highest value,
+/// each -1 to 1, of every column, one after the other. What lies behind `now`, 0 to 1, stands back.
+pub fn Canvas.wave(mut c: Canvas, a: orng.hands.Area, wave: [f64], now: f64, color: u32) {
+    let columns = wave.len()/2
+    if columns == 0 || a.w <= 0.0 { return }
+    let one = a.w/columns.to_f64()
+    let mid = a.y + a.h*0.5
+    for i in 0..columns {
+        let low = mid - wave[i*2].max(-1.0).min(1.0)*a.h*0.5
+        let high = mid - wave[i*2 + 1].max(-1.0).min(1.0)*a.h*0.5
+        c.fill(orng.hands.area(a.x + one*i.to_f64(), high - 0.6, one, (low - high).max(0.0) + 1.2), 0.0, color, if i.to_f64() < now*columns.to_f64() { 1.0 } else { 0.4 })
+    }
+}
+
 /// Words starting at x, standing on the line y. `alpha` below 1 prints them thinly. A size of zero or less draws nothing.
 pub fn Canvas.write(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight: Weight, color: u32, alpha: f64 = 1.0) {
     // Also refuses numbers that are none, and places no window has.
@@ -63,16 +104,21 @@ fn slot(ch: u32, weight: Weight) -> u64 {
         0x2212 => 100
         _ => if ch >= 32 && ch < 127 { (ch - 32).to_u64() } else { 31 }
     }
-    match weight { .Regular => n, .Bold => n + GLYPH_COUNT }
+    match weight { .Regular => n, .Bold => n + GLYPH_COUNT, .Black => n + 2*GLYPH_COUNT, .Mono => n + 3*GLYPH_COUNT }
 }
 
 fn info(i: u64) -> i32 {
     let b = i*4
+    if b >= GLYPHS.len() {
+        let m = b - GLYPHS.len()
+        return (MORE_GLYPHS[m].to_u32() | (MORE_GLYPHS[m + 1].to_u32() << 8) | (MORE_GLYPHS[m + 2].to_u32() << 16) | (MORE_GLYPHS[m + 3].to_u32() << 24)).to_i32()
+    }
     (GLYPHS[b].to_u32() | (GLYPHS[b + 1].to_u32() << 8) | (GLYPHS[b + 2].to_u32() << 16) | (GLYPHS[b + 3].to_u32() << 24)).to_i32()
 }
 
 fn outline(i: u64) -> f64 {
-    let v = OUTLINES[i*2].to_i64() + OUTLINES[i*2 + 1].to_i64()*256
+    let b = i*2
+    let v = if b < OUTLINES.len() { OUTLINES[b].to_i64() + OUTLINES[b + 1].to_i64()*256 } else { MORE_OUTLINES[b - OUTLINES.len()].to_i64() + MORE_OUTLINES[b - OUTLINES.len() + 1].to_i64()*256 }
     (if v >= 32768 { v - 65536 } else { v }).to_f64()
 }
 
@@ -85,7 +131,7 @@ fn glyph(mut c: Canvas, mut room: [f32], n: u64, x: f64, y: f64, k: f64, color: 
     let contours = info(n*3 + 2)
     if contours == 0 { return }
     // The box of this letter, so that no empty cell is cleared or added up.
-    let f = fit(k)
+    let f = fit(k, n/GLYPH_COUNT)
     let foot = if f.small { y.round() } else { y }
     let x0 = std.f64.MAX
     let y0 = std.f64.MAX
@@ -219,13 +265,16 @@ fn put(mut cells: [f32], i: u64, v: f64) { cells[i] = cells[i] + v.to_f32() }
 // Small letters stand on whole pixels: the foot, the height of an x and the height of a capital.
 // Between them the outline is stretched a little. Widths stay as they are at every scale.
 @derive(Copy)
-struct Fit { small: bool, k: f64, low: f64, high: f64 }
+struct Fit { small: bool, k: f64, x: f64, cap: f64, low: f64, high: f64 }
 
-fn fit(k: f64) -> Fit { Fit { small: k*2048.0 < 16.0, k, low: (1118.0*k).round(), high: (1490.0*k).round() } }
+fn fit(k: f64, face: u64) -> Fit {
+    let (x, cap) = match face { 2 => (1081.0f64, 1409.0f64), 3 => (1024.0f64, 1434.0f64), _ => (1118.0f64, 1490.0f64) } // height of an x and of a capital
+    Fit { small: k*2048.0 < 16.0, k, x, cap, low: (x*k).round(), high: (cap*k).round() }
+}
 
 fn Fit.rise(f: Fit, u: f64) -> f64 {
     if !f.small { return u*f.k }
     // The round letters reach a hair over the line. That hair would be a grey row.
-    let v = if u.abs() < 26.0 { 0.0 } else if (u - 1130.0).abs() < 14.0 { 1118.0 } else if (u - 1502.0).abs() < 14.0 { 1490.0 } else { u }
-    if v <= 0.0 { v*f.k } else if v <= 1118.0 { v*f.low/1118.0 } else { f.low + (v - 1118.0)*(f.high - f.low)/372.0 }
+    let v = if u.abs() < 26.0 { 0.0 } else if (u - f.x - 12.0).abs() < 14.0 { f.x } else if (u - f.cap - 12.0).abs() < 14.0 { f.cap } else { u }
+    if v <= 0.0 { v*f.k } else if v <= f.x { v*f.low/f.x } else { f.low + (v - f.x)*(f.high - f.low)/(f.cap - f.x) }
 }

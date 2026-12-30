@@ -80,7 +80,7 @@ pub fn case(mut c: orng.draw.Canvas, t: Theme) {
 pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) { solid(mut c, a, 8.0, -0.6, orng.panel.satin(t.well)) }
 
 /// A turned knob. Its name and eleven marks are printed on the plate, its value glows under it.
-pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, marks: [str] = []) {
     let a = k.area
     let value = k.value
     let l = look(h, k)
@@ -90,12 +90,15 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     c.text(caps(k.name), head, small, .Bold, .Center, ink_on(t))
     let x = s.x + s.w*0.5
     let y = s.y + s.h*0.5
-    let r = s.w*0.5
+    let figures = (small*0.85).min(14.0).max(8.5)
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
     let print = ink_on(t)
-    for i in 0..11u64 {
-        let (dx, dy) = aim(i.to_f64()/10.0)
-        let from = if i % 5 == 0 { 0.80 } else { 0.87 }
-        c.line(x + dx*r*from, y + dy*r*from, x + dx*r*0.98, y + dy*r*0.98, (r*0.035).max(1.2), print, if i % 5 == 0 { 1.0 } else { 0.75 })
+    let (steps, each) = if marks.len() > 0 { (12u64, 3u64) } else { (10u64, 5u64) }
+    c.scale(marks, a, x, y, r, figures, print)
+    for i in 0..steps + 1 {
+        let (dx, dy) = aim(i.to_f64()/steps.to_f64())
+        let from = if i % each == 0 { 0.80 } else { 0.87 }
+        c.line(x + dx*r*from, y + dy*r*from, x + dx*r*0.98, y + dy*r*0.98, (r*0.035).max(1.2), print, if i % each == 0 { 1.0 } else { 0.75 })
     }
     let body = r*0.66
     let v = view(c)
@@ -231,6 +234,18 @@ pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, 
     c.text(caps(k.name), g.inset(g.h*0.1).bottom(t.small*1.4, 0.0).0, t.small, .Bold, .Left, 0x17191b)
 }
 
+/// A pad in a colour of its own. `value` is how bright it is lit.
+pub fn drum(mut c: orng.draw.Canvas, k: orng.hands.Control, color: u32, h: orng.hands.Hands, t: Theme, note: str = "") {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    let g = a.inset((a.w.min(a.h)*0.05).max(3.0))
+    rubber_pad(mut c, g, color, orng.draw.mix(color, 0xffffff, 0.55), level, l, t)
+    let inside = g.inset(g.w.min(g.h)*0.1)
+    c.text(caps(k.name), inside.bottom(t.small*1.5, 0.0).0, fitted(caps(k.name), inside, t.small, 9.0), .Bold, .Left, 0x17191b)
+    c.text(note, inside.top(t.small*1.2, 0.0).0, t.small*0.9, .Mono, .Right, 0x17191b)
+}
+
 const SWEEP: f64 = 0.133 // how far the needle goes to each side, in turns
 
 /// Gain reduction in a deep black frame. Wide: a lit paper dial with a needle. Tall: a column of lamps behind glass.
@@ -295,7 +310,7 @@ pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64
     c.line(p.x + p.w*0.18, p.y + p.h*0.62, p.x + p.w*0.42, p.y + p.h*0.2, p.h*0.16, 0xffffff, 0.07)
 }
 
-/// A wave on a small display with its own pixels: bright where it has played, a white line where it plays.
+/// A wave on a small display with its own pixels: bright where it has played, a white line where it plays, none at rest.
 pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
     solid(mut c, a, 8.0, 1.2, orng.panel.satin(0x18191b))
     let g = a.inset(7.0)
@@ -307,7 +322,7 @@ pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64,
         let tall = std.num.max((rows.to_f64()*peaks[i].max(0.0).min(1.0)*0.9).to_u64(), 1)
         orng.panel.block(mut frame[..], cols, i*3, (rows - tall)/2, 2, tall, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { dim })
     }
-    orng.panel.block(mut frame[..], cols, std.num.min((now.max(0.0)*cols.to_f64()).to_u64(), cols - 1), 0, 1, rows, 0xffffff)
+    if now > 0.0 && now < 1.0 { orng.panel.block(mut frame[..], cols, std.num.min((now.max(0.0)*cols.to_f64()).to_u64(), cols - 1), 0, 1, rows, 0xffffff) }
     screen(mut c, g, frame[..], cols)
 }
 
@@ -319,4 +334,24 @@ pub fn screen(mut c: orng.draw.Canvas, a: orng.hands.Area, frame: [u32], cols: u
     let d = orng.panel.Display { x: a.x/MM, y: a.y/MM, w: a.w/MM, h: a.h/MM, cols, rows: frame.len()/cols }
     let light = lamp(c)
     d.paint(mut c.px, v, clip, light, frame, 1.0)
+}
+
+/// A display that shows a sound: `wave` as `Canvas.wave` takes it, `marks` for the time under it, `title` in its corner.
+pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64, marks: [str], title: str, t: Theme) {
+    solid(mut c, a, 7.0, 0.8, orng.panel.satin(0x0d0e0e))
+    let glass = a.inset(5.0)
+    solid(mut c, glass, 4.0, -0.8, orng.panel.glass(t.screen))
+    let g = glass.inset(10.0)
+    let size = t.small*0.92
+    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
+    for i in 0..marks.len() {
+        let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+        let x = plot.x + plot.w*part
+        c.fill(orng.hands.area(x - 0.5, plot.y, 1.0, plot.h), 0.0, orng.draw.mix(t.accent, t.screen, 0.35), 0.3)
+        if i > 0 && i + 1 < marks.len() && x + orng.draw.width(marks[i], size, .Mono)*0.5 > last { continue } // no room beside the last one
+        c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, orng.draw.mix(t.accent, t.screen, 0.35))
+    }
+    c.wave(plot, wave, now, t.accent)
+    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.accent)
 }

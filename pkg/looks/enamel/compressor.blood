@@ -24,6 +24,9 @@ pub fn real(i: u64, v: f64) -> f64 {
     match i { 0 => v*60.0 - 60.0, 1 => 20.0f64.pow(v), 2 => 0.1*1000.0f64.pow(v), 3 => 10.0*100.0f64.pow(v), _ => v*24.0 }
 }
 
+/// Five numbers for the scale of a knob.
+fn marks(i: u64) -> Vec<str> { [enamel.brief(real(i, j.to_f64()*0.25)) for j in 0..5u64] }
+
 fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
     let (_name, meter, knobs) = split(w, h)
     let all: Vec<orng.hands.Control> = [orng.hands.dial(i.to_u32(), NAMES[i], words(i, values[i]), knobs.pack(NAMES.len(), 10.0, 0.78, i), values[i]) for i in 0..NAMES.len()]
@@ -36,9 +39,10 @@ fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands,
     enamel.case(mut c, t)
     let all = c.area()
     let (name, meter, _knobs) = split(all.w, all.h)
-    c.text("Holdfast", name, name.h*0.85, .Bold, .Left, t.ink)
+    let title = "Holdfast"
+    c.text(title, name, enamel.fitted(title, name, name.h*0.85, t.normal, .Black), .Black, .Left, t.ink)
     enamel.reduction(mut c, meter, live[0], 24.0, t)
-    for i in 0..at.len() { if at[i].role == .Dial { enamel.knob(mut c, at[i], h, t) } }
+    for i in 0..at.len() { if at[i].role == .Dial { enamel.knob(mut c, at[i], h, t, marks(i)[..]) } }
 }
 
 pub fn window() -> orng.window.Window { orng.window.Window { width: 760.0, height: 460.0, values: [0.7f64, 0.463, 0.667, 0.54, 0.0], items, paint, local: true } }

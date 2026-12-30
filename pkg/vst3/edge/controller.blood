@@ -20,6 +20,7 @@ pub fn format(this: u64, id: u32, v: f64, to: u64) -> i32 {
         let c = card(unit(this))
         let .Some(j) = slot(c, id) else { return invalid() }
         if to == 0 || !(v >= 0.0 && v <= 1.0) { return invalid() }
+        if plays(c) { return if inst_format(j, v, to) { OK } else { NO } }
         if stepped(c, j) {
             orng.native.write_wide(to, if v >= 0.5 { b"1" } else { b"0" }, 128)
             return OK
@@ -34,6 +35,7 @@ pub fn parse(this: u64, id: u32, from: u64, to: u64) -> i32 {
         let c = card(unit(this))
         let .Some(j) = slot(c, id) else { return invalid() }
         if from == 0 || to == 0 { return invalid() }
+        if plays(c) { return if inst_parse(j, from, to) { OK } else { NO } }
         let n = 0u64
         while n < 128 && get<u16>(from + 2*n) != 0 { n = n + 1 }
         if n == 128 { return NO }
@@ -59,6 +61,7 @@ pub fn parse(this: u64, id: u32, from: u64, to: u64) -> i32 {
 /// The knob's own unit, from the same function that writes its text.
 priv fn asked(c: u64, id: u32, v: f64, ask: i32) -> f64 needs { std.Unsafe, orng.native.Plugin } {
     let .Some(j) = slot(c, id) else { return 0.0 }
+    if plays(c) { return if ask == 2 { orng.native.Plugin.inst_plain(j.to_i32(), v) } else { orng.native.Plugin.inst_norm(j.to_i32(), v) } }
     if stepped(c, j) { return step(v) }
     let spare = [0u16; 24]
     let value = [v]

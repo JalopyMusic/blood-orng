@@ -238,7 +238,7 @@ fn keep_loaded(u: u64, doc: u64, serial: u64) -> [u64; 2] needs { std.Unsafe, or
 }
 
 // As many bytes as the stream has, up to n.
-priv fn pull_bytes(stream: u64, to: u64, n: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+fn pull_bytes(stream: u64, to: u64, n: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     let call = orng.native.method(stream, STREAM_READ)
     let at = 0u64
     while at < n {

@@ -1,0 +1,58 @@
+namespace pads
+
+// The plug-in of tests/play: a simple instrument without meters. It writes the notes it hears into its left
+// channel, two samples each: the key and how hard, below 0 for a release. The right channel is its parameter.
+const PROCESSOR: [u8; 16] = b"\x90\x1d\x5e\x33\x72\xa4\x4b\x0f\x8c\x16\xe9\x27\x64\xbb\x0a\xf1"
+const CONTROLLER: [u8; 16] = b"\x1b\xe8\x40\x9a\xd5\x02\x47\x6c\xa3\x7f\x38\xc0\x5d\x91\xe6\x24"
+const CONTROLS: [orng.vst3.Control; 2] = [orng.vst3.control(100, "Pad", 0.0), orng.vst3.toggle(101, "Bypass", true)]
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "", decimals: 2 }
+const ROOM: u64 = 240
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Pads", b"Pad", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64], ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, tell)
+}
+// How many numbers wait, how many are told, the numbers.
+fn tell(mut s: [f64], _f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    for n in 0..notes.len()/6 {
+        let at = s[0].to_u64()
+        if at + 2 <= ROOM { s[2 + at] = notes[n*6 + 2]; s[3 + at] = notes[n*6 + 1]; s[0] += 2.0 }
+    }
+    let out = 0.0
+    if s[1] < s[0] { out = s[2 + s[1].to_u64()]; s[1] += 1.0 } else { s[0] = 0.0; s[1] = 0.0 }
+    orng.vst3.Stereo { left: out, right: p[0] }
+}
+
+// The left button is a pad for note 60. The right one asks for more than there is room for, and on the right
+// half it lets everything go and presses 41 keys.
+@export("orng_window_open")
+pub fn window_open(_data: u64) -> u64 { 7 }
+@export("orng_window_close")
+pub fn window_close(_window: u64) { }
+@export("orng_window_size")
+pub fn window_size(_window: u64, mut points: [i32]) -> i32 { for i in 0..points.len() { points[i] = 100 }; 1 }
+@export("orng_window_event")
+pub fn window_event(_window: u64, mut e: orng.vst3.WindowEvent, _values: [f64], _readings: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    if e.kind == orng.vst3.WINDOW_PRESS {
+        if e.button == 2 && e.x > 50.0 { let _ = reply.act([9, 0, 0, 0, 0, 0, 0, 0]); for i in 0..41u32 { let _ = reply.play(i + 1, 0.25) } }
+        else if e.button == 2 { for i in 0..64u32 { let _ = reply.play(64 + i, 0.25) } }
+        else { let _ = reply.play(60, 0.75) }
+    }
+    if e.kind == orng.vst3.WINDOW_RELEASE && e.button != 2 { let _ = reply.stop(60) }
+    1
+}
+@export("orng_window_paint")
+pub fn window_paint(_window: u64, mut rgb: [u32], _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _scale: f64, _now: u64, _values: [f64], _readings: [f64]) -> i32 {
+    for i in 0..rgb.len() { rgb[i] = 0x406080 }
+    1
+}
+@export("orng_gesture")
+pub fn gesture(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 { orng.vst3.gesture(mut dial, event, x, y, current) }

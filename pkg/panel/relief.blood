@@ -51,6 +51,9 @@ pub fn sweep(u: f64, v: f64) -> f64 {
 //   edge   width of the rounded shoulder
 //   crown  how much the top bulges (0 flat, 0.2 a soft cushion)
 //   cast   length of the shadow it throws
+//   wall   height of a straight side under the shoulder of a raised shape.
+//          It shows only when the eye is off (View.seen): then the top
+//          appears moved and the near side stands under it, in shade.
 @derive(Copy)
 pub struct Relief {
     pub shape: Shape,
@@ -59,6 +62,15 @@ pub struct Relief {
     pub crown: f64,
     pub cast: f64,
     pub material: Material,
+    pub wall: f64 = 0.0,
+}
+
+// How far the eye sees the flat top (or the floor) of this relief moved.
+pub fn Relief.top_moved(r: Relief, v: View) -> (f64, f64) {
+    let o = v.moved(r.rise, 0.55*r.edge)
+    if r.rise <= 0.0 || r.wall <= 0.0 { return o }
+    let w = v.moved(r.wall, r.wall*0.5)
+    (o.0 + w.0, o.1 + w.1)
 }
 
 pub fn Relief.raised(shape: Shape, rise: f64, material: Material) -> Relief {
@@ -68,7 +80,8 @@ pub fn Relief.raised(shape: Shape, rise: f64, material: Material) -> Relief {
 // The millimetre box this relief can change, shadow included.
 pub fn Relief.bounds(r: Relief) -> (f64, f64, f64, f64) {
     let b = r.shape.bounds()
-    let m = if r.rise > 0.0 { r.cast*1.6 + 0.8 } else { 0.3 }
+    // A straight side lets the top stand out over the foot by up to half its height.
+    let m = if r.rise > 0.0 { r.cast*1.6 + 0.8 + pos(r.wall)*0.5 } else { 0.3 }
     (b.0 - m, b.1 - m, b.2 + m, b.3 + m)
 }
 
@@ -103,6 +116,15 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
     let kx = r.crown/half_w
     let ky = r.crown/half_h
     let norm = 1.0/(light.ambient + (1.0 - light.ambient)*light.z)
+    // The eye a little off: the top (or the floor) appears moved by ox, oy,
+    // the foot stays. Kept under 0.55 of the shoulder, so that the top stays
+    // inside the foot and the search below settles.
+    let (ox, oy) = v.moved(r.rise, 0.55*r.edge)
+    let leans = ox != 0.0 || oy != 0.0
+    // A straight side moves top and shoulder as one, out over the foot.
+    let (wx, wy) = v.moved(if raised && r.wall > 0.0 { r.wall } else { 0.0 }, pos(r.wall)*0.5)
+    let walled = wx != 0.0 || wy != 0.0
+    let wall_far = (wx*wx + wy*wy).sqrt().max(0.001)
     // A top without a crown has only as many colours as the grain has
     // leanings: worked out here, once. The slow fall of the lamp's light is
     // then one factor, taken every 32 pixels and joined by straight lines.
@@ -120,9 +142,9 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
     for row in area.y0..area.y1 {
         let y = v.top + (row.to_f64() + 0.5)*pixel
         let at = row*v.w
-        let top = r.shape.inner(y, deep)
-        let from = if top.0 > top.1 { area.x1 } else { std.num.max(((top.0 - v.left)*v.scale + 0.5).ceil().max(0.0).to_u64(), area.x0) }
-        let to = if top.0 > top.1 { area.x1 } else { std.num.min(((top.1 - v.left)*v.scale - 0.5).floor().max(0.0).to_u64(), area.x1) }
+        let top = r.shape.inner(y - oy - wy, deep)
+        let from = if top.0 > top.1 { area.x1 } else { std.num.max(((top.0 + ox + wx - v.left)*v.scale + 0.5).ceil().max(0.0).to_u64(), area.x0) }
+        let to = if top.0 > top.1 { area.x1 } else { std.num.min(((top.1 + ox + wx - v.left)*v.scale - 0.5).floor().max(0.0).to_u64(), area.x1) }
         let piece = area.x1
         let fall = 1.0
         let step = 0.0
@@ -160,15 +182,21 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
             }
             let hit = r.shape.reach(x, y)
             if raised {
-                if hit.d > reach { continue }
-                let cover = unit(0.5 - hit.d*v.scale)
+                // With a straight side the eye sees the foot and, moved, the
+                // top: the part is where either is.
+                let up = if walled { r.shape.reach(x - wx, y - wy) } else { hit }
+                let out = if up.d < hit.d { up.d } else { hit.d }
+                if out > reach { continue }
+                let cover = unit(0.5 - out*v.scale)
                 let keep = 1.0
                 if cover < 1.0 {
                     let sd = r.shape.distance(x - sx, y - sy)
-                    let shade = 0.50*ramp(soft, -soft, sd)
-                    let near = pos(hit.d)/(0.25 + 0.2*lift)
+                    // Sharp where the part stands on the panel, wider away from it.
+                    let wide = pixel + (soft - pixel)*(0.15 + 0.95*unit(out/r.cast))
+                    let shade = 0.50*ramp(wide, -wide, sd)
+                    let near = pos(out)/(0.25 + 0.2*lift)
                     // Fades to nothing at the edge of bounds, so a repaint leaves no seam.
-                    let contact = 0.42/(1.0 + near*near)*ramp(reach, reach*0.55, hit.d)
+                    let contact = 0.42/(1.0 + near*near)*ramp(reach, reach*0.55, out)
                     keep = (1.0 - shade)*(1.0 - contact)
                 }
                 if cover <= 0.0 {
@@ -186,12 +214,21 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
                 let n = lean(grit(x, y), grain)
                 let under = unpack(px[at + col]).scaled(keep)
                 if cover > 0.0 {
-                    let u = pos(-hit.d/r.edge)
+                    // Which place of the part this pixel shows: with the eye
+                    // straight above, the one under it.
+                    let at_part = if leans { r.seen_at(x - wx, y - wy, ox, oy) } else { up }
+                    let u = pos(-at_part.d/r.edge)
                     let slope = if u < 1.0 { steep*(u*std.f64.HALF_PI).cos() } else { 0.0 }
-                    let tx = hit.gx*slope + (x - c.0)/half_w*r.crown + n.0
-                    let ty = hit.gy*slope + (y - c.1)/half_h*r.crown + n.1
+                    let tx = at_part.gx*slope + (x - c.0)/half_w*r.crown + n.0
+                    let ty = at_part.gy*slope + (y - c.1)/half_h*r.crown + n.1
                     let top = m.lit(light, tx, ty, rest).scaled(light.gain(x, y))
                     if m.mirror > 0.0 { top = top.lifted(m.mirror*sweep((x - sb.0)/(2.0*half_w), (y - sb.1)/(2.0*half_h))) }
+                    if walled && up.d > -0.5*pixel {
+                        // The straight side: it faces outward, so the near
+                        // one gets only the room's light, darker toward the foot.
+                        let side = m.lit(light, hit.gx*6.0 + n.0, hit.gy*6.0 + n.1, rest).scaled(light.gain(x, y)*(1.0 - 0.3*unit(up.d/wall_far)))
+                        top = side.over(top, unit(0.5 - up.d*v.scale))
+                    }
                     under = under.over(top, cover)
                 }
                 px[at + col] = put(under, col, row)
@@ -199,12 +236,14 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
                 let cover = unit(0.5 - hit.d*v.scale)
                 if cover <= 0.0 { continue }
                 let n = lean(grit(x, y), grain)
-                let u = pos(-hit.d/r.edge)
+                let at_part = if leans { r.seen_at(x, y, ox, oy) } else { hit }
+                let u = pos(-at_part.d/r.edge)
                 let slope = if u < 1.0 { steep*(u*std.f64.HALF_PI).cos() } else { 0.0 }
-                let tx = -hit.gx*slope + n.0
-                let ty = -hit.gy*slope + n.1
+                let tx = -at_part.gx*slope + n.0
+                let ty = -at_part.gy*slope + n.1
                 // The wall on the lamp's side keeps the floor beside it dark.
-                let sd = r.shape.distance(x + sx, y + sy)
+                let fu = if u < 1.0 { quarter(u) } else { 1.0 }
+                let sd = r.shape.distance(x - ox*fu + sx, y - oy*fu + sy)
                 let shade = 0.55*ramp(-soft, soft, sd)
                 let floor = m.lit(light, tx, ty, rest).scaled((1.0 - shade)*light.gain(x, y))
                 if m.mirror > 0.0 { floor = floor.lifted(m.mirror*sweep((x - sb.0)/(2.0*half_w), (y - sb.1)/(2.0*half_h))) }
@@ -212,6 +251,31 @@ pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light)
             }
         }
     }
+}
+
+// The place of the part that the eye sees at x, y when its top appears
+// moved by ox, oy: a place at part of the full height appears moved by that
+// part. Begun at the top, the highest answer, and settled in three steps.
+fn Relief.seen_at(r: Relief, x: f64, y: f64, ox: f64, oy: f64) -> Reach {
+    let hit = r.shape.reach(x - ox, y - oy)
+    let was = 1.0
+    for _ in 0..3u32 {
+        let u = pos(-hit.d/r.edge)
+        if u >= 1.0 { return hit }
+        let part = quarter(u)
+        // Settled to a fiftieth of the way: nothing more to find.
+        if (part - was).abs() < 0.02 { return hit }
+        was = part
+        hit = r.shape.reach(x - ox*part, y - oy*part)
+    }
+    hit
+}
+
+// The sine of u quarter turns, u from 0 to 1, to within 0.0002: the height
+// of a shoulder at u of its width.
+fn quarter(u: f64) -> f64 {
+    let q = u*u
+    u*(1.5707963 - q*(0.6459641 - q*(0.0796926 - q*0.0046818)))
 }
 
 pub fn unpack(p: u32) -> orng.draw.Ink { orng.draw.ink(p) }

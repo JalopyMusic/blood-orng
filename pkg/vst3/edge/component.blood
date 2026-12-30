@@ -12,6 +12,8 @@ pub fn query(this: u64, id: u64, out: u64) -> i32 {
             else if !edit && matches(id, PROCESSOR) { u + AUDIO_FACE }
             else if !edit && matches(id, CONTEXT) { u + CONTEXT_FACE }
             else if matches(id, CONNECTION) { u + LINK_FACE }
+            else if edit && plays(card(u)) && matches(id, MIDI_MAP) { u + MIDI_FACE }
+            else if edit && plays(card(u)) && matches(id, EXPRESSION) { u + EXPRESSION_FACE }
             else { 0 }
         put<u64>(out, face)
         if face == 0 { return no_interface() }
@@ -67,7 +69,7 @@ pub fn mode(_this: u64, mode: i32) -> i32 { if mode >= 0 && mode <= 2 { OK } els
 fn buses(c: u64, media: i32, direction: i32) -> i32 needs { std.Unsafe } {
     let instrument = get<u8>(c + KIND) == INSTRUMENT
     if media == AUDIO && direction == OUTPUT { return 1 }
-    if media == AUDIO && direction == INPUT && !instrument { return 1 }
+    if media == AUDIO && direction == INPUT { return if !instrument || takes_sound(c) { 1 } else { 0 } }
     if media == EVENTS && direction == INPUT && instrument { 1 } else { 0 }
 }
 fn has_bus(c: u64, media: i32, direction: i32, i: i32) -> bool needs { std.Unsafe } {
@@ -86,7 +88,10 @@ pub fn bus(this: u64, media: i32, direction: i32, i: i32, to: u64) -> i32 {
         put<i32>(to, media)
         put<i32>(to + 4, direction)
         put<i32>(to + 8, if media == EVENTS { 16 } else if get<u64>(u + LAYOUT) == MONO { 1 } else { 2 })
-        put<u32>(to + BUS_FLAGS, 1)
+        // An instrument's input is a side chain, off until the host turns it on.
+        let beside = media == AUDIO && direction == INPUT && plays(card(u))
+        put<i32>(to + BUS_TYPE, if beside { 1 } else { 0 })
+        put<u32>(to + BUS_FLAGS, if beside { 0 } else { 1 })
         let name: [u8] = if media == EVENTS { b"Notes" } else if direction == OUTPUT { b"Out" } else { b"In" }
         orng.native.write_wide(to + BUS_NAME, name, 128)
         OK
@@ -110,6 +115,7 @@ pub fn active(this: u64, on: u8) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         let u = unit(this)
         if on == 0 { rest(u); rest_meters(u) }
+        if plays(card(u)) { if on == 0 { inst_rest(u) }; return OK }
         if get<u32>(card(u) + HAS_MEMORY) == 0 { return OK }
         let old = get<u64>(u + MEMORY)
         put<u64>(u + MEMORY, 0)
@@ -136,6 +142,10 @@ pub fn load(this: u64, stream: u64) -> i32 {
 pub fn layout(this: u64, from: u64, inputs: i32, to: u64, outputs: i32) -> i32 {
     provide { std.Unsafe } {
         let u = unit(this)
+        if plays(card(u)) { // stereo, with its input or without
+            if outputs != 1 || to == 0 || get<u64>(to) != STEREO { return NO }
+            return if inputs == 0 || (inputs == 1 && takes_sound(card(u)) && from != 0 && get<u64>(from) == STEREO) { OK } else { NO }
+        }
         if inputs != buses(card(u), AUDIO, INPUT) || outputs != 1 || to == 0 { return NO }
         let speakers = get<u64>(to)
         if inputs != 0 && (from == 0 || get<u64>(from) != speakers) { return NO }
@@ -159,8 +169,9 @@ pub fn supports(_this: u64, bits: i32) -> i32 { if bits == 0 || bits == 1 { OK }
 pub fn latency(_this: u64) -> u32 { 0 }
 @c_fn("oe3_tail")
 pub fn tail(this: u64) -> u32 {
-    provide { std.Unsafe, orng.native.Plugin } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         let u = unit(this)
+        if plays(card(u)) { return inst_tail(u) }
         let rate = get<f64>(u + RATE)
         if get<u32>(card(u) + HAS_TAIL) != 0 { return orng.native.Plugin.tail(rate) }
         if get<u8>(card(u) + KIND) == INSTRUMENT { (rate*0.15).ceil().to_u32() } else { 0 }
@@ -168,18 +179,19 @@ pub fn tail(this: u64) -> u32 {
 }
 @c_fn("oe3_setup")
 pub fn setup(this: u64, from: u64) -> i32 {
-    provide { std.Unsafe, orng.native.Native } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         if from == 0 { return invalid() }
         let s = get<Setup>(from)
         if s.bits < 0 || s.bits > 1 || s.max < 1 || s.max > 1048576 { return invalid() }
         if !(s.rate > 0.0 && s.rate <= 10000000.0) { return invalid() }
         let u = unit(this)
         let c = card(u)
+        if plays(c) { return inst_setup(u, s) }
         let capacity = if s.max > MIN_POINTS { s.max } else { MIN_POINTS }
         let slots = get<i32>(c + COUNT)*2*capacity
         let notes = if get<u8>(c + KIND) != INSTRUMENT { 0 } else if capacity > 65536 { capacity } else { 65536 }
         let sound = 2*s.max.to_u64()
-        let io = orng.native.Native.calloc(sound + slots.to_u64() + 6*notes.to_u64(), 8)
+        let io = orng.native.Native.calloc(sound + slots.to_u64() + 6*(notes.to_u64() + if notes == 0 { 0 } else { 2*TAP_ROOM }), 8)
         if io == 0 { return broken() }
         orng.native.Native.free(get<u64>(u + IO))
         put<Setup>(u + SETUP, s)
@@ -200,11 +212,15 @@ pub fn start(this: u64, on: u8) -> i32 {
         if on != 0 { return OK }
         rest(u)
         rest_meters(u)
+        if plays(card(u)) { return OK } // its notes end when it is switched off
         let memory = get<u64>(u + MEMORY)
         if memory != 0 { orng.native.Plugin.clear(memory) }
         OK
     }
 }
-/// IProcessContextRequirements: the sound asks for no tempo or position.
+/// IProcessContextRequirements: only a sound that asks for the song gets it. Beat,
+/// bar, tempo, meter and whether it plays.
 @c_fn("oe3_requested")
-pub fn requested(_this: u64) -> u32 { 0 }
+pub fn requested(this: u64) -> u32 {
+    provide { std.Unsafe } { if (get<u32>(card(unit(this)) + WANTS) & 2) != 0 { 4 | 8 | 64 | 128 | 1024 } else { 0 } }
+}

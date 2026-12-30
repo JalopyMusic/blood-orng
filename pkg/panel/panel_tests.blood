@@ -338,3 +338,200 @@ test "a display shown smaller than life keeps the light of every thin line" {
     }
     assert least > 0.45 && most < 0.75 && least > most*0.9
 }
+
+// A photograph is taken a little from the front. The parts then show their
+// near sides, and everything else a panel relies on must still hold.
+fn eye_parts() -> (Key, Fader, Knob, Pad) {
+    let key = Key { x: 4.0, y: 4.0, w: 14.0, h: 8.0, cap: plastic(0x596066), glow: orng.draw.ink(0xd9ecff), level: 0.6, press: 0.0, bar: false, gap: 0.35, side: 1.6 }
+    let fader = Fader { x: 30.0, y: 8.0, travel: 14.0, cap_w: 8.0, cap_h: 10.0, cap: plastic(0xecedeb), value: 0.4 }
+    let knob = Knob { x: 12.0, y: 26.0, r: 6.0, top: 0.6, height: 9.0, body: plastic(0xe4e6e5), cap: orng.draw.ink(0x8fa3b5), bar: orng.draw.ink(0xffffff), ribs: 24, pointer: true, turn: 0.3 }
+    let pad = Pad.square(24.0, 30.0, 14.0).lit(orng.draw.ink(0xff7a1a), 0.7).pressed(0.4)
+    (key, fader, knob, pad)
+}
+
+fn eye_paint(mut px: [u32], v: View, clip: Rect, turn: f64) {
+    let (key, fader, knob, pad) = eye_parts()
+    key.seat(mut px, v, clip, lamp())
+    key.letters(mut px, v, clip, "KEEP")
+    fader.paint(mut px, v, clip, lamp())
+    Knob { turn, ..knob }.paint(mut px, v, clip, lamp())
+    pad.paint(mut px, v, clip, lamp())
+}
+
+test "with the eye a little off, pieces still equal the whole and bounds still hold everything" {
+    let v = view(270, 300, 6.0).seen(-0.05, -0.3)
+    let whole = sheet(270, 300, 0x445566)
+    eye_paint(mut whole[..], v, v.whole(), 0.3)
+    let pieces = sheet(270, 300, 0x445566)
+    for part in 0..12u64 {
+        eye_paint(mut pieces[..], v, Rect { x0: (part % 3)*90, y0: (part / 3)*75, x1: (part % 3)*90 + 90, y1: (part / 3)*75 + 75 }, 0.3)
+    }
+    assert whole == pieces
+    let (key, fader, knob, pad) = eye_parts()
+    let boxes = [v.touch(key.bounds(), v.whole()), v.touch(fader.bounds(), v.whole()), v.touch(knob.bounds(), v.whole()), v.touch(pad.bounds(), v.whole())]
+    let changed = 0u64
+    for row in 0..300u64 {
+        for col in 0..270u64 {
+            if whole[row*270 + col] == 0x445566 { continue }
+            changed = changed + 1
+            let held = false
+            for b in boxes { if col >= b.x0 && col < b.x1 && row >= b.y0 && row < b.y1 { held = true } }
+            assert held
+        }
+    }
+    assert changed > 20000
+}
+
+test "with the eye a little off a key shows its near side in shade and its top stands out over the far edge" {
+    let plain = view(140, 100, 6.0)
+    let off = plain.seen(0.0, -0.3)
+    let a = sheet(140, 100, 0xd0d0d0)
+    let b = sheet(140, 100, 0xd0d0d0)
+    let (key, _fader, _knob, _pad) = eye_parts()
+    key.seat(mut a[..], plain, plain.whole(), lamp())
+    key.seat(mut b[..], off, off.whole(), lamp())
+    // The middle of the cap is the same flat top in both.
+    let mid = 48*140 + 66
+    assert a[mid] == b[mid]
+    // A quarter millimetre inside the near edge (y 12): from the front that
+    // is the straight side, in shade, much darker than the top. And the side
+    // is as tall as the eye sees it: 0.8 mm inside the edge the top has not
+    // begun yet from the front, while straight above it has.
+    let near = 70*140 + 66
+    assert bright(b[near])*10 < bright(b[mid])*7
+    let inner = 67*140 + 66
+    assert bright(b[inner]) + 60 < bright(a[inner])
+    // A quarter millimetre beyond the far edge (y 4): straight above there is
+    // only the dark gap, from the front the cap stands over it.
+    let far = 22*140 + 66
+    assert bright(a[far]) < 120 && bright(b[far]) > bright(a[far]) + 100
+    // The foot has not moved: a millimetre and a half outside, nothing differs
+    // but the shadow, and three millimetres outside nothing at all.
+    let away = 96*140 + 66
+    assert a[away] == b[away]
+}
+
+test "a turn changes a knob only inside the box it names for turning" {
+    let v = view(270, 300, 6.0).seen(-0.05, -0.3)
+    let a = sheet(270, 300, 0x445566)
+    let b = sheet(270, 300, 0x445566)
+    eye_paint(mut a[..], v, v.whole(), 0.1)
+    eye_paint(mut b[..], v, v.whole(), 0.9)
+    let (_key, _fader, knob, _pad) = eye_parts()
+    let box = v.touch(knob.turning(), v.whole())
+    let differ = 0u64
+    for row in 0..300u64 {
+        for col in 0..270u64 {
+            if a[row*270 + col] == b[row*270 + col] { continue }
+            differ = differ + 1
+            assert col >= box.x0 && col < box.x1 && row >= box.y0 && row < box.y1
+        }
+    }
+    assert differ > 500
+}
+
+test "a pad lit white at full strength keeps its shape and never burns out to plain white" {
+    let v = view(120, 120, 6.0)
+    let px = sheet(120, 120, 0x15171b)
+    let pad = Pad.square(3.0, 3.0, 14.0).lit(orng.draw.ink(0xffffff), 1.0)
+    pad.paint(mut px[..], v, v.whole(), lamp())
+    let white = 0u64
+    let lowest = 765u64
+    let highest = 0u64
+    for row in 24..96u64 {
+        for col in 24..96u64 {
+            let p = px[row*120 + col]
+            if p == 0xffffff { white = white + 1 }
+            if bright(p) < lowest { lowest = bright(p) }
+            if bright(p) > highest { highest = bright(p) }
+        }
+    }
+    // Inside the pad's top: bright, not burnt, and the light still falls off from the middle.
+    assert white == 0
+    assert lowest > 560 && highest < 750 && highest > lowest + 12
+}
+
+fn signed(sign: Sign) -> Vec<u32> {
+    let v = view(160, 100, 8.0)
+    let px = sheet(160, 100, 0xd2d5d2)
+    let key = Key { x: 3.0, y: 2.0, w: 14.0, h: 8.0, cap: plastic(0x596066), glow: orng.draw.ink(0xffffff), level: 1.0, press: 0.0, bar: false, sign }
+    key.paint(mut px[..], v, v.whole(), lamp(), "IGNORED")
+    px
+}
+
+test "a key shows a sign in place of its word: a square, a triangle that points right, a bar, a cross" {
+    let plain = signed(.Word)
+    let stop = signed(.Stop)
+    let play = signed(.Play)
+    let minus = signed(.Minus)
+    let plus = signed(.Plus)
+    // The key's middle is at 10 mm, 6 mm: pixel 80, 48. The sign is 3.6 mm high.
+    let mid = 48*160 + 80
+    assert bright(stop[mid]) > 600 && bright(play[mid]) > 600 && bright(minus[mid]) > 600 && bright(plus[mid]) > 600
+    // 1.3 mm up and to the right of the middle: inside the square only.
+    let corner = 38*160 + 90
+    assert bright(stop[corner]) > 600 && bright(play[corner]) < 400 && bright(minus[corner]) < 400 && bright(plus[corner]) < 400
+    // 1.3 mm up and to the left: the square and the triangle's wide end.
+    let wide = 38*160 + 71
+    assert bright(play[wide]) > 600 && bright(minus[wide]) < 400
+    // Straight above the middle the cross has its upright, the bar has none.
+    let above = 40*160 + 80
+    assert bright(plus[above]) > 600 && bright(minus[above]) < 400
+    // The word given with a sign is not printed, and a key without one prints it.
+    let differ = 0u64
+    for i in 0..plain.len() { if plain[i] != stop[i] { differ = differ + 1 } }
+    assert differ > 200
+    // Piece by piece as once.
+    let v = view(160, 100, 8.0)
+    let px = sheet(160, 100, 0xd2d5d2)
+    let key = Key { x: 3.0, y: 2.0, w: 14.0, h: 8.0, cap: plastic(0x596066), glow: orng.draw.ink(0xffffff), level: 1.0, press: 0.0, bar: false, sign: .Play }
+    key.paint(mut px[..], v, Rect { x0: 0, y0: 0, x1: 83, y1: 100 }, lamp(), "")
+    key.paint(mut px[..], v, Rect { x0: 83, y0: 0, x1: 160, y1: 47 }, lamp(), "")
+    key.paint(mut px[..], v, Rect { x0: 83, y0: 47, x1: 160, y1: 100 }, lamp(), "")
+    assert px == play
+}
+
+fn blue(p: u32) -> u64 { (p & 255).to_u64() }
+
+test "a thick pad stays grey and shows its lamp as a line at its edge, wider on the side the eye looks at" {
+    let v = View { w: 240, h: 240, scale: 10.0, left: 0.0, top: 0.0 }.seen(0.0, -0.3)
+    let px = sheet(240, 240, 0x17172c)
+    let pad = Pad { through: 0.06, skirt: 0.45, crown: 0.22, mottle: 0.035, shade: 0.22, ..Pad.square(2.0, 2.0, 20.0) }.lit(orng.draw.ink(0x2a35ff), 1.0)
+    pad.paint(mut px[..], v, v.whole(), lamp())
+    // The middle of the face (12 mm, 12 mm) stays grey: blue hardly above red.
+    let mid = px[120*240 + 120]
+    assert red(mid) > 120 && blue(mid) < red(mid) + 40
+    // Just inside the lower edge (y 21.8) the lamp shows: strong blue, little red.
+    let low = px[218*240 + 120]
+    assert blue(low) > 200 && red(low) < 120
+    // The line is wider below (toward the eye) than above: count blue rows in one column.
+    let above = 0u64
+    let below = 0u64
+    for row in 20..60u64 { let p = px[row*240 + 120]; if blue(p) > 180 && red(p) < 130 { above = above + 1 } }
+    for row in 180..222u64 { let p = px[row*240 + 120]; if blue(p) > 180 && red(p) < 130 { below = below + 1 } }
+    assert above >= 2 && below > above
+    // The rubber has soft clouds: across the flat of the face the grey is
+    // not one value, yet nowhere far from its neighbours.
+    let least = 255u64
+    let most = 0u64
+    for col in 60..180u64 {
+        let g = green(px[120*240 + col])
+        if g < least { least = g }
+        if g > most { most = g }
+    }
+    assert most > least + 3 && most < least + 40
+    // Piece by piece as once, and nothing outside bounds.
+    let again = sheet(240, 240, 0x17172c)
+    pad.paint(mut again[..], v, Rect { x0: 0, y0: 0, x1: 117, y1: 240 }, lamp())
+    pad.paint(mut again[..], v, Rect { x0: 117, y0: 0, x1: 240, y1: 213 }, lamp())
+    pad.paint(mut again[..], v, Rect { x0: 117, y0: 213, x1: 240, y1: 240 }, lamp())
+    assert again == px
+    let b = pad.bounds()
+    for row in 0..240u64 {
+        for col in 0..240u64 {
+            let x = (col.to_f64() + 0.5)/10.0
+            let y = (row.to_f64() + 0.5)/10.0
+            if x < b.0 - 0.1 || x > b.2 + 0.1 || y < b.1 - 0.1 || y > b.3 + 0.1 { assert px[row*240 + col] == 0x17172c }
+        }
+    }
+}

@@ -28,7 +28,9 @@ fn knob(mut c: orng.draw.Canvas, a: orng.hands.Area, value: f64, name: str) {
 - Shapes: `fill fade border glow disc circle arc line tip`, and `shape` for one
   of your own by its distance. `shape` measures every pixel of its area, the
   others only those near an edge.
-- Letters are Inter, two weights: `text` shrinks to 70 % to fit, then runs over
+- Letters: `.Regular` and `.Bold` (Inter) for names and values, `.Black` (Archivo
+  Black) for the name of the instrument, `.Mono` (Share Tech Mono) for displays,
+  scales and numbers. `text` shrinks to 70 % to fit, then runs over
   rather than cut. `words` draws all or nothing and says which. `best` takes the first
   wording that fits. `width` is the same at every scale. Below 16 pixels the
   foot, the x and the capital stand on whole pixels.
@@ -38,4 +40,5 @@ fn knob(mut c: orng.draw.Canvas, a: orng.hands.Area, value: f64, name: str) {
   does: use it for lamps and materials, where a plain blend looks dull.
   `contrast` and `readable` tell whether words can be read (4.5 or more).
 
-Inter is under the SIL Open Font License, see OFL-Inter.txt.
+The letters are under the SIL Open Font License, see OFL-Inter.txt,
+OFL-ArchivoBlack.txt and OFL-ShareTechMono.txt.

@@ -104,6 +104,23 @@ pub extern service Plugin {
     fn draw_part(rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64,
                  values: [f64], focus: i32) -> i32 = "orng_paint_region"
     fn tick(now: u64, points: u64, n: u64) -> i32 = "orng_tick"
+    // An instrument that hears everything, see pkg/vst3/edge/instrument.blood.
+    fn inst_describe(out: u64, n: u64) -> i32 = "orng_inst_describe"
+    fn inst_params(out: u64, n: u64) -> i32 = "orng_inst_params"
+    fn inst_wants() -> u32 = "orng_inst_wants"
+    fn inst_text(control: i32, value: f64, mut text: [u8]) -> i32 = "orng_inst_text"
+    fn inst_parse(control: i32, text: [u8], mut value: [f64]) -> i32 = "orng_inst_parse"
+    fn inst_plain(control: i32, value: f64) -> f64 = "orng_inst_plain"
+    fn inst_norm(control: i32, value: f64) -> f64 = "orng_inst_norm"
+    fn inst_midi(channel: i32, number: i32) -> i32 = "orng_inst_midi"
+    fn inst_tail(values: u64, n: u64, rate: f64) -> u32 = "orng_inst_tail"
+    fn inst_save(values: u64, n: u64, data: u64, size: u64) -> i32 = "orng_inst_save"
+    fn inst_load(values: u64, n: u64, data: u64, size: u64) -> i32 = "orng_inst_load"
+    fn inst_open(rate: f64) -> u64 = "orng_inst_open"
+    fn inst_close(memory: u64) -> i32 = "orng_inst_close"
+    fn inst_reset(memory: u64) -> i32 = "orng_inst_reset"
+    fn inst_process(memory: u64, io: u64, io_n: u64, messages: u64, messages_n: u64) -> i32 = "orng_inst_process"
+    fn inst_actions(memory: u64, rows: u64, rows_n: u64) -> i32 = "orng_inst_actions"
     // The plug-in's own data, see pkg/vst3/edge/saved.blood. A document is a
     // number the plug-in gives out; 0 is the empty one.
     fn doc_begin(size: u64) -> u64 = "orng_doc_begin"
@@ -179,7 +196,7 @@ pub const WINDOW_NOTCH: f64 = 40.0
 @derive(Copy)
 pub struct Features {
     pub memory: bool, pub tail: bool, pub life: bool, pub touch: bool, pub meters: bool, pub editor: bool, pub many: bool
-    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub own_window: bool, pub items: bool, pub window: std.ffi.CStr
+    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub own_window: bool, pub items: bool, pub inst: bool, pub window: std.ffi.CStr
 }
 
 pub fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }

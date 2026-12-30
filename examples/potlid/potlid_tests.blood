@@ -1,0 +1,71 @@
+namespace potlid
+
+// The first three tests belong to the sound of these drums. Change them together with the sound. The others hold for every window.
+
+// Plays notes into the whole processor in blocks of 480 at 48 kHz: [key, how hard] at the beginning. The loudest sample, and the state.
+fn played(notes: [f64], blocks: u64, values: [f64]) -> (f64, Vec<f64>) {
+    let state: Vec<f64> = Vec.filled(256, 0.0f64)
+    let now = [v for v in values]
+    let ranges: [u32; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    let loud = 0.0f64
+    for block in 0..blocks {
+        let io: Vec<f64> = Vec.filled(960, 0.0f64)
+        assert orng.vst3.render_many(mut state[..], mut io[..], 48000.0, mut now[..], ranges, [], notes[..if block == 0 { notes.len() } else { 0 }], drums) == 1
+        for x in io { loud = loud.max(x.abs()) }
+    }
+    (loud, move state)
+}
+const START: [f64; 5] = [0.5, 0.5, 0.5, 0.6667, 0.0]
+
+test "each pad is a drum, and any other key is silent" {
+    for key in KEYS {
+        let (loud, _state) = played([0.0f64, 1.0, key.to_f64(), 0.0, -1.0, 0.0], 20, START)
+        assert loud > 0.05 && loud <= 1.0
+    }
+    assert played([0.0f64, 1.0, 60.0, 0.0, -1.0, 0.0], 20, START).0 == 0.0
+}
+
+test "a drum rings out, a longer Decay rings longer, and a soft hit is softer" {
+    let kick = [0.0f64, 1.0, 36.0, 0.0, -1.0, 0.0]
+    assert played(kick, 200, START).1[1] == 0.0
+    assert played(kick, 200, [0.5f64, 1.0, 0.5, 0.6667, 0.0]).1[1] > 0.0
+    assert played([0.0f64, 0.3, 36.0, 0.0, -1.0, 0.0], 20, START).0 < played(kick, 20, START).0*0.6
+}
+
+test "the window hears which drum it was, and how loud" {
+    let (_loud, state) = played([0.0f64, 1.0, 38.0, 0.0, -1.0, 0.0], 5, START)
+    let out = [0.0f64; 9]
+    assert meters(0, state[..], mut out) == 9
+    assert out[0] == 0.0 && out[1] > 0.5 && out[8] > 2.0 && out[8] < 3.0
+}
+
+test "the display draws what you hear" {
+    let kick = shape(0, START[..], 200)
+    for d in 0..DRUMS.len() { // every drum as high as it sounds, the hats too
+        let (loud, _state) = played([0.0f64, 1.0, KEYS[d].to_f64(), 0.0, -1.0, 0.0], 40, START)
+        let most = 0.0f64
+        for x in shape(d, START[..], 200) { most = most.max(x.abs()) }
+        assert (most - loud).abs() < 0.03
+    }
+    let (loud, _state) = played([0.0f64, 1.0, 36.0, 0.0, -1.0, 0.0], 40, START)
+    let most = 0.0f64
+    for x in kick { most = most.max(x.abs()) }
+    assert (most - loud).abs() < 0.05
+    let long = shape(0, [0.5f64, 1.0, 0.5, 0.6667], 200)
+    let (late, later) = (0.0f64, 0.0f64)
+    for i in 340..400u64 { late = late.max(kick[i].abs()); later = later.max(long[i].abs()) }
+    assert later > late + 0.1 // near the end a longer Decay is still there
+}
+
+test "the window and the host mean the same by every position" {
+    let win = window()
+    let list = (win.items)(win.width, win.height, win.values[..])
+    for i in 0..win.values.len() {
+        assert list[i].id == i.to_u32() && list[i].name == CONTROLS[i].name
+        assert (win.values[i] - CONTROLS[i].initial).abs() < 0.001
+    }
+}
+
+test "every control of the window reaches the host" { assert orng.window.hostable(window()) == "" }
+
+test "the window holds up in a hand" { assert orng.referee.verdict(window()) == "" }

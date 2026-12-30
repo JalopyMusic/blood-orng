@@ -13,11 +13,12 @@ pub struct Theme {
     pub second: u32 // amber
     pub third: u32 // sea green
     pub focus: u32 // keyboard focus
+    pub pads: [u32; 4] // drum pads, each column its own
     pub small: f64 // text sizes in points
     pub normal: f64 // values
     pub large: f64 // the name of the window
 }
 
 pub const THEME: Theme = Theme {
-    top: 0xefe8da, back: 0xd9cfbc, well: 0x231d1a, ink: 0x2a2320, quiet: 0x7d7263, chalk: 0xf3ecdf, off: 0x423a35, accent: 0xef6148, second: 0xf5bd4b, third: 0x67bfae, focus: 0x2a62d0, small: 13.0, normal: 15.0, large: 26.0
+    top: 0xefe8da, back: 0xd9cfbc, well: 0x231d1a, ink: 0x2a2320, quiet: 0x7d7263, chalk: 0xf3ecdf, off: 0x423a35, accent: 0xef6148, second: 0xf5bd4b, third: 0x67bfae, focus: 0x2a62d0, pads: [0xef6148, 0xf5bd4b, 0x67bfae, 0xf3ecdf], small: 13.0, normal: 15.0, large: 26.0
 }

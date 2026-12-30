@@ -37,30 +37,35 @@ root="$stage/$pkg.vst3/Contents"
 licenses="$root/Resources/Licenses"
 mkdir -p "$root/$bin" "$licenses/Blood"
 cp LICENSE STEINBERG-LICENSE.txt "$licenses/"
-# The letters of orng.draw are Inter, and its license goes with every copy.
-if test -f pkg/draw/OFL-Inter.txt; then cp pkg/draw/OFL-Inter.txt "$licenses/"; fi
+# The licenses of the letters in orng.draw go with every copy.
+for letters in pkg/draw/OFL-*.txt; do if test -f "$letters"; then cp "$letters" "$licenses/"; fi; done
 cp "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.md" "$dist/UNICODE-LICENSE.txt" "$licenses/Blood/"
 chmod 644 "$licenses/"*.txt "$licenses/LICENSE" "$licenses/Blood/"*
 # Blood would use what newer processors add. A plug-in also goes to older ones.
 export BLOOD_CPU=generic
 if test "$bin" = MacOS; then export MACOSX_DEPLOYMENT_TARGET=13.0; fi
 # A quick build only for its header, which lists what the plug-in exports.
-blood build "$pkg" --dev --emit staticlib --offline --frozen --db "${ENGINE_DB:-$stage/db}" \
-    --emit-header "$stage/native.h" -o "$stage/look.a"
+look() { blood build "$pkg" --dev --emit "$1" --offline --frozen --db "${ENGINE_DB:-$stage/db}" --emit-header "$stage/native.h" -o "$stage/look.a"; }
+# A static library cannot carry what the package itself links, such as a framework of the Mac.
+look staticlib 2>"$stage/look.txt" || { grep -q "cannot embed" "$stage/look.txt" && look cdylib; } || { cat "$stage/look.txt" >&2; exit 1; }
 has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
 memory=false tail=false life=false touch=false meters=false doc=false
-editor=false many=false part=false meter_paint=false tick=false own_window=false items=false
-if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
+editor=false many=false part=false meter_paint=false tick=false own_window=false items=false inst=false
+if has orng_inst_open || has orng_inst_process; then
+    # An instrument that hears everything, see instrument.blood.
+    all orng_inst_describe orng_inst_params orng_inst_text orng_inst_parse orng_inst_plain orng_inst_norm orng_inst_midi orng_inst_tail orng_inst_save orng_inst_load orng_inst_open orng_inst_close orng_inst_reset orng_inst_process
+    inst=true memory=true
+elif has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
 if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
 if has orng_let_go; then all orng_made; touch=true; fi
 if has orng_meters; then meters=true; fi
 # Data of its own beside the controls: all eleven, and memory to keep it in.
 docs="orng_doc_begin orng_doc_feed orng_doc_end orng_doc_size orng_doc_read orng_doc_hold orng_doc_drop orng_doc_use orng_doc_made orng_doc_back orng_doc_seal"
-for name in $docs; do if has "$name"; then all $docs orng_open; doc=true; fi; done
+for name in $docs; do if has "$name"; then all $docs; $memory || all orng_open; doc=true; fi; done
 if has orng_window_open || has orng_window_event; then
     all orng_window_open orng_window_close orng_window_size orng_window_event orng_window_paint orng_gesture
     own_window=true
@@ -107,7 +112,7 @@ namespace orng_wrap
     provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
         orng.vst3edge.factory(orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
-            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, own_window: $own_window, items: $items, window: c"OrngEditor_${pkg}_$build"
+            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
         })
     } }
 }
@@ -115,6 +120,26 @@ namespace orng_wrap
 @export("$leave") pub fn leave() -> bool { true }
 WRAP
 sound='_a: u64, _b: u64, _c: u64, _d: u64, _e: f64, _f: u64, _g: u64, _h: u64, _i: u64, _j: u64, _k: u64, _l: u64, _m: u64'
+stub orng_describe '_out: u64, _n: u64' '-> i32 { 0 }'
+stub orng_controls '_out: u64, _n: u64' '-> i32 { 0 }'
+stub orng_text '_text: u64, _n: u64, _value: u64, _value_n: u64, _call: i32' '-> i32 { 0 }'
+stub orng_packet '_values: u64, _n: u64, _data: u64, _size: u64, _save: i32' '-> i32 { 0 }'
+stub orng_inst_describe '_out: u64, _n: u64' '-> i32 { 0 }'
+stub orng_inst_params '_out: u64, _n: u64' '-> i32 { 0 }'
+stub orng_inst_wants '' '-> u32 { 0 }'
+stub orng_inst_text '_control: i32, _value: f64, _text: u64, _n: u64' '-> i32 { 0 }'
+stub orng_inst_parse '_control: i32, _text: u64, _n: u64, _value: u64, _value_n: u64' '-> i32 { 0 }'
+stub orng_inst_plain '_control: i32, _value: f64' '-> f64 { 0.0 }'
+stub orng_inst_norm '_control: i32, _value: f64' '-> f64 { 0.0 }'
+stub orng_inst_midi '_channel: i32, _number: i32' '-> i32 { -1 }'
+stub orng_inst_tail '_values: u64, _n: u64, _rate: f64' '-> u32 { 0 }'
+stub orng_inst_save '_values: u64, _n: u64, _data: u64, _size: u64' '-> i32 { 0 }'
+stub orng_inst_load '_values: u64, _n: u64, _data: u64, _size: u64' '-> i32 { 0 }'
+stub orng_inst_open '_rate: f64' '-> u64 { 0 }'
+stub orng_inst_close '_memory: u64' '-> i32 { 0 }'
+stub orng_inst_reset '_memory: u64' '-> i32 { 0 }'
+stub orng_inst_process '_memory: u64, _io: u64, _io_n: u64, _messages: u64, _messages_n: u64' '-> i32 { 0 }'
+stub orng_inst_actions '_memory: u64, _rows: u64, _rows_n: u64' '-> i32 { 0 }'
 stub orng_process_many "$sound" '-> i32 { 0 }'
 stub orng_process_held "_memory: u64, $sound" '-> i32 { 0 }'
 stub orng_open '_rate: f64' '-> u64 { 0 }'
@@ -153,14 +178,24 @@ stub orng_doc_made '_memory: u64' '-> u64 { 0 }'
 stub orng_doc_back '_memory: u64, _doc: u64' '{ }'
 stub orng_doc_seal '_memory: u64' '-> u64 { 0 }'
 link='macos: Link { frameworks: ["AppKit"] }'
-if test -n "$blood_check"; then link=; fi # a static library cannot carry it
+if test -n "$blood_check"; then link=; fi # a static library cannot carry it, nor what the plug-in itself links
+# What the plug-in may do, such as read files, the joining package has to allow as well.
+caps=
+while read -r member; do
+    for folder in $member; do
+        file="$folder/package.blood"
+        if test -f "$file" && grep -Eq "^ *(Package *\{)? *name: \"$pkg\"" "$file"; then
+            caps=$(tr '\n' ' ' < "$file" | sed -E 's/Dep *\{[^}]*\}//g' | sed -n 's/.*caps: *\[\([^]]*\)\].*/\1/p')
+        fi
+    done
+done < "$stage/members"
 cat > "$work/orng_wrap/package.blood" <<WRAP
 Package {
     name: "orng_wrap"
     version: "0.1.0"
-    caps: []
+    caps: [$caps]
     deps: [
-        Dep { name: "$pkg", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }
+        Dep { name: "$pkg", caps: [$caps], allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }
         Dep { name: "orng.vst3edge", allow_ffi: true }
     ]
     ffi: Ffi {

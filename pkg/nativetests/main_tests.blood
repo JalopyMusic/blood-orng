@@ -50,7 +50,7 @@ test "a mailbox gives the newest message once and keeps it" {
     provide { std.Unsafe, orng.native.Native } {
         let box = orng.native.Native.calloc(1, orng.native.MAILBOX_BYTES)
         defer orng.native.Native.free(box)
-        orng.native.mailbox_start(box)
+        orng.native.mailbox_start(box, orng.native.MAILBOX_SLOT)
         assert orng.native.get<u64>(orng.native.mailbox_latest(box)) == 0
         for serial in 1u64..=3u64 {
             orng.native.put<u64>(orng.native.mailbox_draft(box), serial)

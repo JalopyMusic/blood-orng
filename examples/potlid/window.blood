@@ -1,0 +1,86 @@
+namespace potlid
+
+// The window: eight pads that play, four knobs, a display that draws the drum as it will sound. Every mark in it says
+// something: the scales carry their numbers, a pad its note, and one colour is one kind of drum.
+
+const KEYS: [u32; 8] = [36, 38, 39, 37, 42, 46, 45, 56] // the notes the pads play, as most drum kits have them
+const NAMES: [str; 8] = ["Kick", "Snare", "Clap", "Rim", "Hat", "Open hat", "Tom", "Cowbell"]
+const KIND: [u64; 8] = [0, 1, 1, 1, 2, 2, 0, 3] // skins, snares, hats, metal: a colour of the theme for each
+const COUNT: u64 = 4 // knobs: the first of CONTROLS
+const NOTES: u32 = 1000 // the pad with the ID 1036 plays note 36
+const LIGHT: u32 = 2000 // a reading for each pad, then the display: any IDs that no value has
+const SHOWN: f64 = 0.4 // seconds in the display
+
+/// (head, pads, display, knobs). The list and the painter both use it.
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let (head, body) = orng.hands.area(0.0, 0.0, w, h).inset(26.0).top((h*0.1).max(36.0).min(70.0), 14.0)
+    let (pads, side) = body.left(body.w*0.55, 24.0)
+    let (display, knobs) = side.top(side.h*0.31, 14.0)
+    (head, pads, display, knobs)
+}
+/// The place of drum `d`: four in a row, the first row below.
+fn place(pads: orng.hands.Area, d: u64) -> orng.hands.Area { pads.cell(4, 2, 12.0, d % 4, 1 - d/4) }
+
+/// Every value the way a person reads it.
+fn words(i: u64, v: f64) -> str {
+    let x = orng.vst3.real(CONTROLS[i], v)
+    match i { 0 => if x >= 0.05 { "+${enamel.fixed(x, 1)} st" } else { "${enamel.fixed(x, 1)} st" }, 3 => "${enamel.fixed(x, 1)} dB", _ => "${enamel.fixed(x, 0)} %" }
+}
+
+fn listed(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (_head, pads, display, knobs) = split(w, h)
+    let all = [orng.hands.dial(i.to_u32(), CONTROLS[i].name, words(i, values[i]), knobs.cell(2, 2, 8.0, i % 2, i/2), values[i]) for i in 0..COUNT]
+    for d in 0..NAMES.len() { all.push(orng.hands.pad(NOTES + KEYS[d], NAMES[d], place(pads, d), 0.0)) }
+    for d in 0..NAMES.len() { all.push(orng.hands.control(LIGHT + d.to_u32(), .Meter, "${NAMES[d]} light", "0 to 100 %", place(pads, d), 0.0)) }
+    all.push(orng.hands.control(LIGHT + 100, .Meter, "Shape of the last drum", "tune ${words(0, values[0])}, decay ${words(1, values[1])}, tone ${words(2, values[2])}, level ${words(3, values[3])}", display, 0.0)) // new words, new picture
+    all
+}
+
+/// Five numbers for the scale of a knob.
+fn marks(i: u64) -> Vec<str> { [enamel.fixed(orng.vst3.real(CONTROLS[i], j.to_f64()*0.25), 0) for j in 0..5u64] }
+
+/// Drum `d` as it will sound with these values: the lowest and the highest sample of every column of the display.
+fn shape(d: u64, values: [f64], columns: u64) -> Vec<f64> {
+    let rate = 48000.0
+    let s = Vec.filled(WORDS, 0.0f64)
+    strike(mut s[..], d, 1.0)
+    let out: Vec<f64> = Vec.filled(columns*2, 0.0f64)
+    let samples = (SHOWN*rate).to_u64()
+    let x = 0.0f64
+    let column = columns
+    for i in 0..samples {
+        let at = i*columns/samples
+        if at != column { column = at; out[at*2] = x; out[at*2 + 1] = x } // begins where the last one ended
+        x = if s[d*EACH] > 0.0 { mixed(ring(mut s[..], d, rate, values), values) } else { 0.0 }
+        out[at*2] = out[at*2].min(x)
+        out[at*2 + 1] = out[at*2 + 1].max(x)
+    }
+    move out
+}
+
+fn painted(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = enamel.THEME
+    enamel.case(mut c, t)
+    let all = c.area()
+    let (head, _pads, display, _knobs) = split(all.w, all.h)
+    c.text("Potlid", head, head.h*0.72, .Black, .Left, t.ink)
+    for i in 0..at.len() {
+        if at[i].role == .Dial { enamel.knob(mut c, at[i], h, t, marks(i)[..]) }
+        if at[i].role == .Pad {
+            let d = i - COUNT
+            let k = at[i].clone()
+            k.value = live[d].min(1.0) // it lights up whoever plays it: a hand here, a keyboard, the song
+            enamel.drum(mut c, k, t.pads[KIND[d]], h, t, "${KEYS[d]}")
+        }
+    }
+    let last = live[NAMES.len()]
+    let d = if last < 1.0 { 0 } else { std.num.min(last.to_u64(), NAMES.len()) - 1 }
+    let values = [k.value for k in at[..COUNT]]
+    if !c.touches(display.inset(-8.0)) { return } // the drum is only worked out when its picture is painted
+    let wave = shape(d, values[..], (display.w*0.8).max(16.0).to_u64())
+    enamel.scope(mut c, display, wave[..], if last < 1.0 { 1.0 } else { last.fract() }, ["0", "100", "200", "300", "400 ms"], NAMES[d], t)
+}
+
+pub fn window() -> orng.window.Window {
+    orng.window.Window { width: 880.0, height: 560.0, values: [k.initial for k in CONTROLS[..COUNT]], items: listed, paint: painted, local: true, notes: NOTES }
+}

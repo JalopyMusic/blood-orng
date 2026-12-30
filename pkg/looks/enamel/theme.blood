@@ -14,11 +14,12 @@ pub struct Theme {
     pub print: u32 // words on the dial
     pub needle: u32 // the needle
     pub focus: u32 // keyboard focus
+    pub pads: [u32; 4] // drum pads, each column its own
     pub small: f64 // text sizes in points
     pub normal: f64 // values
     pub large: f64 // the name of the window
 }
 
 pub const THEME: Theme = Theme {
-    top: 0x2b4038, back: 0x1c2b25, well: 0x0f1814, ink: 0xf4ecd8, quiet: 0xbac7bb, accent: 0xe8b550, cap: 0x35403b, paper: 0xf5ebd0, shade: 0xdfd1ac, print: 0x2b261e, needle: 0xc4371a, focus: 0xf4ecd8, small: 13.0, normal: 15.0, large: 23.0
+    top: 0x2b4038, back: 0x1c2b25, well: 0x0f1814, ink: 0xf4ecd8, quiet: 0xbac7bb, accent: 0xe8b550, cap: 0x35403b, paper: 0xf5ebd0, shade: 0xdfd1ac, print: 0x2b261e, needle: 0xc4371a, focus: 0xf4ecd8, pads: [0xe07a3f, 0xe8b550, 0x8fb996, 0xd9cfb4], small: 13.0, normal: 15.0, large: 23.0
 }

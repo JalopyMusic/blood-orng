@@ -14,6 +14,9 @@ pub struct Window {
     /// True when a value changes the picture only at its own control, up to 16 points around it. Then a plug-in paints only
     /// that part again, and for the sound only the entries with the role .Meter, in the order of the levels. The referee checks it. Leave it false for a curve or a word elsewhere that follows a knob.
     pub local: bool = false
+    /// Pads that play your instrument: the pad with the ID `notes` + 36 plays note 36, for as long as it is down.
+    /// Take a number behind the values, 1000 for one. 0: the pads play nothing by themselves.
+    pub notes: u32 = 0
     /// The host may make the window this much smaller and larger.
     pub least: f64 = 0.75
     pub most: f64 = 2.0

@@ -1,0 +1,407 @@
+namespace orng.vst3edge
+
+// An instrument that wants everything a host says about its notes: tuning,
+// pressure and expression of single notes, MIDI controllers, sound coming in,
+// the song's place and up to 256 controls. It exports orng_inst_describe,
+// _params, _text, _parse, _plain, _norm, _midi, _tail, _save, _load, _open,
+// _close, _reset and _process, and may add _wants and _actions. No sound and
+// no rule about notes is in here.
+//
+// The sound gets every message with its sample, eight f64 each, in order:
+//   sample, 0 note on,    channel, key, velocity, note ID or -1, tuning in cents
+//   sample, 1 note off,   channel, key, velocity, note ID or -1
+//   sample, 2 pressure,   channel, key, pressure, note ID or -1
+//   sample, 3 expression, note ID, type, value
+//   sample, 4 control,    its place in the list, value, 1 to jump there
+//   0, 5 the song, what the host said, frame, tempo, quarter, bar, 1024*beats + unit
+//   0, 7 sound comes in, 1 or 0
+// The numbers are the host's own. The instrument checks them.
+priv const MESSAGE_BYTES: u64 = 64
+priv const MOST_MESSAGES: u64 = 16384
+priv const HIDDEN: u32 = 16     // a control for MIDI only: neither shown nor saved
+priv const WANTS_INPUT: u32 = 1
+priv const WANTS_PLACE: u32 = 2
+
+fn plays(c: u64) -> bool needs { std.Unsafe } { get<u32>(c + PLAYS) != 0 }
+fn takes_sound(c: u64) -> bool needs { std.Unsafe } { get<u32>(c + PLAYS) != 0 && (get<u32>(c + WANTS) & WANTS_INPUT) != 0 }
+priv fn hidden(c: u64, j: u64) -> bool needs { std.Unsafe } { (get<u32>(c + CONTROLS + PARAM_BYTES*j + PARAM_FLAGS) & HIDDEN) != 0 }
+
+/// Main thread, no block runs. The sound is opened when its rate is known and
+/// lives until the next setup.
+fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if s.max < 1 || s.max > 1048576 || !(s.rate >= 1000.0 && s.rate <= 3000000.0) { return invalid() }
+    let sound = 16*s.max.to_u64()
+    let room = MOST_MESSAGES*MESSAGE_BYTES
+    let io = orng.native.Native.calloc(1, sound + 2*room)
+    if io == 0 { return broken() }
+    let memory = orng.native.Plugin.inst_open(s.rate)
+    if memory == 0 { orng.native.Native.free(io); return broken() }
+    let old = get<u64>(u + MEMORY)
+    if old != 0 { seal_docs(u, old); let _ = orng.native.Plugin.inst_close(old) }
+    orng.native.Native.free(get<u64>(u + IO))
+    put<Setup>(u + SETUP, s)
+    put<u64>(u + IO, io)
+    put<u64>(u + POINTS, io + sound)
+    put<u64>(u + NOTES, io + sound + room) // the other half of sorting them
+    put<u64>(u + MEMORY, memory)
+    put<u32>(u + ANEW, 1)
+    look(u)
+    tail_of(u, held(u) + 8, s.rate)
+    looked(u)
+    hand_kept(u, memory)
+    OK
+}
+/// Switched off: every note ends, wheels and pedals are back at rest. The next
+/// block tells the sound every control again.
+fn inst_rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let memory = get<u64>(u + MEMORY)
+    if memory == 0 { return }
+    let _ = orng.native.Plugin.inst_reset(memory)
+    let c = card(u)
+    for j in 0..count(c) {
+        if hidden(c, j) { put<f64>(u + STATE + 8*j, get<f64>(c + CONTROLS + PARAM_BYTES*j + PARAM_VALUE)) }
+    }
+    put<u32>(u + ANEW, 1)
+    seal_docs(u, memory) // what the reset has finished, a take cut off for one
+}
+/// A host may ask on the sound thread, so the answer lies ready: from the last
+/// setup, load or change of a control.
+fn inst_tail(u: u64) -> u32 needs { std.Unsafe, orng.native.Native } { orng.native.Native.load_4(u + TAIL, 5) }
+fn tail_of(u: u64, values: u64, rate: f64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    orng.native.Native.store_4(u + TAIL, orng.native.Plugin.inst_tail(values, count(card(u)), rate), 5)
+}
+priv fn new_tail(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } { tail_of(u, u + STATE, get<Setup>(u + SETUP).rate) }
+/// The controls of a load. True if the sound has to hear them all.
+fn inst_loaded(u: u64, from: u64) -> bool needs { std.Unsafe } {
+    let c = card(u)
+    let other = false
+    for j in 0..count(c) {
+        if hidden(c, j) { continue } // these stay where the player has them
+        let v = get<f64>(from + 8*j)
+        if get<f64>(u + STATE + 8*j) != v { other = true }
+        put<f64>(u + STATE + 8*j, v)
+    }
+    other
+}
+
+priv struct Messages { to: u64, n: u64 }
+priv fn Messages.say(mut m: Messages, at: f64, kind: f64, rest: [f64; 6]) needs { std.Unsafe } {
+    if m.to == 0 { return }
+    put<[f64; 8]>(m.to + MESSAGE_BYTES*m.n, [at, kind, rest[0], rest[1], rest[2], rest[3], rest[4], rest[5]])
+    m.n = m.n + 1
+}
+priv fn held_to(at: i32, last: f64) -> f64 { at.to_f64().max(0.0).min(last) }
+
+/// One audio block. No memory is asked for or given back, nothing waits.
+fn inst_run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Loop } {
+    if d.frames < 0 || d.inputs < 0 || d.outputs < 0 { return invalid() }
+    let c = card(u)
+    let memory = get<u64>(u + MEMORY)
+    let io = get<u64>(u + IO)
+    if memory == 0 || io == 0 {
+        if d.frames != 0 { return not_ready() }
+        // A stopped host may flush its controls before the first setup.
+        apply_pending(u)
+        let nobody = Messages { to: 0, n: 0 }
+        let fine = inst_gather(u, c, d, mut nobody, 0.0)
+        publish(u)
+        return if fine { OK } else { invalid() }
+    }
+    let setup = get<Setup>(u + SETUP)
+    if d.frames > setup.max { return invalid() }
+    let n = d.frames.to_u64()
+    let to = if n != 0 && d.outputs != 0 && get<u32>(u + ENABLED + 4) != 0 { d.to } else { 0 }
+    let output = if to != 0 { get<Buffers>(to) } else { Buffers { channels: 0, pad: 0, silent: 0, data: 0 } }
+    if output.channels == 0 { to = 0 }
+    if n != 0 && d.bits != setup.bits { return invalid() }
+    if to != 0 && (output.channels != 2 || output.data == 0 || get<u64>(output.data) == 0 || get<u64>(output.data + 8) == 0) { return invalid() }
+    // Without an output there is nothing to place notes in: controls still
+    // land, time does not move.
+    let frames = if to != 0 { n } else { 0 }
+    let m = Messages { to: get<u64>(u + POINTS), n: 0 }
+    if takes_sound(c) {
+        let fed = frames != 0 && inst_input(u, d, n)
+        if !fed { let _ = orng.native.Native.fill(io, 0, 16*frames) }
+        m.say(0.0, 7.0, [if fed { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0, 0.0])
+    }
+    if (get<u32>(c + WANTS) & WANTS_PLACE) != 0 && d.context != 0 { inst_place(mut m, get<Song>(d.context)) }
+    // A song the host loaded since the last block, and everything once after
+    // a start. Both jump to their values.
+    apply_pending(u)
+    let controls = count(c)
+    let anew = get<u32>(u + ANEW) != 0
+    if anew {
+        for j in 0..controls { m.say(0.0, 4.0, [j.to_f64(), get<f64>(u + STATE + 8*j), 1.0, 0.0, 0.0, 0.0]) }
+        put<u32>(u + ANEW, 0)
+    }
+    if !inst_gather(u, c, d, mut m, if frames != 0 { (frames - 1).to_f64() } else { 0.0 }) {
+        // The sound hears nothing of this block, so next time it has to hear everything.
+        put<u32>(u + ANEW, 1)
+        return invalid()
+    }
+    if anew { new_tail(u) }
+    let messages = in_order(m.to, get<u64>(u + NOTES), m.n)
+    // What the window asked for since the last block reaches the sound here.
+    if frames != 0 { give_actions(u, memory) }
+    let sound = orng.native.Plugin.inst_process(memory, io, 2*frames, messages, 8*m.n) != 0
+    if sound && frames != 0 && get<u32>(c + HAS_METERS) != 0 { read_meters(u, u + STATE, controls) }
+    if get<u32>(c + HAS_DOC) != 0 { give_docs(u, memory) }
+    publish(u)
+    if to == 0 { return OK }
+    if !sound { let _ = orng.native.Native.fill(io, 0, 16*n) }
+    let quiet = 3u64
+    for k in 0..2u64 {
+        let plane = get<u64>(output.data + 8*k)
+        let loud = if d.bits != 0 { Loop.give_64(io, 2*n, plane, n, k, false) } else { Loop.give_32(io, 2*n, plane, n, k, false) }
+        if loud { quiet = quiet & ~(1u64 << k) }
+    }
+    put<u64>(to + 8, quiet)
+    OK
+}
+
+/// The sound that comes in, copied to where the instrument writes its own. So a
+/// host may hand over one memory for both. False if nothing comes in.
+priv fn inst_input(u: u64, d: Block, n: u64) -> bool needs { std.Unsafe, Loop } {
+    if get<u32>(u + ENABLED) == 0 || d.inputs == 0 || d.from == 0 { return false }
+    let b = get<Buffers>(d.from)
+    if (b.channels != 1 && b.channels != 2) || b.data == 0 { return false }
+    // A channel the host calls silent may have old samples in it, or none at all.
+    let right = (b.channels - 1).to_u64()
+    let l = if silent(b, 0) { 0u64 } else { get<u64>(b.data) }
+    let r = if silent(b, right) { 0u64 } else { get<u64>(b.data + 8*right) }
+    if l == 0 && r == 0 { return false }
+    let io = get<u64>(u + IO)
+    if l == 0 || r == 0 { take_silent(io, l, r, n, d.bits) }
+    else if d.bits != 0 { Loop.take_64(io, 2*n, l, n, r, n) } else { Loop.take_32(io, 2*n, l, n, r, n) }
+    Loop.tame(io, 2*n)
+    true
+}
+/// What is no number, or no possible level, is silence.
+@export("oe3_tame")
+pub fn tame(mut io: [f64]) { for i in 0..io.len() { if !(io[i] >= -1000.0 && io[i] <= 1000.0) { io[i] = 0.0 } } }
+
+/// Where the song stands: only what the host said. One bit for each: 1 it
+/// plays, 2 it records, 4 the frame, 8 tempo, 16 quarter, 32 bar, 64 meter.
+priv fn inst_place(mut m: Messages, s: Song) needs { std.Unsafe } {
+    let said = 4u32
+    for pair in [[SONG_PLAYS, 1], [SONG_RECORDS, 2], [HAS_TEMPO, 8], [HAS_BEAT, 16], [HAS_BAR, 32], [HAS_METER, 64]] {
+        if (s.flags & pair[0]) != 0 { said = said | pair[1] }
+    }
+    m.say(0.0, 5.0, [said.to_f64(), s.sample.to_f64(), s.tempo, s.beat, s.bar, 1024.0*s.upper.to_f64() + s.lower.to_f64()])
+}
+
+/// The host's control changes and notes. Notes have half the room for certain.
+/// False if the host broke a rule.
+priv fn inst_gather(u: u64, c: u64, d: Block, mut m: Messages, last: f64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let events = 0i32
+    if d.events != 0 && get<u32>(u + ENABLED + 8) != 0 {
+        events = orng.native.Native.count(orng.native.method(d.events, EVENTS_COUNT), d.events)
+        if events < 0 { return false }
+        events = std.num.min(events, (MOST_MESSAGES/2).to_i32())
+    }
+    let most = MOST_MESSAGES - events.to_u64()
+    let queues = if d.changes != 0 { orng.native.Native.count(orng.native.method(d.changes, CHANGES_COUNT), d.changes) } else { 0 }
+    if queues < 0 || queues > 65536 { return false }
+    for i in 0..queues {
+        let q = orng.native.Native.item(orng.native.method(d.changes, CHANGES_GET), d.changes, i)
+        if q == 0 { return false }
+        let .Some(k) = slot(c, orng.native.Native.hold(orng.native.method(q, QUEUE_ID), q)) else { continue }
+        let points = orng.native.Native.count(orng.native.method(q, QUEUE_COUNT), q)
+        if points <= 0 { continue }
+        let room = most - m.n
+        let call = orng.native.method(q, QUEUE_GET)
+        // No room for the whole curve: its last point still arrives.
+        for j in (if points.to_u64() > room { points - 1 } else { 0 })..points {
+            let at = 0i32
+            let v = 0.0f64
+            if orng.native.Native.point(call, q, j, mut at, mut v) != OK { return false }
+            if !(v >= 0.0 && v <= 1.0) { continue }
+            put<f64>(u + STATE + 8*k, v)
+            if room == 0 { put<u32>(u + ANEW, 1); continue }
+            m.say(held_to(at, last), 4.0, [k.to_f64(), v, 0.0, 0.0, 0.0, 0.0])
+        }
+        put<u64>(u + NEWS + 8*k, get<u64>(u + NEWS + 8*k) + 1)
+    }
+    if queues != 0 { new_tail(u) }
+    let call = if events != 0 { orng.native.method(d.events, EVENTS_GET) } else { 0 }
+    let e = u + EVENT
+    for i in 0..events {
+        if orng.native.Native.item_at(call, d.events, i, e) != OK { return false }
+        if get<i32>(e) != 0 { continue }
+        let at = held_to(get<i32>(e + EVENT_OFFSET), last)
+        let kind = get<u16>(e + EVENT_TYPE)
+        let channel = get<i16>(e + NOTE_CHANNEL).to_f64()
+        let key = get<i16>(e + NOTE_PITCH).to_f64()
+        match kind {
+            0 => m.say(at, 0.0, [channel, key, get<f32>(e + ON_VELOCITY).to_f64(), get<i32>(e + ON_ID).to_f64(), get<f32>(e + ON_TUNING).to_f64(), 0.0])
+            1 => m.say(at, 1.0, [channel, key, get<f32>(e + OFF_VELOCITY).to_f64(), get<i32>(e + OFF_ID).to_f64(), 0.0, 0.0])
+            3 => m.say(at, 2.0, [channel, key, get<f32>(e + PRESSURE_VALUE).to_f64(), get<i32>(e + PRESSURE_ID).to_f64(), 0.0, 0.0])
+            4 => m.say(at, 3.0, [get<i32>(e + EXPRESSION_NOTE).to_f64(), get<u32>(e + EXPRESSION_TYPE).to_f64(), get<f64>(e + EXPRESSION_VALUE), 0.0, 0.0, 0.0])
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Sorted by sample. Messages of one sample keep the order they came in. A host
+/// sends each curve and the notes sorted in themselves, so neighbours that are
+/// in order already are merged until one list is left.
+priv fn in_order(from: u64, spare: u64, n: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if ordered_to(from, 0, n) == n { return from }
+    let a = from
+    let b = spare
+    loop {
+        let low = 0u64
+        let lists = 0u32
+        while low < n {
+            let mid = ordered_to(a, low, n)
+            let high = ordered_to(a, mid, n)
+            let i = low
+            let j = mid
+            for k in low..high {
+                let right = i >= mid || (j < high && get<f64>(a + MESSAGE_BYTES*j) < get<f64>(a + MESSAGE_BYTES*i))
+                put<[f64; 8]>(b + MESSAGE_BYTES*k, get<[f64; 8]>(a + MESSAGE_BYTES*(if right { j } else { i })))
+                if right { j += 1 } else { i += 1 }
+            }
+            low = high
+            lists += 1
+        }
+        let other = a
+        a = b
+        b = other
+        if lists == 1 { return a }
+    }
+}
+/// The first message after `low` that belongs before its neighbour, or n.
+priv fn ordered_to(a: u64, low: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let i = low + 1
+    while i < n && get<f64>(a + MESSAGE_BYTES*i) >= get<f64>(a + MESSAGE_BYTES*(i - 1)) { i += 1 }
+    std.num.min(i, n)
+}
+
+// Text and units of a control, in the instrument's own words.
+fn inst_format(j: u64, v: f64, to: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
+    let text = [0u8; 128]
+    let n = orng.native.Plugin.inst_text(j.to_i32(), v, mut text)
+    if n <= 0 || n > 127 { return false }
+    orng.native.write_wide(to, text[..n.to_u64()], 128)
+    true
+}
+fn inst_parse(j: u64, from: u64, to: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
+    let text = [0u8; 128]
+    let .Some(n) = narrow(from, mut text) else { return false }
+    let value = [0.0f64]
+    if n == 0 || orng.native.Plugin.inst_parse(j.to_i32(), text[..n], mut value) == 0 { return false }
+    put<f64>(to, value[0])
+    true
+}
+/// Plain letters up to the closing zero.
+priv fn narrow(from: u64, mut text: [u8; 128]) -> Option<u64> needs { std.Unsafe } {
+    for i in 0..128u64 {
+        let letter = get<u16>(from + 2*i)
+        if letter == 0 { return .Some(i) }
+        if letter >= 128 { return .None }
+        text[i] = letter.to_u8()
+    }
+    .None
+}
+
+// IMidiMapping: bend, pressure, wheel and pedals reach the sound as controls.
+@c_fn("oe3_inst_assigned")
+pub fn inst_assigned(this: u64, bus: i32, channel: i16, number: i16, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        if to == 0 { return invalid() }
+        if bus != 0 { return NO }
+        let c = card(unit(this))
+        let j = orng.native.Plugin.inst_midi(channel.to_i32(), number.to_i32())
+        if j < 0 || j >= get<i32>(c + COUNT) { return NO }
+        put<u32>(to, get<u32>(c + CONTROLS + PARAM_BYTES*j.to_u64()))
+        OK
+    }
+}
+
+// INoteExpressionController: volume, pan, tuning and brightness of one note, by
+// Steinberg's numbers.
+@derive(Copy)
+priv struct Expression { kind: u32, title: [u8; 10], short: [u8; 3], unit: [u8; 2], start: f64, both_ways: i32, low: f64, high: f64, places: u32 }
+priv const EXPRESSIONS: [Expression; 4] = [
+    Expression { kind: 0, title: b"Volume\0\0\0\0", short: b"Vol", unit: b"dB", start: 0.25, both_ways: 0, low: 0.0, high: 0.0, places: 2 }
+    Expression { kind: 1, title: b"Pan\0\0\0\0\0\0\0", short: b"Pan", unit: b"\0\0", start: 0.5, both_ways: 1, low: -100.0, high: 100.0, places: 0 }
+    Expression { kind: 2, title: b"Tuning\0\0\0\0", short: b"Tun", unit: b"st", start: 0.5, both_ways: 1, low: -120.0, high: 120.0, places: 2 }
+    Expression { kind: 5, title: b"Brightness", short: b"Brt", unit: b"%\0", start: 0.5, both_ways: 0, low: 0.0, high: 100.0, places: 0 }
+]
+priv fn expression(bus: i32, channel: i16, kind: u32) -> Option<Expression> {
+    if bus != 0 || channel < 0 || channel > 15 { return .None }
+    for e in EXPRESSIONS { if e.kind == kind { return .Some(e) } }
+    .None
+}
+@c_fn("oe3_expressions")
+pub fn expressions(_this: u64, bus: i32, channel: i16) -> i32 { if bus == 0 && channel >= 0 && channel <= 15 { 4 } else { 0 } }
+@c_fn("oe3_expression")
+pub fn expression_info(this: u64, bus: i32, channel: i16, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if to == 0 || i < 0 || i >= expressions(this, bus, channel) { return invalid() }
+        let e = EXPRESSIONS[i.to_u64()]
+        let _ = orng.native.Native.fill(to, 0, EXPRESSION_BYTES)
+        put<u32>(to, e.kind)
+        orng.native.write_wide(to + 4, e.title, 128)
+        orng.native.write_wide(to + 260, e.short, 128)
+        orng.native.write_wide(to + 516, e.unit, 128)
+        put<i32>(to + 772, -1) // in no unit of its own
+        put<f64>(to + 776, e.start)
+        put<f64>(to + 792, 1.0)
+        put<u32>(to + 808, 0xffffffff) // and tied to no control. 804 is empty: the four numbers before are a record
+        put<i32>(to + 812, e.both_ways)
+        OK
+    }
+}
+@c_fn("oe3_expression_format")
+pub fn expression_format(_this: u64, bus: i32, channel: i16, kind: u32, v: f64, to: u64) -> i32 {
+    provide { std.Unsafe } {
+        let .Some(e) = expression(bus, channel, kind) else { return invalid() }
+        if to == 0 || !(v >= 0.0 && v <= 1.0) { return invalid() }
+        if kind == 0 && v == 0.0 { orng.native.write_wide(to, b"-inf", 128); return OK }
+        write_decimal(to, if kind == 0 { 20.0*(4.0*v).log10() } else { e.low + (e.high - e.low)*v }, e.places)
+        OK
+    }
+}
+@c_fn("oe3_expression_parse")
+pub fn expression_parse(_this: u64, bus: i32, channel: i16, kind: u32, from: u64, to: u64) -> i32 {
+    provide { std.Unsafe } {
+        let .Some(e) = expression(bus, channel, kind) else { return invalid() }
+        if from == 0 || to == 0 { return invalid() }
+        let text = [0u8; 128]
+        let .Some(n) = narrow(from, mut text) else { return NO }
+        let first = 0u64
+        while first < n && text[first] == 32 { first += 1 }
+        if kind == 0 && n >= first + 4 && text[first..first + 4] == b"-inf" { put<f64>(to, 0.0); return OK }
+        let end = first // the number, whatever unit follows it
+        while end < n && ((text[end] >= 48 && text[end] <= 57) || text[end] == 43 || text[end] == 45 || text[end] == 46) { end += 1 }
+        let number = Vec.with_capacity<u8>(end - first)
+        for i in first..end { number.push(text[i]) }
+        let x = try { let typed = str.from_utf8(number)?; std.num.parse_f64(typed)? } catch { std.Malformed { .. } => return NO }
+        if !x.is_finite() { return NO }
+        let v = if kind == 0 { 10.0f64.pow(x/20.0)/4.0 } else { (x - e.low)/(e.high - e.low) }
+        put<f64>(to, v.max(0.0).min(1.0))
+        OK
+    }
+}
+/// A number with up to two places for a host, below a million.
+priv fn write_decimal(to: u64, x: f64, places: u32) needs { std.Unsafe } {
+    let scale = if places == 0 { 1u64 } else { 100 }
+    let ticks = (x.abs()*scale.to_f64()).round().to_u64()
+    let text = [0u8; 16]
+    let n = 0u64
+    if x < 0.0 && ticks != 0 { text[0] = 45; n = 1 }
+    let whole = ticks/scale
+    let size = 1u64
+    while size*10 <= whole { size *= 10 }
+    while size != 0 { text[n] = (48 + whole/size%10).to_u8(); n += 1; size /= 10 }
+    if places != 0 {
+        text[n] = 46
+        text[n + 1] = (48 + ticks/10%10).to_u8()
+        text[n + 2] = (48 + ticks%10).to_u8()
+        n += 3
+    }
+    orng.native.write_wide(to, text[..n], 128)
+}

@@ -18,7 +18,7 @@ def named(project, name):
     return b"Example Audio" in program and b"Jalopy Music" not in program
 
 # The sound test in a new project belongs to the starter. The echo brings other sound.
-for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("box", ["--look", "device"], []), ("face", ["--look", "cream"], [])):
+for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
@@ -60,6 +60,22 @@ if sys.platform != "win32":
         if sys.platform == "darwin" and (said.count("wheel, VoiceOver: begin change end, seen") != 5 or "the meter moves" not in said):
             sys.exit(f"The built plug-in did not answer the hand:\n{said[-1500:]}")
         if len(list((project / "build/pictures").glob("*.png"))) < 7: sys.exit("look.sh wrote no pictures.")
+    # The drum instrument: every pad in its window is heard.
+    done = subprocess.run(["sh", "look.sh"], cwd=folder / "hit", capture_output=True, text=True, encoding="utf-8", errors="replace")
+    said = done.stdout + done.stderr
+    if done.returncode or "The hands find no fault" not in said: sys.exit(f"look.sh failed in a new drum instrument:\n{said[-1500:]}")
+    if sys.platform == "darwin" and said.count("a press plays it") != 8: sys.exit(f"A pad of the new drum instrument is silent:\n{said[-1500:]}")
+    # A pad without a sound has to be named, not only listed.
+    if sys.platform == "darwin":
+        main = folder / "hit/starter/main.blood"
+        text = main.read_text(encoding="utf-8")
+        rim = "tone: 0.7, noise: 0.15, edge: 3000.0"
+        if text.count(rim) != 1: sys.exit("The drum to silence is not in the new drum instrument.")
+        main.write_text(text.replace(rim, "tone: 0.0, noise: 0.0, edge: 3000.0"), encoding="utf-8")
+        if subprocess.run([*build, "--build-only"], cwd=folder / "hit", capture_output=True).returncode: sys.exit("The drum instrument with a silent pad does not build.")
+        done = subprocess.run([folder / "hit/build/pictures/try", folder / "hit/build/preview/hit.vst3", folder / "hit/build/pictures/silent.png"], capture_output=True, text=True)
+        if not done.returncode or "Rim is a pad that plays a note" not in done.stderr: sys.exit("A pad that stays silent was not noticed.")
+        main.write_text(text, encoding="utf-8")
     # And the hand has to notice a window that does not listen.
     editor = project / "starter/editor.blood"
     text = editor.read_text(encoding="utf-8")
@@ -70,7 +86,7 @@ if sys.platform != "win32":
         if subprocess.run([*build, "--build-only"], cwd=project, capture_output=True).returncode: sys.exit("The deaf window does not build.")
         done = subprocess.run([project / "build/pictures/try", project / "build/preview/face.vst3", project / "build/deaf.png"], capture_output=True, text=True)
         if not done.returncode or "a drag told the host" not in done.stderr: sys.exit("A window that does not listen was not noticed.")
-    if not (project / "build/face.vst3/Contents/Resources/Licenses/OFL-Inter.txt").is_file(): sys.exit("The license of the letters is missing in the plug-in.")
+    if len(list((project / "build/face.vst3/Contents/Resources/Licenses").glob("OFL-*.txt"))) != 3: sys.exit("The licenses of the letters are missing in the plug-in.")
     print("A new project with a finished window works in a hand.")
 
 # After a change of the sound, --build-only builds it and leaves the checked plug-in alone, and the sound test notices.

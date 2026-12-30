@@ -11,13 +11,17 @@ parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
 parser.add_argument("--maker", help="four letters or digits with a capital: your Audio Unit maker code. "
                     "Made from the vendor name if left out")
-parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell"), default="starter",
-                    help="what to copy: the gain effect (default), an effect with one Mix knob, or the echo in examples/stairwell")
+parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell", "pads"), default="starter",
+                    help="what to copy: the gain effect (default), an effect with one Mix knob, the echo in examples/stairwell, or a drum instrument with eight pads in its window")
+parser.add_argument("--body", metavar="NAME", help="the colors of a window with --look device, else one that your identifier picks")
 parser.add_argument("--look", choices=("cream", "device", "enamel", "poster", "print"),
-                    help="a compressor with a finished window in this look, instead of --from. pkg/looks/README.md shows them")
+                    help="a finished window in this look: a compressor, or with --from pads the drum instrument. pkg/looks/README.md shows them")
 args = parser.parse_args()
-if args.look and args.base != "starter":
-    parser.error("Choose --look or --from, not both.")
+if args.look and args.base not in ("starter", "pads"):
+    parser.error("--look goes alone or with --from pads.")
+if args.base == "pads" and not args.look:
+    args.look = "device"
+face = "pads" if args.base == "pads" else "compressor" # the window in the look
 source = Path(__file__).resolve().parent
 target = args.directory.resolve()
 name = target.name
@@ -25,7 +29,7 @@ if source in target.parents or target == source:
     parser.error("Choose a directory outside this workspace.")
 if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
-if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "pictures", "cream", "device", "enamel", "poster", "print"):
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "pictures", "cream", "device", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
 if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+){2,}", args.identifier):
     parser.error("Use a reverse-domain identifier such as com.example.myfx.")
@@ -53,9 +57,24 @@ for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exp
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
-base = "examples/stairwell" if args.base == "stairwell" else "examples/holdfast" if args.look else "starter"
-old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast")}.get(base, ("dualgain", "Dual Gain"))
+base = "examples/stairwell" if args.base == "stairwell" else "examples/potlid" if args.base == "pads" else "examples/holdfast" if args.look else "starter"
+old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast"), "examples/potlid": ("potlid", "Potlid")}.get(base, ("dualgain", "Dual Gain"))
 # Where a file of the project comes from, when that is not its own place in the kit.
+# case, field, print, small print, lit, glass, knob, its cap, its pointer, four pads. Two makers should not get the same box.
+BODIES = {name: colors.split() for name, colors in {
+    "olive": "43463a 23251d f3e6cc b9b196 b9f0a0 16281c 2c2f28 565b4e f2c27a c9603f d9a441 8fa68e d9ceb0",
+    "oxide": "7a2f24 2a1512 f6e7d6 dcb9a7 ffb45e 241009 1f1c1b 4a4542 f6e7d6 e9dcc6 c7b299 9d9184 d98a4e",
+    "night": "1f2c47 10182a eaf0fa a9b8d4 8fd8ff 0b1a2a e4e6ea b8c0cc 1f2c47 f0c64a d8dde6 7ea4d8 e0704e",
+    "bone": "e6e1d4 2a2a28 1c1c1a 565146 ff7a50 1d120d 2a2a28 4a4a46 ff7a50 e0633d bdb8ac a19c90 8f8b80",
+    "signal": "d9a514 2b240f 1b1708 40340a ffd94a 1b1705 1d1b16 3b382f ffd94a cf5a3e b9b9b0 8f8f88 e4e0d2",
+    "petrol": "134b50 082327 eef3e8 b0cdc8 ff9d5c 1c120b ece7da c9c2b0 134b50 e08a4f ece7da 7fb0aa c9c2b0",
+    "graphite": "35373a 1a1b1d eceae4 b2b3b5 ff7466 1c0c0a 1f2022 505357 ff7466 d9665b c9cacb 9a9c9f 85888c",
+}.items()}
+body = args.body or sorted(BODIES)[sum(args.identifier.encode()) % len(BODIES)]
+if body not in BODIES:
+    parser.error("--body is one of " + ", ".join(sorted(BODIES)) + ".")
+if args.body and args.look != "device":
+    parser.error("--body belongs to --look device.")
 moved = {}
 if args.look:
     look = f"pkg/looks/{args.look}"
@@ -63,11 +82,11 @@ if args.look:
     for folder in parts:
         files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                         if p.suffix == ".blood" and p.name[0] != "." and not p.name.endswith("_tests.blood"))
-    files.append("pkg/draw/OFL-Inter.txt")
+    files += [f"pkg/draw/OFL-{letters}.txt" for letters in ("ArchivoBlack", "Inter", "ShareTechMono")]
     moved = {"look.sh": "pkg/window/look.sh", "pictures/main.blood": "pkg/window/pictures.blood.in",
              "pkg/window/try/try.m": "pkg/window/try/try.m", "pkg/window/try/abi.h": "tests/abi.h"}
     moved.update({"look/" + p.name: f"{look}/{p.name}" for p in sorted((source / look).glob("*.blood"))})
-    moved.update({"starter/" + p.name.replace("holdfast_", "starter_"): f"{base}/{p.name}" for p in sorted((source / base).glob("*.blood"))})
+    moved.update({"starter/" + p.name.replace(old_name + "_", "starter_"): f"{base}/{p.name}" for p in sorted((source / base).glob("*.blood"))})
     files += [p for p in moved if p not in files]
 
 def section(text, start, end, replacement):
@@ -97,9 +116,15 @@ def transform(path, text):
     if path == "look.sh":
         return once(text, "pkg=dualgain", "pkg=" + name)
     if path == "pictures/main.blood":
-        return once(text, "LOOK.compressor", args.look + ".compressor")
-    if path == "look/compressor.blood":
-        return once(text, '"Holdfast"', f'"{args.title}"')
+        return once(text, "LOOK.compressor", name if args.base == "pads" else f"{args.look}.compressor")
+    if path == ("starter/window.blood" if args.base == "pads" else "look/compressor.blood"):
+        text = once(text, f'"{old_title}"', f'"{args.title}"')
+    if path == "look/theme.blood" and args.look == "device":
+        for key, color in zip(("top", "ground", "well", "ink", "quiet", "accent", "screen", "knob", "cap", "mark"), [BODIES[body][0], *BODIES[body][:9]]):
+            text, found = re.subn(rf"\b{key}: 0x[0-9a-f]{{6}}", f"{key}: 0x{color}", text)
+            if found != 1:
+                parser.error(f"Expected one {key} in {path}.")
+        return section(text, "pads: [0x", "], small", "pads: [" + ", ".join("0x" + c for c in BODIES[body][9:]))
     if path == "windows.py":
         return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
@@ -150,21 +175,32 @@ When the sound is ready, finish like this:
 WINDOW_NOTES = """
 ## The window
 
-`starter/editor.blood` says which window opens. It lies in `look/`, a complete set of controls that now belongs to this project.
+`starter/editor.blood` says which window opens. `look/` is a complete set of controls that now belongs to this project.
 
 - `sh look.sh` after every change: it uses the window like a hand, says in plain sentences what does not work, and writes seven pictures into `build/pictures`. It needs no screen. Open the pictures yourself, mend the worst thing, and look again: twice at least. After `sh build.sh` it also tries the built plug-in, on a Mac.
-- `look/theme.blood` has the colors and text sizes. Change `accent` first, so that it is this instrument and no other.
-- `look/compressor.blood`: `items` says what is where, `paint` draws from that list, `real` and `words` say what a value means. `look/drums.blood` has pads and steps, `look/everything.blood` has every part there is. Call `case plate knob slider fader button switch step pad`, do not draw your own knobs.
-- **The ID of an entry in `items` is its place in `CONTROLS`** in `starter/main.blood`. Entry 0 is the host's first parameter. A new knob needs both, and Bypass stays last. A pad or a button that is a parameter is above 0 while it is held, so the sound hears it in `p`. An entry with an ID beyond the parameters stays inside the window.
-- `orng_meters` writes what the window gets as `live`.
-- `blood test starter` compares sound, window and parameters. The first two tests belong to the compressor: change them with the sound. `sh build.sh --test` belongs to another starter and does not fit here.
+- `look/theme.blood` has the colors and text sizes. Choose the color of the body for this instrument, then the rest to go with it.
+- **Every mark in the window says something true.** Ask of each one what the musician learns from it, and take it out if the answer is nothing. People see at once when a window was filled up by a machine, and these give it away: a display that says Ready or repeats the knobs, the same little wave on every pad, a dial with ticks and no numbers, model numbers and slogans nobody asked for, a maker's name that is a placeholder, a colour for each tile that means nothing. What helps: numbers on the scales, a display that draws the sound itself, one colour for one kind of thing, and more controls that do something rather than bigger ones.
+- The names in the window are the person's: the product's and, if one is shown, the maker's. Ask for them. Do not make them up.
+FACE- `orng_meters` writes what the window gets as `live`. The entries with the role `.Meter` belong to these numbers, in their order, and only they are painted again when a number changes.
+- `blood test starter` compares sound, window and parameters. The first tests belong to the sound: change them with it. `sh build.sh --test` belongs to another starter and does not fit here.
 """
+
+PARTS = "`look/everything.blood` has every part there is. Call `case plate knob slider fader button switch step pad drum wave scope`, do not draw your own knobs. `knob` takes the numbers for its scale, `scope` a sound to draw."
+ENTRIES = """- **The ID of an entry in the list is its place in `CONTROLS`** in `starter/main.blood`. Entry 0 is the host's first parameter. A new knob needs both, and Bypass stays last. An entry with an ID beyond the parameters stays inside the window.
+"""
+WINDOW_NOTES = WINDOW_NOTES.replace("FACE", {
+    "compressor": "- `look/compressor.blood`: `items` says what is where, `paint` draws from that list, `real` and `words` say what a value means. " + PARTS + " For something that is played, start again with `--from pads`: its pads play notes.\n" + ENTRIES,
+    "pads": """- `starter/window.blood`: `NAMES` and `KEYS` are the pads and the notes they play, `KIND` their colors, `split` and `place` say what is where. `listed` lists it, `painted` draws from that list, `words` says what a value means, `shape` runs the real sound for the display. """ + PARTS + """
+- For fewer pads or knobs, shorten these lists with `COUNT`, and `DRUMS` and `CONTROLS` in `starter/main.blood`, and give the rest more room in `split` and `place`.
+- **A pad in the window plays a note.** Its ID is `NOTES` + the note, and the sound hears it in `notes` like a keyboard or a drum pad. The music program does not record it.
+""" + ENTRIES,
+}[face])
 
 data = {"pictures/package.blood": f"""Package {{
     name: "pictures"
     entry: "pictures.main"
     caps: [.Fs, .Env, .Stdio]
-    deps: [Dep {{ name: "orng.referee" }}, Dep {{ name: "orng.window" }}, Dep {{ name: "{args.look}" }}]
+    deps: [Dep {{ name: "orng.referee" }}, Dep {{ name: "orng.window" }}, Dep {{ name: "{name if args.base == "pads" else args.look}" }}]
 }}
 """} if args.look else {}
 for p in files:

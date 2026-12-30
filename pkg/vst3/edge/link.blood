@@ -52,7 +52,7 @@ fn look(u: u64) needs { std.Unsafe, orng.native.Native } {
 }
 fn looked(u: u64) needs { std.Unsafe, orng.native.Native } { orng.native.Native.store_4(u + LOOKING, 0, 5) }
 fn none_waiting(u: u64) needs { std.Unsafe, orng.native.Native } {
-    let _ = orng.native.Native.fill(u + WAITING, 0, 24*MAX_CONTROLS.to_u64())
+    let _ = orng.native.Native.fill(u + WAITING, 0, 24*ROOM)
 }
 priv fn shown(u: u64, j: u64, v: f64) needs { std.Unsafe, orng.native.Native } {
     let on = still_waiting(u, j) is .Some(_)

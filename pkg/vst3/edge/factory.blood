@@ -55,6 +55,11 @@ pub extern service Table {
     @c_symbol("oe3_note_name") fn note_name() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("oe3_note_rename") fn note_rename() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("oe3_note_list") fn note_list() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("oe3_inst_assigned") fn inst_assigned() -> std.ffi.CFn<fn(u64, i32, i16, i16, u64) -> i32>
+    @c_symbol("oe3_expressions") fn expressions() -> std.ffi.CFn<fn(u64, i32, i16) -> i32>
+    @c_symbol("oe3_expression") fn expression() -> std.ffi.CFn<fn(u64, i32, i16, i32, u64) -> i32>
+    @c_symbol("oe3_expression_format") fn expression_format() -> std.ffi.CFn<fn(u64, i32, i16, u32, f64, u64) -> i32>
+    @c_symbol("oe3_expression_parse") fn expression_parse() -> std.ffi.CFn<fn(u64, i32, i16, u32, u64, u64) -> i32>
     @c_symbol("oe3_handler") fn handler() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("oe3_view") fn view() -> std.ffi.CFn<fn(u64, u64) -> u64>
 }
@@ -65,6 +70,8 @@ pub fn factory(has: orng.native.Features) -> u64
     needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Table } {
     let c = orng.native.Native.calloc(1, CARD_BYTES)
     if c == 0 { return 0 }
+    put<u32>(c + PLAYS, if has.inst { 1 } else { 0 })
+    if has.inst { put<u32>(c + WANTS, orng.native.Plugin.inst_wants()) }
     if !describe(c) { orng.native.Native.free(c); return 0 }
     put<u32>(c + HAS_MEMORY, if has.memory { 1 } else { 0 })
     put<u32>(c + HAS_TAIL, if has.tail { 1 } else { 0 })
@@ -86,7 +93,9 @@ pub fn factory(has: orng.native.Features) -> u64
 }
 
 priv fn describe(c: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
-    if orng.native.Plugin.describe(c + DESCRIPTION, 161) == 0 || get<u8>(c + KIND) == 2 { return false }
+    let inst = plays(c)
+    let known = if inst { orng.native.Plugin.inst_describe(c + DESCRIPTION, 161) } else { orng.native.Plugin.describe(c + DESCRIPTION, 161) }
+    if known == 0 || get<u8>(c + KIND) == 2 || (inst && get<u8>(c + KIND) != INSTRUMENT) { return false }
     // Keep each class ID in the host's byte order from here on. The
     // plug-in's portable preset format still uses the original bytes.
     if std.os.target() is .Windows {
@@ -95,17 +104,18 @@ priv fn describe(c: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
             put<[u8; 16]>(at, native_id(get<[u8; 16]>(at)))
         }
     }
-    let n = orng.native.Plugin.controls(c + CONTROLS, PARAM_BYTES*MAX_CONTROLS.to_u64())
-    if n < 2 || n > MAX_CONTROLS { return false }
+    let n = if inst { orng.native.Plugin.inst_params(c + CONTROLS, PARAM_BYTES*ROOM) }
+        else { orng.native.Plugin.controls(c + CONTROLS, PARAM_BYTES*MAX_CONTROLS.to_u64()) }
+    if n < (if inst { 1 } else { 2 }) || n > (if inst { ROOM.to_i32() } else { MAX_CONTROLS }) { return false }
     put<i32>(c + COUNT, n)
-    let found = false
+    let found = inst // a host bypasses an instrument by itself
     for j in 0..n.to_u64() {
         let at = c + CONTROLS + PARAM_BYTES*j
         if get<i32>(at + PARAM_STEPS) == 0 {
             put<i32>(c + KNOB, j.to_i32())
             put<i32>(c + KNOBS, get<i32>(c + KNOBS) + 1)
         }
-        if (get<u32>(at + PARAM_FLAGS) & IS_BYPASS) != 0 {
+        if !inst && (get<u32>(at + PARAM_FLAGS) & IS_BYPASS) != 0 {
             if found { return false }
             found = true
             put<i32>(c + BYPASS, j.to_i32())
@@ -145,6 +155,13 @@ priv fn tables(c: u64) needs { orng.native.Native, Table } {
         Table.note_query().raw(), Table.note_hold().raw(), Table.note_drop().raw(), Table.note_name().raw()
         Table.note_rename().raw(), Table.note_list().raw()
     ]
+    let midi = [Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.inst_assigned().raw()]
+    let expression = [
+        Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.expressions().raw(), Table.expression().raw()
+        Table.expression_format().raw(), Table.expression_parse().raw()
+    ]
+    let _ = orng.native.Native.write_words(c + MIDI_TABLE, midi, 8*midi.len())
+    let _ = orng.native.Native.write_words(c + EXPRESSION_TABLE, expression, 8*expression.len())
     let _ = orng.native.Native.write_words(c + LINK_TABLE, link, 8*link.len())
     let _ = orng.native.Native.write_words(c + NOTE_TABLE, note, 8*note.len())
     let _ = orng.native.Native.write_words(c + FACTORY_TABLE, factory, 8*factory.len())

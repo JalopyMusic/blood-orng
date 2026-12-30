@@ -32,7 +32,7 @@ fn cap(mut c: orng.draw.Canvas, a: orng.hands.Area, radius: f64, l: Look, t: The
     c.fade(a.inset(1.5), (radius - 1.5).max(0.0), orng.draw.mix(t.cap, t.ink, if l.held { 0.32 } else if l.hover { 0.22 } else { 0.12 }), orng.draw.mix(t.cap, 0x000000, 0.25), 1.0)
 }
 
-pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, marks: [str] = []) {
     let a = k.area
     let value = k.value
     let l = look(h, k)
@@ -43,11 +43,14 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     c.text(k.name, head, small, .Regular, .Center, if l.hover || l.held || l.focus { t.ink } else { t.quiet })
     let x = s.x + s.w*0.5
     let y = s.y + s.h*0.5
-    let r = s.w*0.5
-    for i in 0..11u64 {
-        let (dx, dy) = aim(i.to_f64()/10.0)
-        let long = if i % 5 == 0 { 0.89 } else { 0.93 }
-        c.line(x + dx*r*long, y + dy*r*long, x + dx*r*0.985, y + dy*r*0.985, (r*0.024).max(1.0), t.quiet, if i % 5 == 0 { 0.95 } else { 0.6 })
+    let figures = (small*0.82).min(13.0).max(8.5)
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
+    let (steps, each) = if marks.len() > 0 { (12u64, 3u64) } else { (10u64, 5u64) }
+    c.scale(marks, a, x, y, r, figures, t.quiet)
+    for i in 0..steps + 1 {
+        let (dx, dy) = aim(i.to_f64()/steps.to_f64())
+        let long = if i % each == 0 { 0.89 } else { 0.93 }
+        c.line(x + dx*r*long, y + dy*r*long, x + dx*r*0.985, y + dy*r*0.985, (r*0.024).max(1.0), t.quiet, if i % each == 0 { 0.95 } else { 0.6 })
     }
     let track = r*0.79
     let wide = (r*0.085).max(3.0)
@@ -167,6 +170,23 @@ pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, 
     ring(mut c, a, l, t)
 }
 
+/// A pad in a colour of its own. `value` is how bright it is lit.
+pub fn drum(mut c: orng.draw.Canvas, k: orng.hands.Control, color: u32, h: orng.hands.Hands, t: Theme, note: str = "") {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    c.fill(a, 10.0, t.well, 1.0)
+    let g = a.inset(4.0)
+    if level > 0.0 { c.glow(g, 7.0, 14.0*level, color, 0.7*level) }
+    let on = orng.draw.mix(color, 0xffffff, 0.45*level)
+    c.fade(g, 7.0, orng.draw.mix(on, 0xffffff, if l.hover { 0.3 } else { 0.18 }), orng.draw.mix(on, 0x000000, if l.held { 0.05 } else { 0.22 }), 1.0)
+    c.border(g.inset(1.0), 6.0, 1.0, 0xffffff, 0.35)
+    let inside = g.inset(g.w.min(g.h)*0.09)
+    c.text(k.name, inside.bottom(t.normal*1.4, 0.0).0, fitted(k.name, inside, t.normal, t.small), .Bold, .Left, t.print)
+    c.text(note, inside.top(t.small*1.2, 0.0).0, t.small*0.9, .Mono, .Right, t.print)
+    ring(mut c, a, l, t)
+}
+
 const SWEEP: f64 = 0.133 // how far the needle goes to each side, in turns
 
 /// Gain reduction. Wide: a lit paper dial with a needle and the number beside it. Tall: a paper strip with a falling bar.
@@ -235,4 +255,22 @@ pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64,
         let h = (g.h*peaks[i]).max(1.5)
         c.fill(orng.hands.area(g.x + one*i.to_f64(), g.y + (g.h - h)*0.5, (one*0.7).max(1.0), h), 1.0, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { t.quiet }, 1.0)
     }
+}
+
+/// A display that shows a sound: `wave` as `Canvas.wave` takes it, `marks` for the time under it, `title` in its corner.
+pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64, marks: [str], title: str, t: Theme) {
+    plate(mut c, a, t)
+    let g = a.inset(12.0)
+    let size = t.small*0.92
+    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
+    for i in 0..marks.len() {
+        let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+        let x = plot.x + plot.w*part
+        c.fill(orng.hands.area(x - 0.5, plot.y, 1.0, plot.h), 0.0, t.quiet, 0.3)
+        if i > 0 && i + 1 < marks.len() && x + orng.draw.width(marks[i], size, .Mono)*0.5 > last { continue } // no room beside the last one
+        c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.quiet)
+    }
+    c.wave(plot, wave, now, t.accent)
+    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.ink)
 }

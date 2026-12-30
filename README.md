@@ -140,7 +140,7 @@ A change that the host sends with a position inside a block lands on that sample
 
 On an Intel Mac with macOS 26.6.2 the three universal Audio Units gave the same samples and saved bytes as their VST3 in the small host. **`auval` and a DAW have not run there:** both ran the Apple silicon half on macOS 15.7 only.
 
-Not there yet: your own window inside the Audio Unit (the host shows its controls), and signing for other people's Macs.
+Not there yet: your own window inside the Audio Unit (the host shows its controls, so pads that you play in the window are VST3 only for now), and signing for other people's Macs.
 
 `sh tests/au/run.sh /absolute/new/folder` checks all three plug-ins of this repository as Audio Units, also under Blood's address and thread sanitizers and with faults planted on purpose, runs the Intel half of the starter through Rosetta if the Mac has it, checks knobs in dB and Hz against the VST3, and builds a product with `new.py` to try `sh au.sh` there. It needs about ten minutes.
 
@@ -166,7 +166,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks).
+Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window.
 
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
@@ -257,6 +257,18 @@ python3 sounds/run.py dubtest
 ```
 
 builds a small program, runs it and leaves its WAV in `build/sounds`: a plucked string through a tempo echo, first plain, then with an echo that steps back while the string plays. [`sounds`](sounds) has 22 of them, with a line on what to listen for in each. The first one you run downloads Blood's `audio` package once.
+
+### An instrument that hears everything
+
+The way above gives an instrument its notes. When it needs more, the tuning, pressure and expression of single notes, MIDI controllers, sound coming in, the song's place or up to 256 controls, export the fourteen `orng_inst_` functions in place of `orng_describe`, `orng_open` and `orng_process_many`, all or none. The top of [`instrument.blood`](pkg/vst3/edge/instrument.blood) lists the messages: eight numbers each, in the order in which they have to be heard, with the sample they belong to. The edge has no opinion about them. Voices, pedals and what a pitch bend means are yours.
+
+- `orng_inst_open` returns `orng.vst3.hold(...)`, as above. A host opens on one thread and plays on another, and a box that only its own thread can open stays silent there.
+- `orng_inst_wants` says whether sound comes in and whether you want the song's place. Without it you get neither.
+- `orng_inst_tail` may be asked on the sound thread: no memory, no waiting.
+- `orng_inst_save` and `orng_inst_load` turn the controls into bytes and back, so a sound you have published keeps opening its old songs. Refuse what is damaged and nothing changes. `orng_doc_` data goes beside it.
+- `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, or rows were lost because there were more than 256.
+
+Such an instrument opens its window with the `orng_window` functions, and `orng_meters` may bring up to 672 readings to it. [`tests/inst/witness`](tests/inst/witness/main.blood) is one with 200 controls that writes down all it hears, and `sh tests/inst/run.sh NEW_FOLDER` reads it back. Not there yet: `new.py` makes no project of this kind, and the Audio Unit does not know it.
 
 ## Drawing, MIDI, FM and tests for sound
 

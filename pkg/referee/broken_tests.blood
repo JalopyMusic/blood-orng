@@ -63,6 +63,14 @@ test "writes outside the part that is painted again" { assert verdict(orng.windo
 fn nowhere(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[1].area.x = std.f64.NAN; all }
 test "a control at no number" { assert verdict(orng.window.Window { items: nowhere, ..good() }) != "" }
 
+// A case with round corners and nothing behind them: each paint lays the soft edge over itself.
+fn cornered(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 12.0, 0x202428, 1.0)
+    for i in 0..at.len() { draw(mut c, at[i], h) }
+    sound(mut c, live[0])
+}
+test "a case with nothing behind its round corners" { assert verdict(orng.window.Window { paint: cornered, ..good() }).contains("painted again over itself the picture changes at") }
+
 fn hidden(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
     paint(mut c, at, h, live)
     c.fill(at[0].area.inset(8.0), 0.0, 0x202428, 1.0)

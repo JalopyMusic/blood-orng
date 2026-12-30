@@ -10,7 +10,7 @@ pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) { c.fill(a, 
 
 fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, l: Look, t: Theme) { if l.focus { c.border(a.inset(-5.0), 4.0, 3.0, t.focus, 1.0) } }
 
-pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, marks: [str] = []) {
     let a = k.area
     let value = k.value
     let l = look(h, k)
@@ -20,7 +20,9 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     c.text(k.name, head, small, .Bold, .Center, t.ink)
     let x = s.x + s.w*0.5
     let y = s.y + s.h*0.5
-    let r = s.w*0.5
+    let figures = (small*0.85).min(14.0).max(8.5)
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
+    c.scale(marks, a, x, y, r, figures, t.ink)
     let wide = r*0.2
     c.arc(x, y, r - wide*0.5, wide, -0.375, 0.375, t.pale, 1.0)
     if value > 0.002 { c.arc(x, y, r - wide*0.5, wide, -0.375, -0.375 + 0.75*value, t.accent, 1.0) }
@@ -115,6 +117,21 @@ pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, 
     ring(mut c, a, l, t)
 }
 
+/// A pad in a colour of its own. `value` is how bright it is lit.
+pub fn drum(mut c: orng.draw.Canvas, k: orng.hands.Control, color: u32, h: orng.hands.Hands, t: Theme, note: str = "") {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    let fill = orng.draw.mix(color, 0xffffff, 0.75*level)
+    c.fill(a, 0.0, fill, 1.0)
+    let inside = a.inset(a.w.min(a.h)*0.09)
+    let size = fitted(k.name, inside, sized(a, 0.2, t.normal, 30.0), t.small)
+    c.text(k.name, inside.bottom(size*1.3, 0.0).0, size, .Bold, .Left, orng.draw.readable(fill, t.ink, 0xffffff))
+    c.text(note, inside.top(t.small*1.2, 0.0).0, t.small*0.9, .Mono, .Right, orng.draw.readable(fill, t.ink, 0xffffff))
+    if l.held { c.border(a, 0.0, 5.0, t.ink, 1.0) }
+    ring(mut c, a, l, t)
+}
+
 /// Gain reduction: a falling red field with its number standing in it. Works tall and wide.
 pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
     let part = (db/most).max(0.0).min(1.0)
@@ -140,4 +157,22 @@ pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64,
         let h = (a.h*0.9*peaks[i]).max(2.0)
         c.fill(orng.hands.area(a.x + one*i.to_f64(), a.y + (a.h - h)*0.5, (one*0.7).max(1.0), h), 0.0, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { t.ink }, 1.0)
     }
+}
+
+/// A display that shows a sound: `wave` as `Canvas.wave` takes it, `marks` for the time under it, `title` in its corner.
+pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64, marks: [str], title: str, t: Theme) {
+    c.fill(a, 0.0, t.ink, 1.0)
+    let g = a.inset(12.0)
+    let size = t.small*0.92
+    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
+    for i in 0..marks.len() {
+        let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+        let x = plot.x + plot.w*part
+        c.fill(orng.hands.area(x - 0.5, plot.y, 1.0, plot.h), 0.0, t.pale, 0.3)
+        if i > 0 && i + 1 < marks.len() && x + orng.draw.width(marks[i], size, .Mono)*0.5 > last { continue } // no room beside the last one
+        c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.pale)
+    }
+    c.wave(plot, wave, now, t.back)
+    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.pale)
 }

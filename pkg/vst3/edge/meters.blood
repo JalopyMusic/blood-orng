@@ -13,15 +13,34 @@ priv const HOLDERS_OF: u64 = 0
 priv const SEEN: u64 = 8         // the window's: the last block it saw, and when that was new
 priv const SEEN_AT: u64 = 16
 priv const BLOCKS: u64 = 24      // the sound's: how many blocks so far
-priv const BOX: u64 = 32         // slots of: that number, the readings, and how many first in the counts
-priv const MOST: u64 = 32
+priv const BOX: u64 = 32         // slots of: that number, the readings and how many
+priv const HOW_MANY: u64 = 8 + 8*MOST_READINGS
+priv const METER_SLOT: u64 = HOW_MANY + 8
+priv const MOST: u64 = 32        // for an effect
+
+// The other way: what a window asks of an instrument's sound, up to 256 rows of
+// eight u64. Their meaning is the plug-in's, but for one: a row that begins with
+// 9 lets go of everything a hand holds. The window writes, the sound reads
+// before a block. If there is no room, or the sound stops, everything that waits
+// is given up for one such row, so that no note is left on.
+priv const ROW_FIRST: u64 = BOX + orng.native.MAILBOX_HEAD + 3*METER_SLOT
+priv const ROW_NEXT: u64 = ROW_FIRST + 4
+priv const ROWS_LOST: u64 = ROW_FIRST + 8
+priv const ROWS: u64 = ROW_FIRST + 16
+priv const ROW_BYTES: u64 = 64
+priv const MOST_ROWS: u32 = 256
+priv const ALL_GO: u64 = ROWS + ROW_BYTES*256 // that one row, written once
+priv const KEYS_DOWN: u64 = ALL_GO + ROW_BYTES // the sound's, for the simple instrument: a bit for each key the window holds
+priv const SHARED_BYTES: u64 = KEYS_DOWN + 16
+priv const LET_GO: u64 = 9
 priv const QUIET_NS: u64 = 500000000 // some hosts stop without a word
 
 fn new_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
-    let m = orng.native.Native.calloc(1, BOX + orng.native.MAILBOX_BYTES)
+    let m = orng.native.Native.calloc(1, SHARED_BYTES)
     if m == 0 { return } // then there are none
     put<u32>(m + HOLDERS_OF, 1)
-    orng.native.mailbox_start(m + BOX)
+    orng.native.mailbox_start(m + BOX, METER_SLOT)
+    put<u64>(m + ALL_GO, LET_GO)
     put<u64>(u + METERS, m)
 }
 fn meters_hold(m: u64) -> u64 needs { orng.native.Native } {
@@ -47,24 +66,134 @@ priv fn show_meters(m: u64, from: u64, n: u64) needs { std.Unsafe, orng.native.N
         let x = get<f64>(from + 8*i)
         put<f64>(to + 8 + 8*i, if x.is_finite() { x } else { 0.0 })
     }
-    put<u64>(to + orng.native.MAILBOX_NEWS, n)
+    put<u64>(to + HOW_MANY, n)
     orng.native.mailbox_send(m + BOX)
 }
-fn read_meters(u: u64, state: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+fn read_meters(u: u64, state: u64, words: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let m = get<u64>(u + METERS)
     if m == 0 { return }
     let room = u + READINGS
-    let _ = orng.native.Native.fill(room, 0, 8*MOST)
+    let most = if plays(card(u)) { MOST_READINGS } else { MOST }
+    let _ = orng.native.Native.fill(room, 0, 8*most)
     let memory = if get<u32>(card(u) + HAS_MEMORY) != 0 { get<u64>(u + MEMORY) } else { 0 }
-    let n = orng.native.Plugin.meters(memory, state, PRIVATE_WORDS + 1, room, MOST)
-    show_meters(m, room, if n >= 0 && n <= MOST.to_i32() { n.to_u64() } else { 0 })
+    let n = orng.native.Plugin.meters(memory, state, words, room, most)
+    show_meters(m, room, if n >= 0 && n <= most.to_i32() { n.to_u64() } else { 0 })
 }
 fn rest_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
     let m = get<u64>(u + METERS)
-    if m != 0 && get<u32>(u + IS_CONTROLLER) == 0 { show_meters(m, 0, 0) }
+    if m == 0 || get<u32>(u + IS_CONTROLLER) != 0 { return }
+    show_meters(m, 0, 0)
+    orng.native.Native.store_4(m + ROWS_LOST, 1, 5)
 }
 
-/// The window's side: the newest readings to the address `to`, 32 f64, and how
+/// The window's side, main thread, the controller's unit.
+fn send_action(u: u64, row: [u64; 8]) needs { std.Unsafe, orng.native.Native } {
+    if !plays(card(u)) && get<u8>(card(u) + KIND) != INSTRUMENT { return }
+    if get<u64>(u + METERS) == 0 { put<u64>(u + METERS, ask_meters(u)) }
+    let m = get<u64>(u + METERS)
+    if m == 0 || orng.native.Native.load_4(m + ROWS_LOST, 5) != 0 { return }
+    let next = get<u32>(m + ROW_NEXT)
+    if next - orng.native.Native.load_4(m + ROW_FIRST, 5) >= MOST_ROWS { orng.native.Native.store_4(m + ROWS_LOST, 1, 5); return }
+    put<[u64; 8]>(m + ROWS + ROW_BYTES*(next % MOST_ROWS).to_u64(), row)
+    orng.native.Native.store_4(m + ROW_NEXT, next + 1, 5)
+}
+fn let_all_go(u: u64) needs { std.Unsafe, orng.native.Native } {
+    if get<u64>(u + METERS) != 0 { send_action(u, [LET_GO, 0, 0, 0, 0, 0, 0, 0]) } // else no row was ever sent
+}
+/// The sound's side, before a block. What comes meanwhile waits for the next.
+fn give_actions(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let m = get<u64>(u + METERS)
+    if m == 0 { return }
+    let first = get<u32>(m + ROW_FIRST)
+    let lost = orng.native.Native.load_4(m + ROWS_LOST, 5) != 0
+    // The mark goes first: a row that the window still drops is then one from before
+    // the row with 9, and a row from after the mark is not dropped.
+    if lost { orng.native.Native.store_4(m + ROWS_LOST, 0, 5) }
+    let next = orng.native.Native.load_4(m + ROW_NEXT, 5)
+    if lost {
+        let _ = orng.native.Plugin.inst_actions(memory, m + ALL_GO, 8)
+        orng.native.Native.store_4(m + ROW_FIRST, next, 5)
+        return
+    }
+    // In one piece, or in two where the ring closes.
+    let at = first
+    let taken = true
+    while at != next && taken {
+        let place = at % MOST_ROWS
+        let n = std.num.min(next - at, MOST_ROWS - place)
+        taken = orng.native.Plugin.inst_actions(memory, m + ROWS + ROW_BYTES*place.to_u64(), 8*n.to_u64()) == 1
+        at = at + n
+    }
+    orng.native.Native.store_4(m + ROW_FIRST, next, 5)
+    if !taken { orng.native.Native.store_4(m + ROWS_LOST, 1, 5) }
+}
+
+// The simple instrument hears its window as notes. WindowReply.play and stop write a row: 1, the
+// key, its velocity as bits, 0 for the release. The door adds the time as the last number.
+priv const NOTE: u64 = 1
+priv const LATE_NS: u64 = 300000000 // nobody wants a press when the host goes on a minute later
+const TAP_ROOM: u64 = 384 // a block takes at most a release and a press of each key: 256 notes
+
+/// Before a block of the simple instrument: what the window played goes in
+/// front of the host's own `words` at NOTES, at sample 0. How many numbers
+/// there are now. A key that the window does not hold is never released, and one
+/// that it holds is released before it is pressed again. What comes for a key
+/// after its press waits for the next block, so that a tap sounds for one block.
+fn take_notes(u: u64, words: u64) -> u64 needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    let m = get<u64>(u + METERS)
+    if m == 0 { return words }
+    let first = get<u32>(m + ROW_FIRST)
+    let lost = orng.native.Native.load_4(m + ROWS_LOST, 5) != 0
+    if lost { orng.native.Native.store_4(m + ROWS_LOST, 0, 5) } // first, as in give_actions
+    let next = orng.native.Native.load_4(m + ROW_NEXT, 5)
+    if first == next && !lost { return words }
+    let to = get<u64>(u + NOTES)
+    let draft = to + 48*(get<i32>(u + NOTE_CAPACITY).to_u64() + TAP_ROOM)
+    let n = 0u64
+    if lost { release_all(m, draft, mut n) } else {
+        let now = orng.native.uptime()
+        let at = first
+        let pressed = [0u64, 0] // in this block
+        while at != next {
+            let row = get<[u64; 8]>(m + ROWS + ROW_BYTES*(at % MOST_ROWS).to_u64())
+            if row[0] == LET_GO && (pressed[0] | pressed[1]) != 0 { next = at; break }
+            if row[0] == LET_GO { release_all(m, draft, mut n); at = at + 1; continue }
+            if row[0] != NOTE || row[1] > 127 { at = at + 1; continue }
+            let velocity = std.f64.from_bits(row[2])
+            let held = m + KEYS_DOWN + 8*(row[1]/64)
+            let key = 1u64 << (row[1] % 64)
+            if (pressed[row[1]/64] & key) != 0 { next = at; break }
+            at = at + 1
+            if velocity > 0.0 {
+                if now >= row[7] + LATE_NS { continue }
+                if (get<u64>(held) & key) != 0 { note_down(draft, mut n, row[1], -1.0) }
+                pressed[row[1]/64] = pressed[row[1]/64] | key
+                put<u64>(held, get<u64>(held) | key)
+                note_down(draft, mut n, row[1], velocity.min(1.0))
+            } else if (get<u64>(held) & key) != 0 {
+                put<u64>(held, get<u64>(held) & ~key)
+                note_down(draft, mut n, row[1], -1.0)
+            }
+        }
+    }
+    orng.native.Native.store_4(m + ROW_FIRST, next, 5)
+    let k = words
+    while k > 0 { k -= 1; put<f64>(to + 8*(k + 6*n), get<f64>(to + 8*k)) }
+    let _ = orng.native.Native.copy(to, draft, 48*n)
+    words + 6*n
+}
+priv fn note_down(draft: u64, mut n: u64, key: u64, velocity: f64) needs { std.Unsafe } {
+    put<[f64; 6]>(draft + 48*n, [0.0, velocity, key.to_f64(), 0.0, -1.0, 0.0])
+    n += 1
+}
+priv fn release_all(m: u64, draft: u64, mut n: u64) needs { std.Unsafe } {
+    for key in 0..128u64 {
+        if (get<u64>(m + KEYS_DOWN + 8*(key/64)) >> (key % 64)) & 1 != 0 { note_down(draft, mut n, key, -1.0) }
+    }
+    put<[u64; 2]>(m + KEYS_DOWN, [0, 0])
+}
+
+/// The window's side: the newest readings to the address `to`, MOST_READINGS f64, and how
 /// many they are. None means at rest. Main thread, the controller's unit.
 fn meters_of(u: u64, to: u64, now: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
     if get<u32>(card(u) + HAS_METERS) == 0 { return 0 }
@@ -82,7 +211,7 @@ fn meters_of(u: u64, to: u64, now: u64) -> u32 needs { std.Unsafe, orng.native.N
         put<u64>(m + SEEN, block)
         put<u64>(m + SEEN_AT, now)
     } else if now > get<u64>(m + SEEN_AT) + QUIET_NS { return 0 }
-    let n = get<u64>(from + orng.native.MAILBOX_NEWS)
+    let n = get<u64>(from + HOW_MANY)
     let _ = orng.native.Native.copy(to, from + 8, 8*n)
     n.to_u32()
 }

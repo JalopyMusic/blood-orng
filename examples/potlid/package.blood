@@ -1,0 +1,8 @@
+Package {
+    name: "potlid"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "enamel" }, Dep { name: "orng.draw" }, Dep { name: "orng.hands" }, Dep { name: "orng.window" }, Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.referee" }]
+    ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_process_many", "orng_packet", "orng_meters", "orng_tail",
+        "orng_window_open", "orng_window_close", "orng_window_size", "orng_window_event", "orng_window_paint", "orng_window_items", "orng_window_act", "orng_gesture"] }
+}

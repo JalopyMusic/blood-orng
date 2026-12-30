@@ -2,8 +2,27 @@ namespace orng.panel
 
 // Where millimetres land on the pixel buffer. scale is pixels per millimetre,
 // left and top are the millimetre position of the buffer's first pixel.
+// ex, ey say where the eye stands: straight above the panel when both are 0,
+// as a drawing shows it. A photograph is taken a little from the front: then
+// what stands 1 mm above the panel appears ex, ey millimetres moved, tall
+// parts show their near side and sunk ones their far wall. See View.seen.
 @derive(Copy)
-pub struct View { pub w: u64, pub h: u64, pub scale: f64, pub left: f64, pub top: f64 }
+pub struct View { pub w: u64, pub h: u64, pub scale: f64, pub left: f64, pub top: f64, pub ex: f64 = 0.0, pub ey: f64 = 0.0 }
+
+// The same view with the eye a little off: 0.0, -0.3 looks from the front
+// edge, about 17 degrees from straight above. Feet, outlines and shadows stay
+// where they are, so places for the hand do not change.
+pub fn View.seen(v: View, ex: f64, ey: f64) -> View { View { ex, ey, ..v } }
+
+// How far the top of a part of this height appears moved, never more than
+// most: a top must stay inside its own foot.
+pub fn View.moved(v: View, height: f64, most: f64) -> (f64, f64) {
+    let x = v.ex*height
+    let y = v.ey*height
+    let far = (x*x + y*y).sqrt()
+    if far <= most || far == 0.0 { return (x, y) }
+    (x*most/far, y*most/far)
+}
 
 // Pixels, half open: x0 <= x < x1.
 @derive(Copy)

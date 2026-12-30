@@ -1,0 +1,126 @@
+namespace potlid
+
+// Eight drums made of sines and noise. Its sound is here, its window in window.blood. A pad in the window plays the same note as a drum pad or a keyboard, see `notes` in the window.
+
+// Permanent class identities. Give each new product its own pair.
+const PROCESSOR: [u8; 16] = b"\x5a\x17\xc4\x80\x9b\x3e\x42\xd1\xb7\x6d\x05\xf8\x21\x9c\x73\xea"
+const CONTROLLER: [u8; 16] = b"\xc1\x4f\x68\x2d\x07\xb9\x4e\x35\x96\xe2\x7a\x10\xdb\x58\x8c\x43"
+
+// The first four are the knobs of the window, in its order. The host needs a Bypass as well. IDs stay for ever.
+const CONTROLS: [orng.vst3.Control; 5] = [
+    orng.vst3.knob(100, "Tune", -12.0, 12.0, 0.0, "st", 1),
+    orng.vst3.knob_log(101, "Decay", 25.0, 400.0, 100.0, "%", 0),
+    orng.vst3.knob(102, "Tone", 0.0, 100.0, 50.0, "%", 0),
+    orng.vst3.knob(103, "Level", -30.0, 6.0, -6.0, "dB", 1),
+    orng.vst3.toggle(104, "Bypass", true)
+]
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+// One drum: a tone that falls from `hz` times 1 + `bend` to `hz`, a second one at `ratio`, and noise above `edge`.
+// `ring` is how many seconds it takes to fall to a third. The keys and names are in window.blood, in the same order.
+@derive(Copy)
+struct Drum { hz: f64, bend: f64, fall: f64, ratio: f64, tone: f64, noise: f64, edge: f64, ring: f64 }
+const DRUMS: [Drum; 8] = [
+    Drum { hz: 48.0, bend: 3.2, fall: 45.0, ratio: 1.0, tone: 1.0, noise: 0.05, edge: 2000.0, ring: 0.16 }, // Kick
+    Drum { hz: 185.0, bend: 0.5, fall: 60.0, ratio: 1.6, tone: 0.45, noise: 0.6, edge: 1200.0, ring: 0.07 }, // Snare
+    Drum { hz: 900.0, bend: 0.0, fall: 1.0, ratio: 1.0, tone: 0.0, noise: 0.9, edge: 1000.0, ring: 0.075 }, // Clap
+    Drum { hz: 1650.0, bend: 0.2, fall: 200.0, ratio: 1.5, tone: 0.7, noise: 0.15, edge: 3000.0, ring: 0.014 }, // Rim
+    Drum { hz: 5200.0, bend: 0.0, fall: 1.0, ratio: 1.34, tone: 0.1, noise: 0.55, edge: 7000.0, ring: 0.02 }, // Closed hat
+    Drum { hz: 5200.0, bend: 0.0, fall: 1.0, ratio: 1.34, tone: 0.1, noise: 0.5, edge: 7000.0, ring: 0.14 }, // Open hat
+    Drum { hz: 110.0, bend: 0.7, fall: 18.0, ratio: 1.5, tone: 0.85, noise: 0.04, edge: 1500.0, ring: 0.15 }, // Tom
+    Drum { hz: 560.0, bend: 0.0, fall: 1.0, ratio: 1.48, tone: 0.75, noise: 0.03, edge: 2500.0, ring: 0.09 } // Cowbell
+]
+const CLAP: u64 = 2
+const CLOSED: u64 = 4
+const OPEN: u64 = 5
+
+// Where the sound keeps things. `drums` sees these places, everything else sees them one later: state[0] is the bypass.
+const EACH: u64 = 7 // how hard, seconds since the hit, two phases, noise, what lies below the edge, how loud now
+const LAST: u64 = DRUMS.len()*EACH // the drum in the display and 1, 0 before the first
+const WORDS: u64 = LAST + 1
+
+fn drums(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    // Six numbers for each note: sample, how hard (below 0 when it is let go), key, channel, ID, tuning. A drum rings by itself.
+    for n in 0..notes.len()/6 {
+        for d in 0..DRUMS.len() { if notes[n*6 + 1] > 0.0 && notes[n*6 + 2] == KEYS[d].to_f64() { strike(mut s, d, notes[n*6 + 1]) } }
+    }
+    let out = 0.0
+    for d in 0..DRUMS.len() { if s[d*EACH] > 0.0 { out += ring(mut s, d, f.rate, p) } }
+    out = mixed(out, p)
+    orng.vst3.Stereo { left: out, right: out }
+}
+
+/// Level, and a round top for loud ones.
+fn mixed(x: f64, p: [f64]) -> f64 { (x*10.0f64.pow(orng.vst3.real(CONTROLS[3], p[3])/20.0)*1.6).tanh() }
+
+fn strike(mut s: [f64], d: u64, hard: f64) {
+    let seed = s[d*EACH + 4]
+    for i in 0..EACH { s[d*EACH + i] = 0.0 }
+    s[d*EACH] = hard
+    s[d*EACH + 4] = seed
+    if d == CLOSED { s[OPEN*EACH] = 0.0 } // one pedal, two sounds
+    s[LAST] = d.to_f64() + 1.0
+}
+
+/// The next sample of drum `d` with the knobs at `p`. The display of the window draws with it too.
+fn ring(mut s: [f64], d: u64, rate: f64, p: [f64]) -> f64 {
+    let tune = (orng.vst3.real(CONTROLS[0], p[0])/12.0).exp2()
+    let long = orng.vst3.real(CONTROLS[1], p[1])*0.01
+    let bright = ((p[2] - 0.5)*2.0).exp2()
+    let v = DRUMS[d]
+    let at = d*EACH
+    let age = s[at + 1]
+    let fade = (-age/(v.ring*long)).exp()
+    if fade < 0.0002 { s[at] = 0.0; s[at + 6] = 0.0; return 0.0 }
+    let hz = (v.hz*tune*(1.0 + v.bend*(-age*v.fall).exp())).min(rate*0.3)
+    s[at + 2] = (s[at + 2] + hz/rate).fract()
+    s[at + 3] = (s[at + 3] + hz*v.ratio/rate).fract()
+    s[at + 4] = ((s[at + 4]*4294967296.0).to_u64()*1664525 + 1013904223).to_f64()/4294967296.0
+    s[at + 4] = s[at + 4].fract()
+    let hiss = s[at + 4]*2.0 - 1.0
+    s[at + 5] += (1.0 - (-std.f64.TAU*(v.edge*bright).min(rate*0.4)/rate).exp())*(hiss - s[at + 5])
+    let tone = 0.6*(std.f64.TAU*s[at + 2]).sin() + 0.4*(std.f64.TAU*s[at + 3]).sin()
+    // Hands do not clap at one moment.
+    let hands = if d == CLAP && age < 0.03 { 1.0 - (age*100.0).fract() } else { 1.0 }
+    let out = s[at]*(age*1000.0).min(1.0)*fade*hands*(v.tone*tone + v.noise*bright.sqrt()*(hiss - s[at + 5]))
+    s[at + 1] = age + 1.0/rate
+    s[at + 6] = s[at]*fade
+    out
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Potlid", b"Tune", PROCESSOR, CONTROLLER) }
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64], ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if state.len() <= WORDS || values.len() != CONTROLS.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, drums)
+}
+
+/// What the window gets as `live`, after every block: how bright each pad is, then the drum in the display.
+/// These belong to the entries with the role .Meter, in their order.
+@export("orng_meters")
+pub fn meters(_memory: u64, state: [f64], mut out: [f64]) -> i32 {
+    let n = DRUMS.len() + 1
+    if state.len() <= WORDS || out.len() < n { return 0 }
+    let s = state[1..]
+    for d in 0..DRUMS.len() { out[d] = if s[d*EACH] > 0.0 { s[d*EACH]*(-s[d*EACH + 1]*9.0).exp() } else { 0.0 } }
+    // Its number, and behind the point how far it has come: the display is painted again when this changes.
+    let last = s[LAST]
+    let far = if last > 0.0 { let at = (last.to_u64() - 1)*EACH; if s[at] > 0.0 { (s[at + 1]/SHOWN).min(0.99) } else { 0.99 } } else { 0.0 }
+    out[DRUMS.len()] = last + far
+    n.to_i32()
+}
+
+/// The longest drum at the longest Decay rings this long.
+@export("orng_tail")
+pub fn tail(rate: f64) -> u32 { (rate*0.16*4.0*8.6).ceil().to_u32() }
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

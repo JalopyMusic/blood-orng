@@ -18,7 +18,9 @@ window with every part in it. The copy belongs to you.
     sh build.sh     # the VST3, tried without a music program
     sh look.sh      # uses the window like a hand, and writes pictures of it
 
-That is a complete compressor. `sh look.sh` says in plain sentences what does
+That is a complete compressor. With `--from pads --look enamel` it is a drum instrument instead: eight pads
+you play in the window, four knobs and a display that draws the drum as it will sound. `starter/window.blood` is its window, and
+`sh look.sh` plays every pad. `sh look.sh` says in plain sentences what does
 not work in the window. On a Mac it also opens the built plug-in, without
 showing it, and prints what a music program would hear:
 
@@ -27,7 +29,8 @@ showing it, and prints what a music program would hear:
 
 Now make it yours, and run `sh look.sh` after each step:
 
-1. `look/theme.blood`: colors and text sizes. Change `accent` first.
+1. `look/theme.blood`: colors and text sizes. Choose the color of the body first. With `--look device`, `new.py`
+   picks one of seven bodies from your identifier, and `--body olive` (or `bone`, `graphite`, `night`, `oxide`, `petrol`, `signal`) is your own choice.
 2. `look/compressor.blood`: `items` says which control is where, `paint` draws
    it, `real` says what a value means in dB or ms.
 3. `starter/main.blood`: the sound, and `CONTROLS`, the host's parameters.
@@ -40,6 +43,10 @@ name in `NAMES`, its value in `window()`, its words in `real` and `words`, and a
 line in `CONTROLS` before Bypass, which stays last. A pad that is a parameter is
 above 0 while it is down. An entry with an ID beyond the parameters stays inside
 the window. The meter gets what `orng_meters` writes, as `live[0]`.
+
+**Every mark says something true.** `knob(…, marks)` puts numbers on its scale, `scope` draws a sound over its time.
+A display that says Ready, ticks without numbers and one wave on every pad are the first things people take for a
+machine's filling. Leave them out.
 
 **What a window can do.** Dials, faders, switches, choices, pads and buttons,
 with mouse, keys, wheel and VoiceOver. The user can resize it. Only what changed

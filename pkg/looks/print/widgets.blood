@@ -16,7 +16,7 @@ fn rail(mut c: orng.draw.Canvas, x: f64, y: f64, w: f64, value: f64, color: u32,
 }
 
 /// The number is the knob: as large as its place allows, the unit small beside it.
-pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, marks: [str] = []) {
     let a = k.area
     let value = k.value
     let l = look(h, k)
@@ -28,7 +28,13 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let size = ((a.w - small*3.4)/orng.draw.width("−88.8", 1.0, .Bold)).min(a.h*0.5).min(96.0)
     let line = (a.y + a.h - 18.0).min(a.y + 8.0 + small*1.5 + size*1.15)
     figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet)
-    rail(mut c, a.x, (line + 14.0).min(a.y + a.h - 3.0), a.w, value, color, t)
+    let foot = if marks.len() > 0 { 18.0 } else { 3.0 }
+    let floor = (line + 14.0).min(a.y + a.h - foot)
+    rail(mut c, a.x, floor, a.w, value, color, t)
+    for i in 0..marks.len() {
+        let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+        c.text(marks[i], orng.hands.area(a.x + (a.w - 36.0)*part, floor + 3.0, 36.0, 13.0), 9.5, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.quiet)
+    }
     ring(mut c, a, l, t)
 }
 
@@ -111,6 +117,24 @@ pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, 
     ring(mut c, a, l, t)
 }
 
+/// A pad in a colour of its own. `value` is how bright it is lit.
+pub fn drum(mut c: orng.draw.Canvas, k: orng.hands.Control, color: u32, h: orng.hands.Hands, t: Theme, note: str = "") {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    c.fill(a, 0.0, t.back, 1.0)
+    c.border(a, 0.0, 1.0, color, 1.0)
+    // It fills from below like a level.
+    let high = (a.h*level).min(a.h)
+    c.fill(orng.hands.area(a.x, a.y + a.h - high, a.w, high), 0.0, t.accent, 1.0)
+    let inside = a.inset(a.w.min(a.h)*0.1)
+    let size = fitted(k.name, inside, sized(a, 0.24, t.normal, 34.0), t.small)
+    c.text(k.name, inside.top(size*1.3, 0.0).0, size, .Bold, .Left, if level > 0.85 { t.back } else { t.ink })
+    c.text(note, inside.bottom(t.small*1.2, 0.0).0, t.small*0.9, .Mono, .Right, if level > 0.15 { t.back } else { t.quiet })
+    if l.held { c.border(a, 0.0, 5.0, t.ink, 1.0) }
+    ring(mut c, a, l, t)
+}
+
 /// Gain reduction as a ruler: the lines the needle has passed are heavy. Works tall and wide.
 pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
     let n = most.round().to_u64()
@@ -138,7 +162,7 @@ pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64,
         let h = (a.h*peaks[i]).max(1.0)
         c.fill(orng.hands.area(a.x + one*i.to_f64(), a.y + (a.h - h)*0.5, 1.0, h), 0.0, t.ink, 1.0)
     }
-    c.fill(orng.hands.area(a.x + a.w*now, a.y, 2.0, a.h), 0.0, t.accent, 1.0)
+    if now > 0.0 && now < 1.0 { c.fill(orng.hands.area(a.x + a.w*now, a.y, 2.0, a.h), 0.0, t.accent, 1.0) }
 }
 
 /// A large number with its unit small behind it, standing on the line y.
@@ -151,4 +175,22 @@ pub fn figure(mut c: orng.draw.Canvas, words: str, x: f64, y: f64, size: f64, sm
         at = at + orng.draw.width(part, if first { size } else { small }, if first { .Bold } else { .Regular }) + small*0.4
         first = false
     }
+}
+
+/// A display that shows a sound: `wave` as `Canvas.wave` takes it, `marks` for the time under it, `title` in its corner.
+pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64, marks: [str], title: str, t: Theme) {
+    c.fill(orng.hands.area(a.x, a.y, a.w, 1.0), 0.0, t.ink, 1.0)
+    let g = orng.hands.area(a.x, a.y + 8.0, a.w, a.h - 8.0)
+    let size = t.small*0.92
+    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
+    for i in 0..marks.len() {
+        let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+        let x = plot.x + plot.w*part
+        c.fill(orng.hands.area(x - 0.5, plot.y, 1.0, plot.h), 0.0, t.quiet, 0.3)
+        if i > 0 && i + 1 < marks.len() && x + orng.draw.width(marks[i], size, .Mono)*0.5 > last { continue } // no room beside the last one
+        c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.quiet)
+    }
+    c.wave(plot, wave, now, t.ink)
+    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.accent)
 }

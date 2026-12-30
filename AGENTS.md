@@ -1,6 +1,6 @@
 # Make a VST3 audio plug-in with Blood ORNG
 
-**Somebody asked you for a plug-in ("build me a compressor")?** This is the whole road. Run it from this folder with a name of your own.
+**Somebody asked you for a plug-in ("build me a compressor")?** This is the whole road. Run it from this folder. Ask your person what it is called and whose name goes on it: both stand in the window and in every music program. If nobody can answer now, use a plain word for what it does ("Compressor"), leave a maker's name out of the window, and ask at the end.
 
 ```sh
 sh get.sh                                                     # Blood, and clang on Linux, into the home folder, no password
@@ -9,6 +9,7 @@ cd ../mycomp && sh build.sh                                   # build, check, pl
 ```
 
 - Write the sound in `stereo` in `starter/main.blood`. One struct of up to 31 knobs and the Bypass switch is above it. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows real units, and `knob_log` does times and frequencies. Nothing in `pkg/vst3/edge` has to change for that.
+- **They want an instrument with pads, a drum machine, something to hit?** Add `--from pads` to the `new.py` line, and `--look` with one of the looks below. The project then begins as a drum instrument: eight pads that play in its window, four knobs, a display, and the sounds in `starter/main.blood`.
 - **They want a window they can see and touch?** Add `--look enamel`, `cream`, `print`, `poster` or `device` to the `new.py` line. The project then begins as a compressor with a finished window, and `sh look.sh` in it shows you pictures and says what does not work under a hand. [pkg/looks](pkg/looks/README.md) has the steps.
 - Pick starting values that do something good at once. A plug-in that seems to do nothing gets thrown away.
 - `sh build.sh` ends with two sounds (an instrument gives one), a picture (not for an instrument), lines that begin with LOOK, and the programs found on this computer that can help. It sends nothing and opens nothing.

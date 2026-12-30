@@ -47,6 +47,14 @@ fn User.heard(u: User, win: orng.window.Window, live: [f64], scale: f64, left: u
     move rgb
 }
 
+/// Painted once more over a picture that is there already, as a host does all day.
+fn User.over(u: User, win: orng.window.Window, mut rgb: [u32], level: f64) {
+    let c = orng.draw.canvas(mut rgb, u.w.to_u32(), u.h.to_u32(), 1.0, 0, 0, u.w.to_u32(), u.h.to_u32())
+    let list = u.sees(win)
+    let live = Vec.filled(64, level)
+    (win.paint)(mut c, list[..], u.hands, live[..])
+}
+
 const UNTOUCHED: u32 = 0x01fe02
 
 /// The same, counted only at one control and a little around it.

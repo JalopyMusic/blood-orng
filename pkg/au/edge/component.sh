@@ -63,6 +63,9 @@ all() { # package needs every one of these, or none
 }
 memory=false
 tail=false
+if has orng_inst_open || has orng_inst_process; then
+    echo "$pkg hears everything through orng_inst_, and the Audio Unit does not carry that yet. Build the VST3." >&2; exit 2
+fi
 if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
 if has orng_gesture; then
@@ -109,7 +112,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: false, own_window: false, items: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: false, own_window: false, items: false, inst: false, window: c""
         })
     }
 }

@@ -4,27 +4,32 @@ namespace orng.native
 // direction per mailbox. The sender owns one of three slots, the receiver
 // another. Only the third changes hands, in one step. Neither side waits,
 // repeats or reads what the other is writing.
-//   a slot     a serial number, 32 values and 32 counts
-//   then       the receiver's slot, the sender's slot, the one in between
-pub const VALUES: u64 = 32
+//   first      the receiver's slot, the sender's, the one in between, bytes in a slot
+//   a slot     a serial number, a value for each control and a count for each
+pub const VALUES: u64 = 256
 /// Where the counts begin in a slot. The values begin at 8.
-pub const MAILBOX_NEWS: u64 = 264
-priv const SLOT: u64 = 520
-priv const FRONT: u64 = 1560
-priv const BACK: u64 = 1564
-priv const MIDDLE: u64 = 1568
+pub const MAILBOX_NEWS: u64 = 8 + 8*VALUES
+pub const MAILBOX_SLOT: u64 = 8 + 16*VALUES
+priv const FRONT: u64 = 0
+priv const BACK: u64 = 4
+priv const MIDDLE: u64 = 8
+priv const SIZE: u64 = 12
+priv const SLOTS: u64 = 16
 priv const FRESH: u32 = 4
-pub const MAILBOX_BYTES: u64 = 1576
+/// A box needs this and three slots.
+pub const MAILBOX_HEAD: u64 = SLOTS
+pub const MAILBOX_BYTES: u64 = SLOTS + 3*MAILBOX_SLOT
 
-pub fn mailbox_start(box: u64) needs { std.Unsafe, Native } {
+pub fn mailbox_start(box: u64, slot: u64) needs { std.Unsafe, Native } {
     put<u32>(box + FRONT, 0)
     put<u32>(box + BACK, 1)
+    put<u32>(box + SIZE, slot.to_u32())
     Native.store_4(box + MIDDLE, 2, 5)
 }
 /// One of the three slots, for whoever knows that the other thread stands still.
-pub fn mailbox_slot(box: u64, i: u64) -> u64 { box + SLOT*i }
+pub fn mailbox_slot(box: u64, i: u64) -> u64 needs { std.Unsafe } { box + SLOTS + get<u32>(box + SIZE).to_u64()*i }
 /// Where the sender writes its next message.
-pub fn mailbox_draft(box: u64) -> u64 needs { std.Unsafe } { box + SLOT*get<u32>(box + BACK).to_u64() }
+pub fn mailbox_draft(box: u64) -> u64 needs { std.Unsafe } { mailbox_slot(box, get<u32>(box + BACK).to_u64()) }
 pub fn mailbox_send(box: u64) needs { std.Unsafe, Native } {
     put<u32>(box + BACK, Native.swap_4(box + MIDDLE, get<u32>(box + BACK) | FRESH, 5) & ~FRESH)
 }
@@ -33,5 +38,5 @@ pub fn mailbox_latest(box: u64) -> u64 needs { std.Unsafe, Native } {
     if (Native.load_4(box + MIDDLE, 5) & FRESH) != 0 {
         put<u32>(box + FRONT, Native.swap_4(box + MIDDLE, get<u32>(box + FRONT), 5) & ~FRESH)
     }
-    box + SLOT*get<u32>(box + FRONT).to_u64()
+    mailbox_slot(box, get<u32>(box + FRONT).to_u64())
 }

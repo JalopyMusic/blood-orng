@@ -25,6 +25,9 @@ pub fn real(i: u64, v: f64) -> f64 {
     match i { 0 => v*60.0 - 60.0, 1 => 20.0f64.pow(v), 2 => 0.1*1000.0f64.pow(v), 3 => 10.0*100.0f64.pow(v), _ => v*24.0 }
 }
 
+/// Five numbers for the scale of a knob.
+fn marks(i: u64) -> Vec<str> { [device.brief(real(i, j.to_f64()*0.25)) for j in 0..5u64] }
+
 fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
     let (_name, meter, knobs) = split(w, h)
     let all: Vec<orng.hands.Control> = [orng.hands.dial(i.to_u32(), NAMES[i], words(i, values[i]), knobs.inset(10.0).cell(NAMES.len(), 1, 8.0, i, 0), values[i]) for i in 0..NAMES.len()]
@@ -37,12 +40,13 @@ fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands,
     device.case(mut c, t)
     let all = c.area()
     let (name, meter, field) = split(all.w, all.h)
-    let (title, under) = name.inset(6.0).top(name.h*0.34, 4.0)
-    c.text("Holdfast", title, title.h*0.78, .Bold, .Left, t.ink)
+    let (place, under) = name.inset(6.0).top(name.h*0.34, 4.0)
+    let title = "Holdfast"
+    c.text(title, place, device.fitted(title, place, place.h*0.78, t.normal, .Black), .Black, .Left, t.ink)
     c.text("COMPRESSOR", under.top(t.normal*1.6, 0.0).0, t.normal, .Bold, .Left, t.quiet)
     device.plate(mut c, field, t)
     device.reduction(mut c, meter, live[0], 24.0, t)
-    for i in 0..at.len() { if at[i].role == .Dial { device.knob(mut c, at[i], h, t.field()) } }
+    for i in 0..at.len() { if at[i].role == .Dial { device.knob(mut c, at[i], h, t.field(), marks(i)[..]) } }
 }
 
 pub fn window() -> orng.window.Window { orng.window.Window { width: 760.0, height: 460.0, values: [0.7f64, 0.463, 0.667, 0.54, 0.0], items, paint, local: true } }

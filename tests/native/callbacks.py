@@ -9,7 +9,6 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parents[2]
 read = lambda name: (root / name).read_text(encoding="utf-8")
-ALWAYS = {"orng_describe", "orng_controls", "orng_text", "orng_packet"}  # no plug-in may leave these out
 
 def shape(parameters, result):
     """The machine's view: a list is an address and a count, a record an address."""
@@ -45,7 +44,7 @@ for name, text in seen["optional"].items():
     lists["windows.py"][name] = standin(text)
 
 for where, have in lists.items():
-    bad += [f"{where} has no stand-in for {name}." for name in contract if name not in have and name not in ALWAYS]
+    bad += [f"{where} has no stand-in for {name}." for name in contract if name not in have]
     bad += [f"{where} has a stand-in for {name}, which the edge never calls." for name in have if name not in contract]
     bad += [f"{where}, {name}: {have[name][0]}. The edge calls {contract[name]}." for name in have if name in contract and have[name][0] != contract[name]]
 both = set(lists["bundle.sh"]) & set(lists["windows.py"])

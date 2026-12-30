@@ -22,6 +22,44 @@ pub struct Pad {
     pub glow: orng.draw.Ink,
     pub level: f64,
     pub press: f64,
+    // How much of the lamp comes through the face: 1 for thin rubber that
+    // glows all over, about 0.1 for a thick pad that stays grey.
+    pub through: f64 = 1.0,
+    // A clear skirt round a thick pad, this wide in mm: there the lamp shows
+    // as a bright line, wider on the side the eye looks at (View.seen).
+    pub skirt: f64 = 0.0,
+    // How much the face bulges: more gives a soft light toward the lamp.
+    pub crown: f64 = 0.10,
+    // Moulded rubber is never one even grey: this much lighter and darker
+    // in soft clouds a few millimetres wide (0.03 is plenty), and the
+    // shoulder this much darker than the face where it turns down.
+    pub mottle: f64 = 0.0,
+    pub shade: f64 = 0.0,
+}
+
+// Soft clouds between -1 and 1 that depend on the place alone, so that every
+// pad has its own and a repaint gives the same ones.
+fn cloud(x: f64, y: f64) -> f64 { 0.65*cloud_of(x, y, 5.3) + 0.35*cloud_of(x + 31.0, y + 17.0, 2.1) }
+
+fn cloud_of(x: f64, y: f64, cell: f64) -> f64 {
+    let gx = (x + 1000.0)/cell
+    let gy = (y + 1000.0)/cell
+    let ix = gx.floor()
+    let iy = gy.floor()
+    let fx = gx - ix
+    let fy = gy - iy
+    let sx = fx*fx*(3.0 - 2.0*fx)
+    let sy = fy*fy*(3.0 - 2.0*fy)
+    let a = ix.to_u64()
+    let b = iy.to_u64()
+    let upper = knot(a, b) + (knot(a + 1, b) - knot(a, b))*sx
+    let lower = knot(a, b + 1) + (knot(a + 1, b + 1) - knot(a, b + 1))*sx
+    upper + (lower - upper)*sy
+}
+
+fn knot(a: u64, b: u64) -> f64 {
+    let h = (a*7919 + b*104729 + a*b*31) % 65521
+    ((h*h + h*977) % 65521).to_f64()/32760.5 - 1.0
 }
 
 pub fn Pad.square(x: f64, y: f64, size: f64) -> Pad {
@@ -55,10 +93,34 @@ pub fn Pad.body(p: Pad, mut px: [u32], v: View, clip: Rect, light: Light) {
     let down = p.press
     let rise = p.rise*(1.0 - 0.72*down)
     let body = Relief {
-        shape: p.shape(), rise, edge: p.edge, crown: 0.10 - 0.18*down, cast: rise*0.43,
+        shape: p.shape(), rise, edge: p.edge, crown: p.crown - 0.18*down, cast: rise*0.43,
         material: Material { tint: p.rubber.tint.scaled(1.0 - 0.12*down), ..p.rubber },
     }
     body.paint(mut px, v, clip, light)
+    if (p.mottle > 0.0 || p.shade > 0.0) && px.len() == v.w*v.h {
+        // Over the painted rubber: clouds on the face, shade on the shoulder.
+        let (mx, my) = body.top_moved(v)
+        let area = v.touch((p.x, p.y, p.x + p.w, p.y + p.h), clip)
+        let pixel = 1.0 / v.scale
+        let shape = p.shape()
+        for row in area.y0..area.y1 {
+            let y = v.top + (row.to_f64() + 0.5)*pixel
+            for col in area.x0..area.x1 {
+                let x = v.left + (col.to_f64() + 0.5)*pixel
+                let d = shape.distance(x - mx, y - my)
+                if d > 0.0 { continue }
+                let face = ramp(0.0 - p.edge*0.5, 0.0 - p.edge*1.6, d)
+                // Stored channels are roots of light: half the change each.
+                let by = 1.0 + 0.5*p.mottle*face*cloud(x, y) - 0.5*p.shade*(1.0 - face)
+                let i = row*v.w + col
+                let was = px[i]
+                let r = most(((was >> 16) & 255).to_f64()*by + 0.5)
+                let g = most(((was >> 8) & 255).to_f64()*by + 0.5)
+                let b = most((was & 255).to_f64()*by + 0.5)
+                px[i] = (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+            }
+        }
+    }
 }
 
 // The light alone, over a body that is already painted.
@@ -66,8 +128,21 @@ pub fn Pad.body(p: Pad, mut px: [u32], v: View, clip: Rect, light: Light) {
 // grey of the rubber gives way a little. A stronger colour looks like
 // coloured glass and flattens the bevels.
 fn shone(under: orng.draw.Ink, glow: orng.draw.Ink, amount: f64) -> orng.draw.Ink {
-    under.scaled(1.0 - 0.45*amount).plus(glow.scaled(amount))
+    let s = under.scaled(1.0 - 0.45*amount).plus(glow.scaled(amount))
+    orng.draw.Ink { r: held(s.r), g: held(s.g), b: held(s.b) }
 }
+
+// The colour of a lamp seen through clear plastic: its own colour, a little
+// toward white where it is strongest.
+fn lamp_ink(glow: orng.draw.Ink) -> orng.draw.Ink {
+    let top = glow.r.max(glow.g).max(glow.b).max(0.001)
+    orng.draw.Ink { r: held(glow.r/top*0.9 + 0.1), g: held(glow.g/top*0.9 + 0.1), b: held(glow.b/top*0.9 + 0.1) }
+}
+
+// A lamp cannot make rubber brighter than white. Up to 0.78 of full light
+// nothing changes; above, the light gains less and less and never reaches
+// full, so a pale pad at full strength still shows its shape.
+fn held(x: f64) -> f64 { if x <= 0.78 { x } else { 0.78 + (x - 0.78)/(1.0 + (x - 0.78)*5.0) } }
 
 pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
     if p.level <= 0.0 || px.len() != v.w*v.h { return }
@@ -79,7 +154,8 @@ pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
     let reach = (p.w.min(p.h)/2.0).max(0.001)
     // Away from the shoulder the light depends on the place alone: no
     // distance to the edge, no rim, no spill.
-    let deep = p.edge*1.7 + 0.75*pixel
+    let deep = (p.edge*1.7).max(p.skirt*2.4) + 0.75*pixel
+    let face = p.through.max(0.0).min(1.0)
     let far = 1.0/(2.0*reach*reach)
     for row in area.y0..area.y1 {
         let y = v.top + (row.to_f64() + 0.5)*pixel
@@ -91,7 +167,7 @@ pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
             let i = row*v.w + col
             if col >= from && col < to {
                 let out = ((x - mid.0)*(x - mid.0) + (y - mid.1)*(y - mid.1))*far
-                let amount = p.level*0.72*(1.0 - 0.38*unit(out))
+                let amount = p.level*face*0.72*(1.0 - 0.38*unit(out))
                 // shone(), written out on the stored pixel: its channels are roots of light.
                 let keep = (1.0 - 0.45*amount)/65025.0
                 let add = amount
@@ -100,7 +176,7 @@ pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
                 let r = ((was >> 16) & 255).to_f64()
                 let g = ((was >> 8) & 255).to_f64()
                 let b = (was & 255).to_f64()
-                px[i] = ((unit(r*r*keep + p.glow.r*add).sqrt()*255.0 + t).to_u32() << 16) | ((unit(g*g*keep + p.glow.g*add).sqrt()*255.0 + t).to_u32() << 8) | (unit(b*b*keep + p.glow.b*add).sqrt()*255.0 + t).to_u32()
+                px[i] = ((held(r*r*keep + p.glow.r*add).sqrt()*255.0 + t).to_u32() << 16) | ((held(g*g*keep + p.glow.g*add).sqrt()*255.0 + t).to_u32() << 8) | (held(b*b*keep + p.glow.b*add).sqrt()*255.0 + t).to_u32()
                 continue
             }
             let d = shape.distance(x, y)
@@ -113,8 +189,15 @@ pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
                 // corners, and the thin shoulder lets some more through.
                 let rim = ramp(-p.edge*1.7, -p.edge*0.1, d)
                 let out = ((x - mid.0)*(x - mid.0) + (y - mid.1)*(y - mid.1))/(2.0*reach*reach)
-                let amount = p.level*(0.72*(1.0 - 0.38*unit(out)) + 0.28*rim*rim)
+                let amount = p.level*face*(0.72*(1.0 - 0.38*unit(out)) + 0.28*rim*rim)
                 under = under.over(shone(under, p.glow, amount), inside)
+                if p.skirt > 0.0 && d > -p.skirt*2.4 {
+                    // The skirt: seen from the front, the near side shows more of it.
+                    let lean = shape.reach(x, y)
+                    let wide = p.skirt*(1.0 - 2.0*(lean.gx*v.ex + lean.gy*v.ey)).max(0.6).min(2.4)
+                    let line = ramp(0.0 - wide*1.25, 0.0 - wide*0.35, d)
+                    under = under.over(lamp_ink(p.glow), inside*line*p.level.sqrt())
+                }
             }
             if inside < 1.0 {
                 let away = pos(d)/(p.spill*0.4)
@@ -146,11 +229,78 @@ pub struct Key {
     pub letter: f64 = 0.0,
     // The paint of a printed word: dark by default, white on a strong colour.
     pub print: u32 = 0x140f0a,
+    // The dark gap round the cap, in mm at a full-size key.
+    pub gap: f64 = 0.7,
+    // The straight side of the cap, in mm at a full-size key: seen under the
+    // cap when the eye is off (View.seen), and shorter while the key is down.
+    pub side: f64 = 0.0,
+    // A sign in place of the word: the marks every transport carries.
+    pub sign: Sign = Sign.Word,
+}
+
+// What a key can show in place of a word. Lit, printed and sized as the
+// lettering would be.
+@derive(Copy)
+pub enum Sign { Word, Stop, Play, Record, Minus, Plus }
+
+// The sign round (cx, cy); half is half the height of the square for Stop.
+fn mark(mut px: [u32], v: View, clip: Rect, sign: Sign, cx: f64, cy: f64, half: f64, colour: orng.draw.Ink) {
+    match sign {
+        Sign.Word => {},
+        Sign.Stop => fill(mut px, v, clip, boxed(cx - half, cy - half, half*2.0, half*2.0, half*0.1), colour, 1.0),
+        Sign.Record => fill(mut px, v, clip, disc(cx, cy, half), colour, 1.0),
+        Sign.Minus => fill(mut px, v, clip, boxed(cx - half*0.72, cy - half*0.15, half*1.44, half*0.30, 0.0), colour, 1.0),
+        Sign.Plus => {
+            fill(mut px, v, clip, boxed(cx - half*0.72, cy - half*0.15, half*1.44, half*0.30, 0.0), colour, 1.0)
+            fill(mut px, v, clip, boxed(cx - half*0.15, cy - half*0.72, half*0.30, half*0.57, 0.0), colour, 1.0)
+            fill(mut px, v, clip, boxed(cx - half*0.15, cy + half*0.15, half*0.30, half*0.57, 0.0), colour, 1.0)
+        },
+        Sign.Play => {
+            // A triangle that points right: three straight edges.
+            let area = v.touch((cx - half - 0.3, cy - half - 0.3, cx + half + 0.3, cy + half + 0.3), clip)
+            if area.empty() || px.len() != v.w*v.h { return }
+            let pixel = 1.0 / v.scale
+            let left = cx - half*0.78
+            let tip = cx + half*0.95
+            // The slanted edges' outward normals, upper and lower.
+            let run = tip - left
+            let len = (run*run + half*half).sqrt()
+            let nx = half/len
+            let ny = run/len
+            for row in area.y0..area.y1 {
+                let y = v.top + (row.to_f64() + 0.5)*pixel
+                for col in area.x0..area.x1 {
+                    let x = v.left + (col.to_f64() + 0.5)*pixel
+                    let d = (left - x).max((x - tip)*nx - (y - cy)*ny).max((x - tip)*nx + (y - cy)*ny)
+                    let inside = unit(0.5 - d*v.scale)
+                    if inside <= 0.0 { continue }
+                    let i = row*v.w + col
+                    px[i] = unpack(px[i]).over(colour, inside).pack()
+                }
+            }
+        },
+    }
+}
+
+// The cap as it stands now.
+pub fn Key.top(k: Key) -> Relief {
+    let u = (k.w.min(k.h)/7.9).min(1.0)
+    let down = k.press.max(0.0).min(1.0)
+    let rise = 1.3*u*(1.0 - 0.75*down)
+    Relief {
+        shape: boxed(k.x, k.y, k.w, k.h, 1.1*u), rise, edge: 0.6*u, crown: 0.03, cast: rise*0.4,
+        material: Material { tint: k.cap.tint.scaled(1.0 - 0.14*down), ..k.cap }, wall: k.side*u*(1.0 - 0.75*down),
+    }
 }
 
 pub fn Key.shape(k: Key) -> Shape { boxed(k.x, k.y, k.w, k.h, 1.1*(k.w.min(k.h)/7.9).min(1.0)) }
 
-pub fn Key.bounds(k: Key) -> (f64, f64, f64, f64) { (k.x - 1.8, k.y - 1.8, k.x + k.w + 1.8, k.y + k.h + 1.8) }
+// As far as socket, cap and shadow can paint: a cap with a straight side
+// stands out over its foot by up to half that side.
+pub fn Key.bounds(k: Key) -> (f64, f64, f64, f64) {
+    let m = 1.8 + pos(k.side)*0.5
+    (k.x - m, k.y - m, k.x + k.w + m, k.y + k.h + m)
+}
 
 pub fn Key.paint(k: Key, mut px: [u32], v: View, clip: Rect, light: Light, word: str) {
     k.seat(mut px, v, clip, light)
@@ -163,20 +313,21 @@ pub fn Key.seat(k: Key, mut px: [u32], v: View, clip: Rect, light: Light) {
     if v.touch(k.bounds(), clip).empty() { return }
     // Socket, corner and travel follow the key's size up to a full-size key.
     let u = (k.w.min(k.h)/7.9).min(1.0)
-    let socket = Relief { shape: boxed(k.x - 0.7*u, k.y - 0.7*u, k.w + 1.4*u, k.h + 1.4*u, 1.6*u), rise: -0.8*u, edge: 0.4*u, crown: 0.0, cast: 0.5*u, material: satin(0x101113) }
+    let g = k.gap*u
+    let socket = Relief { shape: boxed(k.x - g, k.y - g, k.w + 2.0*g, k.h + 2.0*g, 1.1*u + g*0.7), rise: -0.8*u, edge: (0.4*u).min(g*0.8), crown: 0.0, cast: 0.5*u, material: satin(0x101113) }
     socket.paint(mut px, v, clip, light)
-    let down = k.press.max(0.0).min(1.0)
-    let rise = 1.3*u*(1.0 - 0.75*down)
-    let cap = Relief {
-        shape: boxed(k.x, k.y, k.w, k.h, 1.1*u), rise, edge: 0.6*u, crown: 0.03, cast: rise*0.4,
-        material: Material { tint: k.cap.tint.scaled(1.0 - 0.14*down), ..k.cap },
-    }
-    cap.paint(mut px, v, clip, light)
+    k.top().paint(mut px, v, clip, light)
 }
 
-// The lettering and the lamp bar, as lit as level says.
+// The lettering and the lamp bar, as lit as level says. They lie on the cap,
+// so they go where the eye sees the cap's top.
 pub fn Key.letters(k: Key, mut px: [u32], v: View, clip: Rect, word: str) {
     if v.touch(k.bounds(), clip).empty() { return }
+    let (mx, my) = k.top().top_moved(v)
+    Key { x: k.x + mx, y: k.y + my, ..k }.letters_on(mut px, v, clip, word)
+}
+
+fn Key.letters_on(k: Key, mut px: [u32], v: View, clip: Rect, word: str) {
     let room = if k.bar { k.h - 2.6 } else { k.h }
     let bytes: [u8] = word
     let cut = bytes.len()
@@ -200,16 +351,28 @@ pub fn Key.letters(k: Key, mut px: [u32], v: View, clip: Rect, word: str) {
     if k.printed && level > 0.5 { fill(mut px, v, clip, boxed(k.x + 0.5, k.y + 0.5, k.w - 1.0, k.h - 1.0, 0.8), k.glow, 0.20*level) }
     let mid = k.x + k.w/2.0
     let top = k.y + room/2.0 - (lines*size + (lines - 1.0)*size*0.5)/2.0 + if k.bar { 0.25 } else { 0.0 }
+    let signed = match k.sign { Sign.Word => false, _ => true }
+    let mark_half = (room*0.23).min(k.w*0.13)
+    let mark_y = k.y + room/2.0 + if k.bar { 0.25 } else { 0.0 }
     if !k.printed && level > 0.5 && px.len() == v.w*v.h && !clip.empty() {
         // The light spills a little round the letters, never past the cap.
         let c = pen(mut px, v, clip)
         let cap = c.only(orng.hands.area(k.x + 0.4 - v.left, k.y + 0.4 - v.top, k.w - 0.8, k.h - 0.8))
-        let wide = widest*size
-        let high = lines*size + (lines - 1.0)*size*0.5
-        cap.glow(orng.hands.area(mid - wide/2.0 - v.left, top + size*0.1 - v.top, wide, high - size*0.2), size*0.4, size*0.8, k.glow.pack(), 0.20*level)
+        // Round the word, or round the sign that stands in its place.
+        let wide = if signed { mark_half*2.0 } else { widest*size }
+        let high = if signed { mark_half*2.0 } else { lines*size + (lines - 1.0)*size*0.5 }
+        let from = if signed { mark_y - mark_half } else { top + size*0.1 }
+        let less = if signed { 0.0 } else { size*0.2 }
+        let around = if signed { mark_half*0.6 } else { size }
+        cap.glow(orng.hands.area(mid - wide/2.0 - v.left, from - v.top, wide, high - less), around*0.4, around*0.8, k.glow.pack(), 0.20*level)
     }
-    print(mut px, v, clip, first, mid, top + size, size, .Middle, colour, 0.12)
-    if two { print(mut px, v, clip, second, mid, top + size*2.5, size, .Middle, colour, 0.12) }
+    match k.sign {
+        Sign.Word => {
+            print(mut px, v, clip, first, mid, top + size, size, .Middle, colour, 0.12)
+            if two { print(mut px, v, clip, second, mid, top + size*2.5, size, .Middle, colour, 0.12) }
+        },
+        _ => mark(mut px, v, clip, k.sign, mid, mark_y, mark_half, colour),
+    }
     if k.bar {
         let glow = if k.bar_glow == 0 { k.glow } else { orng.draw.ink(k.bar_glow) }
         let lamp = Lamp { x: k.x + 2.4, y: k.y + k.h - 1.95, w: k.w - 4.8, h: 0.8, glow, level: k.level }
@@ -236,6 +399,8 @@ pub struct Knob {
     // A finger dent in the top, as a share of the radius: it goes round with
     // the turn, so a wheel without a bar still shows that it turns. 0 for none.
     pub dent: f64 = 0.0,
+    // How deep the ribs are cut: 0.55 is a knob to grip hard, 0.25 fine moulded lines.
+    pub grip: f64 = 0.55,
 }
 
 pub fn Knob.shape(k: Knob) -> Shape { disc(k.x, k.y, k.r) }
@@ -244,6 +409,11 @@ pub fn Knob.bounds(k: Knob) -> (f64, f64, f64, f64) {
     let m = k.cast()*1.45 + 0.8
     (k.x - k.r - 2.6, k.y - k.r - 2.6, k.x + k.r + m, k.y + k.r + m)
 }
+
+// What a turn can change: the knob itself, not its shadow. Give this to the
+// surface when only `turn` differs, and less than half the pixels of bounds()
+// are painted again.
+pub fn Knob.turning(k: Knob) -> (f64, f64, f64, f64) { (k.x - k.r - 0.4, k.y - k.r - 0.4, k.x + k.r + 0.4, k.y + k.r + 0.4) }
 
 // How far the shadow lies from the knob: half its height under a soft lamp,
 // never more than its own size.
@@ -273,6 +443,20 @@ pub fn Knob.paint(k: Knob, mut px: [u32], v: View, clip: Rect, light: Light) {
     let ribs = k.ribs.to_f64()
     let rib_fade = if k.ribs == 0 { 0.0 } else { ramp(1.6, 3.2, std.f64.TAU*k.r/ribs*v.scale) }
     let gain = light.gain(k.x, k.y)
+    // The eye a little off: the top appears moved, the foot stays, and the
+    // near side of the cone is seen longer than the far one.
+    // The flat of the top has two colours only, and the ribs one wave: both
+    // worked out once, since a knob is painted again for every step it turns.
+    let flat_rim = m.lit(light, 0.0, 0.0, rest).scaled(gain)
+    let flat_cap = Material { tint: k.cap, ..m }.lit(light, 0.0, 0.0, rest).scaled(gain)
+    let inset = rt*0.80
+    let wave: [f64; 65] = [0.0; 65]
+    for i in 0..65u64 { wave[i] = (std.f64.TAU*i.to_f64()/64.0).cos() }
+    let rib_deep = k.grip*rib_fade
+    let turned = angle/std.f64.TAU
+    let spread_r = k.r - rt
+    let (tox, toy) = v.moved(k.height, 0.8*spread_r)
+    let qa = tox*tox + toy*toy - spread_r*spread_r
     for row in area.y0..area.y1 {
         let y = v.top + (row.to_f64() + 0.5)*pixel
         for col in area.x0..area.x1 {
@@ -286,39 +470,63 @@ pub fn Knob.paint(k: Knob, mut px: [u32], v: View, clip: Rect, light: Light) {
             let under = unpack(px[i])
             if cover < 1.0 {
                 let sd = ((dx - sx)*(dx - sx) + (dy - sy)*(dy - sy)).sqrt() - k.r
-                let shade = 0.56*ramp(soft, -soft, sd)
+                // A shadow is sharp where the part stands on the panel and
+                // widens away from it: that is what holds a tall part down.
+                let wide = pixel + (soft - pixel)*(0.12 + unit(d/cast))
+                let shade = 0.56*ramp(wide, -wide, sd)
                 let near = pos(d)/0.5
                 under = under.scaled((1.0 - shade)*(1.0 - 0.45/(1.0 + near*near)*ramp(2.5, 1.0, d)))
             }
             if cover > 0.0 {
-                let gx = if len > 0.0001 { dx/len } else { 0.0 }
-                let gy = if len > 0.0001 { dy/len } else { 0.0 }
+                // From the middle of the top, and which ring of the cone
+                // this pixel shows: s is 0 at the top's edge, 1 at the foot.
+                let qx = dx - tox
+                let qy = dy - toy
+                let qlen = (qx*qx + qy*qy).sqrt()
+                let s = 0.0
+                let rx = qx
+                let ry = qy
+                let rlen = qlen
+                if qlen > rt {
+                    let qb = 2.0*(qx*tox + qy*toy - rt*spread_r)
+                    s = unit((qb + (qb*qb - 4.0*qa*(qlen*qlen - rt*rt)).sqrt())/(0.0 - 2.0*qa))
+                    rx = qx + tox*s
+                    ry = qy + toy*s
+                    rlen = (rx*rx + ry*ry).sqrt()
+                }
+                let gx = if rlen > 0.0001 { rx/rlen } else { 0.0 }
+                let gy = if rlen > 0.0001 { ry/rlen } else { 0.0 }
                 let tx = 0.0
                 let ty = 0.0
                 let tint = m.tint
                 // Along the bar and across it, in the knob's own turn.
-                let along = dx*ax + dy*ay
-                let across = dy*ax - dx*ay
+                let along = qx*ax + qy*ay
+                let across = qy*ax - qx*ay
                 let reach = along.max(bar_from).min(bar_to)
                 let bd = ((along - reach)*(along - reach) + across*across).sqrt() - bar_half
-                if len > rt {
+                if qlen > rt {
                     // The cone, rolled over at the top and at the foot.
-                    let s = (len - rt)/(k.r - rt)
                     let roll = ramp(0.0, 0.12, s)*ramp(1.0, 0.86, s)
                     let slope = wall*roll
-                    let rib = if s > 0.5 { (ribs*(std.f64.atan2(dx, -dy) - angle)).cos()*0.55*rib_fade*ramp(0.5, 0.62, s)*ramp(1.0, 0.9, s) } else { 0.0 }
+                    let rib = 0.0
+                    if s > 0.5 && rib_deep > 0.0 {
+                        let phase = ribs*(part_of_turn(rx, 0.0 - ry) - turned)
+                        let at = (phase - phase.floor())*64.0
+                        let i = std.num.min(at.to_u64(), 63)
+                        rib = (wave[i] + (wave[i + 1] - wave[i])*(at - i.to_f64()))*rib_deep*ramp(0.5, 0.62, s)*ramp(1.0, 0.9, s)
+                    }
                     tx = gx*slope - gy*rib
                     ty = gy*slope + gx*rib
                 } else {
                     // The top: a pale rim, then the cap set a little into it.
-                    let inset = rt*0.80
-                    let step = ramp(inset + 0.25, inset - 0.05, len)
+                    let step = ramp(inset + 0.25, inset - 0.05, qlen)
                     tint = m.tint.over(k.cap, step)
-                    let lip = ramp(0.3, 0.0, (len - inset).abs())*0.5
+                    let lip = ramp(0.3, 0.0, (qlen - inset).abs())*0.5
                     tx = -gx*lip
                     ty = -gy*lip
                 }
-                let top = Material { tint, ..m }.lit(light, tx, ty, rest).scaled(gain)
+                let level_top = qlen <= rt && (qlen - inset).abs() >= 0.3
+                let top = if level_top { if qlen < inset { flat_cap } else { flat_rim } } else { Material { tint, ..m }.lit(light, tx, ty, rest).scaled(gain) }
                 // The bar stands up: light on its lamp side, shade behind it.
                 if k.pointer && bd < 0.6 {
                     let bsd = (((along - reach) - (sx*ax + sy*ay)*0.25)*((along - reach) - (sx*ax + sy*ay)*0.25) + (across - (sy*ax - sx*ay)*0.25)*(across - (sy*ax - sx*ay)*0.25)).sqrt() - bar_half
@@ -339,12 +547,30 @@ pub fn Knob.paint(k: Knob, mut px: [u32], v: View, clip: Rect, light: Light) {
         }
     }
     if k.dent > 0.0 {
+        let (tox, toy) = v.moved(k.height, 0.8*(k.r - k.r*k.top))
         let a = k.turn.fract()*std.f64.TAU
         let out = k.r*k.top*0.56
         let size = k.r*k.dent
-        let dent = Relief { shape: disc(k.x + out*a.sin(), k.y - out*a.cos(), size), rise: -0.55, edge: size*0.9, crown: 0.0, cast: size*0.35, material: Material { tint: k.cap, ..k.body } }
+        let dent = Relief { shape: disc(k.x + tox + out*a.sin(), k.y + toy - out*a.cos(), size), rise: -0.55, edge: size*0.9, crown: 0.0, cast: size*0.35, material: Material { tint: k.cap, ..k.body } }
         dent.paint(mut px, v, clip, light)
     }
+}
+
+// The angle of (across, along) as a part of a whole turn, -0.5 to 0.5, as
+// atan2 gives it, to within two millionths of a turn and without the
+// library's care for every special number.
+fn part_of_turn(across: f64, along: f64) -> f64 {
+    let ax = along.abs()
+    let ay = across.abs()
+    let far = if ax > ay { ax } else { ay }
+    if far == 0.0 { return 0.0 }
+    let a = (if ax > ay { ay } else { ax })/far
+    let q = a*a
+    let r = a*(0.99997726 + q*(-0.33262347 + q*(0.19354346 + q*(-0.11643287 + q*(0.05265332 - q*0.01172120)))))
+    if ay > ax { r = std.f64.HALF_PI - r }
+    if along < 0.0 { r = std.f64.PI - r }
+    if across < 0.0 { r = 0.0 - r }
+    r/std.f64.TAU
 }
 
 // A fader: a slot with a cap that slides. value 0 is the bottom, 1 the top.
@@ -358,7 +584,8 @@ pub struct Fader {
 
 pub fn Fader.bounds(f: Fader) -> (f64, f64, f64, f64) {
     // The cap stands 5 mm high: its shadow reaches 6.9 mm, wherever it is.
-    let m = 6.9
+    // The cap's shadow, and its top standing out over its foot.
+    let m = 8.4
     (f.x - f.cap_w/2.0 - m, f.y - f.cap_h/2.0 - m, f.x + f.cap_w/2.0 + m, f.y + f.travel + f.cap_h/2.0 + m)
 }
 
@@ -368,9 +595,11 @@ pub fn Fader.paint(f: Fader, mut px: [u32], v: View, clip: Rect, light: Light) {
     slot.paint(mut px, v, clip, light)
     let cy = f.y + f.travel*(1.0 - f.value.max(0.0).min(1.0))
     // Two halves that slope up to a ridge across the middle, where the finger sits.
-    let cap = Relief { shape: boxed(f.x - f.cap_w/2.0, cy - f.cap_h/2.0, f.cap_w, f.cap_h, 0.9), rise: 5.0, edge: 1.3, crown: 0.0, cast: 3.8, material: f.cap }
+    // The cap is the tallest part of a panel: its straight side shows first when the eye is off.
+    let cap = Relief { shape: boxed(f.x - f.cap_w/2.0, cy - f.cap_h/2.0, f.cap_w, f.cap_h, 0.9), rise: 2.0, edge: 1.3, crown: 0.0, cast: 3.8, material: f.cap, wall: 3.0 }
     cap.paint(mut px, v, clip, light)
-    let ridge = Relief { shape: boxed(f.x - f.cap_w/2.0 + 0.5, cy - 0.9, f.cap_w - 1.0, 1.8, 0.5), rise: 1.0, edge: 0.8, crown: 0.0, cast: 0.5, material: f.cap }
+    let (mx, my) = cap.top_moved(v)
+    let ridge = Relief { shape: boxed(f.x - f.cap_w/2.0 + 0.5 + mx, cy - 0.9 + my, f.cap_w - 1.0, 1.8, 0.5), rise: 1.0, edge: 0.8, crown: 0.0, cast: 0.5, material: f.cap }
     ridge.paint(mut px, v, clip, light)
 }
 

@@ -12,30 +12,32 @@ priv const WINDOW_HANDLE: u64 = 0 // the plug-in's own value, zero when closed
 priv const SIZE_NOW: u64 = 8      // width and height in points, f64
 priv const LEAST: u64 = 24
 priv const MOST_SIZE: u64 = 40
-priv const OPENS: u64 = 56        // a bit for each control the host has begun
-priv const AGAIN: u64 = 60        // the plug-in asked for the next picture
-priv const NEW_VALUES: u64 = 64   // a bit for each control the host has set
-priv const ALL_NEW: u64 = 68
-priv const FIRST: u64 = 72        // the queue: the next edit and the place after the last
-priv const LAST: u64 = 76
-priv const FORCE: u64 = 80        // end whatever is still open
-priv const GONE: u64 = 84         // a bit for each edit that ended without the plug-in
-priv const INSIDE: u64 = 88       // the plug-in's own function is running
-priv const HOST_TOOK: u64 = 92    // a bit for each control with a new value the host took
-priv const LEFT: u64 = 96         // and for each a hand has left
-priv const QUIET: u64 = 100       // 1 + the control whose new value is the plug-in's own
-priv const REPLY: u64 = 104
-priv const REPLY_BYTES: u64 = 2064
+priv const AGAIN: u64 = 56        // the plug-in asked for the next picture
+priv const ALL_NEW: u64 = 60
+priv const FIRST: u64 = 64        // the queue: the next edit and the place after the last
+priv const LAST: u64 = 68
+priv const FORCE: u64 = 72        // end whatever is still open
+priv const INSIDE: u64 = 76       // the plug-in's own function is running
+priv const QUIET: u64 = 80        // 1 + the control whose new value is the plug-in's own
+priv const LEAVING: u64 = 84      // the plug-in hears that everything ends now, and may still send a whole edit
+priv const KEY_SEEN: u64 = 88     // the last key: Seen
+priv const POINTER_AT: u64 = 112  // where the pointer was last
+priv const HANDS: u64 = 128       // a bit for each pointer that is down
+// Each a bit for every control.
+priv const OPENS: u64 = 136       // the host has begun it
+priv const NEW_VALUES: u64 = OPENS + SET_BYTES // the host has set it
+priv const GONE: u64 = OPENS + 2*SET_BYTES     // its edit ended without the plug-in
+priv const HOST_TOOK: u64 = OPENS + 3*SET_BYTES // the host took a new value
+priv const LEFT: u64 = OPENS + 4*SET_BYTES     // a hand has left it
+priv const BEFORE: u64 = OPENS + 5*SET_BYTES   // the value of each control at its begin, f64
+priv const QUEUE: u64 = BEFORE + 8*ROOM        // edits, 16 bytes each
+priv const QUEUE_ROOM: u32 = 256
+priv const REPLY: u64 = QUEUE + 4096
 priv const REPLY_EDITS: u64 = 16
 priv const REPLY_PARTS: u64 = 1552
-priv const BEFORE: u64 = 2168     // the value of each control at its begin, 32 f64
-priv const QUEUE: u64 = 2424      // edits, 16 bytes each
-priv const QUEUE_ROOM: u32 = 256
-priv const KEY_SEEN: u64 = 6520   // the last key: Seen
-priv const POINTER_AT: u64 = 6544 // where the pointer was last
-priv const HANDS: u64 = 6560      // a bit for each pointer that is down
-priv const LEAVING: u64 = 6568    // the plug-in hears that everything ends now, and may still send a whole edit
-const DOOR_BYTES: u64 = 6576
+priv const REPLY_ROWS: u64 = 2064   // how many rows for the sound, then the rows
+priv const REPLY_BYTES: u64 = 6168
+const DOOR_BYTES: u64 = REPLY + REPLY_BYTES
 
 priv const ASKED: i32 = -11       // orng_gesture: the edge asks the host for this value. x is 1 for a begin
 priv const MOST_POINTS: i32 = 8192
@@ -46,10 +48,19 @@ priv const MOST_POINTS: i32 = 8192
 
 fn door(v: u64) -> u64 needs { std.Unsafe } { get<u64>(v + DOOR) }
 fn owns_window(u: u64) -> bool needs { std.Unsafe } { get<u32>(card(u) + HAS_OWN_WINDOW) != 0 }
-priv fn bit(i: i32) -> u32 { 1u32 << i.to_u32() }
-priv fn has_bit(at: u64, i: i32) -> bool needs { std.Unsafe } { (get<u32>(at) & bit(i)) != 0 }
+priv const SET_WORDS: u64 = ROOM/64
+priv const SET_BYTES: u64 = 8*SET_WORDS
+priv fn in_set(set: [u64; 4], i: i32) -> bool { (set[i.to_u64()/64] >> (i.to_u32() % 64)) & 1 != 0 }
+priv fn has_bit(at: u64, i: i32) -> bool needs { std.Unsafe } { in_set(get<[u64; 4]>(at), i) }
 priv fn set_bit(at: u64, i: i32, on: bool) needs { std.Unsafe } {
-    put<u32>(at, if on { get<u32>(at) | bit(i) } else { get<u32>(at) & ~bit(i) })
+    let word = at + 8*(i.to_u64()/64)
+    let bit = 1u64 << (i.to_u32() % 64)
+    put<u64>(word, if on { get<u64>(word) | bit } else { get<u64>(word) & ~bit })
+}
+priv fn take_set(at: u64) -> [u64; 4] needs { std.Unsafe } {
+    let set = get<[u64; 4]>(at)
+    put<[u64; 4]>(at, [0; 4])
+    set
 }
 fn door_open(v: u64, i: i32) -> bool needs { std.Unsafe } { has_bit(door(v) + OPENS, i) }
 fn door_size(v: u64) -> Extent needs { std.Unsafe } { get<Extent>(door(v) + SIZE_NOW) }
@@ -72,23 +83,25 @@ fn door_make(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native
     }
     put<u64>(d + WINDOW_HANDLE, window)
     put<u32>(d + ALL_NEW, 0)
-    put<u32>(d + NEW_VALUES, 0)
+    let _ = take_set(d + NEW_VALUES)
     put<u32>(d + AGAIN, 0)
     let now = door_size(v)
     if now.w != s[0].to_f64() || now.h != s[1].to_f64() { let _ = door_send(v, door_event(orng.native.WINDOW_RESIZED, 0)) }
     true
 }
 /// The plug-in hears nothing more. Edits it left behind are ended by door_run.
-fn door_close(v: u64) needs { std.Unsafe, orng.native.Plugin } {
+fn door_close(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let window = get<u64>(door(v) + WINDOW_HANDLE)
     put<u64>(door(v) + WINDOW_HANDLE, 0)
-    if window != 0 { orng.native.Plugin.window_close(window) }
+    if window == 0 { return }
+    orng.native.Plugin.window_close(window)
+    let_all_go(get<u64>(v + OWNER))
 }
 priv fn door_event(kind: u32, time_ns: u64) -> orng.native.WindowEvent { orng.native.WindowEvent { kind, time_ns } }
 
 // Every value as it shows. A hand owns the controls it holds, not a late echo.
-priv fn door_values(u: u64, v: u64) -> [f64; 32] needs { std.Unsafe } {
-    let all = get<[f64; 32]>(u + STATE)
+priv fn door_values(u: u64, v: u64) -> [f64; 256] needs { std.Unsafe } {
+    let all = get<[f64; 256]>(u + STATE)
     for i in 0..get<i32>(card(u) + COUNT) {
         if door_open(v, i) { all[i.to_u64()] = get<f64>(record(v, i) + DIAL_VALUE) }
     }
@@ -107,7 +120,7 @@ priv fn door_send(v: u64, what: orng.native.WindowEvent) -> bool
     let size = door_size(v)
     let e = orng.native.WindowEvent { width: size.w, height: size.h, ..what }
     let values = door_values(u, v)
-    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let readings = get<[f64; 672]>(v + READINGS_HERE)
     let r = d + REPLY
     let _ = orng.native.Native.fill(r, 0, REPLY_BYTES)
     put<u32>(d + INSIDE, 1)
@@ -117,13 +130,20 @@ priv fn door_send(v: u64, what: orng.native.WindowEvent) -> bool
     door_reply(v, e.kind != orng.native.WINDOW_CHANGED && e.kind != orng.native.WINDOW_REFUSED && e.kind != orng.native.WINDOW_RESIZED)
 }
 // What the plug-in wants. In the answer to news its edits do not count: they would chase the host.
-priv fn door_reply(v: u64, edits: bool) -> bool needs { std.Unsafe, orng.native.Mac, orng.native.Win } {
+priv fn door_reply(v: u64, edits: bool) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
     let d = door(v)
     let r = d + REPLY
     if get<u32>(r + 4) != 0 { put<u32>(d + AGAIN, 1) }
     door_damage(v, get<u32>(r + 12), r + REPLY_PARTS)
     let n = if edits { get<u32>(r + 8) } else { 0u32 }
-    let used = get<u32>(r) != 0 || n != 0 // an event that edits is used, or its release would not come
+    let rows = std.num.min(get<u32>(r + REPLY_ROWS), 64)
+    let u = get<u64>(v + OWNER)
+    for i in 0..rows.to_u64() {
+        let row = get<[u64; 8]>(r + REPLY_ROWS + 8 + 64*i)
+        if !plays(card(u)) { row[7] = orng.native.uptime() } // for take_notes in meters.blood
+        send_action(u, row)
+    }
+    let used = get<u32>(r) != 0 || n != 0 || rows != 0 // an event that edits is used, or its release would not come
     for i in 0..(if n > 96 { 96 } else { n }).to_u64() { door_queue(d, get<Edit>(r + REPLY_EDITS + 16*i)) }
     used
 }
@@ -176,13 +196,11 @@ priv fn door_run(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plu
     }
     mark(u + CALLING, false)
     settle(u)
-    let left = get<u32>(d + LEFT)
-    put<u32>(d + LEFT, 0)
-    let gone = get<u32>(d + GONE)
-    put<u32>(d + GONE, 0)
+    let left = take_set(d + LEFT)
+    let gone = take_set(d + GONE)
     for i in 0..get<i32>(card(u) + COUNT) {
-        if (left & bit(i)) != 0 && flag(u + INITIALIZED) { hand_left(u, i.to_u64()) }
-        if (gone & bit(i)) != 0 {
+        if in_set(left, i) && flag(u + INITIALIZED) { hand_left(u, i.to_u64()) }
+        if in_set(gone, i) {
             let _ = door_send(v, orng.native.WindowEvent { control: i, ..door_event(orng.native.WINDOW_REFUSED, orng.native.uptime()) })
         }
     }
@@ -274,7 +292,7 @@ fn door_items(v: u64, to: u64, room: u64) -> i32 needs { std.Unsafe, orng.native
     if window == 0 || get<u32>(d + INSIDE) != 0 { return -1 }
     let u = get<u64>(v + OWNER)
     let values = door_values(u, v)
-    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let readings = get<[f64; 672]>(v + READINGS_HERE)
     put<u32>(d + INSIDE, 1)
     let n = orng.native.Plugin.window_items(window, to, room, values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()])
     put<u32>(d + INSIDE, 0)
@@ -289,7 +307,7 @@ fn door_act(v: u64, id: u32, option: i32, what: u32, value: f64) -> bool
     door_tell_news(v)
     let u = get<u64>(v + OWNER)
     let values = door_values(u, v)
-    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let readings = get<[f64; 672]>(v + READINGS_HERE)
     let r = d + REPLY
     let _ = orng.native.Native.fill(r, 0, REPLY_BYTES)
     put<u32>(d + INSIDE, 1)
@@ -297,12 +315,12 @@ fn door_act(v: u64, id: u32, option: i32, what: u32, value: f64) -> bool
                                              readings[..get<u32>(v + READ).to_u64()], r) == 1
     put<u32>(d + INSIDE, 0)
     if done {
-        let held = get<u32>(d + OPENS)
+        let held = get<[u64; 4]>(d + OPENS)
         let _ = door_reply(v, true)
         // A helper sends no release, so what this began ends with it. What a hand holds stays.
         for i in 0..std.num.min(get<u32>(r + 8), 96).to_u64() {
             let e = get<Edit>(r + REPLY_EDITS + 16*i)
-            if e.what != 1 || e.control < 0 || e.control >= get<i32>(card(u) + COUNT) || (held & bit(e.control)) != 0 { continue }
+            if e.what != 1 || e.control < 0 || e.control >= get<i32>(card(u) + COUNT) || in_set(held, e.control) { continue }
             door_queue(d, Edit { what: 3, control: e.control, value: 0.0 })
         }
     }
@@ -335,13 +353,12 @@ priv fn door_tell_news(v: u64) needs { std.Unsafe, orng.native.Native, orng.nati
     let d = door(v)
     if !fresh(u) { put<u32>(d + ALL_NEW, 1) } // set on another thread
     let all = get<u32>(d + ALL_NEW) != 0
-    let some = get<u32>(d + NEW_VALUES)
+    let some = take_set(d + NEW_VALUES)
     put<u32>(d + ALL_NEW, 0)
-    put<u32>(d + NEW_VALUES, 0)
     let e = door_event(orng.native.WINDOW_CHANGED, orng.native.uptime())
     if all { let _ = door_send(v, e); return }
     for i in 0..get<i32>(card(u) + COUNT) {
-        if (some & bit(i)) != 0 { let _ = door_send(v, orng.native.WindowEvent { control: i, ..e }) }
+        if in_set(some, i) { let _ = door_send(v, orng.native.WindowEvent { control: i, ..e }) }
     }
 }
 
@@ -446,7 +463,7 @@ fn door_paint(v: u64, rgb: u64, w: u32, h: u32, left: u32, top: u32, right: u32,
     if window == 0 || get<u32>(d + INSIDE) != 0 { return 0 }
     let u = get<u64>(v + OWNER)
     let values = door_values(u, v)
-    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let readings = get<[f64; 672]>(v + READINGS_HERE)
     put<u32>(d + INSIDE, 1)
     let done = orng.native.Plugin.window_paint(window, rgb, w.to_u64()*h.to_u64(), w, h, left, top, right, bottom, w.to_f64()/door_size(v).w, now,
                                                values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()])

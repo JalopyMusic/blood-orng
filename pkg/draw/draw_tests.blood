@@ -174,6 +174,39 @@ test "small letters fill whole rows: no grey row above or below a flat letter, w
     }
 }
 
+test "the same for the letters of a name and of a display" {
+    for size in [9.0f64, 11.0, 12.0, 14.0] {
+        for off in [0.0f64, 0.4] {
+            for w in ["H", "x", "E"] {
+                for mono in [false, true] {
+                    let px = Vec.filled(1600, 0u32)
+                    let c = canvas(mut px[..], 40, 40, 1.0, 0, 0, 40, 40)
+                    c.write(w, 5.0, 25.0 + off, size, if mono { .Mono } else { .Black }, 0xffffff)
+                    let (top, bottom) = rows(px[..], 40)
+                    assert bottom + 1 == (25.0 + off).round().to_u64()
+                    let units = if w == "x" { if mono { 1024.0 } else { 1081.0 } } else if mono { 1434.0 } else { 1409.0 }
+                    assert (bottom + 1 - top).to_f64() == (units*size/2048.0).round()
+                }
+            }
+        }
+    }
+}
+
+test "every character of every face is there, and Mono gives each the same width" {
+    let all = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 ! \" # $ % & ' ( ) * + , - . / : ; < = > ? @ [ \\ ] ^ _ ` { | } ~ ° · – × ∞ −"
+    for one in std.text.split_views(all, " ") {
+        for face in [Weight.Regular, .Bold, .Black, .Mono] {
+            let px = Vec.filled(3600, 0u32)
+            let c = canvas(mut px[..], 60, 60, 1.0, 0, 0, 60, 60)
+            c.write(one, 10.0, 42.0, 30.0, face, 0xffffff)
+            let ink = 0u64
+            for p in px { if p != 0 { ink += 1 } }
+            assert ink > 3
+        }
+        assert width(one, 20.0, .Mono) == width("0", 20.0, .Mono)
+    }
+}
+
 test "half the ink is half the change" {
     let full = Vec.filled(3200, 0u32)
     let half = Vec.filled(3200, 0u32)

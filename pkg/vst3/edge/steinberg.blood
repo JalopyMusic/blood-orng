@@ -10,6 +10,7 @@ fn code(plain: i32, win: u32) -> i32 { if windows() { win.to_i32() } else { plai
 fn invalid() -> i32 { code(2, 0x80070057) }
 fn unimplemented() -> i32 { code(3, 0x80004001) }
 fn broken() -> i32 { code(4, 0x80004005) }
+fn not_ready() -> i32 { code(5, 0x8000ffff) }
 fn no_interface() -> i32 { code(-1, 0x80004002) }
 
 /// Windows keeps the first half of an ID as little-endian numbers. The same
@@ -31,6 +32,8 @@ const FACTORY_2: [u8; 16] = b"\x00\x07\xb6\x50\xf2\x4b\x4c\x0b\xa4\x64\xed\xb9\x
 const COMPONENT: [u8; 16] = b"\xe8\x31\xff\x31\xf2\xd5\x43\x01\x92\x8e\xbb\xee\x25\x69\x78\x02"
 const PROCESSOR: [u8; 16] = b"\x42\x04\x3f\x99\xb7\xda\x45\x3c\xa5\x69\xe7\x9d\x9a\xae\xc3\x3d"
 const CONTROLLER: [u8; 16] = b"\xdc\xd7\xbb\xe3\x77\x42\x44\x8d\xa8\x74\xaa\xcc\x97\x9c\x75\x9e"
+const MIDI_MAP: [u8; 16] = b"\xdf\x0f\xf9\xf7\x49\xb7\x46\x69\xb6\x3a\xb7\x32\x7a\xdb\xf5\xe5"
+const EXPRESSION: [u8; 16] = b"\xb7\xf8\xf8\x59\x41\x23\x48\x72\x91\x16\x95\x81\x4f\x37\x21\xa3"
 const CONTEXT: [u8; 16] = b"\x2a\x65\x43\x03\xef\x76\x4e\x3d\x95\xb5\xfe\x83\x73\x0e\xf6\xd0"
 
 const MESSAGE: [u8; 16] = b"\x93\x6f\x03\x3b\xc6\xc0\x47\xdb\xbb\x08\x82\xf8\x13\xc1\xe6\x13"
@@ -59,6 +62,19 @@ struct Block {
 @repr(C) @derive(Copy)
 struct Buffers { channels: i32, pad: i32, silent: u64, data: u64 }
 
+/// ProcessContext, as far as we read it.
+@repr(C) @derive(Copy)
+struct Song {
+    flags: u32, pad: u32, rate: f64, sample: i64, system: i64, continuous: i64
+    beat: f64, bar: f64, loop_from: f64, loop_to: f64, tempo: f64, upper: i32, lower: i32
+}
+const SONG_PLAYS: u32 = 2
+const SONG_RECORDS: u32 = 8
+const HAS_BEAT: u32 = 0x200
+const HAS_TEMPO: u32 = 0x400
+const HAS_BAR: u32 = 0x800
+const HAS_METER: u32 = 0x2000
+
 // ParameterInfo, 792 bytes.
 const PARAM_BYTES: u64 = 792
 const PARAM_UNIT: u64 = 516
@@ -83,6 +99,15 @@ const ON_TUNING: u64 = 28
 const ON_VELOCITY: u64 = 32
 const ON_ID: u64 = 40
 const OFF_ID: u64 = 32
+const OFF_VELOCITY: u64 = 28
+const PRESSURE_VALUE: u64 = 28
+const PRESSURE_ID: u64 = 32
+const EXPRESSION_TYPE: u64 = 24
+const EXPRESSION_NOTE: u64 = 28
+const EXPRESSION_VALUE: u64 = 32
+
+/// NoteExpressionTypeInfo.
+const EXPRESSION_BYTES: u64 = 816
 
 // Places in the tables of host objects, after query, hold and let go.
 const CHANGES_COUNT: u64 = 3

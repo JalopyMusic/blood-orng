@@ -52,9 +52,9 @@ priv const OPENING: u64 = 68    // begin is running, so nothing the host sets is
 priv const REPORTS: u64 = 72    // the last report of each of 64 virtual keys
 priv const PROBE: u64 = 2120    // a spare Dial, only to ask about a key
 priv const DIALS: u64 = 2792    // one record for each control, in their order
-priv const WORDS: u64 = DIALS + 32*RECORD // a value as text, for VoiceOver
-priv const READINGS_HERE: u64 = WORDS + 2*WORDS_ROOM // the meters as of the last tick, 32 f64
-priv const READ: u64 = READINGS_HERE + 256 // how many of them. None is at rest
+priv const WORDS: u64 = DIALS + ROOM*RECORD // a value as text, for VoiceOver
+priv const READINGS_HERE: u64 = WORDS + 2*WORDS_ROOM // the meters as of the last tick, f64
+priv const READ: u64 = READINGS_HERE + 8*MOST_READINGS // how many of them. None is at rest
 priv const TOOK: u64 = READ + 4            // the host took a value of the edit that is open
 priv const BEGAN: u64 = READ + 8           // the value before it
 const SCALE_FACE: u64 = BEGAN + 8
@@ -565,8 +565,8 @@ pub fn view_input(v: u64, event: i32, x: i32, y: i32, time: u64, modifiers: u32,
     }
 }
 // Every value as it shows. While an edit is open the hand owns its knob, not a late echo.
-priv fn shown_values(u: u64, v: u64) -> [f64; 32] needs { std.Unsafe } {
-    let all = get<[f64; 32]>(u + STATE)
+priv fn shown_values(u: u64, v: u64) -> [f64; 256] needs { std.Unsafe } {
+    let all = get<[f64; 256]>(u + STATE)
     if v != 0 && flag(v + OPEN) { all[chosen(v).to_u64()] = get<f64>(record(v, chosen(v)) + DIAL_VALUE) }
     all
 }
@@ -605,7 +605,7 @@ pub fn view_part(v: u64, rgb: u64, width: u32, height: u32, left: u32, top: u32,
             return orng.native.Plugin.draw_part(rgb, n, width, height, left, top, right, bottom, now, knobs, chosen(v))
         }
         // Every part gets the readings of the last tick, so no two parts of a picture disagree.
-        let readings = get<[f64; 32]>(v + READINGS_HERE)
+        let readings = get<[f64; 672]>(v + READINGS_HERE)
         orng.native.Plugin.part_meters(rgb, n, width, height, left, top, right, bottom, now, knobs, chosen(v),
                                        readings[..get<u32>(v + READ).to_u64()])
     }
@@ -624,11 +624,11 @@ pub fn view_tick(v: u64, now: u64, area: u64) -> i32 {
 priv fn look_at_meters(v: u64, now: u64) -> bool
     needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let u = get<u64>(v + OWNER)
-    let before = get<[f64; 32]>(v + READINGS_HERE)
+    let before = get<[f64; 672]>(v + READINGS_HERE)
     let had = get<u32>(v + READ)
     let n = meters_of(u, v + READINGS_HERE, now)
     put<u32>(v + READ, n)
-    for i in n.to_u64()..32 { put<f64>(v + READINGS_HERE + 8*i, 0.0) }
+    for i in n.to_u64()..MOST_READINGS { put<f64>(v + READINGS_HERE + 8*i, 0.0) }
     let child = get<u64>(v + CHILD)
     let moved = n != had
     for i in 0..(if n > had { n } else { had }).to_u64() {

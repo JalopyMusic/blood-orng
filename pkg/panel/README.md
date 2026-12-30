@@ -23,14 +23,24 @@ Colours are `orng.draw.ink(0xRRGGBB)`. Flat ink and lettering go through `orng.d
 
 `pixels` is `width × height` words of `0x00RRGGBB`, top row first. `scale` is pixels per millimetre. `left` and `top` say which millimetre lands on the first pixel. The third argument is the rectangle to paint, in pixels. A part never touches a pixel outside it.
 
+## Seen like a photograph
+
+A drawing shows a panel from straight above. A photograph is taken a little from the front, and that is most of what makes a panel look like a thing: tall parts show their near side, in shade, and sunk ones their far wall.
+
+```
+let v = orng.panel.View.window(width, height, pixels_per_point, 4.0).seen(0.0, -0.3)
+```
+
+`seen(ex, ey)` says how far a point 1 mm above the panel appears moved: `0.0, -0.3` is an eye toward the front edge, about 17 degrees from straight above. Knobs, wheels, pads, keys and the fader's cap follow by themselves. Feet, outlines, shadows and `bounds()` stay, so the places you give to `orng.hands` do not change. A `Relief` shows a straight side under its shoulder when you give it `wall` in mm, a `Key` when you give it `side`.
+
 ## The parts
 
 | Part | You say | It draws |
 |---|---|---|
 | `Relief` | a `Shape`, `rise` above or below zero, a `Material` | anything raised or sunk: a body, a well, a socket, a hole. Shoulder, shadow and contact shade follow the lamp |
-| `Pad` | place, size, rubber, `lit(colour, level)`, `pressed(0..1)` | a rubber pad. Its lamp shines through the rubber from the middle and spills a little round the edge. Pressed, it sinks and its shadow shortens |
-| `Key` | place, size, cap material, glow, `level`, `press`, a word | a hard key in a socket. The lettering is dark at 0, readable at 0.35, bright with a halo at 1. `"REC\|HITS"` gives two lines, `bar` a lamp across the foot in `bar_glow`, `printed: true` lettering in paint that stays readable on a bright cap, in the colour `print` (near black, or near white on a strong colour). `letter` is the capital height in mm: give a whole row the same one, the size its longest word allows; 0 fits each key's own word |
-| `Knob` | centre, foot radius, height, body, cap, bar, `ribs`, `turn` 0..1 | a cone with ribs, a cap and a raised bar. The body stays lit from the same side while bar and ribs turn. `pointer: false` gives an endless wheel, and `dent` (part of the radius, 0.17 is a fingertip) a finger dent in its top that goes round with it, so the eye sees it turn |
+| `Pad` | place, size, rubber, `lit(colour, level)`, `pressed(0..1)` | a rubber pad. Its lamp shines through the rubber from the middle and spills a little round the edge. Pressed, it sinks and its shadow shortens. A thick pad stays grey and shows its lamp at the edge: `through: 0.06` lets little light through the face, `skirt` (mm) is the clear rim where the lamp shows as a line, wider on the side the eye looks at. `crown` bulges the face for a soft light, `mottle: 0.035` gives the rubber its soft clouds, `shade` darkens the shoulder |
+| `Key` | place, size, cap material, glow, `level`, `press`, a word | a hard key in a socket. The lettering is dark at 0, readable at 0.35, bright with a halo at 1. `"REC\|HITS"` gives two lines, `bar` a lamp across the foot in `bar_glow`, `gap` is the dark slit round the cap (0.35 for a tight moulded key), `side` its straight side in mm, seen under the cap when the eye is off. `sign` puts a mark in place of the word, lit and sized as the word would be: `Sign.Stop`, `.Play`, `.Record`, `.Minus`, `.Plus`. `printed: true` lettering in paint that stays readable on a bright cap, in the colour `print` (near black, or near white on a strong colour). `letter` is the capital height in mm: give a whole row the same one, the size its longest word allows; 0 fits each key's own word |
+| `Knob` | centre, foot radius, height, body, cap, bar, `ribs`, `turn` 0..1 | a cone with ribs, a cap and a raised bar. The body stays lit from the same side while bar and ribs turn. `pointer: false` gives an endless wheel, and `dent` (part of the radius, 0.17 is a fingertip) a finger dent in its top that goes round with it, so the eye sees it turn. `grip` is how deep the ribs are cut (0.25 for fine moulded lines). When only `turn` changes, have `turning()` painted again instead of `bounds()`: the shadow does not turn, and less than half the pixels are painted again |
 | `Fader` | top of travel, travel, cap size, `value` 0..1 | slot, cap with a ridge, long shadow |
 | `Lamp` | box, glow, `level` | a meter segment or status light with a soft spill |
 | `Display` | lit area in mm, `cols`, `rows`, a frame of `cols × rows` colours | a display behind glass: your pixels, the grid between them when close, the frame's shade, a soft reflection |

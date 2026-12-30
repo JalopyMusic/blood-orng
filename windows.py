@@ -76,11 +76,15 @@ def wrap(work, name, header, project=ROOT):
     # The same one-runtime package as bundle.sh. Only the loader lives
     # outside the Blood image. The header describes this instrument's ABI.
     symbols = set(re.findall(r"^extern \w+ (orng_\w+)\(", header.read_text(encoding="utf-8"), re.M))
+    # An instrument that hears everything, see pkg/vst3/edge/instrument.blood.
+    inst = "orng_inst_open" in symbols or "orng_inst_process" in symbols
     required = {"orng_describe", "orng_packet", "orng_controls", "orng_text"}
-    memory = "orng_open" in symbols
+    memory = inst or "orng_open" in symbols
     editor = "orng_gesture" in symbols
     tail = "orng_tail" in symbols
-    if memory:
+    if inst:
+        required = {"orng_inst_" + part for part in "describe params text parse plain norm midi tail save load open close reset process".split()}
+    elif memory:
         required.update(("orng_clear", "orng_close", "orng_process_held"))
     else:
         required.add("orng_process_many")
@@ -113,7 +117,9 @@ def wrap(work, name, header, project=ROOT):
     docs = {"orng_doc_" + part for part in "begin feed end size read hold drop use made back seal".split()}
     doc = bool(docs & symbols)
     if doc:
-        required.update(docs | {"orng_open"})
+        required.update(docs)
+        if not inst:
+            required.add("orng_open")
     if missing := required.difference(symbols):
         sys.exit(f"{name} needs these Blood exports: {', '.join(sorted(missing))}")
 
@@ -132,12 +138,19 @@ def wrap(work, name, header, project=ROOT):
     text = workspace[:members.start(1)] + '"orng_wrap", ' + workspace[members.start(1):]
     (root / "workspace.blood").write_text(text, encoding="utf-8")
     shutil.copyfile(project / "package.lock", root / "package.lock")
+    # What the plug-in may do, such as read files, the joining package has to allow as well.
+    caps = ""
+    for path in root.rglob("package.blood"):
+        package = path.read_text(encoding="utf-8")
+        if re.match(r'\s*Package\s*\{\s*name:\s*"' + re.escape(name) + '"', package):
+            found = re.search(r"caps:\s*\[([^\]]*)\]", re.sub(r"Dep\s*\{[^}]*\}", "", package))
+            caps = found[1] if found else ""
     (folder / "package.blood").write_text(f"""Package {{
     name: "orng_wrap"
     version: "0.1.0"
-    caps: []
+    caps: [{caps}]
     deps: [
-        Dep {{ name: "{name}", allow_ffi: true }}, Dep {{ name: "orng.native", allow_ffi: true }}
+        Dep {{ name: "{name}", caps: [{caps}], allow_ffi: true }}, Dep {{ name: "orng.native", allow_ffi: true }}
         Dep {{ name: "orng.vst3edge", allow_ffi: true }}
     ]
     ffi: Ffi {{ symbols: ["orng_*", "GetPluginFactory"] }}
@@ -150,7 +163,7 @@ def wrap(work, name, header, project=ROOT):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
         }})
     }} }}
 }}
@@ -159,6 +172,26 @@ def wrap(work, name, header, project=ROOT):
     # which may actually be called.
     audio = ", ".join(f"_{k}: " + ("f64" if k == "e" else "u64") for k in "abcdefghijklm")
     optional = {
+        "orng_describe": "(_out: u64, _n: u64) -> i32 { 0 }",
+        "orng_controls": "(_out: u64, _n: u64) -> i32 { 0 }",
+        "orng_text": "(_text: u64, _n: u64, _value: u64, _value_n: u64, _call: i32) -> i32 { 0 }",
+        "orng_packet": "(_values: u64, _n: u64, _data: u64, _size: u64, _save: i32) -> i32 { 0 }",
+        "orng_inst_describe": "(_out: u64, _n: u64) -> i32 { 0 }",
+        "orng_inst_params": "(_out: u64, _n: u64) -> i32 { 0 }",
+        "orng_inst_wants": "() -> u32 { 0 }",
+        "orng_inst_text": "(_control: i32, _value: f64, _text: u64, _n: u64) -> i32 { 0 }",
+        "orng_inst_parse": "(_control: i32, _text: u64, _n: u64, _value: u64, _value_n: u64) -> i32 { 0 }",
+        "orng_inst_plain": "(_control: i32, _value: f64) -> f64 { 0.0 }",
+        "orng_inst_norm": "(_control: i32, _value: f64) -> f64 { 0.0 }",
+        "orng_inst_midi": "(_channel: i32, _number: i32) -> i32 { -1 }",
+        "orng_inst_tail": "(_values: u64, _n: u64, _rate: f64) -> u32 { 0 }",
+        "orng_inst_save": "(_values: u64, _n: u64, _data: u64, _size: u64) -> i32 { 0 }",
+        "orng_inst_load": "(_values: u64, _n: u64, _data: u64, _size: u64) -> i32 { 0 }",
+        "orng_inst_open": "(_rate: f64) -> u64 { 0 }",
+        "orng_inst_close": "(_memory: u64) -> i32 { 0 }",
+        "orng_inst_reset": "(_memory: u64) -> i32 { 0 }",
+        "orng_inst_process": "(_memory: u64, _io: u64, _io_n: u64, _messages: u64, _messages_n: u64) -> i32 { 0 }",
+        "orng_inst_actions": "(_memory: u64, _rows: u64, _rows_n: u64) -> i32 { 0 }",
         "orng_process_many": f"({audio}) -> i32 {{ 0 }}",
         "orng_process_held": f"(_memory: u64, {audio}) -> i32 {{ 0 }}",
         "orng_open": "(_rate: f64) -> u64 { 0 }",
@@ -223,9 +256,9 @@ def bundle(stage, dist, name, project=ROOT):
     (notices / "Blood").mkdir(parents=True)
     for path in ("LICENSE", "STEINBERG-LICENSE.txt"):
         shutil.copyfile(ROOT / path, notices / path)
-    # The letters of orng.draw are Inter, and its license goes with every copy.
-    if (ROOT / "pkg/draw/OFL-Inter.txt").is_file():
-        shutil.copyfile(ROOT / "pkg/draw/OFL-Inter.txt", notices / "OFL-Inter.txt")
+    # The licenses of the letters in orng.draw go with every copy.
+    for path in sorted((ROOT / "pkg/draw").glob("OFL-*.txt")):
+        shutil.copyfile(path, notices / path.name)
     for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         shutil.copyfile(dist / path, notices / "Blood" / path)
     shutil.copyfile(dll, resources / dll.name)
@@ -383,6 +416,24 @@ def doc(stage, dist):
     run(driver, plugin, "open", stage / "doc.song")
 
 
+def inst(stage, dist):
+    # An instrument that hears everything, as tests/inst/run.sh, without its window.
+    project = stage / "inst-kit"
+    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    for member in members:
+        shutil.copytree(ROOT / member, project / member)
+    shutil.copytree(ROOT / "tests/inst/witness", project / "witness")
+    names = ", ".join(f'"{name}"' for name in (*members, "witness"))
+    (project / "workspace.blood").write_text(
+        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+    run("blood.exe", "pkg", "lock", "--offline", cwd=project)
+    plugin = bundle(stage, dist, "witness", project) / "Contents/x86_64-win/witness.vst3"
+    driver = stage / "inst.exe"
+    run("clang.exe", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        ROOT / "tests/inst/inst.c", "-o", driver, cwd=stage)
+    run(driver, plugin)
+
+
 def hear(stage):
     # The same listening as hear.sh: a short piece through the plug-in, two sounds and a picture.
     folder = stage / "hear"
@@ -476,6 +527,7 @@ def main():
     if args.check:
         life(stage, dist)
         doc(stage, dist)
+        inst(stage, dist)
         checks(stage)
 
 

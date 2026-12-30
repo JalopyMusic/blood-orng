@@ -347,3 +347,76 @@ test "a finger and the space bar on one pad: it comes up with the last of them" 
     assert said(send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, [0.0f64, 0.0, 0.5])) == "begin 0, 0 to 1.0"
     close(w)
 }
+
+// Two pads that play notes 36 and 38, and a dial.
+fn kit(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(10.0)
+    [orng.hands.dial(0, "Tone", "${v[0]}", a.cell(3, 1, 10.0, 0, 0), v[0]), orng.hands.pad(1036, "Kick", a.cell(3, 1, 10.0, 1, 0), 0.0), orng.hands.pad(1038, "Snare", a.cell(3, 1, 10.0, 2, 0), 0.0)]
+}
+fn drums() -> Window { Window { width: 400.0, height: 100.0, values: [0.5f64], items: kit, paint: fill, local: true, notes: 1000 } }
+// "36 at 0.8, 36 off"
+fn tune_of(r: orng.vst3.WindowReply) -> str {
+    let out = ""
+    for i in 0..r.rows.to_u64() {
+        let hard = std.f64.from_bits(r.row[i][2])
+        out = "$out${if i > 0 { ", " } else { "" }}${r.row[i][1]} ${if hard > 0.0 { "at $hard" } else { "off" }}"
+    }
+    out
+}
+fn touch(win: Window, w: u64, kind: u32, x: f64, pointer: u64, pressure: f64) -> str {
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind, x, y: 50.0, pointer, button: 1, pressure, width: 400.0, height: 100.0 }, [0.5f64], [], mut r) == 1
+    assert r.edits == 0
+    tune_of(r)
+}
+fn frame(win: Window, w: u64, ms: u64) -> (str, bool) {
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME, time_ns: ms*1000000, width: 400.0, height: 100.0 }, [0.5f64], [], mut r) == 1
+    (tune_of(r), r.again == 1)
+}
+
+test "a pad with a note plays it while it is down, and no parameter hears of it" {
+    let (win, w) = (drums(), open(drums()))
+    assert hostable(win) == ""
+    assert touch(win, w, orng.vst3.WINDOW_PRESS, 200.0, 1, 0.0) == "36 at 0.8"
+    // A second finger on the same pad strikes again, and the note ends with the last one.
+    assert touch(win, w, orng.vst3.WINDOW_PRESS, 210.0, 2, 0.25) == "36 at 0.25"
+    assert touch(win, w, orng.vst3.WINDOW_PRESS, 330.0, 3, 0.5) == "38 at 0.5"
+    assert touch(win, w, orng.vst3.WINDOW_RELEASE, 200.0, 1, 0.0) == ""
+    assert touch(win, w, orng.vst3.WINDOW_CANCEL, 210.0, 2, 0.0) == "36 off"
+    assert touch(win, w, orng.vst3.WINDOW_RELEASE, 330.0, 3, 0.0) == "38 off"
+    close(w)
+}
+
+test "VoiceOver plays a pad for a fifth of a second, and a hand that takes it keeps it" {
+    let (win, w) = (drums(), open(drums()))
+    let r = orng.vst3.WindowReply.new()
+    assert act(win, w, 1038, -1, orng.vst3.ACT_PRESS, 0.0, [0.5f64], mut r) == 1
+    assert tune_of(r) == "38 at 0.8" && r.again == 1 && r.edits == 0
+    assert frame(win, w, 1000) == ("", true) && frame(win, w, 1190) == ("", true)
+    assert frame(win, w, 1200) == ("38 off", false) && frame(win, w, 1300) == ("", false)
+    let again = orng.vst3.WindowReply.new()
+    assert act(win, w, 1036, -1, orng.vst3.ACT_PRESS, 0.0, [0.5f64], mut again) == 1
+    assert touch(win, w, orng.vst3.WINDOW_PRESS, 200.0, 1, 0.0) == "36 at 0.8"
+    assert frame(win, w, 2000).0 == "" && frame(win, w, 2300) == ("", false)
+    assert touch(win, w, orng.vst3.WINDOW_RELEASE, 200.0, 1, 0.0) == "36 off"
+    close(w)
+}
+
+test "a hand takes a pad that a helper pressed, and it stays up under the hand" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.0f64, 0.0, 0.5], items: struck, paint: fill, local: true, sound: false }
+    let w = open(win)
+    let r = orng.vst3.WindowReply.new()
+    assert act(win, w, 0, -1, orng.vst3.ACT_PRESS, 0.0, [0.0f64, 0.0, 0.5], mut r) == 1
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, [1.0f64, 0.0, 0.5])) == "begin 0, 0 to 1.0"
+    assert said(send(win, w, orng.vst3.WINDOW_FRAME, 50.0, 50.0, [1.0f64, 0.0, 0.5])) == ""
+    assert said(send(win, w, orng.vst3.WINDOW_RELEASE, 50.0, 50.0, [1.0f64, 0.0, 0.5])) == "0 to 0.0, end 0"
+    close(w)
+}
+
+test "notes that begin inside the values are refused" {
+    let win = drums()
+    win.notes = 1
+    win.values = [0.5, 0.5]
+    assert hostable(win) != "" && open(win) == 0
+}

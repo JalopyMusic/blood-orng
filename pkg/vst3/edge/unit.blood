@@ -5,6 +5,10 @@ namespace orng.vst3edge
 // Card   one for each factory: what the plug-in says about itself and the
 //        function tables. The factory and every unit hold it, the last one
 //        to let go frees it. Nothing in it changes after it is made.
+// There is room for the controls of a large instrument. An effect has 32 at most.
+// Lists of these lengths are written out as [f64; 256], [f64; 672] and [u64; 4].
+const ROOM: u64 = orng.native.VALUES
+const MOST_READINGS: u64 = 672
 const CARD_REFS: u64 = 8
 const COUNT: u64 = 12           // controls
 const BYPASS: u64 = 16          // the place of the bypass control
@@ -17,24 +21,28 @@ const WINDOW: u64 = 40          // the name of the window class
 const DESCRIPTION: u64 = 48     // two class IDs, two names, the kind
 const NAME: u64 = 80
 const KIND: u64 = 208
-const CONTROLS: u64 = 216       // 32 times ParameterInfo
-const FACTORY_TABLE: u64 = 25560
-const COMPONENT_TABLE: u64 = 25624
-const PROCESSOR_TABLE: u64 = 25736
-const CONTEXT_TABLE: u64 = 25824
-const CONTROLLER_TABLE: u64 = 25856
-const LINK_TABLE: u64 = 26120
-const NOTE_TABLE: u64 = 26168
-const HAS_MANY: u64 = 26216    // a window with several knobs
-const HAS_PART: u64 = 26220    // it can paint a part of itself
-const HAS_TICK: u64 = 26224    // it moves by itself
-const HAS_LIFE: u64 = 26228    // it wants to know when a processor comes and goes
-const HAS_TOUCH: u64 = 26232   // and which control a hand has left
-const HAS_METERS: u64 = 26236
-const HAS_METER_PAINT: u64 = 26240
-const HAS_OWN_WINDOW: u64 = 26244 // the plug-in gets every event of its window, see door.blood. 2: and lists what is in it
-const HAS_DOC: u64 = 26248     // it has data of its own to save, see saved.blood
-const CARD_BYTES: u64 = 26256
+const CONTROLS: u64 = 216       // ROOM times ParameterInfo
+const FACTORY_TABLE: u64 = CONTROLS + PARAM_BYTES*ROOM
+const COMPONENT_TABLE: u64 = FACTORY_TABLE + 64
+const PROCESSOR_TABLE: u64 = FACTORY_TABLE + 176
+const CONTEXT_TABLE: u64 = FACTORY_TABLE + 264
+const CONTROLLER_TABLE: u64 = FACTORY_TABLE + 296
+const LINK_TABLE: u64 = FACTORY_TABLE + 560
+const NOTE_TABLE: u64 = FACTORY_TABLE + 608
+const HAS_MANY: u64 = FACTORY_TABLE + 656    // a window with several knobs
+const HAS_PART: u64 = FACTORY_TABLE + 660    // it can paint a part of itself
+const HAS_TICK: u64 = FACTORY_TABLE + 664    // it moves by itself
+const HAS_LIFE: u64 = FACTORY_TABLE + 668    // it wants to know when a processor comes and goes
+const HAS_TOUCH: u64 = FACTORY_TABLE + 672   // and which control a hand has left
+const HAS_METERS: u64 = FACTORY_TABLE + 676
+const HAS_METER_PAINT: u64 = FACTORY_TABLE + 680
+const HAS_OWN_WINDOW: u64 = FACTORY_TABLE + 684 // the plug-in gets every event of its window, see door.blood. 2: and lists what is in it
+const HAS_DOC: u64 = FACTORY_TABLE + 688     // it has data of its own to save, see saved.blood
+const PLAYS: u64 = FACTORY_TABLE + 692    // an instrument that hears everything, see instrument.blood
+const MIDI_TABLE: u64 = FACTORY_TABLE + 704
+const EXPRESSION_TABLE: u64 = FACTORY_TABLE + 736
+const WANTS: u64 = FACTORY_TABLE + 792    // and what it asks for beside notes
+const CARD_BYTES: u64 = FACTORY_TABLE + 800
 
 // Unit   one processor or one controller. It starts with a face for each
 //        interface: the address of a table, then the address of the unit.
@@ -63,32 +71,36 @@ const SLOTS: u64 = 180          // numbers at POINTS
 const NOTE_CAPACITY: u64 = 184
 const ENABLED: u64 = 192        // 2 media times 2 directions
 const STATE: u64 = 208          // the controls, the bypass fade, 256 of the sound's own
-const SNAPSHOT: u64 = 2520      // mailbox, audio to main
-const PENDING: u64 = 4096       // mailbox, main to audio
-const RESTORED: u64 = 5672      // the last preset loaded: serial and values
-const APPLIED: u64 = 5936       // serial of the preset the audio thread has
-const EVENT: u64 = 5944
-const LANES: u64 = 6032         // three numbers for each control: first, length, kind
-const LINK_FACE: u64 = 6416
-const OTHER: u64 = 6432        // the other half, or what the host put between
-const NEWS: u64 = 6440         // how many blocks brought each control something
-const WAITING: u64 = 6696      // values shown to us that no block has brought yet
-const STALE: u64 = 7464        // a value came on another thread and is not in the picture
-const VISITORS: u64 = 7468     // other threads that are waking the window right now
-const MADE: u64 = 7472         // the plug-in's own value, alive while initialized
-const IS_MADE: u64 = 7480
-const METERS: u64 = 7488       // what the sound shows the window, held by both halves
-const READINGS: u64 = 7496     // room for one set
-const ASK_AGAIN: u64 = 7752    // nobody answered, not before this time
-const UI_THREAD: u64 = 7760    // Windows controllers need not use the process's first thread
-const LOOKING: u64 = 7768      // somebody reads or changes WAITING
-const KEPT: u64 = 7776         // the document a save writes: one reference, 0 for the empty one. Under LOOKING
-const KEPT_NUMBER: u64 = 7784  // the serial of the load it comes from. Under LOOKING
-const STREAMING: u64 = 7796    // a document is being read from a host or written to one
-const TAKEN: u64 = 7800        // audio thread: the serial of the last load the sound was offered
-const DOCS_OUT: u64 = 7808     // documents the sound has made, audio to main
-const SPARE: u64 = 7920        // a document the sound gave back, for the main thread to give up
-const UNIT_BYTES: u64 = 7928
+const SNAPSHOT: u64 = STATE + 8*(ROOM + 1 + PRIVATE_WORDS)      // mailbox, audio to main
+const PENDING: u64 = SNAPSHOT + orng.native.MAILBOX_BYTES       // mailbox, main to audio
+const RESTORED: u64 = PENDING + orng.native.MAILBOX_BYTES      // the last preset loaded: serial and values
+const APPLIED: u64 = RESTORED + 8 + 8*ROOM       // serial of the preset the audio thread has
+const EVENT: u64 = APPLIED + 8
+const LANES: u64 = EVENT + EVENT_BYTES         // three numbers for each control: first, length, kind
+const LINK_FACE: u64 = LANES + 12*ROOM
+const OTHER: u64 = LINK_FACE + 16        // the other half, or what the host put between
+const NEWS: u64 = OTHER + 8         // how many blocks brought each control something
+const WAITING: u64 = NEWS + 8*ROOM      // values shown to us that no block has brought yet
+const STALE: u64 = WAITING + 24*ROOM        // a value came on another thread and is not in the picture
+const VISITORS: u64 = STALE + 4     // other threads that are waking the window right now
+const MADE: u64 = STALE + 8         // the plug-in's own value, alive while initialized
+const IS_MADE: u64 = STALE + 16
+const METERS: u64 = STALE + 24       // what the sound shows the window, held by both halves
+const READINGS: u64 = STALE + 32     // room for one set
+const ASK_AGAIN: u64 = READINGS + 8*MOST_READINGS    // nobody answered, not before this time
+const UI_THREAD: u64 = ASK_AGAIN + 8    // Windows controllers need not use the process's first thread
+const LOOKING: u64 = ASK_AGAIN + 16      // somebody reads or changes WAITING
+const KEPT: u64 = ASK_AGAIN + 24         // the document a save writes: one reference, 0 for the empty one. Under LOOKING
+const KEPT_NUMBER: u64 = ASK_AGAIN + 32  // the serial of the load it comes from. Under LOOKING
+const STREAMING: u64 = ASK_AGAIN + 44    // a document is being read from a host or written to one
+const TAKEN: u64 = ASK_AGAIN + 48        // audio thread: the serial of the last load the sound was offered
+const DOCS_OUT: u64 = ASK_AGAIN + 56     // documents the sound has made, audio to main
+const SPARE: u64 = DOCS_OUT + 112        // a document the sound gave back, for the main thread to give up
+const MIDI_FACE: u64 = SPARE + 8
+const EXPRESSION_FACE: u64 = MIDI_FACE + 16
+const ANEW: u64 = EXPRESSION_FACE + 16 // an instrument has to be told every control
+const TAIL: u64 = ANEW + 4              // how long an instrument rings on, for any thread
+const UNIT_BYTES: u64 = ANEW + 8
 
 fn on_ui(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     if std.os.target() is .Windows {
@@ -107,6 +119,8 @@ fn claim_ui(u: u64) needs { std.Unsafe, orng.native.Native } {
 const MAX_CONTROLS: i32 = 32
 const PRIVATE_WORDS: u64 = 256
 const MIN_POINTS: i32 = 4096
+const MOST_SAVED: u32 = 4096    // controls in a song
+const MOST_PACKET: u64 = 28 + 12*4096
 const INSTRUMENT: u8 = 1
 
 fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { orng.native.get<T>(at) }
@@ -115,8 +129,9 @@ fn put<T: std.Copy>(at: u64, value: T) needs { std.Unsafe } { orng.native.put<T>
 fn unit(face: u64) -> u64 needs { std.Unsafe } { get<u64>(face + 8) }
 fn card(u: u64) -> u64 needs { std.Unsafe } { get<u64>(u + CARD) }
 fn count(c: u64) -> u64 needs { std.Unsafe } { get<i32>(c + COUNT).to_u64() }
-fn stepped(c: u64, j: u64) -> bool needs { std.Unsafe } { get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) != 0 }
-fn on_off(c: u64, j: u64) -> bool needs { std.Unsafe } { get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) == 1 }
+// An instrument's own lists have names, and its values go as the host gives them.
+fn stepped(c: u64, j: u64) -> bool needs { std.Unsafe } { !plays(c) && get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) != 0 }
+fn on_off(c: u64, j: u64) -> bool needs { std.Unsafe } { !plays(c) && get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) == 1 }
 fn slot(c: u64, id: u32) -> Option<u64> needs { std.Unsafe } {
     for j in 0..count(c) { if get<u32>(c + CONTROLS + PARAM_BYTES*j) == id { return .Some(j) } }
     .None
@@ -134,7 +149,7 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     let u = orng.native.Native.calloc(1, UNIT_BYTES)
     if u == 0 { return 0 }
     let slots = get<i32>(c + COUNT)*2*MIN_POINTS
-    if !controller {
+    if !controller && !plays(c) {
         // A stopped host can flush changes before setupProcessing.
         let io = orng.native.Native.calloc(slots.to_u64(), 8)
         if io == 0 { orng.native.Native.free(u); return 0 }
@@ -150,14 +165,17 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     put<u64>(u + AUDIO_FACE, c + PROCESSOR_TABLE)
     put<u64>(u + CONTEXT_FACE, c + CONTEXT_TABLE)
     put<u64>(u + LINK_FACE, c + LINK_TABLE)
-    for face in [0u64, AUDIO_FACE, CONTEXT_FACE, LINK_FACE] { put<u64>(u + face + 8, u) }
+    put<u64>(u + MIDI_FACE, c + MIDI_TABLE)
+    put<u64>(u + EXPRESSION_FACE, c + EXPRESSION_TABLE)
+    if plays(c) { for bus in 0..4u64 { put<u32>(u + ENABLED + 4*bus, if bus == 0 { 0 } else { 1 }) } }
+    for face in [0u64, AUDIO_FACE, CONTEXT_FACE, LINK_FACE, MIDI_FACE, EXPRESSION_FACE] { put<u64>(u + face + 8, u) }
     put<u32>(u + REFS, 1)
-    if !controller && get<u32>(c + HAS_METERS) != 0 { new_meters(u) }
+    if !controller && (get<u32>(c + HAS_METERS) != 0 || plays(c) || get<u8>(c + KIND) == INSTRUMENT) { new_meters(u) }
     put<u64>(u + LAYOUT, STEREO)
     put<u64>(u + KEY_LAYOUT, STEREO)
     put<f64>(u + RATE, 44100.0)
-    orng.native.mailbox_start(u + SNAPSHOT)
-    orng.native.mailbox_start(u + PENDING)
+    orng.native.mailbox_start(u + SNAPSHOT, orng.native.MAILBOX_SLOT)
+    orng.native.mailbox_start(u + PENDING, orng.native.MAILBOX_SLOT)
     docs_start(u + DOCS_OUT)
     for j in 0..count(c) { put<f64>(u + STATE + 8*j, get<f64>(c + CONTROLS + PARAM_BYTES*j + PARAM_VALUE)) }
     publish(u)
@@ -227,7 +245,7 @@ fn unit_drop(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.
     unlink(u)
     drop_meters(u)
     let memory = get<u64>(u + MEMORY)
-    if memory != 0 { seal_docs(u, memory); orng.native.Plugin.close(memory) }
+    if memory != 0 { seal_docs(u, memory); close_sound(u, memory) }
     forget_docs(u)
     orng.native.Native.free(get<u64>(u + IO))
     let c = card(u)
@@ -256,6 +274,13 @@ fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plu
     let serial = get<u64>(next)
     if serial == orng.native.Native.load_8(u + APPLIED, 5) { return }
     let n = count(card(u))
+    if plays(card(u)) {
+        if inst_loaded(u, next + 8) { put<u32>(u + ANEW, 1) }
+        publish(u)
+        orng.native.Native.store_8(u + APPLIED, serial, 5)
+        take_loaded(u, next, serial)
+        return
+    }
     // Reloading an identical preset must not cut an in-flight fade short.
     let settle = get<u32>(u + RENDERED) == 0
     for j in 0..n {
@@ -268,10 +293,14 @@ fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plu
     orng.native.Native.store_8(u + APPLIED, serial, 5)
     take_loaded(u, next, serial)
 }
+fn close_sound(u: u64, memory: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if plays(card(u)) { let _ = orng.native.Plugin.inst_close(memory) } else { orng.native.Plugin.close(memory) }
+}
 fn bypass(u: u64) -> u64 needs { std.Unsafe } { get<i32>(card(u) + BYPASS).to_u64() }
 
 /// Forget the sound. The controls stay.
 fn rest(u: u64) needs { std.Unsafe, orng.native.Native } {
+    if plays(card(u)) { return }
     put<u32>(u + RENDERED, 0)
     let fade = u + STATE + 8*count(card(u))
     let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
@@ -284,7 +313,8 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
     if stream == 0 { return invalid() }
     let n = count(card(u))
     let size = 28 + 12*n
-    let values = orng.native.Native.calloc(1, 8*n + size)
+    let inst = plays(card(u))
+    let values = orng.native.Native.calloc(1, 8*n + (if inst { MOST_PACKET } else { size }))
     if values == 0 { return broken() }
     defer orng.native.Native.free(values)
     let data = values + 8*n
@@ -305,7 +335,8 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
         if own { pinned = pin_kept(u) }
         looked(u)
         if own { unpin_old(u, pinned) }
-        if orng.native.Plugin.packet(values, n, data, size, 1) == 0 {
+        if inst { size = std.num.max(orng.native.Plugin.inst_save(values, n, data, size), 0).to_u64() }
+        if (if inst { size == 0 || size > 28 + 12*n } else { orng.native.Plugin.packet(values, n, data, size, 1) == 0 }) {
             if own { let _ = save_doc(u, 0, pinned) }
             return NO
         }
@@ -313,6 +344,12 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
     let call = orng.native.method(stream, if save { STREAM_WRITE } else { STREAM_READ })
     let at = 0u64
     let moved = true
+    if !save && inst {
+        // It says its own length, so older and newer songs both load.
+        if pull_bytes(stream, data, 24) != 24 || get<u32>(data + 20) > MOST_SAVED { return NO }
+        size = 28 + 12*get<u32>(data + 20).to_u64()
+        at = 24
+    }
     while at < size {
         let done = 0i32
         let left = (size - at).to_i32()
@@ -327,7 +364,14 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
         return if moved { OK } else { NO }
     }
     if !moved { return NO }
-    if orng.native.Plugin.packet(values, n, data, size, 0) == 0 { return NO }
+    if inst {
+        // What the save does not name keeps its value, for a control of MIDI.
+        look(u)
+        let _ = orng.native.Native.copy(values, held(u) + 8, 8*n)
+        looked(u)
+        if orng.native.Plugin.inst_load(values, n, data, size) == 0 { return NO }
+        if !own && get<u32>(u + IS_CONTROLLER) == 0 && pull_bytes(stream, data, 1) != 0 { return NO } // something else follows. The edge in C refused that too
+    } else if orng.native.Plugin.packet(values, n, data, size, 0) == 0 { return NO }
     // One load, one step: the whole stream is read and checked before the
     // controls or the document change.
     let doc = 0u64
@@ -352,6 +396,7 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
     let unread = if own { unread_loaded(u) } else { 0 }
     none_waiting(u)
     looked(u)
+    if inst && get<u32>(u + IS_CONTROLLER) == 0 { tail_of(u, values, get<f64>(u + RATE)) }
     for old in left { if old != 0 { orng.native.Plugin.doc_drop(old) } }
     if unread != 0 { orng.native.Plugin.doc_drop(unread) }
     if own { drop_spare(u) }

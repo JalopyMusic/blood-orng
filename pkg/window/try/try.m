@@ -2,8 +2,8 @@
 // It opens the finished plug-in and asks it what VoiceOver would ask: what is there, and
 // what is it called. Every knob it drags, turns with the wheel and moves as VoiceOver does,
 // every switch and choice it clicks, and it checks what a DAW would hear: begin, change,
-// end, for the right parameter. Then it turns the knob as automation would, plays a tone
-// and takes a picture. "no-meter" says that the window shows nothing of the sound. "deaf" is a host that hears nothing: then this check has to fail.
+// end, for the right parameter. Then it turns the knob as automation would, plays a tone,
+// or notes and then the window's pads if it is an instrument, and takes a picture. "no-meter" says that the window shows nothing of the sound. "deaf" is a host that hears nothing: then this check has to fail.
 #import <AppKit/AppKit.h>
 #include <math.h>
 #include <stdbool.h>
@@ -81,19 +81,75 @@ static bool same(NSBitmapImageRep *a,NSBitmapImageRep *b){
 GUID(linkID,0x70a4156f,0x6e6e4026,0x989148bf,0xaa60d8d1);
 typedef struct { UNKNOWN; I (*connect)(void *,void *),(*part)(void *,void *),(*notify)(void *,void *); } Link;
 
-// A second of a loud tone through the sound, joined to the editor as a DAW joins them.
-static int play(void *f,void *edit,const char *path){
-    PlugClass info;
-    void *main=NULL,*audio=NULL,*src=NULL,*dst=NULL;
-    NEED(VT(Factory,f)->get(f,0,&info)==OK && VT(Factory,f)->create(f,info.cid,componentID,&main)==OK,"no sound part");
-    const PlugComponent *m=VT(PlugComponent,main);
-    NEED(m->init(main,NULL)==OK && m->query(main,processorID,&audio)==OK,"the sound does not start");
-    const Processor *proc=VT(Processor,audio);
-    bool linked=m->query(main,linkID,&src)==OK && VT(Controller,edit)->query(edit,linkID,&dst)==OK;
-    Setup setup={.max=512,.rate=48000};
-    NEED(proc->setup(audio,&setup)==OK && m->activate(main,0,0,0,1)==OK && m->activate(main,0,1,0,1)==OK
-        && m->active(main,1)==OK && proc->start(audio,1)==OK,"the sound does not accept 48000 Hz stereo");
-    if(linked)NEED(VT(Link,dst)->connect(dst,src)==OK && VT(Link,src)->connect(src,dst)==OK,"sound and editor cannot be joined");
+// An instrument: notes from the host, then a hand on everything in the window that can be pressed.
+static Event now_on;static int waiting;
+static I one_or_none(void *p){(void)p;return waiting;}
+static I the_note(void *p,I i,Event *e){(void)p;(void)i;*e=now_on;return OK;}
+static I no_more(void *p,Event *e){(void)p;(void)e;return UNIMPL;}
+static const Events score={query,ref,ref,one_or_none,the_note,no_more};
+static double block_of(const Processor *proc,void *audio){ // the loudest sample, below 0 when something is wrong
+    static float l[512],r[512];
+    static const Events *notes=&score;
+    float *samples[]={l,r};
+    Audio io={.channels=2,.f=samples};
+    Block block={.n=512,.no=1,.out=&io,.events=&notes};
+    if(proc->process(audio,&block)!=OK)return -1;
+    waiting=0;
+    double most=0;
+    for(int i=0;i<512;i++){if(!isfinite(l[i]) || !isfinite(r[i]))return -1;most=fmax(most,fmax(fabs(l[i]),fabs(r[i])));}
+    return most;
+}
+static double heard_in(const Processor *proc,void *audio,int blocks){
+    double most=0;
+    for(int n=0;n<blocks;n++){double x=block_of(proc,audio);if(x<0)return x;most=fmax(most,x);}
+    return most;
+}
+static void strike(int key,bool down){
+    waiting=1;now_on=(Event){.type=down?0:1};
+    if(down){now_on.on.pitch=(int16_t)key;now_on.on.velocity=0.8f;now_on.on.id=-1;}
+    else{now_on.off.pitch=(int16_t)key;now_on.off.id=-1;}
+}
+static int notes_and_pads(const Processor *proc,void *audio,void *edit,NSWindow *window,NSArray *players){
+    NSBitmapImageRep *rest=picture();
+    int key=0;double loud=0;
+    for(int k=36;k<=84 && !key;k++){ // drums hear some keys only
+        strike(k,1);loud=heard_in(proc,audio,20);strike(k,0);
+        NEED(loud>=0,"the sound refuses a block or is not a number");
+        double after=heard_in(proc,audio,1);
+        if(loud>0.0001)key=k;
+        NEED(after>=0,"the sound refuses the end of a note");
+    }
+    NEED(key,"notes 36 to 84 were played and it stayed silent");
+    NEED(loud<8,"a note comes out with %.1f: far too loud",loud);
+    bool moves=0;
+    for(int n=0;meter && n<100 && !moves;n++){
+        usleep(16000);if(n%20==0)strike(key,1);
+        NEED(block_of(proc,audio)>=0,"the sound refuses a block");
+        tick();moves=!same(rest,picture());
+    }
+    strike(key,0);NEED(block_of(proc,audio)>=0,"the sound refuses a block");
+    NEED(!meter || moves,"notes are played and the window shows nothing of it. If it has no meter, say no-meter");
+    printf("note %d: peak %.2f, %s\n",key,loud,meter?"the window shows it":"no meter");
+    const Controller *c=VT(Controller,edit);
+    for(id item in [[child.accessibilityChildren copy] autorelease]){
+        if(![[item accessibilityRole] isEqual:NSAccessibilityButtonRole])continue;
+        bool host=0;
+        for(int k=0;k<c->count(edit);k++){Param p={0};c->info(edit,k,&p);if([[NSString stringWithCharacters:p.title length:letters(p.title)] isEqual:[item accessibilityLabel]])host=1;}
+        if(host)continue;
+        for(int n=0;n<2000 && block_of(proc,audio)>0.0001;n++){} // the one before rings out
+        NSRect a=[child convertRect:[window convertRectFromScreen:[item accessibilityFrame]] fromView:nil];
+        NSPoint mid=NSMakePoint(NSMidX(a),NSMidY(a));
+        mouse(NSEventTypeLeftMouseDown,mid);double peak=heard_in(proc,audio,20);mouse(NSEventTypeLeftMouseUp,mid);
+        NEED(peak>=0 && heard_in(proc,audio,1)>=0,"the sound refuses a block after a press");
+        const char *name=[item accessibilityLabel].UTF8String;
+        NEED(peak>0.0001 || ![players containsObject:[item accessibilityLabel]],"%s is a pad that plays a note, and a press on it is silent",name);
+        printf("%-14s %s %.2f\n",name,peak>0.0001?"a press plays it, peak":"a press is silent, peak",peak);
+    }
+    return 0;
+}
+
+// A second of a loud tone through the sound, and does the window show it.
+static int tone(const Processor *proc,void *audio){
     NSBitmapImageRep *rest=picture();
     static float l[512],r[512];
     float *samples[]={l,r};
@@ -119,7 +175,28 @@ static int play(void *f,void *edit,const char *path){
     }
     NEED(!meter || !same(rest,playing),"a loud tone plays and the window shows nothing of it. If it has no meter, say no-meter");
     printf("tone 440 Hz: peak in 0.70, out %.2f left, %.2f right, %s\n",left,right,meter?"the meter moves":"no meter");
-    [[playing representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(path) atomically:1];
+    return 0;
+}
+// The sound joined to the editor, as a DAW joins them.
+static int play(void *f,void *edit,const char *path,NSWindow *window){
+    PlugClass info;
+    void *main=NULL,*audio=NULL,*src=NULL,*dst=NULL;
+    NEED(VT(Factory,f)->get(f,0,&info)==OK && VT(Factory,f)->create(f,info.cid,componentID,&main)==OK,"no sound part");
+    const PlugComponent *m=VT(PlugComponent,main);
+    NEED(m->init(main,NULL)==OK && m->query(main,processorID,&audio)==OK,"the sound does not start");
+    const Processor *proc=VT(Processor,audio);
+    bool linked=m->query(main,linkID,&src)==OK && VT(Controller,edit)->query(edit,linkID,&dst)==OK;
+    Setup setup={.max=512,.rate=48000};
+    bool fed=m->count(main,0,0)>0; // an instrument takes notes and no sound
+    NEED(proc->setup(audio,&setup)==OK && m->activate(main,fed?0:1,0,0,1)==OK && m->activate(main,0,1,0,1)==OK
+        && m->active(main,1)==OK && proc->start(audio,1)==OK,"the sound does not accept 48000 Hz stereo");
+    if(linked)NEED(VT(Link,dst)->connect(dst,src)==OK && VT(Link,src)->connect(src,dst)==OK,"sound and editor cannot be joined");
+    if(fed){if(tone(proc,audio))return 1;}else{
+        // look.sh has just written the names of the pads that play a note beside the pictures.
+        NSString *names=[NSString stringWithContentsOfFile:[[@(path) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"pads.txt"] encoding:NSUTF8StringEncoding error:NULL];
+        if(notes_and_pads(proc,audio,edit,window,[names componentsSeparatedByString:@"\n"]))return 1;
+    }
+    [[picture() representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(path) atomically:1];
     if(linked){VT(Link,src)->part(src,dst);VT(Link,dst)->part(dst,src);VT(Link,src)->release(src);VT(Link,dst)->release(dst);}
     proc->start(audio,0);m->active(main,0);proc->release(audio);m->term(main);m->release(main);
     return 0;
@@ -225,7 +302,7 @@ int main(int argc,char **argv){@autoreleasepool{
         shown++;
     }
     NEED(shown,"no parameter has a control in the window");
-    if(play(f,edit,argv[2]))return 1;
+    if(play(f,edit,argv[2],window))return 1;
     NEED(V->remove(view)==OK && !box.subviews.count,"the window does not close");
     V->release(view);c->handler(edit,NULL);c->term(edit);c->release(edit);
     printf("picture %s\n",argv[2]);

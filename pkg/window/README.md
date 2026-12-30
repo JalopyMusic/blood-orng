@@ -40,6 +40,7 @@ eight exports, one line each. Copy them as they are.
 | one notch of the wheel | a hundredth, with Shift a thousandth, as one edit |
 | switch or choice | one whole edit |
 | pad or button that is a parameter | above 0 while it is down, then 0 |
+| pad with the ID `notes` + 36, when the window has `notes: 1000` | nothing. The sound of your instrument plays note 36 as long as it is down |
 | arrow keys | one step, with Shift a tenth of it |
 | Command, Control or Option with a key | nothing: that is a shortcut of the music program |
 

@@ -8,6 +8,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
     let moments = [orng.referee.Moment.Opened, .Playing, .Keyboard, .Held, .Limits, .Smallest, .Largest]
     let names = ["opened", "playing", "keyboard", "held", "limits", "smallest", "largest"]
     for i in 0..moments.len() { std.sys.Fs.write("${args[0]}/${names[i]}.png", orng.referee.picture(win, moments[i], if i == 6 { 1.0 } else { 2.0 }))? }
+    std.sys.Fs.write("${args[0]}/pads.txt", std.bytes.of_str(orng.referee.players(win)))? // these have to be heard
     let fault = orng.referee.verdict(win)
     std.sys.Stdio.write_out(if fault == "" { "The hands find no fault. Now look at the pictures.\n" } else { "$fault\n" })?
     if fault == "" { 0 } else { 1 }

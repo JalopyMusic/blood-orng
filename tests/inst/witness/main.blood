@@ -1,0 +1,175 @@
+namespace witness
+
+// An instrument that makes no music. It writes down what it is told, in the
+// samples of its left side, so that a host can read what reached the sound:
+//   sample 0  how many records    1  how often it was told to rest
+//   from 8 on eight samples for each: a message as it came, or 100 and seven
+//   numbers of a row from the window
+// The right side passes what came in on the right.
+const PROCESSOR: [u8; 16] = b"\x3c\x91\x5e\x04\xd6\x2b\x4f\x88\x9a\x17\xc0\x6d\xe3\x52\x7b\x01"
+const CONTROLLER: [u8; 16] = b"\x3c\x91\x5e\x04\xd6\x2b\x4f\x88\x9a\x17\xc0\x6d\xe3\x52\x7b\x02"
+const MANY: u64 = 200   // controls. The first is a list of four, the last is for MIDI only
+const FIRST: u32 = 1000
+
+struct Notebook { rests: u64 = 0, rows: [[f64; 8]; 300] = [[0.0; 8]; 300], n: u64 = 0 }
+
+fn start(j: u64) -> f64 { if j == 0 { 0.0 } else { j.to_f64()/256.0 } }
+fn put(mut to: [u8], at: u64, value: u64, n: u64) { for i in 0..n { to[at + i] = ((value >> (8*i)) & 255).to_u8() } }
+fn wide(mut to: [u8], at: u64, text: [u8]) { for i in 0..text.len() { to[at + 2*i] = text[i] } }
+
+@export("orng_inst_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Witness", b"Control", PROCESSOR, CONTROLLER) }
+@export("orng_inst_wants")
+pub fn wants() -> u32 { 3 } // sound from outside and the song's place
+@export("orng_inst_params")
+pub fn params(mut out: [u8]) -> i32 {
+    if out.len() < 792*MANY { return 0 }
+    for j in 0..MANY {
+        let at = 792*j
+        for i in 0..792u64 { out[at + i] = 0 }
+        put(mut out, at, FIRST.to_u64() + j, 4)
+        let name = b"C000"
+        name[1] = (48 + j/100).to_u8()
+        name[2] = (48 + j/10%10).to_u8()
+        name[3] = (48 + j%10).to_u8()
+        wide(mut out, at + 4, name)
+        wide(mut out, at + 260, name)
+        put(mut out, at + 772, if j == 0 { 3 } else { 0 }, 4)
+        put(mut out, at + 776, start(j).to_bits(), 8)
+        put(mut out, at + 788, if j == 0 { 9 } else if j == MANY - 1 { 16 } else { 1 }, 4)
+    }
+    MANY.to_i32()
+}
+@export("orng_inst_text")
+pub fn text(_control: i32, value: f64, mut out: [u8]) -> i32 {
+    let v = (value*100.0).round().to_u64()
+    if out.len() < 4 || v > 100 { return 0 }
+    out[0] = 118
+    out[1] = (48 + v/100).to_u8()
+    out[2] = (48 + v/10%10).to_u8()
+    out[3] = (48 + v%10).to_u8()
+    4
+}
+@export("orng_inst_parse")
+pub fn parse(_control: i32, text: [u8], mut value: [f64]) -> i32 {
+    let v = 0u64
+    if text.len() == 0 || text.len() > 3 { return 0 }
+    for c in text { if c < 48 || c > 57 { return 0 }; v = 10*v + (c - 48).to_u64() }
+    value[0] = v.to_f64()/100.0
+    1
+}
+@export("orng_inst_plain")
+pub fn plain(_control: i32, value: f64) -> f64 { 100.0*value }
+@export("orng_inst_norm")
+pub fn norm(_control: i32, value: f64) -> f64 { value/100.0 }
+@export("orng_inst_midi")
+pub fn midi(channel: i32, number: i32) -> i32 { if channel == 3 && number == 1 { MANY.to_i32() - 1 } else { -1 } }
+@export("orng_inst_tail")
+pub fn tail(values: [f64], _rate: f64) -> u32 { 1000 + (256.0*values[1]).to_u32() }
+
+// A song: the class, 3, how many, then a number and a value each, then a check sum.
+// What it does not name takes its start. The one for MIDI is not in it.
+@export("orng_inst_save")
+pub fn save(values: [f64], mut data: [u8]) -> i32 {
+    let end = 24 + 12*(MANY - 1)
+    if values.len() != MANY || data.len() < end + 4 { return 0 }
+    for i in 0..16u64 { data[i] = PROCESSOR[i] }
+    put(mut data, 16, 3, 4)
+    put(mut data, 20, MANY - 1, 4)
+    for j in 0..MANY - 1 {
+        put(mut data, 24 + 12*j, FIRST.to_u64() + j, 4)
+        put(mut data, 28 + 12*j, values[j].to_bits(), 8)
+    }
+    put(mut data, end, std.hash.crc32c(data[..end]).to_u64(), 4)
+    (end + 4).to_i32()
+}
+@export("orng_inst_load")
+pub fn load(mut values: [f64], data: [u8]) -> i32 {
+    if values.len() != MANY || data.len() < 28 { return 0 }
+    let end = data.len() - 4
+    for i in 0..16u64 { if data[i] != PROCESSOR[i] { return 0 } }
+    if std.bytes.load_u32_le(data, end) != std.hash.crc32c(data[..end]) { return 0 }
+    let next = [0.0f64; 200]
+    for j in 0..MANY { next[j] = start(j) } // also the hidden one: the edge knows better
+    for i in 0..std.bytes.load_u32_le(data, 20).to_u64() {
+        let id = std.bytes.load_u32_le(data, 24 + 12*i)
+        let v = std.f64.from_bits(std.bytes.load_u64_le(data, 28 + 12*i))
+        if !(v >= 0.0 && v <= 1.0) { return 0 }
+        if id >= FIRST && id < FIRST + 199 { next[(id - FIRST).to_u64()] = v }
+    }
+    for j in 0..MANY { values[j] = next[j] }
+    1
+}
+
+@export("orng_inst_open")
+pub fn open(_rate: f64) -> u64 { orng.vst3.hold(Notebook {}) }
+@export("orng_inst_close")
+pub fn close(memory: u64) -> i32 { orng.vst3.let_go<Notebook>(memory); 1 }
+@export("orng_inst_reset")
+pub fn reset(memory: u64) -> i32 {
+    let s = std.hot.try_box_take<Notebook>(memory) ?? return 0
+    s.rests += 1
+    s.n = 0
+    if std.hot.try_box_put(memory, move s) is .Some(_) { 0 } else { 1 }
+}
+@export("orng_inst_actions")
+pub fn actions(memory: u64, rows: [u64]) -> i32 {
+    let s = std.hot.try_box_take<Notebook>(memory) ?? return 0
+    for i in 0..rows.len()/8 {
+        if s.n == 300 { break }
+        s.rows[s.n][0] = 100.0
+        for j in 0..7u64 { s.rows[s.n][1 + j] = rows[8*i + j].to_f64() }
+        s.n += 1
+    }
+    if std.hot.try_box_put(memory, move s) is .Some(_) { 0 } else { 1 }
+}
+@export("orng_inst_process")
+pub fn process(memory: u64, mut io: [f64], messages: [f64]) -> i32 {
+    let s = std.hot.try_box_take<Notebook>(memory) ?? return 0
+    let frames = io.len()/2
+    let n = messages.len()/8
+    // Silent but for what is written down.
+    for i in 0..frames { io[2*i] = 0.0 }
+    if frames >= 8 { io[0] = (n + s.n).to_f64(); io[2] = s.rests.to_f64() }
+    for i in 0..n + s.n {
+        for j in 0..8u64 {
+            let at = 8 + 8*i + j
+            if at < frames { io[2*at] = if i < s.n { s.rows[i][j] } else { messages[8*(i - s.n) + j] } }
+        }
+    }
+    if frames != 0 { s.n = 0 }
+    if std.hot.try_box_put(memory, move s) is .Some(_) { 0 } else { 1 }
+}
+@export("orng_meters")
+pub fn meters(_memory: u64, state: [f64], mut out: [f64]) -> i32 {
+    for i in 0..out.len() { out[i] = i.to_f64() }
+    if out.len() != 0 { out[0] = state.len().to_f64() }
+    out.len().to_i32()
+}
+
+// The window: a press and a move send a row each, the right button more than there is room for.
+@export("orng_window_open")
+pub fn window_open(_data: u64) -> u64 { 7 }
+@export("orng_window_close")
+pub fn window_close(_window: u64) { }
+@export("orng_window_size")
+pub fn window_size(_window: u64, mut points: [i32]) -> i32 { for i in 0..points.len() { points[i] = 100 }; 1 }
+@export("orng_window_event")
+pub fn window_event(_window: u64, mut e: orng.vst3.WindowEvent, values: [f64], readings: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    if e.kind == orng.vst3.WINDOW_PRESS {
+        let rows = if e.button == 2 { 64u64 } else { 1 }
+        for i in 0..rows { let _ = reply.act([4, i, values.len(), 0, 0, 0, 0, 0]) }
+    }
+    if e.kind == orng.vst3.WINDOW_MOVE {
+        let last = if readings.len() == 0 { 0u64 } else { readings[readings.len() - 1].to_u64() }
+        let _ = reply.act([5, readings.len(), last, if last == 0 { 0 } else { readings[0].to_u64() }, 0, 0, 0, 0])
+    }
+    1
+}
+@export("orng_window_paint")
+pub fn window_paint(_window: u64, mut rgb: [u32], _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _scale: f64, _now: u64, _values: [f64], _readings: [f64]) -> i32 {
+    for i in 0..rgb.len() { rgb[i] = 0x406080 }
+    1
+}
+@export("orng_gesture")
+pub fn gesture(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 { orng.vst3.gesture(mut dial, event, x, y, current) }

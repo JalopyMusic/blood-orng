@@ -71,6 +71,14 @@ pub struct WindowReply {
     pub parts: u32 = 0
     pub edit: [WindowEdit; 96] = [WindowEdit {}; 96]
     pub part: [[i32; 4]; 32] = [[0; 4]; 32]
+    // `play` and `stop` below, or, for an instrument that exports orng_inst_actions, what its sound is
+    // asked to do before the next block, in this order. What the eight numbers
+    // say is between the two, but a row that begins with 9 lets go of everything. The
+    // edge sends that one itself: when the window closes, after the sound was
+    // stopped, and in place of rows that found no room.
+    pub rows: u32 = 0
+    pub spare: u32 = 0
+    pub row: [[u64; 8]; 64] = [[0; 8]; 64]
 }
 pub fn WindowReply.new() -> WindowReply { WindowReply {} }
 
@@ -83,6 +91,20 @@ priv fn WindowReply.ask(mut r: WindowReply, what: u32, control: i32, value: f64)
     if r.edits >= 96 { return false }
     r.edit[r.edits.to_u64()] = WindowEdit { what, control, value }
     r.edits = r.edits + 1
+    true
+}
+/// Play a note of your instrument, 60 is middle C: a pad or a key in the window. It arrives in `notes`
+/// with the next block, like the host's own. The host does not hear of it and records nothing.
+/// However short the tap is, it sounds for one block. A key that is down is let go before it is played again.
+/// `velocity` goes from 0 to 1. For the instrument with orng_process_many or orng_process_held.
+pub fn WindowReply.play(mut r: WindowReply, key: u32, velocity: f64) -> bool { r.act([1, key.to_u64(), velocity.max(0.001).to_bits(), 0, 0, 0, 0, 0]) }
+/// Let it go. What is still down when the window closes is let go by itself.
+pub fn WindowReply.stop(mut r: WindowReply, key: u32) -> bool { r.act([1, key.to_u64(), 0, 0, 0, 0, 0, 0]) }
+/// False when the reply is full.
+pub fn WindowReply.act(mut r: WindowReply, row: [u64; 8]) -> bool {
+    if r.rows >= 64 { return false }
+    r.row[r.rows.to_u64()] = row
+    r.rows = r.rows + 1
     true
 }
 /// Paint this part anew, in points. Name the old place and the new one when

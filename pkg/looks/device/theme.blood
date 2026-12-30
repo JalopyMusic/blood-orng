@@ -21,6 +21,8 @@ pub struct Theme {
     pub rubber: u32 // pads at rest
     pub paper: u32 // the dial of the meter
     pub focus: u32 // keyboard focus
+    pub screen: u32 // the glass of a display
+    pub pads: [u32; 4] // drum pads, each column its own
     pub ground: u32 // what the controls stand on: the case, or a field
     pub small: f64 // text sizes in points
     pub normal: f64 // values
@@ -29,7 +31,7 @@ pub struct Theme {
 
 pub const THEME: Theme = Theme {
     top: 0xd3d6d2, back: 0x0e0f10, well: 0x1c2531, ink: 0x1c2023, quiet: 0x4f565c, chalk: 0xe8edf1, accent: 0xffa230, second: 0x3fe08a, third: 0x45a8ff, warn: 0xff4636,
-    knob: 0xe7e9e6, cap: 0x8fa3b5, mark: 0xf6f7f5, key: 0x4c5258, rubber: 0x8b8f91, paper: 0xf3e9d0, focus: 0x49a6ff, ground: 0xd3d6d2, small: 12.0, normal: 14.0, large: 24.0
+    knob: 0xe7e9e6, cap: 0x8fa3b5, mark: 0xf6f7f5, key: 0x4c5258, rubber: 0x8b8f91, paper: 0xf3e9d0, focus: 0x49a6ff, screen: 0x231c15, ground: 0xd3d6d2, pads: [0xd9542f, 0xe8b23c, 0x5fa58d, 0xc9ccc6], small: 12.0, normal: 14.0, large: 24.0
 }
 
 /// The same theme for controls that stand on a field (`plate`): their printed names turn pale.
