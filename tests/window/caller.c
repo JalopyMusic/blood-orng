@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
-#include "../../pkg/vst3/host/bridge.c"
+#include "host.c"
 typedef struct { I left,top,right,bottom; } HostRect;
 typedef struct {
     UNKNOWN;

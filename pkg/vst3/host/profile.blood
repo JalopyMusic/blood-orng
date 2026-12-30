@@ -67,24 +67,22 @@ priv fn instrument_tag(tags: [u8]) -> bool {
 /// asked to switch layouts. Zero controller ID means no separate ID reported.
 pub fn profile(path: str, cid: [u8; 16]) -> Profile needs { Bridge } fails { Error } {
     let h = open(path)?
-    defer Bridge.destroy(h)
+    defer Host.close(move h)
     let tagged = select(h, cid)?
-    if Bridge.create(h, cid) != 0 { fail Error.Instance }
-    let data = [0u8; 18]
-    if Bridge.details(h, mut data) != 0 { fail Error.Instance }
-    let controller = [0u8; 16]
-    for i in 0..16 { controller[i] = data[i] }
+    if !h.create(cid) { fail Error.Instance }
+    let controller = native_id(h.controller_id ?? [0u8; 16])
     let counts = [0i32; 4]
     let ports: Vec<Port> = []
     for kind in 0..4 {
         let media = (kind/2).to_i32()
         let dir = (kind%2).to_i32()
-        let count = Bridge.buses(h, media, dir)
+        let count = h.buses(media, dir)
         if count < 0 || count > 256 { fail Error.Layout }
         counts[kind] = count
-        for j in 0..count.to_u64() {
-            let info = [0u8; 284]
-            if Bridge.bus(h, media, dir, j.to_i32(), mut info) != 0 ||
+        for j in 0..count {
+            let info = [0u8; 276]
+            let speakers = [0u8; 8]
+            if !h.bus(media, dir, j, mut info, mut speakers) ||
                 std.bytes.load_i32_le(info, 0) != media ||
                 std.bytes.load_i32_le(info, 4) != dir { fail Error.Layout }
             let channels = std.bytes.load_i32_le(info, 8)
@@ -92,23 +90,23 @@ pub fn profile(path: str, cid: [u8; 16]) -> Profile needs { Bridge } fails { Err
             let flags = std.bytes.load_u32_le(info, 272)
             if channels < 0 || (role != 0 && role != 1) { fail Error.Layout }
             ports.push(Port {
-                event: media == 1, input: dir == 0, index: j.to_i32(), channels,
-                speakers: std.bytes.load_u64_le(info, 276), auxiliary: role == 1, default_active: flags & 1 != 0,
+                event: media == 1, input: dir == 0, index: j, channels,
+                speakers: std.bytes.load_u64_le(speakers, 0), auxiliary: role == 1, default_active: flags & 1 != 0,
                 control_voltage: flags & 2 != 0, name: utf16(info[12..268])
             })
         }
     }
     Profile {
-        controller, supports_f32: data[16] != 0, supports_f64: data[17] != 0,
+        controller, supports_f32: h.supports(false), supports_f64: h.supports(true),
         audio_inputs: counts[0], audio_outputs: counts[1], note_inputs: counts[2],
         note_outputs: counts[3], ports: move ports, instrument: tagged
     }
 }
 
-fn select(handle: u64, cid: [u8; 16]) -> bool needs { Bridge } fails { Error } {
+fn select(h: Host, cid: [u8; 16]) -> bool needs { Bridge } fails { Error } {
     if cid == [0u8; 16] { fail Error.Class }
     let tagged = false
-    let classes = enumerate(handle)?
+    let classes = h.classes()?
     let found = false
     for c in classes {
         if c.cid == cid {

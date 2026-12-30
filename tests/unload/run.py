@@ -20,7 +20,7 @@ mac = sys.platform == "darwin"
 
 
 def method(obj, slot, *args):
-    # Factory and Controller layout from pkg/vst3/host/abi.h.
+    # Factory and Controller layout from pkg/vst3/edge/abi.h.
     table = c.cast(obj, c.POINTER(c.POINTER(ptr)))[0]
     return c.CFUNCTYPE(c.c_int32, ptr, *args)(table[slot])
 

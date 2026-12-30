@@ -1,0 +1,108 @@
+namespace rude
+
+// Walks the offline host past the rude plug-in and prints what comes back.
+const ID: [u8; 16] = b"RudeGuestTest001"
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+fn told(what: str, r: Result<(), orng.vst3host.Error>) needs { std.sys.Stdio } {
+    say(match r { .Ok(_) => "$what: ok", .Err(e) => "$what: $e" })
+}
+
+fn sum32(xs: [f32]) -> str {
+    let bytes = Vec.with_capacity<u8>(4*xs.len())
+    for x in xs { let b = x.to_bits(); for k in 0u32..4u32 { bytes.push(((b >> (8*k)) & 255).to_u8()) } }
+    let first = xs[0]
+    let last = xs[xs.len()-1]
+    "$first to $last, sum ${std.hash.crc32c(bytes)}"
+}
+
+fn effect(path: str) needs { orng.vst3host.Bridge, std.sys.Stdio } {
+    match try orng.vst3host.scan(path) {
+        .Ok(list) => for c in list { say("class ${c.name.len()} ${c.category.len()} ${c.tags.len()} ${c.flags}") }
+        .Err(e) => say("scan: $e")
+    }
+    match try orng.vst3host.profile(path, ID) {
+        .Ok(p) => say("profile ${p.ports.len()} ports ${p.supports_f32} ${p.supports_f64}")
+        .Err(e) => say("profile: $e")
+    }
+    let packet = Vec.filled<u8>(8192, 0u8)
+    let kept = 0u64
+    match try orng.vst3host.load(path, ID, 48000, 4096) {
+        .Err(e) => say("load: $e")
+        .Ok(x) => {
+            say("latency ${x.latency()} tail ${x.tail()}")
+            match try x.parameters() {
+                .Ok(all) => for p in all { say("control ${p.id} ${p.title()} ${p.steps} ${p.initial} ${p.flags} ${p.unit_id}") }
+                .Err(e) => say("parameters: $e")
+            }
+            for id in [1u32, 9] {
+                match try x.display(id, 0.25) { .Ok(s) => say("display $s"), .Err(e) => say("display: $e") }
+                match try x.parse(id, "1") { .Ok(v) => say("parse $v"), .Err(e) => say("parse: $e") }
+                match try x.plain(id, 0.25) { .Ok(v) => say("plain $v"), .Err(e) => say("plain: $e") }
+                match try x.normalized(id, 0.25) { .Ok(v) => say("normalized $v"), .Err(e) => say("normalized: $e") }
+                match try x.controller_value(id) { .Ok(v) => say("shows $v"), .Err(e) => say("shows: $e") }
+            }
+            let input = Vec.filled<f32>(8192, 0.5f32)
+            let output = Vec.filled<f32>(8192, 9.0f32)
+            told("plain block", try x.process(input[..64], mut output[..64]))
+            say(sum32(output[..64]))
+            let quiet = Vec.filled<f32>(64, 0.0f32)
+            told("quiet block", try x.process(quiet, mut output[..64]))
+            told("first edit", try x.edit(1, 0.25))
+            told("a read-only control", try x.edit(3, 0.25))
+            told("an unknown control", try x.edit(9, 0.25))
+            // The host makes room for the long curve before the plug-in refuses it.
+            let long = Vec.with_capacity<orng.vst3host.Point>(4096)
+            for i in 0..4096 { long.push(orng.vst3host.Point { offset: i.to_i32(), value: 1.0 }) }
+            told("a long curve", try x.curve(1, long))
+            told("too short a block", try x.process(input[..64], mut output[..64]))
+            told("block with edits", try x.process(input, mut output))
+            say(sum32(output))
+            told("same block again", try x.process(input, mut output))
+            told("edit without audio", try x.edit(2, 0.75))
+            match try x.save(mut packet) { .Ok(n) => say("saved $n"), .Err(e) => say("save too early: $e") }
+            told("flush", try x.flush())
+            match try x.save(mut packet) {
+                .Ok(n) => { kept = n; say("saved $n, sum ${std.hash.crc32c(packet[..n])}") }
+                .Err(e) => say("save: $e")
+            }
+            match try x.save(mut packet[..30]) { .Ok(n) => say("saved $n"), .Err(e) => say("save in 30 bytes: $e") }
+            orng.vst3host.Instance.close(move x)
+        }
+    }
+    if kept != 0 {
+        match try orng.vst3host.resume(path, ID, 48000, 64, packet[..kept]) {
+            .Err(e) => say("resume: $e")
+            .Ok(x) => {
+                let output = Vec.filled<f32>(128, 9.0f32)
+                told("block after resume", try x.process(Vec.filled<f32>(128, 0.5f32), mut output))
+                say(sum32(output))
+                orng.vst3host.Instance.close(move x)
+            }
+        }
+    }
+}
+
+fn notes(path: str) needs { orng.vst3host.Bridge, std.sys.Stdio } fails { orng.vst3host.Error } {
+    let x = orng.vst3host.instrument(path, ID, 48000, 64)?
+    defer orng.vst3host.Instance.close(move x)
+    let output = Vec.filled<f32>(128, 9.0f32)
+    let some = [orng.vst3host.Note { offset: 0, id: 7, channel: 3, pitch: 60, tuning: 12.5, velocity: 0.75, release: 0 },
+                orng.vst3host.Note { offset: 63, id: -1, channel: 15, pitch: 127, tuning: -3.0, velocity: 0.25, release: 1 }]
+    told("notes", try x.play(some, mut output))
+    say(sum32(output))
+    told("notes again", try x.play(some, mut output))
+    told("one note", try x.play(some[..1], mut output))
+    told("no notes", try x.play([], mut output))
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    provide { orng.vst3host.Bridge } {
+        if args[1] == "notes" {
+            if (try notes(args[0])) is .Err(e) { say("instrument: $e") }
+        } else { effect(args[0]) }
+    }
+    0
+}

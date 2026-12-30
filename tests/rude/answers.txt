@@ -1,0 +1,2138 @@
+== none
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== ask
+enter
+leave
+class 4 18 0 0
+enter
+host name card
+  name card: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  name: ok
+ORNG  
+  create: no interface
+  cleared: 1
+  create nowhere: no interface
+leave
+profile 2 ports true true
+enter
+host name card
+  name card: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  name: ok
+ORNG  
+  create: no interface
+  cleared: 1
+  create nowhere: no interface
+edit handler
+  handler: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  begin: unimplemented
+  perform: unimplemented
+  end: unimplemented
+  restart 0  : ok
+  restart 4  : ok
+  restart 16  : ok
+  restart 32  : ok
+  restart 52  : ok
+  restart 1  : unimplemented
+  restart 2  : unimplemented
+  restart 8  : unimplemented
+  restart -1  : unimplemented
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+changes: 0 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+changes: 0 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+changes: 1 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  lane 0 is control 1 with 4096 points
+  lane: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  point -1: invalid
+  point too far: invalid
+  left alone -5 -5
+  no place: invalid
+  no value: invalid
+  add: no
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+changes: 0 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+changes: 1 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  lane 0 is control 2 with 1 points
+  lane: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  point -1: invalid
+  point too far: invalid
+  left alone -5 -5
+  no place: invalid
+  no value: invalid
+  add: no
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+stream to write
+  stream: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  tell nowhere: invalid
+  tell: ok
+  at 0
+  seek mode 3: invalid
+  seek mode -1: invalid
+  before the start: no
+  far away: no
+  far back: no
+  at 0
+  read: invalid
+  got 0
+  write nothing: ok
+  wrote 0
+  write: ok
+  leave a gap: ok
+  at 13
+  write after it: ok
+  wrote 3
+  back from the end: ok
+  at 15
+  write over: ok
+  wrote 1
+saved 40, sum 3320378886
+stream to write
+  stream: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  tell nowhere: invalid
+  tell: ok
+  at 0
+  seek mode 3: invalid
+  seek mode -1: invalid
+  before the start: no
+  far away: no
+  far back: no
+  at 0
+  read: invalid
+  got 0
+  write nothing: ok
+  wrote 0
+  write: no
+  leave a gap: ok
+  at 5
+  write after it: no
+  wrote 0
+  back from the end: no
+  at 5
+  write over: ok
+  wrote 1
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+host name card
+  name card: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  name: ok
+ORNG  
+  create: no interface
+  cleared: 1
+  create nowhere: no interface
+edit handler
+  handler: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  begin: unimplemented
+  perform: unimplemented
+  end: unimplemented
+  restart 0  : ok
+  restart 4  : ok
+  restart 16  : ok
+  restart 32  : ok
+  restart 52  : ok
+  restart 1  : unimplemented
+  restart 2  : unimplemented
+  restart 8  : unimplemented
+  restart -1  : unimplemented
+stream to read
+  stream: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  tell nowhere: invalid
+  tell: ok
+  at 0
+  seek mode 3: invalid
+  seek mode -1: invalid
+  before the start: no
+  far away: no
+  far back: no
+  at 0
+  read minus: invalid
+  got 0
+  read nowhere: invalid
+  read nothing: ok
+  read 6: ok
+  got 6
+  read too much: no
+  got 10: 1 2 3 4 5 6 7 8 0 0 0 0 0 1 2 1  
+  read at the end: no
+  to the start: ok
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+changes: 0 lanes
+  changes: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  before the first 0, after the last 0, added 0
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.25 to 0.25, sum 1617691157
+start 0
+active 0
+leave
+exit 0
+== no-processor
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile: Error.Instance
+enter
+leave
+load: Error.Instance
+exit 0
+== init
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile: Error.Instance
+enter
+leave
+load: Error.Instance
+exit 0
+== channels
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+leave
+load: Error.Layout
+exit 0
+== activate
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+leave
+load: Error.Layout
+exit 0
+== active
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+leave
+load: Error.Layout
+exit 0
+== layout
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+leave
+load: Error.Layout
+exit 0
+== mono-mask
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+leave
+load: Error.Layout
+exit 0
+== f32-only
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true false
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== setup
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+leave
+load: Error.Layout
+exit 0
+== start
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+active 0
+leave
+load: Error.Layout
+exit 0
+== start-unimplemented
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== process
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+plain block: Error.Render
+9.0 to 9.0, sum 4234617973
+block 2 0 32, 1 in 1 out
+quiet block: Error.Render
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+block with edits: Error.Render
+9.0 to 9.0, sum 2557277422
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+same block again: Error.Render
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+flush: Error.Pending
+save: Error.Pending
+save in 30 bytes: Error.Pending
+start 0
+active 0
+leave
+exit 0
+== swap
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+  channels in order: 1
+  channels in order: 1
+plain block: ok
+0.25 to 0.125, sum 4002376488
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+  channels in order: 1
+  channels in order: 1
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+  channels in order: 1
+  channels in order: 1
+block with edits: ok
+0.5 to 0.25, sum 1595469020
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+  channels in order: 1
+  channels in order: 1
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+  channels in order: 1
+  channels in order: 1
+block after resume: ok
+0.375 to 0.1875, sum 3612932324
+start 0
+active 0
+leave
+exit 0
+== clear
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== silent
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.0, sum 1972995830
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.0, sum 782327877
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.0, sum 1445994327
+start 0
+active 0
+leave
+exit 0
+== silent-all
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.0 to 0.0, sum 3094524304
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.0 to 0.0, sum 3158555309
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.0 to 0.0, sum 821882304
+start 0
+active 0
+leave
+exit 0
+== unwritten
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: Error.NonFinite
+0.25 to NaN, sum 3039183057
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: Error.NonFinite
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: Error.NonFinite
+0.5 to NaN, sum 1594221332
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: Error.NonFinite
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: Error.NonFinite
+0.375 to NaN, sum 4123732486
+start 0
+active 0
+leave
+exit 0
+== infinite
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: Error.NonFinite
+0.25 to inf, sum 1244759765
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: Error.NonFinite
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: Error.NonFinite
+0.5 to inf, sum 2685543696
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: Error.NonFinite
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: Error.NonFinite
+0.375 to inf, sum 182250498
+start 0
+active 0
+leave
+exit 0
+== tail
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Infinite
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== no-controls
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+parameters: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+first edit: Error.Edit
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+a long curve: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+too short a block: ok
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.25 to 0.25, sum 3328118351
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+edit without audio: Error.Edit
+saved 32
+flush: ok
+saved 32, sum 1662359845
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.25 to 0.25, sum 1617691157
+start 0
+active 0
+leave
+exit 0
+== info
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+parameters: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+edit without audio: Error.Edit
+saved 32
+flush: ok
+saved 32, sum 251171313
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.5 to 0.5, sum 3084760573
+start 0
+active 0
+leave
+exit 0
+== same-id
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 1 Level 1 0.25 1 -1
+control 1 Level 2 0.5 2 -2
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+edit without audio: Error.Edit
+saved 32
+flush: ok
+saved 32, sum 251171313
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.5 to 0.5, sum 3084760573
+start 0
+active 0
+leave
+exit 0
+== text
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== refuse
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: Error.Edit
+block 2 0 32, 1 in 1 out
+  control 1 at 0 is 0.25
+  in 0: 2 channels, silent 0
+too short a block: ok
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.125 to 0.125, sum 2381559225
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+leave
+exit 0
+== many
+enter
+leave
+scan: Error.Class
+enter
+leave
+profile: Error.Class
+enter
+leave
+load: Error.Class
+exit 0
+== no-class
+enter
+leave
+scan: Error.Class
+enter
+leave
+profile: Error.Class
+enter
+leave
+load: Error.Class
+exit 0
+== two
+enter
+leave
+class 4 18 0 0
+class 4 18 0 0
+enter
+leave
+profile: Error.Ambiguous
+enter
+leave
+load: Error.Ambiguous
+exit 0
+== class
+enter
+leave
+scan: Error.Class
+enter
+leave
+profile: Error.Class
+enter
+leave
+load: Error.Class
+exit 0
+== full
+enter
+leave
+class 64 32 0 0
+enter
+leave
+profile: Error.Class
+enter
+leave
+load: Error.Class
+exit 0
+== create
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile: Error.Instance
+enter
+leave
+load: Error.Instance
+exit 0
+== create-nothing
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile: Error.Instance
+enter
+leave
+load: Error.Instance
+exit 0
+== factory
+enter
+leave
+scan: Error.Module
+enter
+leave
+profile: Error.Module
+enter
+leave
+load: Error.Module
+exit 0
+== enter
+enter
+scan: Error.Module
+enter
+profile: Error.Module
+enter
+load: Error.Module
+exit 0
+== save
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+save: Error.State
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+exit 0
+== save-empty
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+save: Error.State
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+exit 0
+== save-null
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+save: Error.State
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+exit 0
+== save-big
+enter
+leave
+class 4 18 0 0
+enter
+leave
+profile 2 ports true true
+enter
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+stopped after 1: no, wrote 0
+save: Error.State
+stopped after 0: no, wrote 0
+save in 30 bytes: Error.State
+start 0
+active 0
+leave
+exit 0
+== notes
+enter
+layout 0 in 1 out, 0 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 0 in 1 out
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+  event 1 ok: 000000003f000000 0000000000000000 00000100 0f007f000000803e ffffffff000040c0 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+notes: ok
+0.5 to 1.0, sum 643758496
+block 2 0 64, 0 in 1 out
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+  event 1 ok: 000000003f000000 0000000000000000 00000100 0f007f000000803e ffffffff000040c0 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+notes again: ok
+block 2 0 64, 0 in 1 out
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+one note: ok
+block 2 0 64, 0 in 1 out
+no notes: ok
+start 0
+active 0
+leave
+exit 0
+== notes-ask
+enter
+layout 0 in 1 out, 0 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 0 in 1 out
+events: 2
+  events: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  event -1: invalid
+  event too far: invalid
+  no event: invalid
+  add: no
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+  event 1 ok: 000000003f000000 0000000000000000 00000100 0f007f000000803e ffffffff000040c0 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+notes: ok
+0.5 to 1.0, sum 643758496
+block 2 0 64, 0 in 1 out
+events: 2
+  events: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  event -1: invalid
+  event too far: invalid
+  no event: invalid
+  add: no
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+  event 1 ok: 000000003f000000 0000000000000000 00000100 0f007f000000803e ffffffff000040c0 aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+notes again: ok
+block 2 0 64, 0 in 1 out
+events: 1
+  events: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  event -1: invalid
+  event too far: invalid
+  no event: invalid
+  add: no
+  event 0 ok: 0000000000000000 0000000000000000 00000000 03003c0000004841 0000403f00000000 07000000aaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaa
+one note: ok
+block 2 0 64, 0 in 1 out
+events: 0
+  events: ok
+  itself: 1
+  as unknown: ok
+  itself: 1
+  as a stranger: no interface
+  cleared: 1
+  no ID: no interface
+  nowhere to put it: invalid
+  held 1 1
+  event -1: invalid
+  event too far: invalid
+  no event: invalid
+  add: no
+no notes: ok
+start 0
+active 0
+leave
+exit 0

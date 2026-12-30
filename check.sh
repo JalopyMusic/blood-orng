@@ -22,6 +22,8 @@ part build starter
 part listen sh examples/listen.sh
 part checks sh checks/run.sh
 part gameinput sh examples/gameinput/check.sh
+part rude sh tests/rude/run.sh "$logs/rude"
+part native python3 -EsB tests/native/run.py
 if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
 wait
 bad=0
@@ -30,4 +32,5 @@ for result in "$logs"/*.result; do
     echo "$name: $(cat "$result")"
     if test "$(cat "$result")" != ok; then bad=1; tail -n 5 "$logs/$name.log"; fi
 done
+grep 'percent Blood' "$logs/native.log" || true
 exit "$bad"

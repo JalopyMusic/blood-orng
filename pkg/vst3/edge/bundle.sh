@@ -50,12 +50,12 @@ if test "$bin" = x86_64-linux; then
     # image. blood_thread_leave() flushes the caller but does not revoke the
     # key. A host may close the module before any of its scan or audio threads
     # exit. Keep the code mapped until process exit, even after dlclose.
-    clang -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -I"$stage" -I"$edge/../host" "$@" \
+    clang -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -I"$stage" "$@" \
         "$edge/export.c" "$stage/engine.a" -Wl,--exclude-libs,ALL -Wl,-z,defs -Wl,-z,nodelete \
         -pthread -ldl -lm -o "$root/$bin/$pkg.so"
     exit
 fi
-clang -std=c11 -O2 -Wall -Wextra -Werror -bundle -I"$stage" -I"$edge/../host" "$@" \
+clang -std=c11 -O2 -Wall -Wextra -Werror -bundle -I"$stage" "$@" \
     "$edge/export.c" "$stage/engine.a" -Wl,-exported_symbol,_bundleEntry \
     -Wl,-exported_symbol,_bundleExit -Wl,-exported_symbol,_GetPluginFactory \
     -o "$root/MacOS/$pkg"

@@ -18,10 +18,10 @@ priv fn valid_points(items: [Point], maximum: u32) -> bool {
 /// that ID. Call from the offline control thread. The guest interpolates.
 pub fn Instance.curve(mut inst: Instance, id: u32, items: [Point]) needs { Bridge } fails { Error } {
     if !valid_points(items, inst.maximum) { fail Error.Edit }
-    if (Bridge.flags(inst.handle, id) & 32768) != 0 {
+    if ((inst.host.declared(id) ?? 0) & 32768) != 0 {
         if items.len() != 1 || items[0].offset != 0 { fail Error.Edit }
         queue_program(mut inst, id, items[0].value)?
-    } else if Bridge.curve(inst.handle, id, items) != 0 {
+    } else if !inst.host.enqueue(id, items, true) {
         fail Error.Edit
     }
 }

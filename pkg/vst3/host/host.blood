@@ -1,0 +1,474 @@
+namespace orng.vst3host
+
+// One loaded plug-in. Blood holds the state. Whatever the plug-in reads or
+// writes lies in memory of its own: a desk with the tables, small records and
+// 64 lanes, the audio planes, and each lane's points. All of it exists before
+// the first block.
+
+priv const LANES: u64 = 64
+priv const LANE_BYTES: u64 = 40
+// Places on the desk, in bytes.
+priv const HANDLER_TABLE: u64 = 0
+priv const QUEUE_TABLE: u64 = 56
+priv const CHANGES_TABLE: u64 = 112
+priv const EVENTS_TABLE: u64 = 160
+priv const STREAM_TABLE: u64 = 208
+priv const LISTENER: u64 = 264
+priv const CHANGE_LIST: u64 = 296
+priv const NOTE_LIST: u64 = 336
+priv const TAPE: u64 = 408
+priv const CLOCK: u64 = 488
+priv const AUDIO: u64 = 600
+priv const PLANES: u64 = 672
+priv const BLOCK: u64 = 720
+priv const SETUP: u64 = 800
+priv const SPEAKERS: u64 = 824
+priv const LANE_LIST: u64 = 848
+priv const DESK_BYTES: u64 = 3408
+
+/// Queued automation for one control. The plug-in reads the points at `values`.
+@derive(Copy)
+priv struct Lane { id: u32, n: u32, room: u32, last: Point, values: u64 }
+
+linear struct Host {
+    priv bundle: u64
+    priv leave: u64
+    priv factory: u64
+    priv unit: u64
+    priv audio: u64
+    priv edit: u64
+    priv units: u64
+    priv desk: u64
+    priv planes: u64
+    priv notes: u64
+    priv controller_id: Option<[u8; 16]>
+    priv ready: bool
+    priv owns_controller: bool
+    priv listening: bool
+    priv active: bool
+    priv started: bool
+    priv synth: bool
+    priv wide: bool
+    priv cued: bool
+    priv inputs: u64
+    priv channels: u64
+    priv key: u64
+    priv key_width: u64
+    priv maximum: u64
+    priv queued: u64
+    priv lanes: [Lane; 64]
+}
+
+fn Host.close(move h: Host) needs { Bridge } {
+    if h.started { let _ = Bridge.cb(method(h.audio, 8), h.audio, 0) }
+    if h.active { let _ = Bridge.cb(method(h.unit, 11), h.unit, 0) }
+    if h.listening { let _ = Bridge.cp(method(h.edit, 16), h.edit, 0) }
+    drop(h.units)
+    if h.owns_controller { let _ = Bridge.c(method(h.edit, 4), h.edit) }
+    drop(h.edit)
+    drop(h.audio)
+    if h.ready { let _ = Bridge.c(method(h.unit, 4), h.unit) }
+    drop(h.unit)
+    drop(h.factory)
+    if h.leave != 0 { let _ = Bridge.ask(h.leave) }
+    unload(h.bundle)
+    for lane in h.lanes { Bridge.free(lane.values) }
+    Bridge.free(h.notes)
+    Bridge.free(h.planes)
+    Bridge.free(h.desk)
+    let Host { .. } = move h
+}
+
+/// Give an object its table and its ID.
+priv fn place(object: u64, table: u64, id: [u8; 16]) needs { Bridge } {
+    put(object, table)
+    let _ = Bridge.write_bytes(object + 8, native_id(id), 16)
+}
+
+/// Lay out everything a plug-in can call. False if there is no memory.
+priv fn furnish(desk: u64) needs { Bridge } {
+    let query = Bridge.at_query().raw()
+    let fixed = Bridge.at_fixed().raw()
+    let gesture = Bridge.at_gesture().raw()
+    let count = Bridge.at_count().raw()
+    let _ = Bridge.write_words(desk + HANDLER_TABLE,
+        [query, fixed, fixed, gesture, Bridge.at_perform().raw(), gesture, Bridge.at_restart().raw()], 56)
+    let _ = Bridge.write_words(desk + QUEUE_TABLE,
+        [query, fixed, fixed, Bridge.at_id().raw(), count, Bridge.at_point().raw(), Bridge.at_add_point().raw()], 56)
+    let _ = Bridge.write_words(desk + CHANGES_TABLE,
+        [query, fixed, fixed, count, Bridge.at_lane().raw(), Bridge.at_add_lane().raw()], 48)
+    let _ = Bridge.write_words(desk + EVENTS_TABLE,
+        [query, fixed, fixed, count, Bridge.at_event().raw(), Bridge.at_add_event().raw()], 48)
+    let _ = Bridge.write_words(desk + STREAM_TABLE,
+        [query, fixed, fixed, Bridge.at_read().raw(), Bridge.at_write().raw(), Bridge.at_seek().raw(), Bridge.at_tell().raw()], 56)
+    place(desk + LISTENER, desk + HANDLER_TABLE, HANDLER)
+    place(desk + CHANGE_LIST, desk + CHANGES_TABLE, CHANGES)
+    put(desk + CHANGE_LIST + 32, desk + LANE_LIST)
+    place(desk + NOTE_LIST, desk + EVENTS_TABLE, EVENTS)
+    place(desk + TAPE, desk + STREAM_TABLE, STREAM)
+    for i in 0..LANES { place(desk + LANE_LIST + LANE_BYTES*i, desk + QUEUE_TABLE, QUEUE) }
+}
+
+/// The host's name card. A plug-in may hold on to it after we close, so one
+/// serves the whole process and is never freed.
+priv fn card() -> u64 needs { Bridge } {
+    let mine = Bridge.calloc(1, 64)
+    if mine == 0 { return 0 }
+    place(mine, mine + 24, APPLICATION)
+    let fixed = Bridge.at_fixed().raw()
+    let _ = Bridge.write_words(mine + 24,
+        [Bridge.at_query().raw(), fixed, fixed, Bridge.at_name().raw(), Bridge.at_create().raw()], 40)
+    let shared = Bridge.first(mine)
+    if shared != mine { Bridge.free(mine) }
+    shared
+}
+
+priv fn open(path: str) -> Host needs { Bridge } fails { Error } {
+    if !absolute(std.bytes.of_str(path), windows()) { fail Error.Path }
+    let none = Lane { id: 0, n: 0, room: 0, last: Point { offset: 0, value: 0.0 }, values: 0 }
+    let h = Host {
+        bundle: 0, leave: 0, factory: 0, unit: 0, audio: 0, edit: 0, units: 0
+        desk: Bridge.calloc(1, DESK_BYTES), planes: 0, notes: 0, controller_id: .None
+        ready: false, owns_controller: false, listening: false, active: false, started: false
+        synth: false, wide: false, cued: false
+        inputs: 0, channels: 0, key: 0, key_width: 0, maximum: 0, queued: 0, lanes: [none; 64]
+    }
+    errdefer Host.close(move h)
+    if h.desk == 0 { fail Error.Module }
+    furnish(h.desk)
+    let m = load_module(path)
+    h.bundle = m.bundle
+    if m.bundle == 0 || m.enter == 0 || m.leave == 0 || m.factory == 0 { fail Error.Module }
+    if !(if windows() { Bridge.ask(m.enter) } else { Bridge.enter(m.enter, m.bundle) }) { fail Error.Module }
+    h.leave = m.leave
+    h.factory = Bridge.make(m.factory)
+    if h.factory == 0 { fail Error.Module }
+    h
+}
+
+/// Read one class in the layout of the SDK's PClassInfo2, plus a UTF-16 name.
+priv struct ClassRecord { cid: [u8; 16], category: [u8; 32], narrow: [u8; 64], name: [u8; 128], tags: [u8; 128], flags: u32 }
+fn Host.class_at(h: Host, index: i32) -> ClassRecord needs { Bridge } fails { Error } {
+    let f = h.factory
+    let r = ClassRecord { cid: [0; 16], category: [0; 32], narrow: [0; 64], name: [0; 128], tags: [0; 128], flags: 0 }
+    // A Unicode-only factory can reject the old 8-bit call.
+    let third = interface(f, FACTORY3)
+    if third.0 == OK && third.1 != 0 {
+        let w = [0u8; 696]
+        let rc = Bridge.cip(method(third.1, 8), third.1, index, mut w)
+        drop(third.1)
+        if rc == OK {
+            for i in 0..16 { r.cid[i] = w[i] }
+            for i in 0..32 { r.category[i] = w[20+i] }
+            for i in 0..128 { r.name[i] = w[52+i] }
+            for i in 0..128 { r.tags[i] = w[184+i] }
+            r.cid = native_id(r.cid)
+            r.flags = std.bytes.load_u32_le(w, 180)
+            return r
+        }
+    }
+    let c = [0u8; 440]
+    let rc = NO
+    let second = interface(f, FACTORY2)
+    if second.0 == OK && second.1 != 0 {
+        rc = Bridge.cip(method(second.1, 7), second.1, index, mut c)
+        drop(second.1)
+    }
+    if rc != OK {
+        c = [0u8; 440]
+        if Bridge.cip(method(f, 5), f, index, mut c) != OK { fail Error.Class }
+    }
+    for i in 0..16 { r.cid[i] = c[i] }
+    for i in 0..32 { r.category[i] = c[20+i] }
+    for i in 0..64 { r.narrow[i] = c[52+i] }
+    for i in 0..128 { r.tags[i] = c[120+i] }
+    r.cid = native_id(r.cid)
+    r.flags = std.bytes.load_u32_le(c, 116)
+    r
+}
+
+/// Make the processor. False leaves whatever was made for `close`.
+fn Host.create(mut h: Host, cid: [u8; 16]) -> bool needs { Bridge } {
+    if h.unit != 0 { return false }
+    let made = [0u64]
+    let rc = Bridge.cppp(method(h.factory, 6), h.factory, native_id(cid), native_id(COMPONENT), mut made)
+    h.unit = made[0]
+    if rc != OK || h.unit == 0 { return false }
+    let id = [0u8; 16]
+    if Bridge.cp_bytes(method(h.unit, 5), h.unit, mut id) == OK { h.controller_id = .Some(id) }
+    let host = card()
+    if host == 0 || Bridge.cp(method(h.unit, 3), h.unit, host) != OK { return false }
+    h.ready = true
+    let audio = interface(h.unit, PROCESSOR)
+    h.audio = audio.1
+    audio.0 == OK && h.audio != 0
+}
+
+/// Find the controller, in the processor itself or as a class of its own.
+fn Host.controller(mut h: Host) -> bool needs { Bridge } {
+    let own = interface(h.unit, CONTROLLER)
+    h.edit = own.1
+    if own.0 != OK {
+        h.edit = 0
+        if h.controller_id is .Some(id) {
+            let made = [0u64]
+            let rc = Bridge.cppp(method(h.factory, 6), h.factory, id, native_id(CONTROLLER), mut made)
+            h.edit = made[0]
+            if rc != OK || h.edit == 0 { return false }
+            if Bridge.cp(method(h.edit, 3), h.edit, card()) != OK { return false }
+            h.owns_controller = true
+        }
+    }
+    if h.edit != 0 {
+        h.listening = true
+        let _ = Bridge.cp(method(h.edit, 16), h.edit, h.desk + LISTENER)
+        let units = interface(h.edit, UNITS)
+        h.units = if units.0 == OK { units.1 } else { 0 }
+    }
+    true
+}
+
+/// Some SDK processors implement audio but answer kNotImplemented here. Call
+/// it in both directions all the same, and refuse real errors.
+fn Host.run(mut h: Host, on: bool) -> bool needs { Bridge } {
+    let rc = Bridge.cb(method(h.audio, 8), h.audio, if on { 1 } else { 0 })
+    if rc != OK && rc != unimplemented() { return false }
+    h.started = on
+    true
+}
+
+fn Host.buses(h: Host, medium: i32, direction: i32) -> i32 needs { Bridge } {
+    Bridge.cii(method(h.unit, 7), h.unit, medium, direction)
+}
+/// The SDK's BusInfo, then the speaker mask of an audio bus.
+fn Host.bus(h: Host, medium: i32, direction: i32, index: i32, mut info: [u8; 276], mut speakers: [u8; 8]) -> bool needs { Bridge } {
+    info = [0; 276]
+    speakers = [0; 8]
+    if Bridge.ciiip(method(h.unit, 8), h.unit, medium, direction, index, mut info) != OK { return false }
+    medium != 0 || Bridge.ciip(method(h.audio, 4), h.audio, direction, index, mut speakers) == OK
+}
+fn Host.supports(h: Host, wide: bool) -> bool needs { Bridge } {
+    Bridge.ci(method(h.audio, 5), h.audio, if wide { 1 } else { 0 }) == OK
+}
+
+priv const MONO: u64 = 0x80000
+priv const STEREO: u64 = 3
+priv fn mask(channels: u32) -> u64 { if channels == 1 { MONO } else { STEREO } }
+
+/// Settle on a layout, allocate, and start. Nothing allocates after this.
+priv fn prepare(mut h: Host, rate: u32, frames: u32, synth: bool, wide: bool, layout: Layout) -> bool needs { Bridge } {
+    let main = layout.main
+    let key = layout.key
+    if main < 1 || main > 2 || key > 2 || (synth && key != 0) { return false }
+    let inputs = h.buses(0, 0)
+    if h.planes != 0 || (if synth { inputs != 0 } else { inputs != 1 && inputs != 2 }) ||
+       (key != 0 && inputs != 2) || h.buses(0, 1) != 1 || !h.supports(wide) { return false }
+    let info = [0u8; 276]
+    let speakers = [0u8; 8]
+    let side = if key == 1 { MONO } else { STEREO }
+    let wanted = mask(main)
+    if inputs == 2 && key == 0 {
+        if Bridge.ciip(method(h.audio, 4), h.audio, 0, 1, mut speakers) != OK { return false }
+        side = std.bytes.load_u64_le(speakers, 0)
+    }
+    let at = h.desk + SPEAKERS
+    let _ = Bridge.write_words(at, [wanted, side, wanted], 24)
+    if Bridge.cpipi(method(h.audio, 3), h.audio, if synth { 0 } else { at }, inputs, at + 16, 1) != OK { return false }
+    let _ = Bridge.write_words(h.desk + SETUP,
+        [2 | (if wide { 1u64 << 32 } else { 0 }), frames.to_u64(), rate.to_f64().to_bits()], 24)
+    if Bridge.cp(method(h.audio, 7), h.audio, h.desk + SETUP) != OK { return false }
+    h.synth = synth
+    h.wide = wide
+    if synth && (h.buses(1, 0) != 1 || !h.activate(1, 0, 0, true)) { return false }
+    for direction in (if synth { 1i32 } else { 0i32 })..2i32 {
+        if !h.bus(0, direction, 0, mut info, mut speakers) || std.bytes.load_u64_le(speakers, 0) != wanted ||
+           std.bytes.load_i32_le(info, 268) != 0 || std.bytes.load_i32_le(info, 8) != main.to_i32() ||
+           !h.activate(0, direction, 0, true) { return false }
+    }
+    if inputs == 2 {
+        if !h.bus(0, 0, 1, mut info, mut speakers) { return false }
+        let actual = std.bytes.load_u64_le(speakers, 0)
+        let width = std.bytes.load_i32_le(info, 8)
+        if std.bytes.load_i32_le(info, 268) != 1 || (std.bytes.load_u32_le(info, 272) & 2) != 0 ||
+           (actual != MONO && actual != STEREO) || width != (if actual == MONO { 1 } else { 2 }) ||
+           (key != 0 && actual != side) || !h.activate(0, 0, 1, key != 0) { return false }
+        h.key_width = width.to_u64()
+    }
+    h.inputs = inputs.to_u64()
+    h.channels = main.to_u64()
+    h.key = key.to_u64()
+    h.maximum = frames.to_u64()
+    let size = if wide { 8u64 } else { 4u64 }
+    h.planes = Bridge.calloc(6*h.maximum, size)
+    if synth { h.notes = Bridge.calloc(65536, 24) }
+    if h.planes == 0 || (synth && h.notes == 0) { return false }
+    if Bridge.cb(method(h.unit, 11), h.unit, 1) != OK { return false }
+    h.active = true
+    h.run(true)
+}
+fn Host.activate(mut h: Host, medium: i32, direction: i32, index: i32, on: bool) -> bool needs { Bridge } {
+    Bridge.ciiib(method(h.unit, 10), h.unit, medium, direction, index, if on { 1 } else { 0 }) == OK
+}
+
+/// The first frame count that would reach every queued point.
+fn Host.required(h: Host) -> u64 {
+    let n = 0u64
+    for i in 0..h.queued {
+        let end = h.lanes[i].last.offset.to_u64() + 1
+        if end > n { n = end }
+    }
+    n
+}
+fn Host.is_queued(h: Host, id: u32) -> bool {
+    for i in 0..h.queued { if h.lanes[i].id == id { return true } }
+    false
+}
+/// Tell the plug-in how many lanes the next call carries.
+fn Host.count_lanes(mut h: Host, n: u64) needs { Bridge } {
+    h.queued = n
+    put(h.desk + CHANGE_LIST + 24, n << 32)
+}
+
+/// Queue points for one control and, for an edit by hand, show the last value
+/// in the controller. Replaces what the lane held.
+fn Host.enqueue(mut h: Host, id: u32, items: [Point], show: bool) -> bool needs { Bridge } {
+    if items.len() == 0 || items.len() > 65536 || h.edit == 0 || !h.started { return false }
+    let count = h.param_count()
+    if count < 0 || count > 65536 { return false }
+    let found = false
+    let info = [0u8; 792]
+    for i in 0..count {
+        info = [0; 792]
+        if Bridge.cip(method(h.edit, 9), h.edit, i, mut info) != OK || std.bytes.load_u32_le(info, 0) != id { continue }
+        if (std.bytes.load_u32_le(info, 788) & 2) != 0 { return false }
+        found = true
+        break
+    }
+    if !found { return false }
+    let j = 0u64
+    while j < h.queued && h.lanes[j].id != id { j += 1 }
+    if j >= LANES { return false }
+    let n = items.len()
+    if n > h.lanes[j].room.to_u64() {
+        let space = Bridge.realloc(h.lanes[j].values, 16*n)
+        if space == 0 { return false }
+        h.lanes[j].values = space
+        // A refusal below leaves the queued points in force, at their new address.
+        put(h.desk + LANE_LIST + LANE_BYTES*j + 32, space)
+        h.lanes[j].room = n.to_u32()
+    }
+    let last = items[n-1]
+    if show {
+        put(h.desk + LISTENER + 24, 0)
+        if Bridge.cud(method(h.edit, 15), h.edit, id, last.value) != OK { return false }
+    }
+    let lane = h.lanes[j]
+    lane.id = id
+    lane.n = n.to_u32()
+    lane.last = last
+    h.lanes[j] = lane
+    let _ = Bridge.write_points(lane.values, items, 16*n)
+    let _ = Bridge.write_words(h.desk + LANE_LIST + LANE_BYTES*j + 24, [id.to_u64() | (n << 32), lane.values], 16)
+    if j == h.queued { h.count_lanes(j + 1) }
+    true
+}
+/// Follow a value the controller changed by itself. A curve that is already
+/// planned wins, whichever came first, and its end goes back to the controller.
+fn Host.mirror(mut h: Host, id: u32, value: f64) -> bool needs { Bridge } {
+    for i in 0..h.queued {
+        let lane = h.lanes[i]
+        if lane.id == id && lane.last.offset > 0 {
+            return Bridge.cud(method(h.edit, 15), h.edit, id, lane.last.value) == OK
+        }
+    }
+    h.enqueue(id, [Point { offset: 0, value }], false)
+}
+/// What the controller said was stale since the last edit.
+fn Host.changed(h: Host) -> u32 needs { Bridge } { word(h.desk + LISTENER + 24).to_u32() }
+
+fn Host.param_count(h: Host) -> i32 needs { Bridge } {
+    if h.edit == 0 { 0 } else { Bridge.c(method(h.edit, 8), h.edit) }
+}
+/// Some conversions have no failure result. Require one declared parameter
+/// before asking. Returns its flags.
+fn Host.declared(h: Host, id: u32) -> Option<u32> needs { Bridge } {
+    let n = h.param_count()
+    if n < 1 || n > 65536 { return .None }
+    let flags: Option<u32> = .None
+    let info = [0u8; 792]
+    for i in 0..n {
+        info = [0; 792]
+        if Bridge.cip(method(h.edit, 9), h.edit, i, mut info) != OK { return .None }
+        if std.bytes.load_u32_le(info, 0) == id {
+            if flags is .Some(_) { return .None }
+            flags = .Some(std.bytes.load_u32_le(info, 788))
+        }
+    }
+    flags
+}
+
+/// Deliver pending controls without audio by ending the processing interval.
+fn Host.flush(mut h: Host) -> bool needs { Bridge } {
+    if !h.started { return false }
+    if h.queued == 0 { return true }
+    if !h.run(false) { return false }
+    let _ = Bridge.write_words(h.desk + BLOCK,
+        [h.mode(), 0, 0, 0, 0, h.desk + CHANGE_LIST, 0, 0, 0, 0], 80)
+    let rc = Bridge.cp(method(h.audio, 9), h.audio, h.desk + BLOCK)
+    if rc == OK { h.count_lanes(0) }
+    h.run(true) && rc == OK
+}
+/// Offline processing and the sample size, the first two fields of ProcessData.
+fn Host.mode(h: Host) -> u64 { 2 | (if h.wide { 1u64 << 32 } else { 0 }) }
+
+// State passes through a stream over memory of its own.
+priv const STATE_LIMIT: u64 = 16777216
+fn Host.rewind(h: Host, from: u64, to: u64, size: u64, limit: u64) needs { Bridge } {
+    keep(h.desk + TAPE, Stream { from, to, at: 0, size, limit, failed: false })
+}
+/// The component's own bytes, at most `limit` of them.
+fn Host.save(mut h: Host, limit: u64) -> Vec<u8> needs { Bridge } fails { Error } {
+    if h.queued != 0 { fail Error.Pending }
+    if !h.started { fail Error.State }
+    let room = Bridge.calloc(1, limit)
+    if room == 0 { fail Error.State }
+    defer Bridge.free(room)
+    h.rewind(0, room, 0, limit)
+    let rc = Bridge.cp(method(h.unit, 13), h.unit, h.desk + TAPE)
+    let s = stream(h.desk + TAPE)
+    if rc != OK || s.failed || s.size == 0 { fail Error.State }
+    let body = Vec.filled<u8>(s.size, 0u8)
+    let _ = Bridge.read_bytes(mut body, room, s.size)
+    body
+}
+fn Host.restore(mut h: Host, data: [u8]) -> bool needs { Bridge } {
+    let n = data.len()
+    if h.active || n == 0 || n > STATE_LIMIT { return false }
+    let room = Bridge.calloc(1, n)
+    if room == 0 { return false }
+    defer Bridge.free(room)
+    let _ = Bridge.write_bytes(room, data, n)
+    h.rewind(room, 0, n, n)
+    if Bridge.cp(method(h.unit, 12), h.unit, h.desk + TAPE) != OK { return false }
+    if !h.owns_controller { return true }
+    h.rewind(room, 0, n, n)
+    Bridge.cp(method(h.edit, 5), h.edit, h.desk + TAPE) == OK
+}
+/// Show a separate controller the processor's first state, before activation.
+/// Some plug-ins have none, or do not take part.
+fn Host.sync_initial(mut h: Host) -> bool needs { Bridge } {
+    if !h.owns_controller { return true }
+    if h.active { return false }
+    let room = Bridge.calloc(1, STATE_LIMIT)
+    if room == 0 { return false }
+    defer Bridge.free(room)
+    h.rewind(0, room, 0, STATE_LIMIT)
+    let rc = Bridge.cp(method(h.unit, 13), h.unit, h.desk + TAPE)
+    let s = stream(h.desk + TAPE)
+    if s.failed { return false }
+    if rc == OK && s.size != 0 {
+        h.rewind(room, 0, s.size, s.size)
+        rc = Bridge.cp(method(h.edit, 5), h.edit, h.desk + TAPE)
+    }
+    rc == OK || rc == unimplemented()
+}

@@ -1,0 +1,112 @@
+namespace orng.vst3host
+
+/// The two sample sizes a VST3 can process.
+priv trait Sample {
+    fn size() -> u64
+    fn nan() -> Self
+    fn zero() -> Self
+    fn silent(x: Self) -> bool
+    fn finite(x: Self) -> bool
+}
+priv impl Sample for f32 {
+    fn size() -> u64 { 4 }
+    fn nan() -> f32 { std.f32.NAN }
+    fn zero() -> f32 { 0.0 }
+    fn silent(x: f32) -> bool { x == 0.0 }
+    fn finite(x: f32) -> bool { x.is_finite() }
+}
+priv impl Sample for f64 {
+    fn size() -> u64 { 8 }
+    fn nan() -> f64 { std.f64.NAN }
+    fn zero() -> f64 { 0.0 }
+    fn silent(x: f64) -> bool { x == 0.0 }
+    fn finite(x: f64) -> bool { x.is_finite() }
+}
+
+/// One block. `plane` is a row of `maximum` samples to sort them in. An
+/// output starts as NaN, so a plug-in that leaves samples unwritten is caught.
+/// A refused block keeps its automation, and only a good one uses up the clock.
+priv fn block<T: Sample + std.Copy + std.Storable>(mut h: Host, mut plane: [T], input: [T], side: [T], notes: Option<[Note]>, mut output: [T],
+    take: (mut [T], u64) -> () from { take }, give: (u64, [T]) -> () from { give })
+    needs { Bridge } fails { Error } {
+    for x in input { if !Sample.finite<T>(x) { fail Error.NonFinite } }
+    for x in side { if !Sample.finite<T>(x) { fail Error.NonFinite } }
+    let channels = h.channels
+    if !h.started || output.len() % channels != 0 { fail Error.Render }
+    let n = output.len()/channels
+    let playing = notes is .Some(_)
+    if n > h.maximum || h.wide != (Sample.size<T>() == 8) || h.synth != playing ||
+       (!playing && input.len() != output.len()) || side.len() != n*h.key { fail Error.Render }
+    let stride = h.maximum*Sample.size<T>()
+    for bus in 0..h.inputs {
+        let from = if bus == 0 { input } else { side }
+        let width = if bus == 0 { channels } else { h.key_width }
+        let quiet = 0u64
+        for k in 0..width {
+            let still = true
+            if from.len() == 0 {
+                for i in 0..n { plane[i] = Sample.zero<T>() }
+            } else {
+                for i in 0..n {
+                    let x = from[width*i + k]
+                    if !Sample.silent<T>(x) { still = false }
+                    plane[i] = x
+                }
+            }
+            if still { quiet = quiet | (1u64 << k) }
+            give(h.planes + (2*bus + k)*stride, plane[..n])
+        }
+        h.describe(bus, width, quiet)
+    }
+    for i in 0..n { plane[i] = Sample.nan<T>() }
+    for k in 0..channels { give(h.planes + (4 + k)*stride, plane[..n]) }
+    h.describe(2, channels, 0)
+    let list = 0u64
+    if notes is .Some(all) {
+        if all.len() > 65536 { fail Error.Render }
+        list = h.desk + NOTE_LIST
+        let clock = [0u64; 14]
+        if h.cued { let _ = Bridge.read_words(mut clock, h.desk + CLOCK, 112) }
+        let _ = Bridge.write_words(list + 24,
+            [all.len() << 32, h.notes, if h.cued { clock[0] | 1 } else { 0 }, clock[5], clock[9], clock[1]], 48)
+        if all.len() != 0 { let _ = Bridge.write_notes(h.notes, all, 24*all.len()) }
+    }
+    let _ = Bridge.write_words(h.desk + BLOCK, [
+        h.mode(), n | (h.inputs << 32), 1, if playing { 0 } else { h.desk + AUDIO }, h.desk + AUDIO + 48,
+        h.desk + CHANGE_LIST, 0, list, 0, if h.cued { h.desk + CLOCK } else { 0 }
+    ], 80)
+    if Bridge.cp(method(h.audio, 9), h.audio, h.desk + BLOCK) != OK { fail Error.Render }
+    h.count_lanes(0)
+    let quiet = word(h.desk + AUDIO + 56)
+    for k in 0..channels {
+        if (quiet & (1u64 << k)) != 0 {
+            for i in 0..n { output[channels*i + k] = Sample.zero<T>() }
+        } else {
+            take(mut plane[..n], h.planes + (4 + k)*stride)
+            for i in 0..n { output[channels*i + k] = plane[i] }
+        }
+    }
+    for x in output { if !Sample.finite<T>(x) { fail Error.NonFinite } }
+    h.cued = false
+}
+/// Fill one AudioBusBuffers: main input, side input, then the output. All of it
+/// anew for every block, because a plug-in can write to these addresses too.
+fn Host.describe(mut h: Host, bus: u64, width: u64, quiet: u64) needs { Bridge } {
+    let row = h.maximum*(if h.wide { 8 } else { 4 })
+    let first = h.planes + 2*bus*row
+    let _ = Bridge.write_words(h.desk + PLANES + 16*bus, [first, first + row], 16)
+    let _ = Bridge.write_words(h.desk + AUDIO + 24*bus, [width, quiet, h.desk + PLANES + 16*bus], 24)
+}
+
+priv fn render(mut h: Host, mut plane: [f32], input: [f32], side: [f32], notes: Option<[Note]>, mut output: [f32])
+    needs { Bridge } fails { Error } {
+    block<f32>(mut h, mut plane, input, side, notes, mut output,
+        { (mut to: [f32], from: u64) -> () => { let _ = Bridge.read_f32(mut to, from, 4*to.len()) } },
+        { (to: u64, from: [f32]) -> () => { let _ = Bridge.write_f32(to, from, 4*from.len()) } })?
+}
+priv fn render64(mut h: Host, mut plane: [f64], input: [f64], side: [f64], notes: Option<[Note]>, mut output: [f64])
+    needs { Bridge } fails { Error } {
+    block<f64>(mut h, mut plane, input, side, notes, mut output,
+        { (mut to: [f64], from: u64) -> () => { let _ = Bridge.read_f64(mut to, from, 8*to.len()) } },
+        { (to: u64, from: [f64]) -> () => { let _ = Bridge.write_f64(to, from, 8*from.len()) } })?
+}

@@ -8,31 +8,34 @@ priv fn value(v: f64) -> bool { v >= 0.0 && v <= 1.0 }
 
 /// The controller may already show an edit that has not reached audio.
 pub fn Instance.controller_value(inst: Instance, id: u32) -> f64 needs { Bridge } fails { Error } {
-    let out = [0.0f64]
-    if Bridge.convert(inst.handle, id, 0, 0.0, mut out) != 0 || !value(out[0]) { fail Error.Edit }
-    out[0]
+    let x = Bridge.du(method(inst.editor(id)?, 14), inst.host.edit, id)
+    if !value(x) { fail Error.Edit }
+    x
 }
-
 pub fn Instance.plain(inst: Instance, id: u32, normalized: f64) -> f64 needs { Bridge } fails { Error } {
-    let out = [0.0f64]
-    if !value(normalized) || Bridge.convert(inst.handle, id, 1, normalized, mut out) != 0 ||
-        !out[0].is_finite() { fail Error.Edit }
-    out[0]
+    if !value(normalized) { fail Error.Edit }
+    let x = Bridge.dud(method(inst.editor(id)?, 12), inst.host.edit, id, normalized)
+    if !x.is_finite() { fail Error.Edit }
+    x
 }
-
 pub fn Instance.normalized(inst: Instance, id: u32, plain: f64) -> f64 needs { Bridge } fails { Error } {
-    let out = [0.0f64]
-    if !plain.is_finite() || Bridge.convert(inst.handle, id, 2, plain, mut out) != 0 ||
-        !value(out[0]) { fail Error.Edit }
-    out[0]
+    if !plain.is_finite() { fail Error.Edit }
+    let x = Bridge.dud(method(inst.editor(id)?, 13), inst.host.edit, id, plain)
+    if !value(x) { fail Error.Edit }
+    x
 }
-
 pub fn Instance.display(inst: Instance, id: u32, normalized: f64) -> str needs { Bridge } fails { Error } {
+    if !value(normalized) { fail Error.Edit }
+    let e = inst.editor(id)?
     let data = [0u8; 256]
-    if !value(normalized) || Bridge.display(inst.handle, id, normalized, mut data) != 0 { fail Error.Edit }
+    if Bridge.cudp(method(e, 10), e, id, normalized, mut data) != OK { fail Error.Edit }
     utf16(data)
 }
-
+/// The controller, once it declares this one parameter.
+priv fn Instance.editor(inst: Instance, id: u32) -> u64 needs { Bridge } fails { Error } {
+    if inst.host.declared(id) is .None { fail Error.Edit }
+    inst.host.edit
+}
 priv fn string128(text: str) -> [u16; 128] fails { Error } {
     let result = [0u16; 128]
     let i = 0u64
@@ -57,8 +60,10 @@ priv fn string128(text: str) -> [u16; 128] fails { Error } {
 
 /// Ask the guest to parse its own units. This does not edit anything.
 pub fn Instance.parse(inst: Instance, id: u32, text: str) -> f64 needs { Bridge } fails { Error } {
+    let typed = string128(text)?
+    let e = inst.editor(id)?
     let result = [std.f64.NAN]
-    if Bridge.parse(inst.handle, id, string128(text)?, mut result) != 0 || !value(result[0]) { fail Error.Edit }
+    if Bridge.cupp(method(e, 11), e, id, typed, mut result) != OK || !value(result[0]) { fail Error.Edit }
     result[0]
 }
 

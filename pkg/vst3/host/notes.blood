@@ -40,11 +40,9 @@ fn valid(notes: [Note], frames: u64) -> bool {
 pub fn Instance.play(mut inst: Instance, notes: [Note], mut output: [f32])
     needs { Bridge } fails { Error } {
     let frames = output.len()/inst.layout.main.to_u64()
-    if inst.wide || frames < Bridge.required(inst.handle).to_u64() || !inst.synth || frames == 0 || frames > inst.maximum.to_u64() ||
+    if inst.wide || frames < inst.host.required() || !inst.synth || frames == 0 || frames > inst.maximum.to_u64() ||
         output.len()%inst.layout.main.to_u64() != 0 || !valid(notes, frames) { fail Error.Shape }
-    if Bridge.play(inst.handle, notes, mut output) != 0 { fail Error.Render }
-    for x in output { if !x.is_finite() { fail Error.NonFinite } }
-    Bridge.uncue(inst.handle)
+    render(mut inst.host, mut inst.row, [], [], .Some(notes), mut output)?
 }
 
 test "host checks event order, right edge and host ID range" {

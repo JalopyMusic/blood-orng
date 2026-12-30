@@ -1,0 +1,175 @@
+namespace orng.vst3host
+
+// The objects a plug-in may call: the host's name card, the edit handler,
+// parameter queues, a list of notes and a byte stream. In memory each is
+//   word 0      the address of its function table
+//   words 1, 2  its interface ID, so that one query serves them all
+//   word 3      a number and a count, 32 bits each
+//   words 4..   its own data
+// The host outlives every call, so holding and letting go change nothing.
+
+@c_fn("ov3_query")
+pub fn offer_query(this: u64, wanted: u64, out: u64) -> i32 needs { Bridge } {
+    if out == 0 { return invalid() }
+    let same = false
+    if wanted != 0 {
+        let id = [0u8; 16]
+        let own = [0u8; 16]
+        let _ = Bridge.read_bytes(mut id, wanted, 16)
+        let _ = Bridge.read_bytes(mut own, this + 8, 16)
+        same = id == own || id == native_id(UNKNOWN)
+    }
+    put(out, if same { this } else { 0 })
+    if same { OK } else { no_interface() }
+}
+@c_fn("ov3_fixed")
+pub fn offer_fixed(this: u64) -> u32 { 1 }
+
+@c_fn("ov3_name")
+pub fn offer_name(this: u64, to: u64) -> i32 needs { Bridge } {
+    let _ = Bridge.write_bytes(to, b"O\x00R\x00N\x00G\x00\x00\x00", 10)
+    OK
+}
+@c_fn("ov3_create")
+pub fn offer_create(this: u64, class: u64, id: u64, out: u64) -> i32 needs { Bridge } {
+    if out != 0 { put(out, 0) }
+    no_interface()
+}
+
+// The offline host has no editor, so no hand ever starts an edit. While a
+// program is chosen the controller may say that cached values are stale.
+// Note it, and read them once its setter has returned.
+@c_fn("ov3_gesture")
+pub fn offer_gesture(this: u64, id: u32) -> i32 { unimplemented() }
+@c_fn("ov3_perform")
+pub fn offer_perform(this: u64, id: u32, value: f64) -> i32 { unimplemented() }
+@c_fn("ov3_restart")
+pub fn offer_restart(this: u64, flags: i32) -> i32 needs { Bridge } {
+    put(this + 24, word(this + 24) | flags.to_u32().to_u64())
+    if (flags & ~52) != 0 { unimplemented() } else { OK }
+}
+
+@c_fn("ov3_id")
+pub fn offer_id(this: u64) -> u32 needs { Bridge } { word(this + 24).to_u32() }
+@c_fn("ov3_count")
+pub fn offer_count(this: u64) -> i32 needs { Bridge } { (word(this + 24) >> 32).to_i32() }
+
+@c_fn("ov3_point")
+pub fn offer_point(this: u64, index: i32, at: u64, value: u64) -> i32 needs { Bridge } {
+    if index < 0 || index >= offer_count_of(this) || at == 0 || value == 0 { return invalid() }
+    let point = word(this + 32) + 16*index.to_u64()
+    let _ = Bridge.copy(at, point, 4)
+    let _ = Bridge.copy(value, point + 8, 8)
+    OK
+}
+priv fn offer_count_of(this: u64) -> i32 needs { Bridge } { (word(this + 24) >> 32).to_i32() }
+@c_fn("ov3_add_point")
+pub fn offer_add_point(this: u64, at: i32, value: f64, index: u64) -> i32 { NO }
+
+@c_fn("ov3_lane")
+pub fn offer_lane(this: u64, index: i32) -> u64 needs { Bridge } {
+    if index < 0 || index >= offer_count_of(this) { return 0 }
+    word(this + 32) + LANE_BYTES*index.to_u64()
+}
+@c_fn("ov3_add_lane")
+pub fn offer_add_lane(this: u64, id: u64, index: u64) -> u64 { 0 }
+
+/// Notes stay in the host's own layout until the plug-in asks for one.
+/// Word 5 says whether there is a transport and whether it runs. Words 6 to 8
+/// are its quarter note, tempo and rate.
+@c_fn("ov3_event")
+pub fn offer_event(this: u64, index: i32, to: u64) -> i32 needs { Bridge } {
+    if to == 0 || index < 0 || index >= offer_count_of(this) { return invalid() }
+    let s = [0u64; 5]
+    let _ = Bridge.read_words(mut s, this + 32, 40)
+    let n = [0u64; 3]
+    let _ = Bridge.read_words(mut n, s[0] + 24*index.to_u64(), 24)
+    let offset = n[0] & 0xffffffff
+    let id = n[0] >> 32
+    let key = n[1] & 0xffffffff // channel and pitch
+    let tuning = n[1] >> 32
+    let velocity = n[2] & 0xffffffff
+    let release = n[2] >> 32
+    let quarter = 0.0
+    if s[1] != 0 {
+        quarter = std.f64.from_bits(s[2])
+        if (s[1] & 2) != 0 {
+            quarter = quarter + offset.to_f64()*std.f64.from_bits(s[3])/(60.0*std.f64.from_bits(s[4]))
+        }
+    }
+    // Bus, offset, quarter note, then flags and type in 32 bits. The SDK's
+    // event ends sooner than our widest view of it. Write only its fields.
+    let e = [offset << 32, quarter.to_bits(), release << 16, 0, 0, 0]
+    if release != 0 {
+        e[3] = key | (velocity << 32)
+        e[4] = id | (tuning << 32)
+    } else {
+        e[3] = key | (tuning << 32)
+        e[4] = velocity // and no length
+        e[5] = id
+    }
+    let _ = Bridge.write_words(to, e, if release != 0 { 40 } else { 44 })
+    OK
+}
+@c_fn("ov3_add_event")
+pub fn offer_add_event(this: u64, event: u64) -> i32 { NO }
+
+/// A stream over one block of memory. `from` is what it reads, `to` where it
+/// writes, the other one is zero.
+@derive(Copy)
+priv struct Stream { from: u64, to: u64, at: u64, size: u64, limit: u64, failed: bool }
+priv fn stream(this: u64) -> Stream needs { Bridge } {
+    let s = [0u64; 6]
+    let _ = Bridge.read_words(mut s, this + 32, 48)
+    Stream { from: s[0], to: s[1], at: s[2], size: s[3], limit: s[4], failed: s[5] != 0 }
+}
+priv fn keep(this: u64, s: Stream) needs { Bridge } {
+    let _ = Bridge.write_words(this + 32, [s.from, s.to, s.at, s.size, s.limit, if s.failed { 1 } else { 0 }], 48)
+}
+@c_fn("ov3_read")
+pub fn offer_read(this: u64, to: u64, n: i32, got: u64) -> i32 needs { Bridge } {
+    if got != 0 { put_int(got, 0) }
+    let s = stream(this)
+    if n < 0 || (to == 0 && n != 0) || s.from == 0 { return invalid() }
+    let left = if s.at < s.size { s.size - s.at } else { 0 }
+    let k = if left < n.to_u64() { left } else { n.to_u64() }
+    if k != 0 { let _ = Bridge.copy(to, s.from + s.at, k) }
+    s.at += k
+    keep(this, s)
+    if got != 0 { put_int(got, k.to_i32()) }
+    if k == n.to_u64() { OK } else { NO }
+}
+@c_fn("ov3_write")
+pub fn offer_write(this: u64, from: u64, n: i32, wrote: u64) -> i32 needs { Bridge } {
+    if wrote != 0 { put_int(wrote, 0) }
+    let s = stream(this)
+    if n < 0 || (from == 0 && n != 0) || s.to == 0 || n.to_u64() > s.limit - s.at {
+        s.failed = true
+        keep(this, s)
+        return NO
+    }
+    // A gap left by a seek is already zero: the memory came cleared.
+    if n != 0 { let _ = Bridge.copy(s.to + s.at, from, n.to_u64()) }
+    s.at += n.to_u64()
+    if s.at > s.size { s.size = s.at }
+    keep(this, s)
+    if wrote != 0 { put_int(wrote, n) }
+    OK
+}
+@c_fn("ov3_seek")
+pub fn offer_seek(this: u64, by: i64, from: i32, position: u64) -> i32 needs { Bridge } {
+    if from < 0 || from > 2 { return invalid() }
+    let s = stream(this)
+    let base = if from == 0 { 0i64 } else if from == 1 { s.at.to_i64() } else { s.size.to_i64() }
+    if by < -base || by > s.limit.to_i64() - base { return NO }
+    s.at = (base + by).to_u64()
+    keep(this, s)
+    if position != 0 { put(position, s.at) }
+    OK
+}
+@c_fn("ov3_tell")
+pub fn offer_tell(this: u64, position: u64) -> i32 needs { Bridge } {
+    if position == 0 { return invalid() }
+    put(position, stream(this).at)
+    OK
+}

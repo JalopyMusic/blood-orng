@@ -8,8 +8,8 @@ pub fn load(path: str, cid: [u8; 16], rate: u32, maximum: u32) -> Instance
 /// End the current processing interval to deliver pending controls without
 /// audio buffers. Use only while stopped. A guest may reset its tails.
 pub fn Instance.flush(mut inst: Instance) needs { Bridge } fails { Error } {
-    if Bridge.required(inst.handle) > 1 { fail Error.Pending }
-    if Bridge.flush(inst.handle) != 0 { fail Error.Edit }
+    if inst.host.required() > 1 { fail Error.Pending }
+    if !inst.host.flush() { fail Error.Edit }
 }
 
 /// Return a private, class-bound component preset. The first 24 bytes hold
@@ -18,15 +18,12 @@ pub fn Instance.save(mut inst: Instance, mut dst: [u8]) -> u64 needs { Bridge } 
     if dst.len() <= 24 || dst.len() > 16777240 { fail Error.Shape }
     // A guest may write several fields before discovering that its stream
     // is full. Only publish the new payload once the whole save succeeded.
-    let body = Vec.filled<u8>(dst.len()-24, 0u8)
-    let n = Bridge.save(inst.handle, mut body)
-    if n == -2 { fail Error.Pending }
-    if n <= 0 || n.to_u64() > body.len() { fail Error.State }
-    let end = 24 + n.to_u64()
+    let body = inst.host.save(dst.len()-24)?
+    let end = 24 + body.len()
     for i in 0..4 { dst[i] = b"OV31"[i] }
     for i in 0..16 { dst[4+i] = inst.cid[i] }
-    let sum = std.hash.crc32c(body[..n.to_u64()])
-    for i in 0..n.to_u64() { dst[24+i] = body[i] }
+    let sum = std.hash.crc32c(body)
+    for i in 0..body.len() { dst[24+i] = body[i] }
     for i in 0..4 { dst[20+i] = ((sum >> (8*i).to_u8()) & 255).to_u8() }
     end
 }

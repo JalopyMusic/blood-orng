@@ -8,7 +8,7 @@
 #undef NO
 #define Component PlugComponent
 #define Class PlugClass
-#include "../../pkg/vst3/host/abi.h"
+#include "../../pkg/vst3/edge/abi.h"
 #undef Class
 
 typedef struct {

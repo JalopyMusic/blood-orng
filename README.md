@@ -76,7 +76,7 @@ Add `--from stairwell` to start from the echo below instead of the gain effect.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.
 - The offline check edits every writable continuous control, skipping switches. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
 - [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL unless the plug-in draws its own window, so the host provides the controls.
-- The [offline host library](pkg/vst3/host) uses explicit FFI with CoreFoundation on Mac and `dlopen` on Linux. The [ABI declarations](pkg/vst3/host/abi.h) are shared by the host and factory. No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
+- The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The factory has its own [ABI declarations](pkg/vst3/edge/abi.h). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
 ### Make a one-knob gain effect
 

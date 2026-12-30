@@ -1,0 +1,141 @@
+namespace orng.vst3host
+
+/// What the host needs from the system, and the way into a plug-in's own
+/// functions. Provide it in your program. The host runs on its own thread
+/// and loads plug-ins into your process, so open only bundles you trust.
+pub extern service Bridge {
+    priv fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    priv fn realloc(p: u64, size: u64) -> u64 = "realloc"
+    priv fn free(p: u64) = "free"
+    // Read from and write to memory a plug-in shares with us.
+    priv fn read_words(@ptr mut to: [u64], from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn read_bytes(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn read_f32(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn read_f64(@ptr mut to: [f64], from: u64, bytes: u64) -> u64 = "memcpy"
+    priv fn copy(to: u64, from: u64, bytes: u64) -> u64 = "memmove"
+    priv fn write_words(to: u64, @ptr from: [u64], bytes: u64) -> u64 = "memmove"
+    priv fn write_bytes(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memmove"
+    priv fn write_f32(to: u64, @ptr from: [f32], bytes: u64) -> u64 = "memmove"
+    priv fn write_f64(to: u64, @ptr from: [f64], bytes: u64) -> u64 = "memmove"
+    priv fn write_points(to: u64, @ptr from: [Point], bytes: u64) -> u64 = "memmove"
+    priv fn write_notes(to: u64, @ptr from: [Note], bytes: u64) -> u64 = "memmove"
+
+    // Bundles.
+    @target(os: "linux") priv fn dlopen(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    @target(os: "linux") priv fn dlsym(module: u64, @ptr name: [u8]) -> u64 = "dlsym"
+    @target(os: "linux") priv fn dlclose(module: u64) -> i32 = "dlclose"
+    @target(os: "macos") priv fn cf_url(allocator: u64, @ptr path: [u8], n: i64, folder: u8) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    @target(os: "macos") priv fn cf_bundle(allocator: u64, url: u64) -> u64 = "CFBundleCreate"
+    @target(os: "macos") priv fn cf_load(bundle: u64) -> u8 = "CFBundleLoadExecutable"
+    @target(os: "macos") priv fn cf_text(allocator: u64, @ptr text: [u8], encoding: u32) -> u64 = "CFStringCreateWithCString"
+    @target(os: "macos") priv fn cf_function(bundle: u64, name: u64) -> u64 = "CFBundleGetFunctionPointerForName"
+    @target(os: "macos") priv fn cf_release(object: u64) = "CFRelease"
+    @target(os: "windows") priv fn win_load(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    @target(os: "windows") priv fn win_symbol(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    @target(os: "windows") priv fn win_attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    @target(os: "windows") priv fn win_free(module: u64) -> i32 = "FreeLibrary"
+
+    // One plug-in function each, named by its arguments after the object:
+    // i and s integers, b a byte, u an ID, d a double, p a pointer.
+    priv fn enter(f: u64, module: u64) -> bool = "ov3_enter"
+    priv fn ask(f: u64) -> bool = "ov3_ask"
+    priv fn make(f: u64) -> u64 = "ov3_make"
+    priv fn c(f: u64, p: u64) -> i32 = "ov3_c"
+    priv fn ci(f: u64, p: u64, a: i32) -> i32 = "ov3_ci"
+    priv fn cb(f: u64, p: u64, a: u8) -> i32 = "ov3_cb"
+    priv fn cp(f: u64, p: u64, a: u64) -> i32 = "ov3_cp"
+    priv fn cp_bytes(f: u64, p: u64, @ptr mut a: [u8]) -> i32 = "ov3_cp"
+    priv fn cii(f: u64, p: u64, a: i32, b: i32) -> i32 = "ov3_cii"
+    priv fn cip(f: u64, p: u64, a: i32, @ptr mut b: [u8]) -> i32 = "ov3_cip"
+    priv fn cpp(f: u64, p: u64, @ptr a: [u8], @ptr mut b: [u64]) -> i32 = "ov3_cpp"
+    priv fn cud(f: u64, p: u64, a: u32, b: f64) -> i32 = "ov3_cud"
+    priv fn ciip(f: u64, p: u64, a: i32, b: i32, @ptr mut c: [u8]) -> i32 = "ov3_ciip"
+    priv fn cppp(f: u64, p: u64, @ptr a: [u8], @ptr b: [u8], @ptr mut c: [u64]) -> i32 = "ov3_cppp"
+    priv fn cudp(f: u64, p: u64, a: u32, b: f64, @ptr mut c: [u8]) -> i32 = "ov3_cudp"
+    priv fn cupp(f: u64, p: u64, a: u32, @ptr b: [u16], @ptr mut c: [f64]) -> i32 = "ov3_cupp"
+    priv fn ciiip(f: u64, p: u64, a: i32, b: i32, c: i32, @ptr mut d: [u8]) -> i32 = "ov3_ciiip"
+    priv fn ciiib(f: u64, p: u64, a: i32, b: i32, c: i32, d: u8) -> i32 = "ov3_ciiib"
+    priv fn cpipi(f: u64, p: u64, a: u64, b: i32, c: u64, d: i32) -> i32 = "ov3_cpipi"
+    priv fn cissp(f: u64, p: u64, a: i32, b: i16, c: i16, @ptr mut d: [u32]) -> i32 = "ov3_cissp"
+    priv fn du(f: u64, p: u64, a: u32) -> f64 = "ov3_du"
+    priv fn dud(f: u64, p: u64, a: u32, b: f64) -> f64 = "ov3_dud"
+    priv fn first(mine: u64) -> u64 = "ov3_first"
+
+    // The host's own functions, for the tables a plug-in reads. See offers.blood.
+    @c_symbol("ov3_query") priv fn at_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("ov3_fixed") priv fn at_fixed() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("ov3_name") priv fn at_name() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("ov3_create") priv fn at_create() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("ov3_gesture") priv fn at_gesture() -> std.ffi.CFn<fn(u64, u32) -> i32>
+    @c_symbol("ov3_perform") priv fn at_perform() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+    @c_symbol("ov3_restart") priv fn at_restart() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("ov3_id") priv fn at_id() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("ov3_count") priv fn at_count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("ov3_point") priv fn at_point() -> std.ffi.CFn<fn(u64, i32, u64, u64) -> i32>
+    @c_symbol("ov3_add_point") priv fn at_add_point() -> std.ffi.CFn<fn(u64, i32, f64, u64) -> i32>
+    @c_symbol("ov3_lane") priv fn at_lane() -> std.ffi.CFn<fn(u64, i32) -> u64>
+    @c_symbol("ov3_add_lane") priv fn at_add_lane() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("ov3_event") priv fn at_event() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("ov3_add_event") priv fn at_add_event() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("ov3_read") priv fn at_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("ov3_write") priv fn at_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("ov3_seek") priv fn at_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
+    @c_symbol("ov3_tell") priv fn at_tell() -> std.ffi.CFn<fn(u64, u64) -> i32>
+}
+
+/// Result codes. Windows has its own numbers for all but the first two.
+priv const OK: i32 = 0
+priv const NO: i32 = 1
+priv fn windows() -> bool { std.os.target() == .Windows }
+priv fn code(plain: i32, win: u32) -> i32 { if windows() { win.to_i32() } else { plain } }
+priv fn invalid() -> i32 { code(2, 0x80070057) }
+priv fn unimplemented() -> i32 { code(3, 0x80004001) }
+priv fn broken() -> i32 { code(4, 0x80004005) }
+priv fn no_interface() -> i32 { code(-1, 0x80004002) }
+
+/// Interface IDs in the order the SDK prints them.
+priv const UNKNOWN: [u8; 16] = b"\x00\x00\x00\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46"
+priv const FACTORY2: [u8; 16] = b"\x00\x07\xb6\x50\xf2\x4b\x4c\x0b\xa4\x64\xed\xb9\xf0\x0b\x2a\xbb"
+priv const FACTORY3: [u8; 16] = b"\x45\x55\xa2\xab\xc1\x23\x4e\x57\x9b\x12\x29\x10\x36\x87\x89\x31"
+priv const COMPONENT: [u8; 16] = b"\xe8\x31\xff\x31\xf2\xd5\x43\x01\x92\x8e\xbb\xee\x25\x69\x78\x02"
+priv const PROCESSOR: [u8; 16] = b"\x42\x04\x3f\x99\xb7\xda\x45\x3c\xa5\x69\xe7\x9d\x9a\xae\xc3\x3d"
+priv const CONTROLLER: [u8; 16] = b"\xdc\xd7\xbb\xe3\x77\x42\x44\x8d\xa8\x74\xaa\xcc\x97\x9c\x75\x9e"
+priv const STREAM: [u8; 16] = b"\xc3\xbf\x6e\xa2\x30\x99\x47\x52\x9b\x6b\xf9\x90\x1e\xe3\x3e\x9b"
+priv const APPLICATION: [u8; 16] = b"\x58\xe5\x95\xcc\xdb\x2d\x49\x69\x8b\x6a\xaf\x8c\x36\xa6\x64\xe5"
+priv const CHANGES: [u8; 16] = b"\xa4\x77\x96\x63\x0b\xb6\x4a\x56\xb4\x43\x84\xa8\x46\x6f\xeb\x9d"
+priv const QUEUE: [u8; 16] = b"\x01\x26\x3a\x18\xed\x07\x4f\x6f\x98\xc9\xd3\x56\x46\x86\xf9\xba"
+priv const EVENTS: [u8; 16] = b"\x3a\x2c\x42\x14\x34\x63\x49\xfe\xb2\xc4\xf3\x97\xb9\x69\x5a\x44"
+priv const UNITS: [u8; 16] = b"\x3d\x4b\xd6\xb5\x91\x3a\x4f\xd2\xa8\x86\xe7\x68\xa5\xeb\x92\xc1"
+priv const HANDLER: [u8; 16] = b"\x93\xa0\xbe\xa3\x0b\xd0\x45\xdb\x8e\x89\x0b\x0c\xc1\xe4\x6a\xc6"
+priv const MIDI: [u8; 16] = b"\xdf\x0f\xf9\xf7\x49\xb7\x46\x69\xb6\x3a\xb7\x32\x7a\xdb\xf5\xe5"
+
+/// Windows keeps the first half of an ID as little-endian numbers. The same
+/// swap converts both ways.
+priv fn native_id(id: [u8; 16]) -> [u8; 16] {
+    if !windows() { return id }
+    let swapped = id
+    for pair in [(0u64, 3u64), (1u64, 2u64), (4u64, 5u64), (6u64, 7u64)] {
+        swapped[pair.0] = id[pair.1]
+        swapped[pair.1] = id[pair.0]
+    }
+    swapped
+}
+
+priv fn word(at: u64) -> u64 needs { Bridge } {
+    let x = [0u64]
+    let _ = Bridge.read_words(mut x, at, 8)
+    x[0]
+}
+priv fn put(at: u64, x: u64) needs { Bridge } { let _ = Bridge.write_words(at, [x], 8) }
+/// Write 32 bits, all a plug-in promises room for behind an int32 pointer.
+priv fn put_int(at: u64, x: i32) needs { Bridge } { let _ = Bridge.write_words(at, [x.to_u32().to_u64()], 4) }
+
+/// The address of one function of a plug-in object, by its place in the table.
+priv fn method(object: u64, place: u64) -> u64 needs { Bridge } { word(word(object) + 8*place) }
+priv fn drop(object: u64) needs { Bridge } { if object != 0 { let _ = Bridge.c(method(object, 2), object) } }
+/// Ask an object for another interface. Zero if it has none.
+priv fn interface(object: u64, id: [u8; 16]) -> (i32, u64) needs { Bridge } {
+    let found = [0u64]
+    let rc = Bridge.cpp(method(object, 0), object, native_id(id), mut found)
+    (rc, found[0])
+}

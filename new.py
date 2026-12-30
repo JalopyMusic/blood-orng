@@ -32,13 +32,13 @@ ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSO
 files = [
     ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
-    "pkg/vst3/edge/bundle.sh", "pkg/vst3/edge/export.c", "pkg/vst3/edge/view.h",
+    "pkg/vst3/edge/bundle.sh", "pkg/vst3/edge/abi.h", "pkg/vst3/edge/export.c", "pkg/vst3/edge/view.h",
     "pkg/vst3/edge/child.h", "pkg/vst3/edge/child.m",
 ]
 files += sorted(str(p.relative_to(source)) for p in (source / "pkg/sound").glob("*.blood"))
 for folder, members in [
     ("exporter", "package core bank render lanes held gesture bank_tests bypass_tests gesture_tests"),
-    ("host", "package automation dials layout load notes profile programs recall tests abi.h bridge.c"),
+    ("host", "package automation dials layout load native bundle offers host render notes profile programs recall tests calls.c"),
 ]:
     for member in members.split():
         leaf = member if "." in member else member + ".blood"

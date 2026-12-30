@@ -3,9 +3,10 @@ Package {
     version: "0.1.0"
     caps: []
     ffi: Ffi {
-        symbols: ["ov3_*"]
-        macos: Link { c_sources: ["bridge.c"], frameworks: ["CoreFoundation"] }
-        linux: Link { c_sources: ["bridge.c"], libs: ["dl"] }
-        windows: Link { c_sources: ["bridge.c"] }
+        symbols: ["ov3_*", "calloc", "realloc", "free", "memcpy", "memmove", "dlopen", "dlsym", "dlclose", "CF*",
+                  "GetProcAddress", "LoadLibraryExW", "GetFileAttributesW", "FreeLibrary"]
+        macos: Link { c_sources: ["calls.c"], frameworks: ["CoreFoundation"] }
+        linux: Link { c_sources: ["calls.c"], libs: ["dl"] }
+        windows: Link { c_sources: ["calls.c"] }
     }
 }

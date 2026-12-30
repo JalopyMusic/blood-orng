@@ -29,8 +29,8 @@ CLANG
 # rewrite of view.h cannot turn a fault into a silent no-op. A fault that never
 # fires stops the run below.
 mkdir "$work/faulty"
-cp -R "$sdk/pkg/vst3/edge" "$sdk/pkg/vst3/host" "$work/faulty/"
-cat >> "$work/faulty/host/abi.h" <<'SEAM'
+cp -R "$sdk/pkg/vst3/edge" "$work/faulty/"
+cat >> "$work/faulty/edge/abi.h" <<'SEAM'
 #pragma clang system_header
 #include <pthread.h>
 #include <stdlib.h>

@@ -1,0 +1,9 @@
+# Every C and Objective-C file that ends up in somebody's plug-in or program,
+# the most lines it may have, and why it is not Blood. Lines without text do not
+# count. Make a number smaller when a file shrinks. To add C, add a line here.
+pkg/vst3/edge/abi.h      144  The layouts of VST3's own tables, for export.c and the tests
+pkg/vst3/edge/export.c   490  The plug-in's face to a DAW. Written before we knew Blood can build function tables
+pkg/vst3/edge/view.h     349  The window's face to a DAW, with export.c
+pkg/vst3/edge/child.h     22  What view.h and child.m share
+pkg/vst3/edge/child.m    126  The Mac window itself
+pkg/vst3/host/calls.c     37  Blood does not let a downloaded package call through a pointer yet (Blood issue 3764)

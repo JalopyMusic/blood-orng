@@ -1,0 +1,137 @@
+namespace orng.vst3host
+
+/// A loaded module and the three functions every VST3 bundle exports.
+@derive(Copy)
+priv struct Module { bundle: u64, enter: u64, leave: u64, factory: u64 }
+
+/// Load an absolute path. A zero bundle means that nothing was loaded.
+priv fn load_module(path: str) -> Module needs { Bridge } {
+    let none = Module { bundle: 0, enter: 0, leave: 0, factory: 0 }
+    match std.os.target() {
+        .MacOs => {
+            let bytes = std.bytes.of_str(path)
+            let url = Bridge.cf_url(0, bytes, bytes.len().to_i64(), 1)
+            if url == 0 { return none }
+            let b = Bridge.cf_bundle(0, url)
+            Bridge.cf_release(url)
+            if b == 0 { return none }
+            if Bridge.cf_load(b) == 0 { return Module { bundle: b, ..none } }
+            Module { bundle: b, enter: mac_symbol(b, b"bundleEntry\x00"), leave: mac_symbol(b, b"bundleExit\x00"),
+                     factory: mac_symbol(b, b"GetPluginFactory\x00") }
+        }
+        .Linux => {
+            let bytes = std.bytes.of_str(path)
+            let n = bytes.len()
+            if n < 7 || n >= 4096 || std.bytes.cmp(bytes[n-5..], b".vst3") != .Equal { return none }
+            let start = n-5
+            while start > 0 && bytes[start-1] != 47 { start -= 1 }
+            if start == n-5 { return none }
+            let name: Vec<u8> = []
+            name.push_bytes(bytes)
+            name.push_bytes(b"/Contents/x86_64-linux/")
+            name.push_bytes(bytes[start..n-5])
+            name.push_bytes(b".so\x00")
+            if name.len() > 4096 { return none }
+            let b = Bridge.dlopen(name, 2)
+            if b == 0 { return none }
+            Module { bundle: b, enter: Bridge.dlsym(b, b"ModuleEntry\x00"), leave: Bridge.dlsym(b, b"ModuleExit\x00"),
+                     factory: Bridge.dlsym(b, b"GetPluginFactory\x00") }
+        }
+        .Windows => {
+            let file = windows_file(path)
+            if file.len() == 0 { return none }
+            // Search beside the plug-in and in the system folder only.
+            let b = Bridge.win_load(file, 0, 0x900)
+            if b == 0 { return none }
+            Module { bundle: b, enter: Bridge.win_symbol(b, b"InitDll\x00"), leave: Bridge.win_symbol(b, b"ExitDll\x00"),
+                     factory: Bridge.win_symbol(b, b"GetPluginFactory\x00") }
+        }
+        _ => none
+    }
+}
+
+priv fn mac_symbol(bundle: u64, name: [u8]) -> u64 needs { Bridge } {
+    match std.os.target() {
+        .MacOs => {
+            let text = Bridge.cf_text(0, name, 0x08000100)
+            if text == 0 { return 0 }
+            let f = Bridge.cf_function(bundle, text)
+            Bridge.cf_release(text)
+            f
+        }
+        _ => 0
+    }
+}
+
+priv fn unload(bundle: u64) needs { Bridge } {
+    if bundle == 0 { return }
+    match std.os.target() {
+        .MacOs => Bridge.cf_release(bundle)
+        // A thread that ever ran a plug-in may still owe it an exit call.
+        // Bundles from our script stay mapped for that. See edge/bundle.sh.
+        .Linux => { let _ = Bridge.dlclose(bundle) }
+        .Windows => { let _ = Bridge.win_free(bundle) }
+        _ => {}
+    }
+}
+
+/// UTF-16 for Windows, slashes turned, without the final zero. Empty unless it
+/// names a .vst3 on a drive.
+priv fn windows_name(path: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let i = 0u64
+    while i < std.text.len(path) {
+        let c = std.text.scalar_at(path, i)
+        i += std.text.scalar_len(std.text.byte(path, i))
+        if c == 0 || (c == 58 && out.len() > 1) || out.len() > 4093 { return [] }
+        if c > 0xffff {
+            out.push((0xd800 + ((c-0x10000) >> 10)).to_u16())
+            out.push((0xdc00 + ((c-0x10000) & 1023)).to_u16())
+        } else { out.push(if c == 47 { 92 } else { c.to_u16() }) }
+    }
+    let n = out.len()
+    if n < 9 || out[1] != 58 || out[2] != 92 { return [] }
+    let end = [46u16, 118, 115, 116, 51]
+    for k in 0..5 {
+        let c = out[n-5+k]
+        if (if c >= 65 && c <= 90 { c+32 } else { c }) != end[k] { return [] }
+    }
+    out
+}
+
+/// A path names either a single module or a complete SDK bundle. Resolve only
+/// its x64 architecture, without a directory search.
+priv fn windows_file(path: str) -> Vec<u16> needs { Bridge } {
+    let file = windows_name(path)
+    let n = file.len()
+    if n == 0 { return [] }
+    let base = n
+    while base > 0 && file[base-1] != 92 { base -= 1 }
+    if base == 0 || base+5 >= n { return [] }
+    file.push(0)
+    match std.os.target() {
+        .Windows => {
+            let kind = Bridge.win_attributes(file)
+            if kind == 0xffffffff { return [] }
+            if (kind & 16) == 0 { return file }
+        }
+        _ => {}
+    }
+    let inside: Vec<u16> = []
+    for c in file[..n] { inside.push(c) }
+    for c in b"\\Contents\\x86_64-win\\" { inside.push(c.to_u16()) }
+    for c in file[base..n] { inside.push(c) }
+    inside.push(0)
+    if inside.len() > 4096 { return [] }
+    inside
+}
+
+test "a Windows path becomes one exact file name" {
+    let plain = windows_name("C:/FX Rack/Écho.VST3")
+    assert plain.len() == 20 && plain[2] == 92 && plain[10] == 92 && plain[11] == 201
+    assert windows_name("C:/🎹.vst3").len() == 10
+    assert windows_name("C:/a:b.vst3").len() == 0
+    assert windows_name("C:/a.dll").len() == 0
+    assert windows_name("C:drive.vst3").len() == 0
+    assert windows_name("C:/a\x00b.vst3").len() == 0
+}
