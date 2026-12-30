@@ -71,13 +71,14 @@ fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], w
 
     // The place it would take, or that it may not.
     let lands = true
-    if r.has == .Thing && r.going {
+    if r.has is .Thing | .Edge && r.going {
         for t in things {
             if t.id != r.id { continue }
-            let (x, y) = p.target(b, g, t)
-            lands = b.free(things, .Some(t.id), x, y, t.w, t.h)
+            let to = p.target(b, g, t)
+            let (x, y, w, h) = if r.has == .Edge { p.sized(b, f, t) } else { (to.0, to.1, t.w, t.h) }
+            lands = b.free(things, .Some(t.id), x, y, w, h)
             let q = p.q.only(g.view)
-            let at = orng.hands.area(f.x.pos(x) + 2.0, f.y.pos(y) + 2.0, t.w*f.x.per - 4.0, t.h*f.y.per - 4.0)
+            let at = orng.hands.area(f.x.pos(x) + 2.0, f.y.pos(y) + 2.0, w*f.x.per - 4.0, h*f.y.per - 4.0)
             q.fill(at, 8.0*l.depth, if lands { l.ink } else { l.head }, 0.14)
             q.border(at, 8.0*l.depth, 1.5, if lands { l.ink } else { l.head }, 0.8)
         }
@@ -93,7 +94,7 @@ fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], w
         if mine { pick = .Some(i) }
         let q = p.q.only(g.view)
         if !q.touches(orng.hands.area(c.x - 20.0, c.y - 20.0, c.w + 40.0, c.h + 40.0)) { continue }
-        let held = r.has == .Thing && r.going && r.id == t.id
+        let held = r.has is .Thing | .Edge && r.going && r.id == t.id
         let round = (c.w.min(c.h)*0.09).max(3.0).min(9.0)*l.depth
         let tint = t.tint(l)
         if l.depth > 0.0 { q.glow(orng.hands.area(c.x, c.y + if held { 10.0 } else { 3.0 }, c.w, c.h), round, if held { 18.0 } else { 7.0 }, 0x000000, if held { 0.5 } else { 0.35 }) }
@@ -102,6 +103,13 @@ fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], w
         q.border(c, round, 1.0, orng.draw.mix(tint, l.ink, 0.35), if l.edge > 0.0 { 1.0 } else { 0.5 })
         if mine { q.border(orng.hands.area(c.x - 2.0, c.y - 2.0, c.w + 4.0, c.h + 4.0), round + 2.0, 2.5, if lands || !held { l.chosen } else { l.head }, 1.0) }
         if mine && keys { q.border(orng.hands.area(c.x - 6.0, c.y - 6.0, c.w + 12.0, c.h + 12.0), round + 6.0, 2.0, l.ink, 1.0) }
+        // Where its edges can be taken.
+        if b.sized && (mine || r.hot == t.id + 1) && c.w >= 18.0 && c.h >= 18.0 {
+            for (x, y) in [(c.x, c.y), (c.x + c.w, c.y), (c.x, c.y + c.h), (c.x + c.w, c.y + c.h)] {
+                q.fill(orng.hands.area(x - 4.5, y - 4.5, 9.0, 9.0), 2.0, l.dark, 1.0)
+                q.fill(orng.hands.area(x - 3.5, y - 3.5, 7.0, 7.0), 1.5, if mine { l.chosen } else { l.ink }, 1.0)
+            }
+        }
         for s in plugs {
             if s.thing != t.id { continue }
             let on = joined(wires, s)

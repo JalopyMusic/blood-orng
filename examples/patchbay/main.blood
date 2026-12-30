@@ -1,0 +1,117 @@
+namespace patchbay
+
+// An effect you patch yourself: a drive and an echo, and cables that say what goes where. Every box and every cable is a
+// parameter of the host, so they are saved with the song, and undo and automation work on them. window.blood shows them.
+const PROCESSOR: [u8; 16] = b"\xc2\x3b\x94\x2e\x49\xcf\x46\xfc\xa8\x09\x00\x0f\xd7\xa8\x83\xbd"
+const CONTROLLER: [u8; 16] = b"\x05\x5b\x54\x89\x99\xc0\x47\xd0\x8e\x92\x00\xe9\x46\x91\x5f\x60"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+
+// The places in this list. A new one needs an ID of its own, and Bypass stays last.
+const DIRT: u64 = 0
+const TIME: u64 = 1
+const REPEATS: u64 = 2
+const ACROSS: u64 = 3 // four boxes
+const DOWN: u64 = 7
+const CABLES: u64 = 11 // as in ROUTES
+const COUNT: u64 = 19
+
+const CONTROLS: [orng.vst3.Control; 19] = [
+    orng.vst3.control(100, "Dirt", 0.4),
+    orng.vst3.knob(101, "Time", 60.0, 900.0, 375.0, "ms", 0),
+    orng.vst3.control(102, "Repeats", 0.45),
+    orng.vst3.knob(110, "In across", 0.0, 10.0, 0.0, "", 0),
+    orng.vst3.knob(111, "Drive across", 0.0, 10.0, 3.0, "", 0),
+    orng.vst3.knob(112, "Echo across", 0.0, 10.0, 6.0, "", 0),
+    orng.vst3.knob(113, "Out across", 0.0, 10.0, 9.0, "", 0),
+    orng.vst3.knob(120, "In down", 0.0, 4.0, 1.0, "", 0),
+    orng.vst3.knob(121, "Drive down", 0.0, 4.0, 1.0, "", 0),
+    orng.vst3.knob(122, "Echo down", 0.0, 4.0, 3.0, "", 0),
+    orng.vst3.knob(123, "Out down", 0.0, 4.0, 1.0, "", 0),
+    plugged(130, "In to Drive"),
+    orng.vst3.toggle(131, "In to Echo", false),
+    orng.vst3.toggle(132, "In to Out", false),
+    plugged(133, "Drive to Echo"),
+    plugged(134, "Drive to Out"),
+    orng.vst3.toggle(135, "Echo to Drive", false),
+    plugged(136, "Echo to Out"),
+    orng.vst3.toggle(140, "Bypass", true)
+]
+fn plugged(id: u32, name: str) -> orng.vst3.Control { orng.vst3.Control { initial: 1.0, ..orng.vst3.toggle(id, name, false) } }
+
+struct Sound { echo: orng.sound.Dub, ms: f64, repeats: f64, late: (f64, f64), open: [f64; 7], step: f64 }
+
+fn build(rate: f64) -> Sound fails { orng.sound.InvalidRate, orng.sound.TimingError } {
+    let clock = orng.sound.Rate.new(rate.round().clamp(8000.0, 384000.0).to_u32())?
+    let ms = orng.vst3.real(CONTROLS[TIME], CONTROLS[TIME].initial)
+    Sound {
+        echo: orng.sound.Dub.new(clock, 1000.0, 60.0, ms/1000.0, ms/1000.0)?
+        ms, repeats: -1.0, late: (0.0, 0.0), open: [0.0; 7], step: 200.0/rate.max(8000.0)
+    }
+}
+
+// Louder into a soft ceiling, and quieter again behind it. It adds no delay, so a cable around it stays in step.
+fn drive(x: f64, dirt: f64) -> f64 { let gain = 1.0 + 24.0*dirt*dirt; (x*gain).tanh()/gain.sqrt() }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    // Wait until the hand rests, then fade to the new time without a pitch bend. Every time from 60 to 900 ms fits.
+    let ms = orng.vst3.real(CONTROLS[TIME], p[TIME])
+    if ms != s.ms {
+        s.ms = ms
+        if (try s.echo.sync(60.0, ms/1000.0, ms/1000.0, 40.0, 60.0)) is .Err(_) { return orng.vst3.Stereo { left: f.left, right: f.right } }
+    }
+    if p[REPEATS] != s.repeats { s.repeats = p[REPEATS]; s.echo.route(0.9*s.repeats, 1.0, 4000.0) }
+    // A cable opens and closes within 5 ms, so that it does not click.
+    for i in 0..7u64 { s.open[i] = if p[CABLES + i] >= 0.5 { (s.open[i] + s.step).min(1.0) } else { (s.open[i] - s.step).max(0.0) } }
+    let c = s.open
+    let (late_l, late_r) = s.late
+    // The echo comes back into the drive one sample later: a circle needs that. The drive keeps it from growing.
+    let drive_l = drive(c[0]*f.left + c[5]*late_l, p[DIRT])
+    let drive_r = drive(c[0]*f.right + c[5]*late_r, p[DIRT])
+    let (echo_l, echo_r) = s.echo.step(c[1]*f.left + c[3]*drive_l, c[1]*f.right + c[3]*drive_r, 0.0)
+    s.late = (echo_l, echo_r)
+    orng.vst3.Stereo { left: c[2]*f.left + c[4]*drive_l + 0.6*c[6]*echo_l, right: c[2]*f.right + c[4]*drive_r + 0.6*c[6]*echo_r }
+}
+
+@export("orng_open")
+pub fn open(rate: f64) -> u64 {
+    let built: Option<Sound> = try build(rate)
+    if built is .Some(sound) { return orng.vst3.hold<Sound>(move sound) }
+    0
+}
+
+@export("orng_clear")
+pub fn clear(memory: u64) {
+    orng.vst3.change<Sound>(memory, |mut s| { s.echo.clear(); s.late = (0.0, 0.0); s.open = [0.0; 7] })
+}
+
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+
+// Repeats can last for minutes. Tell the host to wait for silence itself.
+@export("orng_tail")
+pub fn tail(_rate: f64) -> u32 { 0xffffffff }
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Effect, b"Patchbay", b"Dirt", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}

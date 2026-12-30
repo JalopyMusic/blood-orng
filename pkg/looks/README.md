@@ -52,8 +52,9 @@ machine's filling. Leave them out.
 with mouse, keys, wheel and VoiceOver. The user can resize it. Only what changed
 is painted again.
 
-**What nobody has tried yet.** A person with a screen reader, and Windows and
-Linux: there the plug-in builds, and the host shows its own controls.
+**What nobody has tried yet.** A person with a screen reader, and a music
+program on Windows. On Linux the plug-in builds, and the host shows its own
+controls.
 
 ## The parts
 

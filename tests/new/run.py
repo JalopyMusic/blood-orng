@@ -18,7 +18,7 @@ def named(project, name):
     return b"Example Audio" in program and b"Jalopy Music" not in program
 
 # The sound test in a new project belongs to the starter. The echo brings other sound.
-for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
+for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("patch", ["--from", "patchbay"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
@@ -27,6 +27,10 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
     if not (project / "build" / (name + ".vst3")).is_dir():
         sys.exit(f"{name}.vst3 is missing after a build that said yes.")
     if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company.")
+if sys.platform == "darwin":
+    # In the page's plug-in the cables are switches: with all of them off it is silent, and rightly.
+    for name in ("plain", "patch"):
+        if subprocess.run(["sh", "au.sh"], cwd=folder / name).returncode: sys.exit(f"The Audio Unit of a new project does not build: {name}")
 print("New projects build, save and reopen.")
 
 # The same project as an instrument. It has no sound input, so the check may not send any. This one is a drum: it hears note 36 only.
@@ -44,7 +48,7 @@ DRUM = """fn stereo(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) ->
 }
 """
 end = text.index("\n}\n", text.index(head)) + 3
-for sound, words in ((DRUM, "Eight drums"), (DRUM.replace("== 36.0", "== 1.0"), "stays silent")):
+for sound, words in ((DRUM, "Eight drum notes"), (DRUM.replace("== 36.0", "== 1.0"), "stays silent")):
     main.write_text(text[:text.index(head)] + sound + text[end:], encoding="utf-8")
     done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     said = done.stdout + done.stderr
@@ -76,6 +80,10 @@ if sys.platform != "win32":
         done = subprocess.run([folder / "hit/build/pictures/try", folder / "hit/build/preview/hit.vst3", folder / "hit/build/pictures/silent.png"], capture_output=True, text=True)
         if not done.returncode or "Rim is a pad that plays a note" not in done.stderr: sys.exit("A pad that stays silent was not noticed.")
         main.write_text(text, encoding="utf-8")
+    done = subprocess.run(["sh", "look.sh"], cwd=folder / "patch", capture_output=True, text=True, encoding="utf-8", errors="replace")
+    said = done.stdout + done.stderr
+    if done.returncode or "All words fit" not in said: sys.exit(f"look.sh failed in a new project with a page:\n{said[-1500:]}")
+    if sys.platform == "darwin" and said.count("wheel, VoiceOver: begin change end, seen") != 3: sys.exit(f"The page did not answer the hand:\n{said[-1500:]}")
     # And the hand has to notice a window that does not listen.
     editor = project / "starter/editor.blood"
     text = editor.read_text(encoding="utf-8")
@@ -86,7 +94,8 @@ if sys.platform != "win32":
         if subprocess.run([*build, "--build-only"], cwd=project, capture_output=True).returncode: sys.exit("The deaf window does not build.")
         done = subprocess.run([project / "build/pictures/try", project / "build/preview/face.vst3", project / "build/deaf.png"], capture_output=True, text=True)
         if not done.returncode or "a drag told the host" not in done.stderr: sys.exit("A window that does not listen was not noticed.")
-    if len(list((project / "build/face.vst3/Contents/Resources/Licenses").glob("OFL-*.txt"))) != 3: sys.exit("The licenses of the letters are missing in the plug-in.")
+    for name in ("face", "hit", "patch"):
+        if len(list((folder / name / f"build/{name}.vst3/Contents/Resources/Licenses").glob("OFL-*.txt"))) != 3: sys.exit(f"The licenses of the letters are missing in the plug-in: {name}")
     print("A new project with a finished window works in a hand.")
 
 # After a change of the sound, --build-only builds it and leaves the checked plug-in alone, and the sound test notices.

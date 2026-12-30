@@ -1,0 +1,334 @@
+namespace orng.pane
+
+// A page as the window of a plug-in. The first numbers in `p.v` are the host's parameters, in the order of CONTROLS: what
+// the hand changes there goes to the host, is saved with the song, undone and automated. The rest stays in the window.
+
+/// The window as its developer writes it. A plug-in exports eight functions of one line each, see examples/patchbay/editor.blood.
+pub struct Pane {
+    pub width: f64
+    pub height: f64
+    /// How far each parameter goes in `p.v`, in the order of CONTROLS. The host keeps 0 to 1. 1 for a knob, a switch or
+    /// a cable, 3 for a choice of four, 10 for a place across ten units.
+    pub spans: Vec<f64>
+    /// Your own numbers, after the parameters. They live as long as the window is open and are not saved.
+    pub own: Vec<f64> = []
+    pub window: fn(mut orng.page.Page)
+    /// The host may make the window this much smaller and larger.
+    pub least: f64 = 0.75
+    pub most: f64 = 2.0
+}
+
+// One parameter whose edit the host has open, and the pointer that has it.
+@derive(Copy)
+struct Grip { control: u32, pointer: u64 }
+
+/// What one open window remembers. Two windows can be open at once.
+pub struct Open {
+    ui: Vec<f64>
+    own: Vec<f64>
+    grips: Vec<Grip>
+    down: Vec<u64>  // pointers that are down in this window and hold something
+    later: Vec<(u32, f64)> // values to go back to, with the next event whose edits count
+    shown: Vec<f64> // everything the last picture was made of, except the levels
+    levels: [f64; 64]
+    width: f64
+    height: f64
+    x: f64
+    y: f64
+    clock: u64      // when a held thing was last carried along, 0 when nothing is held
+}
+
+/// What keeps this page from working in a plug-in, or "" when nothing does. For a test.
+pub fn hostable(pane: Pane) -> str {
+    if !(pane.width >= 1.0 && pane.height >= 1.0 && pane.least > 0.0 && pane.least <= 1.0 && pane.most >= 1.0) { return "the window has no size" }
+    for i in 0..pane.spans.len() { if !(pane.spans[i] > 0.0) || !pane.spans[i].is_finite() { return "span ${i} is not a number above 0" } }
+    let v = seen(pane, Vec.filled(pane.spans.len(), 0.0f64)[..], pane.own[..])
+    let all = orng.page.controls(pane.width, pane.height, v[..], [], Vec.filled(orng.page.MEMORY, 0.0f64)[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+    if !orng.hands.valid(all[..]) { return "two controls have the same ID" }
+    ""
+}
+
+// A place on a grid has to come back as the same number, also from a host that keeps it less exactly.
+fn inward(span: f64, value: f64) -> f64 {
+    let x = value.max(0.0).min(1.0)*span
+    let near = (x*8.0).round()/8.0
+    if (x - near).abs() <= span*0.000001 { near } else { x }
+}
+fn outward(span: f64, x: f64) -> f64 { (x/span).max(0.0).min(1.0) }
+fn seen(pane: Pane, values: [f64], own: [f64]) -> Vec<f64> {
+    let v = [inward(pane.spans[i], values[i]) for i in 0..pane.spans.len()]
+    for x in own { v.push(x) }
+    move v
+}
+fn levels(meters: [f64]) -> [f64; 64] {
+    let live: [f64; 64] = [0.0; 64]
+    for i in 0..std.num.min(meters.len(), 64) { live[i] = meters[i] }
+    live
+}
+
+/// One state for each open window. 0 when the page is not sound: then the host shows its own controls.
+pub fn open(pane: Pane) -> u64 {
+    if hostable(pane) != "" { return 0 }
+    let o = Open { ui: Vec.filled(orng.page.MEMORY, 0.0f64), own: pane.own.clone(), grips: [], down: [], later: [], shown: [], levels: [0.0; 64]
+        width: pane.width, height: pane.height, x: 0.0, y: 0.0, clock: 0 }
+    if std.hot.try_box_new(move o) is .Ok(id) { id } else { 0 }
+}
+pub fn close(window: u64) { let _ = std.hot.try_box_drop<Open>(window) }
+
+/// First, least and most, in points.
+pub fn size(pane: Pane, mut points: [i32]) -> i32 {
+    if points.len() != 6 { return 0 }
+    for i in 0..6u64 {
+        let side = if i % 2 == 0 { pane.width } else { pane.height }
+        points[i] = (side*[1.0f64, pane.least, pane.most][i/2]).round().to_i32()
+    }
+    1
+}
+
+/// Everything that happens in the window. The answer holds the calls for the host and what to paint again.
+pub fn event(pane: Pane, window: u64, e: orng.vst3.WindowEvent, values: [f64], meters: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let good = values.len() >= pane.spans.len()
+    if good { happened(mut o, pane, e, values, meters, mut reply) }
+    let _ = std.hot.try_box_put(window, move o)
+    if good { 1 } else { 0 }
+}
+
+fn happened(mut o: Open, pane: Pane, e: orng.vst3.WindowEvent, values: [f64], meters: [f64], mut reply: orng.vst3.WindowReply) {
+    if e.width > 0.0 && e.height > 0.0 { o.width = e.width; o.height = e.height }
+    let v = seen(pane, values, o.own[..])
+    // The edge takes no edits in the answer to these three.
+    if e.kind == orng.vst3.WINDOW_REFUSED || e.kind == orng.vst3.WINDOW_CHANGED || e.kind == orng.vst3.WINDOW_RESIZED {
+        if e.kind == orng.vst3.WINDOW_REFUSED && e.control >= 0 { refused(mut o, pane, mut v, e.control.to_u32()) }
+        if o.down.len() > 0 || o.grips.len() > 0 { reply.again = 1 }
+        if fresh(mut o, v[..]) { reply.damage_all() }
+        return
+    }
+    let was = v.clone()
+    for (control, value) in o.later { for g in o.grips { if g.control == control { v[control.to_u64()] = value } } }
+    o.later = []
+    let who = e.pointer
+    match e.kind {
+        orng.vst3.WINDOW_LEAVE => {
+            let h = orng.hands.load(o.ui[0..orng.hands.MEMORY])
+            orng.hands.leave(mut h)
+            orng.hands.save(h, mut o.ui[0..orng.hands.MEMORY])
+        }
+        orng.vst3.WINDOW_FRAME => {
+            who = if o.down.len() > 0 { o.down[0] } else { 0 }
+            carried(mut o, pane, mut v[..], e.time_ns)
+            heard(mut o, pane, v[..], meters, mut reply)
+        }
+        _ => if translated(e) is .Some(event) {
+            if (event.phase == .Press || event.phase == .Move) && event.x.is_finite() && event.y.is_finite() { o.x = event.x; o.y = event.y }
+            let used = input(mut o, pane, mut v[..], event)
+            if used { reply.used = 1 }
+            match event.phase {
+                // Of a press that is not used nothing more comes, not even its release.
+                .Press => if used && !o.down.contains(who) { o.down.push(who); touched(mut o, pane, v[..], who, mut reply) }
+                .Release | .Cancel => { o.down = [k for k in o.down if k != who] }
+                .CancelAll => { o.down = [] }
+                // Everything is back where it was and let go, though the fingers are still there.
+                .KeyDown => if event.key == .Escape { o.down = [] }
+                _ => {}
+            }
+        }
+    }
+    asked(mut o, pane, was[..], v[..], who, mut reply)
+    // A block at the edge brings the board along for as long as somebody holds it.
+    if o.down.len() > 0 { reply.again = 1; if o.clock == 0 { o.clock = e.time_ns } } else { o.clock = 0 }
+    if fresh(mut o, v[..]) { reply.damage_all() }
+}
+
+// The host keeps its own value for this one. The hand that moved it lets go, other hands stay. What else that hand moved
+// goes back and ends with the next event.
+fn refused(mut o: Open, pane: Pane, mut v: Vec<f64>, control: u32) {
+    let hand: Option<u64> = .None
+    for g in o.grips { if g.control == control { hand = .Some(g.pointer) } }
+    o.grips = [g for g in o.grips if g.control != control]
+    let who = hand ?? return
+    let was = v.clone()
+    o.down = [k for k in o.down if k != who]
+    let _ = input(mut o, pane, mut v[..], orng.hands.Event { phase: .Cancel, pointer: who })
+    let many = pane.spans.len()
+    for i in 0..many { if v[i] != was[i] { o.later.push((i.to_u32(), v[i])); v[i] = was[i] } }
+    kept(mut o, v[..], many)
+}
+
+fn input(mut o: Open, pane: Pane, mut v: [f64], e: orng.hands.Event) -> bool {
+    let live = o.levels
+    orng.page.input(mut o.ui[..], mut v, live, o.width, o.height, e, { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+}
+
+fn translated(e: orng.vst3.WindowEvent) -> Option<orng.hands.Event> {
+    if e.kind == orng.vst3.WINDOW_ZOOM {
+        return .Some(orng.hands.Event { phase: .Wheel, pointer: e.pointer, time_ns: e.time_ns, x: e.x, y: e.y, zoom: e.zoom, flags: orng.hands.PRECISE })
+    }
+    let event = orng.window.translated(e) ?? return .None
+    // Some hosts name these keys without a letter.
+    if event.letter == 0 && e.key == 1 { event.letter = 8 }
+    if event.letter == 0 && e.key == 22 { event.letter = 0xf728 }
+    .Some(event)
+}
+
+fn carried(mut o: Open, pane: Pane, mut v: [f64], now: u64) {
+    if o.clock == 0 || now <= o.clock { return }
+    // After a pause of the computer nothing may jump.
+    let seconds = ((now - o.clock).to_f64()*0.000000001).min(0.1)
+    o.clock = now
+    let live = o.levels
+    let _ = orng.page.tick(mut o.ui[..], mut v, live, o.width, o.height, o.x, o.y, seconds, { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+}
+
+fn grip(mut o: Open, control: u32, pointer: u64, mut reply: orng.vst3.WindowReply) {
+    for g in o.grips { if g.control == control { return } }
+    o.grips.push(Grip { control, pointer })
+    let _ = reply.begin(control.to_i32())
+}
+
+// A hand on a knob or a handle holds its numbers against automation before it has moved.
+fn touched(mut o: Open, pane: Pane, v: [f64], who: u64, mut reply: orng.vst3.WindowReply) {
+    let live = o.levels
+    for id in orng.page.holding(o.width, o.height, v, live, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) }) {
+        if id.to_u64() < pane.spans.len() { grip(mut o, id, who, mut reply) }
+    }
+}
+
+// What the page changed goes to the host. An edit stays open until its pointer is up.
+fn asked(mut o: Open, pane: Pane, was: [f64], v: [f64], who: u64, mut reply: orng.vst3.WindowReply) {
+    let many = pane.spans.len()
+    for i in 0..many {
+        if v[i] == was[i] || !v[i].is_finite() { continue }
+        grip(mut o, i.to_u32(), who, mut reply)
+        let _ = reply.perform(i.to_i32(), outward(pane.spans[i], v[i]))
+    }
+    let left: Vec<Grip> = []
+    for g in o.grips { if o.down.contains(g.pointer) { left.push(g) } else { let _ = reply.end(g.control.to_i32()) } }
+    o.grips = left
+    kept(mut o, v[..], many)
+}
+fn kept(mut o: Open, v: [f64], many: u64) { for i in 0..o.own.len() { o.own[i] = v[many + i] } }
+
+// Whether the next picture differs from the last one, apart from the sound.
+fn fresh(mut o: Open, v: [f64]) -> bool {
+    let now = v.to_vec()
+    for x in o.ui { now.push(x) }
+    now.push(o.width)
+    now.push(o.height)
+    let other = now.len() != o.shown.len()
+    if !other { for i in 0..now.len() { if now[i] != o.shown[i] { other = true; break } } }
+    o.shown = now
+    other
+}
+
+fn heard(mut o: Open, pane: Pane, v: [f64], meters: [f64], mut reply: orng.vst3.WindowReply) {
+    let next = levels(meters)
+    if next == o.levels { return }
+    let old = o.levels
+    for a in orng.page.changed(o.width, o.height, v, old, next, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) }) {
+        reply.damage(a.x.floor().to_i32(), a.y.floor().to_i32(), (a.x + a.w).ceil().to_i32(), (a.y + a.h).ceil().to_i32())
+    }
+    o.levels = next
+}
+
+/// Paints one rectangle of pixels.
+pub fn paint(pane: Pane, window: u64, mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+             scale: f64, values: [f64], meters: [f64]) -> i32 {
+    if rgb.len() != width.to_u64()*height.to_u64() || width == 0 || !(scale > 0.0) { return 0 }
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let good = values.len() >= pane.spans.len()
+    if good {
+        let live = levels(meters)
+        orng.page.paint_pixels(mut rgb, width, height, scale, (left, top, right, bottom), seen(pane, values, o.own[..])[..], live, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+    }
+    let _ = std.hot.try_box_put(window, move o)
+    if good { 1 } else { 0 }
+}
+
+/// For VoiceOver: everything the window shows, with its name and its words. `values` and `meters` are the host's.
+pub fn items(pane: Pane, window: u64, mut out: [orng.vst3.WindowItem], values: [f64], meters: [f64]) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let n = 0u64
+    if values.len() >= pane.spans.len() {
+        let live = levels(meters)
+        let v = seen(pane, values, o.own[..])
+        let keys = orng.page.focused(o.width, o.height, v[..], live, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+        let h = orng.hands.load(o.ui[0..orng.hands.MEMORY])
+        for c in orng.page.controls(o.width, o.height, v[..], live, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) }) {
+            if n >= out.len() { break }
+            let on = (c.role == .Choice || c.role == .Toggle) && c.on()
+            let can = if orng.window.moves(c.role) { orng.vst3.ITEM_STEP | orng.vst3.ITEM_SET } else if c.role == .Meter { 0 } else { orng.vst3.ITEM_PRESS }
+            let flags = (if c.enabled { orng.vst3.ITEM_ENABLED | can } else { 0 }) | (if keys == .Some((c.id, c.option)) { orng.vst3.ITEM_FOCUSED } else { 0 }) |
+                (if orng.hands.held(h, c.id, c.option) { orng.vst3.ITEM_HELD } else { 0 }) | (if on { orng.vst3.ITEM_SELECTED } else { 0 })
+            let value = if c.role == .Choice { if on { 1.0 } else { 0.0 } } else { c.value.max(0.0).min(1.0) }
+            out[n] = orng.vst3.WindowItem { id: c.id, option: c.option, role: orng.window.role(c.role), group: c.group, flags
+                x: c.area.x, y: c.area.y, w: c.area.w, h: c.area.h, value, step: c.step }.named(orng.window.called(c), c.words)
+            n += 1
+        }
+    }
+    let _ = std.hot.try_box_put(window, move o)
+    n.to_i32()
+}
+
+/// VoiceOver focuses, presses or moves one of them.
+pub fn act(pane: Pane, window: u64, id: u32, option: i32, what: u32, value: f64, values: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let done = values.len() >= pane.spans.len() && helped(mut o, pane, id, option, what, value, values, mut reply)
+    let _ = std.hot.try_box_put(window, move o)
+    if done { 1 } else { 0 }
+}
+
+fn helped(mut o: Open, pane: Pane, id: u32, option: i32, what: u32, value: f64, values: [f64], mut reply: orng.vst3.WindowReply) -> bool {
+    // A hand goes first.
+    if o.down.len() > 0 { return false }
+    let v = seen(pane, values, o.own[..])
+    let was = v.clone()
+    let live = o.levels
+    let (w, h) = (o.width, o.height)
+    let all = orng.page.controls(w, h, v[..], live, o.ui[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+    let i = orng.hands.find(all[..], id, option) ?? return false
+    let c = all[i].clone()
+    if !c.enabled || c.role == .Meter { return false }
+    let done = match what {
+        orng.vst3.ACT_FOCUS => orng.page.focus(mut o.ui[..], mut v[..], live, w, h, id, option, { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+        orng.vst3.ACT_PRESS => !orng.window.moves(c.role) && clicked(mut o, pane, mut v[..], c)
+        _ => {
+            let to = match what {
+                orng.vst3.ACT_MORE => c.value + c.step
+                orng.vst3.ACT_LESS => c.value - c.step
+                orng.vst3.ACT_SET => value
+                _ => return false
+            }
+            if !to.is_finite() { return false }
+            orng.window.moves(c.role) && orng.page.adjust(mut o.ui[..], mut v[..], live, w, h, id, to.max(0.0).min(1.0), { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+        }
+    }
+    if !done { return false }
+    asked(mut o, pane, was[..], v[..], 0, mut reply)
+    if fresh(mut o, v[..]) { reply.damage_all() }
+    true
+}
+
+// The same way as a hand: down and up in the middle. So two sockets pressed one after the other are joined.
+fn clicked(mut o: Open, pane: Pane, mut v: [f64], c: orng.hands.Control) -> bool {
+    if !(c.area.w > 0.0 && c.area.h > 0.0) { return false }
+    let e = orng.hands.Event { phase: .Press, pointer: 1, button: 1, clicks: 1, x: c.area.x + c.area.w*0.5, y: c.area.y + c.area.h*0.5, width: o.width, height: o.height }
+    let used = input(mut o, pane, mut v, e)
+    e.phase = .Release
+    input(mut o, pane, mut v, e) || used
+}
+
+/// The window as it opens, with the host's `values`, as pixels. For a look at it without a host.
+pub fn picture(pane: Pane, values: [f64], width: f64, height: f64, scale: f64) -> Vec<u32> {
+    let (w, h) = ((width*scale).round().max(1.0).to_u32(), (height*scale).round().max(1.0).to_u32())
+    let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
+    if values.len() >= pane.spans.len() {
+        orng.page.paint(mut rgb[..], w, h, scale, seen(pane, values, pane.own[..])[..], [], Vec.filled(orng.page.MEMORY, 0.0f64)[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+    }
+    move rgb
+}
+/// The first words that run out of their place at this size, "" when all fit.
+pub fn spilled(pane: Pane, values: [f64], width: f64, height: f64) -> str {
+    if values.len() < pane.spans.len() { return "" }
+    orng.page.spilled(width, height, seen(pane, values, pane.own[..])[..], [], Vec.filled(orng.page.MEMORY, 0.0f64)[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })
+}

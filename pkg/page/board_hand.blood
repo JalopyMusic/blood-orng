@@ -37,13 +37,24 @@ fn Page.act_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wi
             p.back_board(b, things, mut out)
         }
         .KeyDown => { p.key_board(b, g, things, wires, plugs[..], mut out) }
-        .Wheel => { if within(a, e.x, e.y) { p.wheel_board(b, a, g) } }
+        .Wheel => {
+            if !within(a, e.x, e.y) { return }
+            if b.turns && e.zoom == 1.0 && (e.modifiers & (orng.hands.CONTROL | orng.hands.COMMAND)) == 0 && within(g.view, e.x, e.y) && p.thing_at(b, f, things, e.x, e.y) is .Some(i) {
+                p.used = true
+                let notches = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+                if notches != 0.0 { out.push(Act { what: .Turn, id: things[i].id, y: if (e.modifiers & orng.hands.SHIFT) != 0 { notches/10.0 } else { notches }, wire: NO_WIRE }) }
+                return
+            }
+            p.wheel_board(b, a, g)
+        }
         .KeyUp => {}
     }
 }
 
 fn deed(what: Did, id: u32) -> Act { Act { what, id, wire: NO_WIRE } }
 fn put_at(id: u32, x: f64, y: f64) -> Act { Act { what: .Place, id, x, y, wire: NO_WIRE } }
+
+fn size_to(id: u32, a: (f64, f64, f64, f64)) -> Act { Act { what: .Size, id, x: a.0, y: a.1, w: a.2, h: a.3, wire: NO_WIRE } }
 
 fn Page.let_go(mut p: Page) {
     let r = p.s.reach
@@ -53,9 +64,9 @@ fn Page.let_go(mut p: Page) {
 // Escape, or the window lost the pointer: everything is as before the press.
 fn Page.back_board(mut p: Page, b: Board, things: [Thing], mut out: Vec<Act>) {
     let r = p.s.reach
-    if r.has == .Thing && r.going {
+    if r.has is .Thing | .Edge && r.going {
         // Somebody else may have taken it away meanwhile.
-        for t in things { if b.live && t.id == r.id { out.push(put_at(r.id, r.ox, r.oy)) } }
+        for t in things { if b.live && t.id == r.id { out.push(if r.has == .Edge { size_to(r.id, (r.ox, r.oy, r.ow, r.oh)) } else { put_at(r.id, r.ox, r.oy) }) } }
         out.push(deed(.End, r.id))
     }
     if r.has == .Cable && r.going { p.s.reach.wire = .None }
@@ -88,6 +99,19 @@ fn Page.press_board(mut p: Page, b: Board, g: Ground, things: [Thing], plugs: [P
         now.has = .Cable
         now.id = s.thing
         now.socket = s.code()
+    } else if p.edge_at(b, g.f, things, e.x, e.y, 6.0f64.max(e.target*0.3)) is .Some(k) {
+        let t = things[k.0]
+        now.has = .Edge
+        now.id = t.id
+        now.socket = k.1
+        now.gx = g.f.x.unit(e.x) - (if (k.1 & 1) != 0 { t.x } else { t.x + t.w })
+        now.gy = g.f.y.unit(e.y) - (if (k.1 & 4) != 0 { t.y } else { t.y + t.h })
+        now.ox = t.x
+        now.oy = t.y
+        now.ow = t.w
+        now.oh = t.h
+        now.wire = .None
+        if !(b.chosen is .Some(id) && id == t.id) { out.push(deed(.Choose, t.id)) }
     } else if p.thing_at(b, g.f, things, e.x, e.y) is .Some(i) {
         let t = things[i]
         now.has = .Thing
@@ -112,8 +136,10 @@ fn Page.move_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, things:
     let r = p.s.reach
     if r.has == .Nothing {
         let over = within(g.view, e.x, e.y)
-        p.s.reach.x = e.x
-        p.s.reach.y = e.y
+        // The place matters only to the hint where a new one would go. Without need nothing is painted again.
+        if b.add && b.step > 0.0 {
+            if !same_cell(b, g, p.s.reach.x, p.s.reach.y, e.x, e.y) { p.s.reach.x = e.x; p.s.reach.y = e.y }
+        } else { p.s.reach.x = 0.0; p.s.reach.y = 0.0 }
         p.s.reach.hot = if !over { 0 } else if p.thing_at(b, g.f, things, e.x, e.y) is .Some(i) { things[i].id + 1 } else { 0 }
         return
     }
@@ -124,7 +150,7 @@ fn Page.move_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, things:
     if !r.going {
         if std.f64.hypot(e.x - r.px, e.y - r.py) < (if e.target >= 16.0 { 8.0 } else { 4.0 }) { return }
         p.s.reach.going = true
-        if r.has == .Thing { out.push(deed(.Begin, r.id)) }
+        if r.has is .Thing | .Edge { out.push(deed(.Begin, r.id)) }
         if r.has == .Cable { p.s.reach.wire = .None }
         if r.has == .Cable && r.socket >= 32 {
             // An input that has a cable gives it into the hand, and the hand holds its other end's output.
@@ -134,13 +160,18 @@ fn Page.move_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, things:
     p.s.reach.x = e.x
     p.s.reach.y = e.y
     if r.has == .Ground { p.look_at(b, g.f.x.scrolled(r.x - e.x), g.f.y.scrolled(r.y - e.y)) }
-    if r.has == .Thing && b.live { p.carry_board(b, g, things, mut out) }
+    if r.has is .Thing | .Edge && b.live { p.carry_board(b, g, things, mut out) }
 }
 
 // `live`: the numbers follow the hand wherever the thing may stand.
 fn Page.carry_board(mut p: Page, b: Board, g: Ground, things: [Thing], mut out: Vec<Act>) {
     for t in things {
         if t.id != p.s.reach.id { continue }
+        if p.s.reach.has == .Edge {
+            let s = p.sized(b, g.f, t)
+            if s != (t.x, t.y, t.w, t.h) && b.free(things, .Some(t.id), s.0, s.1, s.2, s.3) { out.push(size_to(t.id, s)) }
+            continue
+        }
         let (x, y) = p.target(b, g, t)
         if (x != t.x || y != t.y) && b.free(things, .Some(t.id), x, y, t.w, t.h) { out.push(put_at(t.id, x, y)) }
     }
@@ -220,6 +251,16 @@ fn Page.drop_board(mut p: Page, b: Board, g: Ground, things: [Thing], wires: [Wi
                 let (x, y) = p.target(b, g, t)
                 if !b.free(things, .Some(t.id), x, y, t.w, t.h) { if b.live { out.push(put_at(t.id, r.ox, r.oy)) } }
                 else if x != t.x || y != t.y { out.push(put_at(t.id, x, y)) }
+            }
+            out.push(deed(.End, r.id))
+        }
+        .Edge => {
+            if !r.going { return }
+            for t in things {
+                if t.id != r.id { continue }
+                let s = p.sized(b, f, t)
+                if !b.free(things, .Some(t.id), s.0, s.1, s.2, s.3) { if b.live { out.push(size_to(t.id, (r.ox, r.oy, r.ow, r.oh))) } }
+                else if s != (t.x, t.y, t.w, t.h) { out.push(size_to(t.id, s)) }
             }
             out.push(deed(.End, r.id))
         }
@@ -325,6 +366,17 @@ fn Page.key_board(mut p: Page, b: Board, g: Ground, things: [Thing], wires: [Wir
         let t = things[i]
         p.used = true
         let size = if b.step > 0.0 { b.step } else { 8.0/b.cell }
+        if (e.modifiers & orng.hands.OPTION) != 0 && b.sized {
+            // Its right and its lower edge.
+            let w = (t.w + by*size).max(b.small.0.min(t.w))
+            let h = (t.h + down*size).max(b.small.1.min(t.h))
+            if (w == t.w && h == t.h) || !b.free(things, .Some(t.id), t.x, t.y, w, h) { return }
+            out.push(deed(.Begin, t.id))
+            out.push(size_to(t.id, (t.x, t.y, w, h)))
+            out.push(deed(.End, t.id))
+            p.show_thing(b, g, t.x, t.y, w, h)
+            return
+        }
         let x = t.x + by*size
         let y = t.y + down*size
         if b.step <= 0.0 { x = x.min(b.wide - t.w).max(0.0); y = y.min(b.high - t.h).max(0.0) }
@@ -377,12 +429,12 @@ fn Page.asked_board(mut p: Page, b: Board, g: Ground, things: [Thing], mut out: 
         }
         .Tick { seconds } => {
             let r = p.s.reach
-            if !r.going || !(r.has is .Thing | .Cable) { return true }
+            if !r.going || !(r.has is .Thing | .Cable | .Edge) { return true }
             let (x, y) = (push(r.x, g.view.x, g.view.w)*seconds, push(r.y, g.view.y, g.view.h)*seconds)
             let (nx, ny) = (g.f.x.scrolled(x), g.f.y.scrolled(y))
             p.used = nx.first != g.f.x.first || ny.first != g.f.y.first
             p.look_at(b, nx, ny)
-            if r.has == .Thing && b.live { let moved = Ground { f: orng.field.field(nx, ny), ..g }; p.carry_board(b, moved, things, mut out) }
+            if r.has is .Thing | .Edge && b.live { let moved = Ground { f: orng.field.field(nx, ny), ..g }; p.carry_board(b, moved, things, mut out) }
         }
     }
     true
@@ -391,4 +443,21 @@ fn Page.asked_board(mut p: Page, b: Board, g: Ground, things: [Thing], mut out: 
 fn push(v: f64, at: f64, long: f64) -> f64 {
     let air = 28.0f64.min(long*0.25)
     if v < at + air { -(at + air - v).min(120.0)*10.0 } else if v > at + long - air { (v - at - long + air).min(120.0)*10.0 } else { 0.0 }
+}
+
+fn same_cell(b: Board, g: Ground, x: f64, y: f64, to_x: f64, to_y: f64) -> bool {
+    within(g.view, x, y) == within(g.view, to_x, to_y) && (g.f.x.unit(x)/b.step).floor() == (g.f.x.unit(to_x)/b.step).floor() &&
+        (g.f.y.unit(y)/b.step).floor() == (g.f.y.unit(to_y)/b.step).floor()
+}
+
+// The edge of a thing under the pointer: which thing, and which edges.
+fn Page.edge_at(p: Page, b: Board, f: orng.field.Field, things: [Thing], x: f64, y: f64, reach: f64) -> Option<(u64, u32)> {
+    if !b.sized { return .None }
+    let best: Option<(u64, u32)> = .None
+    for i in p.order(things, b.chosen) {
+        let a = p.card(b, f, things[i])
+        let on = edges(a, x, y, reach)
+        if on != 0 { best = .Some((i, on)) } else if within(a, x, y) { best = .None }
+    }
+    best
 }

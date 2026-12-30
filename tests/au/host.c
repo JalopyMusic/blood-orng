@@ -103,6 +103,14 @@ static bool switch_id(AudioUnitParameterID id) {
     for (int i = 0; i < continuous_count; i++) if (continuous[i] == id) return false;
     return true;
 }
+// Where a switch stands in a fresh unit. A plug-in whose switches are all off may rightly be silent.
+static float resting(AudioUnit u, AudioUnitParameterID id) {
+    AudioUnitParameterInfo info = {0};
+    UInt32 size = sizeof info;
+    if (AudioUnitGetProperty(u, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id, &info, &size)) return 0;
+    if (info.cfNameString && info.flags & kAudioUnitParameterFlag_CFNameRelease) CFRelease(info.cfNameString);
+    return info.defaultValue;
+}
 // From the knob's position, 0 to 1, to what the host sees: its own unit, -18 for -18 dB.
 static double to_unit(AudioUnitParameterID id, double position) { return switch_id(id) ? position : v3_plain(told, id, position); }
 // The same in percent of the way: 50 is the middle of any knob, -30 on one from -60 to 0 dB.
@@ -514,17 +522,31 @@ static void test_state(void) {
           CFDictionaryGetValue(d, CFSTR(kAUPresetTypeKey)) && CFDictionaryGetValue(d, CFSTR(kAUPresetSubtypeKey)) &&
           CFDictionaryGetValue(d, CFSTR(kAUPresetManufacturerKey)), "Apple's keys are all there");
     // 2. A state saved by the VST3 opens in a fresh Audio Unit.
-    for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? 0 : 0.3 + 0.6 * c / id_count;
+    for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? resting(r->u, ids[c]) : 0.3 + 0.6 * c / id_count;
     v3_process(v, in, out, 64, points, id_count, NULL, 0);
     nb = v3_save(v, b, sizeof b);
     Rig *fresh = rig_new(48000, 2, 512);
     CFMutableDictionaryRef from_vst3 = with_packet(d, b, nb);
     CHECK(!set_class_info(fresh->u, from_vst3), "the Audio Unit refused the VST3's state");
     for (int c = 0; c < id_count; c++)
-        CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? 0 : to_unit(ids[c], 0.3 + 0.6 * c / id_count)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
+        CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? resting(r->u, ids[c]) : to_unit(ids[c], 0.3 + 0.6 * c / id_count)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
     CFDictionaryRef again = class_info(fresh->u);
     na = packet_of(again, a, sizeof a);
     CHECK(na == nb && !memcmp(a, b, (size_t)nb), "saved again from the Audio Unit, the bytes changed");
+    // The same with every switch in its other position, so that a forgotten switch shows. Bypass is one of them: no sound is asked for.
+    for (int c = 0; c < id_count; c++) if (switch_id(ids[c])) points[c].value = 1 - resting(r->u, ids[c]);
+    v3_process(v, in, out, 64, points, id_count, NULL, 0);
+    uint8_t turned[512], kept[512];
+    int nt = v3_save(v, turned, sizeof turned);
+    Rig *other_way = rig_new(48000, 2, 512);
+    CFMutableDictionaryRef from_turned = with_packet(d, turned, nt);
+    CHECK(!set_class_info(other_way->u, from_turned), "the Audio Unit refused the VST3's state with its switches turned");
+    for (int c = 0; c < id_count; c++) if (switch_id(ids[c]))
+        CHECK(get(other_way, ids[c]) == 1 - resting(r->u, ids[c]), "switch %u was turned in the VST3's state and is not here", (unsigned)ids[c]);
+    CFDictionaryRef saved = class_info(other_way->u);
+    CHECK(packet_of(saved, kept, sizeof kept) == nt && !memcmp(kept, turned, (size_t)nt), "saved again with its switches turned, the bytes changed");
+    if (saved) CFRelease(saved);
+    CFRelease(from_turned); rig_free(other_way);
     // 3. And back: the Audio Unit's state opens in a fresh VST3, which saves the same bytes.
     V3 *other = v3_open(vst3_path, 48000, 512, 2);
     CHECK(v3_load(other, a, na), "the VST3 refused the Audio Unit's state");

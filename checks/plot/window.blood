@@ -1,0 +1,52 @@
+namespace plot
+
+// A window with a curve you pull into shape and a loop you pull over a sound. Copy it and change it. All of its numbers
+// are `p.v`: 0 to 8 the three bands, each with frequency, gain and width, then the start and the end of the loop.
+const VALUES: u64 = 11
+const NAMES: [str; 3] = ["Body", "Voice", "Air"]
+const COLORS: [u32; 3] = [0xc9845b, 0x5bb98c, 0x5b82c9]
+
+// What the numbers mean. The sound uses the same functions, so window and ear agree.
+fn hertz(v: f64) -> f64 { 20.0*std.f64.pow(1000.0, v) }
+fn decibel(v: f64) -> f64 { v*36.0 - 18.0 }
+fn octaves(v: f64) -> f64 { 0.3 + v*2.7 }
+
+fn window(mut p: orng.page.Page) {
+    p.head(orng.page.Head { name: "Tone and loop" })
+
+    let across: Vec<orng.page.Line> = []
+    for (hz, words) in [(50.0f64, "50"), (100.0, "100 Hz"), (200.0, ""), (500.0, "500"), (1000.0, "1 kHz"), (2000.0, ""), (5000.0, "5k"), (10000.0, "10k")] { across.push(orng.page.line((hz/20.0).ln()/1000.0f64.ln(), words)) }
+    let a = p.plot(p.rest.h*0.6, across[..], [orng.page.line(5.0/6.0, "12 dB"), orng.page.line(0.5, "0"), orng.page.line(1.0/6.0, "-12")])
+    let v = p.v.clone()
+    p.curve(a, 0xd8d2c4, 0.5, { x => (shape(v[..], x) + 18.0)/36.0 })
+    let bands: Vec<orng.page.Handle> = []
+    for i in 0..3u32 {
+        let k = (i*3).to_u64()
+        let hz = hertz(v[k])
+        let at = if hz < 1000.0 { "${hz.round().to_i64()} Hz" } else { "${(hz/100.0).round()/10.0} kHz" }
+        bands.push(orng.page.Handle { color: .Some(COLORS[i.to_u64()]), turn: .Some(orng.page.way(i*3 + 2, "Width", "${(octaves(v[k + 2])*10.0).round()/10.0} octaves")),
+            ..orng.page.handle(NAMES[i.to_u64()], orng.page.way(i*3, "Frequency", at), orng.page.way(i*3 + 1, "Gain", "${(decibel(v[k + 1])*10.0).round()/10.0} dB")) })
+    }
+    p.handles(a, bands[..])
+
+    // The sound, four seconds long, painted by yourself. Then the loop on top of it.
+    let b = p.plot(0.0, [orng.page.line(0.25, "1 s"), orng.page.line(0.5, "2 s"), orng.page.line(0.75, "3 s")], [])
+    for i in 0..(b.w/3.0).max(0.0).to_u64() {
+        let t = i.to_f64()*3.0/b.w
+        let high = (b.h*0.45*loud(t)).max(1.0)
+        p.q.fill(orng.hands.area(b.x + i.to_f64()*3.0, b.y + b.h*0.5 - high, 2.0, high*2.0), 0.0, 0x8a8f86, 1.0)
+    }
+    p.spans(b, [orng.page.Span { least: 0.02, color: .Some(0xe0b34c), ..orng.page.span("Loop", orng.page.way(9, "Start", seconds(v[9])), orng.page.way(10, "End", seconds(v[10]))) }])
+}
+
+fn seconds(v: f64) -> str { "${(v*400.0).round()/100.0} s" }
+// The curve in decibels at a place from 0 to 1, which is 20 Hz to 20 kHz.
+fn shape(v: [f64], x: f64) -> f64 {
+    let sum = 0.0f64
+    for i in 0..3u64 {
+        let far = (x - v[i*3])*1000.0f64.log2()/octaves(v[i*3 + 2])
+        sum = sum + decibel(v[i*3 + 1])*std.f64.exp(-2.0*far*far)
+    }
+    sum
+}
+fn loud(t: f64) -> f64 { let beat = (t*8.0).fract(); std.f64.exp(-beat*4.0)*(0.55 + 0.45*(t*140.0).sin().abs()) }

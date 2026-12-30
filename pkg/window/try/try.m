@@ -230,6 +230,7 @@ int main(int argc,char **argv){@autoreleasepool{
     window.contentView=box;
     printf("window %d x %d\n",size[2]-size[0],size[3]-size[1]);
     int count=c->count(edit),shown=0;
+    NSMutableArray *inside=[NSMutableArray array];
     tick();
     for(id item in [[child.accessibilityChildren copy] autorelease]){
         Param p={0};
@@ -241,7 +242,7 @@ int main(int argc,char **argv){@autoreleasepool{
             NSString *title=[NSString stringWithCharacters:p.title length:letters(p.title)];
             if([title isEqual:[item accessibilityLabel]] || [[item accessibilityLabel] hasPrefix:[title stringByAppendingString:@", "]])break; // "Shape, Sine"
         }
-        if(at==count){printf("%-14s stays inside the window\n",label);continue;} // a pad, a button, a meter
+        if(at==count){[inside addObject:[item accessibilityLabel]];continue;} // a pad, a button, a meter
         NSRect a=[child convertRect:[window convertRectFromScreen:[item accessibilityFrame]] fromView:nil];
         NSPoint mid=NSMakePoint(NSMidX(a),NSMidY(a));
         bool dial=[item isAccessibilitySelectorAllowed:@selector(accessibilityPerformIncrement)];
@@ -301,6 +302,7 @@ int main(int argc,char **argv){@autoreleasepool{
         printf("%-14s parameter %u: drag %.2f to %.2f, wheel, VoiceOver: begin change end, seen. Automation seen. Says \"%s\".\n",label,p.id,from,now,[[item accessibilityValueDescription] description].UTF8String);
         shown++;
     }
+    if(inside.count)printf("No parameter of the host: %s.\n",[inside componentsJoinedByString:@", "].UTF8String);
     NEED(shown,"no parameter has a control in the window");
     if(play(f,edit,argv[2],window))return 1;
     NEED(V->remove(view)==OK && !box.subviews.count,"the window does not close");

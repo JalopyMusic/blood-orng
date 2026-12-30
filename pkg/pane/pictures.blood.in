@@ -1,0 +1,19 @@
+namespace pictures
+
+/// Your window at three sizes, as pictures, and the first words that do not fit in each.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 64 }
+    let pane = patchbay.pane()
+    let fault = orng.pane.hostable(pane)
+    if fault != "" { std.sys.Stdio.write_out("The window does not open: $fault\n")?; return 1 }
+    let bad = 0u8
+    for (name, size) in [("1-first", 1.0f64), ("2-smallest", pane.least), ("3-largest", pane.most)] {
+        let (w, h) = ((pane.width*size).round(), (pane.height*size).round())
+        std.sys.Fs.write("${args[0]}/$name.png", orng.referee.png(orng.pane.picture(pane, patchbay.start()[..], w, h, 2.0)[..], (w*2.0).to_u32(), (h*2.0).to_u32()))?
+        let cut = orng.pane.spilled(pane, patchbay.start()[..], w, h)
+        if cut != "" { bad = 1; std.sys.Stdio.write_out("$name, ${w.to_i64()} by ${h.to_i64()} points: \"$cut\" does not fit its place.\n")? }
+    }
+    if bad == 0 { std.sys.Stdio.write_out("All words fit. Now look at the pictures.\n")? }
+    bad
+}

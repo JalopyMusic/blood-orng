@@ -59,3 +59,16 @@ fn role_number(r: Role) -> f64 { for i in 0..ROLES.len() { if ROLES[i] == r { re
 fn role_of(v: f64) -> Role { ROLES[std.num.min(v.to_u64(), ROLES.len() - 1)] }
 fn key_number(k: Key) -> f64 { for i in 0..KEYS.len() { if KEYS[i] == k { return i.to_f64() } }; 0.0 }
 fn key_of(v: f64) -> Key { KEYS[std.num.min(v.to_u64(), KEYS.len() - 1)] }
+
+/// For a .Custom control that moves by your own rule: keep where the hand grabbed it and two numbers from before, for as
+/// long as it is held. They are not used here.
+pub fn grip(mut h: Hands, id: u32, dx: f64, dy: f64, a: f64, b: f64) {
+    for n in 0..h.slots.len() {
+        if h.slots[n] is .Some(s) && s.mark.id == id && s.role == .Custom { h.slots[n] = .Some(Capture { last_x: dx, anchor: dy, start: a, value: b, ..s }) }
+    }
+}
+/// What `grip` kept, none when nobody holds it. Without a `grip` the first two are the place of the press.
+pub fn gripped(h: Hands, id: u32) -> Option<(f64, f64, f64, f64)> {
+    for slot in h.slots { if slot is .Some(s) && s.mark.id == id && s.role == .Custom { return .Some((s.last_x, s.anchor, s.start, s.value)) } }
+    .None
+}

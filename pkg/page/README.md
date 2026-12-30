@@ -34,6 +34,19 @@ What the window's owner calls, each with `{ (mut p: orng.page.Page) -> () => win
 
 By itself: drag with mouse or finger, a drop on another thing or outside goes back, wheel, Shift and wheel sideways, Ctrl or Cmd and wheel around the pointer, middle button, pinch, arrows, Home, End, Enter, Delete, Escape, scrolling while something is held at an edge.
 
+With `sized: true` the edges and corners of a thing can be pulled, and Option with an arrow moves its right or lower edge: `Size` brings place, `w` and `h`. With `turns: true` the wheel over a thing is `Turn` and does not scroll.
+
+## Curves, handles and spans
+
+```blood
+let a = p.plot(240.0, [orng.page.line(0.5, "1 kHz")], [orng.page.line(0.5, "0 dB")])  // its lines and their words
+p.curve(a, 0xd8d2c4, 0.5, { x => 0.5 + 0.2*(x*6.0).sin() })                           // 0 to 1, filled from 0.5 on
+p.handles(a, [orng.page.handle("Low", orng.page.way(0, "Frequency", "120 Hz"), orng.page.way(1, "Gain", "+3 dB"))])
+p.spans(a, [orng.page.span("Loop", orng.page.way(2, "Start", "1 s"), orng.page.way(3, "End", "2.5 s"))])
+```
+
+A handle moves both ways and writes its two numbers into `p.v` by itself, 0 to 1, as a dial does. `turn` gives the wheel a third one. A span has two edges and a middle. Fingers, arrows, Shift, Escape and screen readers work without a line of yours. `a` is an ordinary area: draw a wave into it first. [`checks/plot/window.blood`](../../checks/plot/window.blood) has both in one window.
+
 ## Wheel and menu
 
 One notch over a slider or dial is a hundredth, with Shift a thousandth; a choice, a switch or a closed menu goes one on. `orng.page.menu(id, name, options)` is a tool, `p.menu_on(id, name, options, area)` the same with a closed form that you paint.
@@ -41,5 +54,7 @@ One notch over a slider or dial is a hundredth, with Shift a thousandth; a choic
 ## Controls painted by you
 
 `p.part(control)` takes what `orng.hands.dial`, `upright`, `across`, `toggle`, `choice` and `control` make, lists it and makes it work. `p.hands()` tells the painter what is held, under the pointer and under the keys. `p.clicked(id)` is a button let go, `p.struck(id)` a pad that went down.
+
+`p.drag(id, name, words, area)` makes something of yours draggable: it answers `Began`, `Moved`, `Ended` or `Back` with where the hand is and where it took hold. `p.event()` is the event itself, with pointer, wheel and keys. Set `p.used = true` if you did something with it.
 
 **Not there yet.** One sheet or one board for each window. With the keys alone a cable starts only at a thing's first output. After an event the whole window is painted. If your own drawing goes with `p.live`, say so with `p.moves(area)`, on a board with `sound: true`.

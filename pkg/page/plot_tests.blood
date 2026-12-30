@@ -1,0 +1,453 @@
+namespace orng.page
+
+// Two handles, a span and something of the window's own. 0 and 1 the first handle, 2 its width, 3 and 4 the second, which
+// has a dial for 3 below the plot. 5 and 6 a span. 7 to 11 what a drag of its own said last.
+fn bands(mut p: Page) {
+    p.tools([dial(3, "Second", "s")])
+    let a = p.plot(300.0, [line(0.0, "20 Hz"), line(0.5, "1 kHz")], [line(0.5, "0 dB")])
+    p.curve(a, 0x5b82c9, 0.5, { x => x*0.5 + 0.25 })
+    p.handles(a, [Handle { turn: .Some(way(2, "Width", "w ${p.v[2]}")), ..handle("Low", way(0, "Frequency", "f ${p.v[0]}"), way(1, "Gain", "g ${p.v[1]}")) }, handle("High", way(3, "Frequency", "f"), way(4, "Gain", "g"))])
+    let b = p.plot(200.0, [], [])
+    p.spans(b, [Span { least: 0.1, step: if p.v[12] > 0.0 { 0.25 } else { 0.0 }, ..span("Loop", way(5, "Start", "a"), way(6, "End", "z")) }])
+    let c = p.cut(100.0)
+    if p.drag(500, "Pan", "somewhere", orng.hands.area(c.x + 20.0, c.y + 20.0, 60.0, 60.0)) is .Some(d) {
+        p.v[7] = match d.what { .Began => 1.0, .Moved => 2.0, .Ended => 3.0, .Back => 4.0 }
+        p.v[8] = d.x
+        p.v[9] = d.y
+        p.v[10] = d.from_x
+        p.v[11] = d.from_y
+    }
+    if p.event() is .Some(e) && e.phase == .Wheel && within(c, e.x, e.y) { p.v[13] = p.v[13] + e.steps; p.used = true }
+}
+struct Bands { v: Vec<f64>, ui: Vec<f64> }
+fn a_plot() -> Bands { Bands { v: [0.25, 0.5, 0.5, 0.75, 0.5, 0.2, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ui: Vec.filled(MEMORY, 0.0f64) } }
+fn Bands.send(mut d: Bands, e: orng.hands.Event) -> bool { let live: [f64; 0] = []; input(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, e, { (mut p: Page) -> () => bands(mut p) }) }
+fn Bands.list(d: Bands) -> Vec<orng.hands.Control> { let live: [f64; 0] = []; controls(900.0, 760.0, d.v[..], live, d.ui[..], { (mut p: Page) -> () => bands(mut p) }) }
+fn Bands.at(d: Bands, id: u32) -> (f64, f64) { for c in d.list() { if c.id == id { return (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5) } }; assert false; (0.0, 0.0) }
+fn Bands.held(d: Bands) -> Vec<u32> { let live: [f64; 0] = []; holding(900.0, 760.0, d.v[..], live, d.ui[..], { (mut p: Page) -> () => bands(mut p) }) }
+fn Bands.on(d: Bands) -> u32 { let live: [f64; 0] = []; (focused(900.0, 760.0, d.v[..], live, d.ui[..], { (mut p: Page) -> () => bands(mut p) }) ?? (9999, 0)).0 }
+fn Bands.pull(mut d: Bands, y: f64, w: f64, from: f64, by: f64) { d.send(ev(.Press, 0, from, y)); d.send(ev(.Move, 0, from + by*w, y + 30.0)); let _ = d.send(ev(.Release, 0, from + by*w, y + 30.0)) }
+// The plots' places: 900 wide, less 16 at each side and room for "0 dB" in the first.
+fn wide() -> f64 { 900.0 - 32.0 - orng.draw.width("0 dB", orng.song.NIGHT.small, .Regular) - 8.0 }
+fn high() -> f64 { 300.0 - 24.0 - orng.song.NIGHT.small - 8.0 }
+fn same(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
+
+test "plot: a handle follows the hand both ways from where it was taken, and stops at the edges" {
+    let d = a_plot()
+    let (x, y) = d.at(0)
+    // Taken 5 points beside its middle: it does not jump.
+    assert d.send(ev(.Press, 0, x + 5.0, y - 3.0)) && d.v[0] == 0.25 && d.v[1] == 0.5
+    assert d.held() == [0, 1]
+    d.send(ev(.Move, 0, x + 5.0 + wide()*0.1, y - 3.0 - high()*0.2))
+    assert same(d.v[0], 0.35) && same(d.v[1], 0.7)
+    // The handle is where the hand is.
+    assert same(d.at(0).0, x + wide()*0.1) && same(d.at(0).1, y - high()*0.2)
+    d.send(ev(.Move, 0, 5000.0, 5000.0))
+    assert d.v[0] == 1.0 && d.v[1] == 0.0
+    d.send(ev(.Move, 0, x + 5.0, y - 3.0))
+    d.send(ev(.Release, 0, x + 5.0, y - 3.0))
+    assert same(d.v[0], 0.25) && same(d.v[1], 0.5) && d.held().len() == 0
+    d.send(ev(.Move, 0, x + 300.0, y))
+    assert same(d.v[0], 0.25)
+    // The dial and the other handle stay as they are.
+    assert d.v[2] == 0.5 && d.v[3] == 0.75 && d.v[4] == 0.5
+}
+
+test "plot: Escape puts both numbers back, two fingers move two handles, and NaN moves nothing" {
+    let d = a_plot()
+    let (x, y) = d.at(0)
+    let (z, u) = d.at(4)
+    d.send(ev(.Press, 1, x, y))
+    d.send(ev(.Press, 2, z, u))
+    d.send(ev(.Move, 1, x + 80.0, y + 40.0))
+    d.send(ev(.Move, 2, z - 50.0, u - 60.0))
+    assert d.v[0] > 0.3 && d.v[1] < 0.45 && d.v[3] < 0.73 && d.v[4] > 0.6
+    let now = d.v.clone()
+    d.send(ev(.Move, 1, 0.0f64/0.0, y))
+    assert d.v == now
+    d.send(ev(.Release, 1, x + 80.0, y + 40.0))
+    assert d.held() == [3, 4]
+    assert d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+    assert d.v[0] == now[0] && d.v[1] == now[1] && d.v[3] == 0.75 && d.v[4] == 0.5 && d.held().len() == 0
+    d.send(ev(.Move, 2, z + 50.0, u))
+    assert d.v[3] == 0.75
+}
+
+test "plot: arrows go both ways, Shift goes finer, the wheel turns the third number, Tab and a screen reader find it" {
+    let d = a_plot()
+    let live: [f64; 0] = []
+    let (x, y) = d.at(1)
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: -80.0 }) && same(d.v[2], 0.52) && d.v[0] == 0.25
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: 40.0, modifiers: orng.hands.SHIFT }) && same(d.v[2], 0.519)
+    // Over the second one, which has nothing to turn, nothing changes.
+    let was = d.v.clone()
+    let (z, u) = d.at(4)
+    let _ = d.send(orng.hands.Event { phase: .Wheel, x: z, y: u, dy: 40.0 })
+    assert d.v == was
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Tab })
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Tab })
+    assert d.on() == 0
+    assert d.send(orng.hands.Event { phase: .KeyDown, key: .Right }) && same(d.v[0], 0.26)
+    assert d.send(orng.hands.Event { phase: .KeyDown, key: .Up }) && same(d.v[1], 0.51)
+    assert d.send(orng.hands.Event { phase: .KeyDown, key: .Left, modifiers: orng.hands.SHIFT }) && same(d.v[0], 0.259)
+    assert d.send(orng.hands.Event { phase: .KeyDown, key: .Down }) && same(d.v[1], 0.5)
+    // Each number once, also the one with a dial.
+    let ids: Vec<u32> = []
+    for c in d.list() { if c.id < 7 { assert !ids.contains(c.id); ids.push(c.id) }; assert c.name != "" }
+    assert ids.len() == 7
+    assert d.list()[d.list().len() - 1].name == "Loop, End"
+    assert adjust(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 1, 0.9, { (mut p: Page) -> () => bands(mut p) }) && d.v[1] == 0.9 && same(d.v[0], 0.259)
+    assert adjust(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 2, 0.1, { (mut p: Page) -> () => bands(mut p) }) && d.v[2] == 0.1
+    assert focus(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 6, -1, { (mut p: Page) -> () => bands(mut p) }) && d.on() == 6
+    assert !focus(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 77, -1, { (mut p: Page) -> () => bands(mut p) })
+}
+
+test "span: either edge, all of it, no edge past the other, steps, and Escape" {
+    let d = a_plot()
+    let w = 900.0 - 32.0
+    let x = 16.0 + w*0.2
+    let z = 16.0 + w*0.6
+    let y = d.at(5).1
+    d.pull(y, w, x - 4.0, 0.1)
+    assert same(d.v[5], 0.3) && d.v[6] == 0.6
+    d.pull(y, w, z + 4.0, -0.9)
+    assert same(d.v[6], 0.4) && same(d.v[5], 0.3)
+    d.pull(y, w, x - 4.0 + w*0.1, 0.5)
+    assert same(d.v[5], 0.3) && same(d.v[6], 0.4)
+    // The middle: the length stays, also at the end of the plot.
+    d.pull(y, w, 16.0 + w*0.35, 0.2)
+    assert same(d.v[5], 0.5) && same(d.v[6], 0.6)
+    d.pull(y, w, 16.0 + w*0.55, 3.0)
+    assert same(d.v[5], 0.9) && d.v[6] == 1.0
+    d.v[5] = 0.2
+    d.v[6] = 0.6
+    d.send(ev(.Press, 0, z + 4.0, y))
+    d.send(ev(.Move, 0, z + 90.0, y))
+    assert d.held() == [6] && d.v[6] > 0.65
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+    assert d.v[5] == 0.2 && d.v[6] == 0.6
+    d.send(ev(.Press, 0, (x + z)*0.5, y))
+    d.send(ev(.Move, 0, (x + z)*0.5 + 90.0, y))
+    assert d.held() == [5, 6] && d.v[5] > 0.25
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+    assert same(d.v[5], 0.2) && same(d.v[6], 0.6)
+    d.v[12] = 1.0
+    d.v[5] = 0.25
+    d.v[6] = 0.75
+    d.pull(y, w, 16.0 + w*0.25 - 4.0, 0.2)
+    assert d.v[5] == 0.5
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Left })
+    assert d.v[5] == 0.25
+}
+
+test "drag: something of your own says where it was taken, how it goes and how it ends, and the event is yours to read" {
+    let d = a_plot()
+    let (x, y) = d.at(500)
+    d.send(ev(.Press, 0, x, y))
+    assert d.v[7..12] == [1.0, x, y, x, y]
+    d.send(ev(.Move, 0, x + 30.0, y - 200.0))
+    assert d.v[7..12] == [2.0, x + 30.0, y - 200.0, x, y]
+    d.send(ev(.Release, 0, x + 31.0, y - 200.0))
+    assert d.v[7..12] == [3.0, x + 31.0, y - 200.0, x, y]
+    d.v[7] = 0.0
+    d.send(ev(.Move, 0, x + 30.0, y))
+    assert d.v[7] == 0.0
+    d.send(ev(.Press, 0, x, y))
+    d.send(ev(.Move, 0, x + 9.0, y))
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+    assert d.v[7..12] == [4.0, x, y, x, y]
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, steps: 2.0 }) && d.v[13] == 2.0
+}
+
+test "strict span: with steps and a least length an edge stays on the grid" {
+    let d = a_plot()
+    d.v[12] = 1.0
+    d.v[5] = 0.25
+    d.v[6] = 0.75
+    let (x,y) = d.at(5)
+    d.pull(y,868.0,x,0.8)
+    assert same(d.v[5],0.5)
+    // And the end, pulled to the left past the start.
+    let (z, _) = d.at(6)
+    d.pull(y, 868.0, z, -0.7)
+    assert same(d.v[6], 0.75) && same(d.v[5], 0.5)
+    d.v[5] = 0.25
+    d.pull(y, 868.0, z, -0.7)
+    assert same(d.v[6], 0.5)
+}
+test "strict span: a second finger does not take an edge while the first one has all of it" {
+    let d = a_plot()
+    let (x,y) = d.at(5)
+    let (z,u) = d.at(6)
+    d.send(ev(.Press,1,(x+z)*0.5,y))
+    d.send(ev(.Press,2,z,u))
+    d.send(ev(.Move,2,z+100.0,u))
+    assert d.held() == [5,6] && same(d.v[6],0.6)
+}
+fn spike(mut p: Page) {
+    let a = p.plot(0.0,[],[])
+    let val = p.live[0]
+    p.curve(a,0xff0000,0.0,{ x => if x > 0.5 && x < 0.515 { val } else { 0.0 } })
+}
+test "strict curve: a change as narrow as two points is painted again" {
+    let ui = Vec.filled(MEMORY,0.0f64)
+    let old = Vec.filled(900*200,0u32)
+    let new = old.clone()
+    let v = [0.0f64]
+    let was = [0.0f64]
+    let now = [1.0f64]
+    paint(mut old[..],900,200,1.0,v,was,ui[..],{ (mut p: Page) -> () => spike(mut p) })
+    paint(mut new[..],900,200,1.0,v,now,ui[..],{ (mut p: Page) -> () => spike(mut p) })
+    assert old != new
+    for a in changed(900.0,200.0,v,was,now,ui[..],{ (mut p: Page) -> () => spike(mut p) }) {
+        paint_part(mut old[..],900,200,1.0,a,v,now,ui[..],{ (mut p: Page) -> () => spike(mut p) })
+    }
+    assert old == new
+}
+
+test "plot: whoever holds a number first keeps it, whatever the second finger takes" {
+    // The dial for 3, then the handle that moves 3 and 4. And the other way round.
+    let d = a_plot()
+    let dial = d.at(3)
+    let (x, y) = d.at(4)
+    d.send(ev(.Press, 1, dial.0, dial.1))
+    assert d.send(ev(.Press, 2, x, y))
+    d.send(ev(.Move, 2, x - 90.0, y - 50.0))
+    assert d.v[3] == 0.75 && d.v[4] == 0.5
+    d.send(ev(.Release, 1, dial.0, dial.1))
+    d.send(ev(.Move, 2, x - 95.0, y - 50.0))
+    assert d.v[3] == 0.75 && d.held().len() == 0
+    d.send(ev(.Release, 2, x, y))
+    d.send(ev(.Press, 2, x, y))
+    d.send(ev(.Press, 1, dial.0, dial.1))
+    d.send(ev(.Move, 1, dial.0, dial.1 - 40.0))
+    assert d.v[3] == 0.75 && d.held() == [3, 4]
+    // An edge first, then all of it: the edge goes on alone. The two edges together are two hands.
+    let d = a_plot()
+    let (x, y) = d.at(5)
+    let (z, _) = d.at(6)
+    d.send(ev(.Press, 1, x, y))
+    d.send(ev(.Press, 2, (x + z)*0.5, y))
+    d.send(ev(.Move, 2, (x + z)*0.5 + 90.0, y))
+    assert d.held() == [5] && d.v[5] == 0.2 && d.v[6] == 0.6
+    d.send(ev(.Press, 3, z, y))
+    d.send(ev(.Move, 3, z + 90.0, y))
+    d.send(ev(.Move, 1, x - 90.0, y))
+    assert d.held() == [5, 6] && d.v[5] < 0.15 && d.v[6] > 0.65
+}
+
+test "strict plot: the dial of a held handle stays, handle dial sharing" {
+    let d = a_plot()
+    let (x,y) = d.at(4)
+    let (z,u) = d.at(3)
+    d.send(ev(.Press,1,x,y))
+    d.send(ev(.Press,2,z,u))
+    d.send(ev(.Move,2,z,u+90.0))
+    assert same(d.v[3],0.75) && d.held()==[3,4]
+}
+test "strict plot: numbers that are none put nothing outside" {
+    let d = a_plot()
+    d.v[0] = 0.0f64/0.0
+    d.v[5] = 0.0f64/0.0
+    for c in d.list() { assert c.area.x.is_finite() && c.area.w.is_finite() && c.value.is_finite() }
+}
+test "strict board: scroll and zoom while an edge is held, and Escape still finds the old size" {
+    let d = a_sized(2.0)
+    let a = d.at(100,-1)
+    let x = a.x+a.w-2.0
+    let y = a.y+25.0
+    d.pull(x,y,48.0,0.0,false)
+    d.wheel(500.0,400.0,60.0,60.0,0)
+    d.wheel(500.0,400.0,0.0,-40.0,orng.hands.CONTROL)
+    assert d.key(.Escape) && near_to(d.v[64],1.0) && d.v[60]==d.v[61]
+}
+fn gone(mut p: Page) {
+    let a = p.plot(0.0,[],[])
+    if p.v[2] > 0.0 { p.handles(a,[handle("A",way(0,"X","x"),way(1,"Y","y"))]) }
+    let _ = p.menu_on(7,"Choose",["One","Two"],orng.hands.area(10.0,10.0,90.0,30.0))
+}
+fn Bands.pass(mut d: Bands, e: orng.hands.Event) -> bool { let live: [f64; 0] = []; input(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, e, { (mut p: Page) -> () => gone(mut p) }) }
+test "strict plot: a handle that disappears in the hand is let go" {
+    let d = a_plot()
+    assert d.pass(ev(.Press,1,233.0,380.0))
+    d.v[2] = 0.0
+    d.pass(ev(.Move,1,300.0,350.0))
+    d.v[2] = 1.0
+    d.pass(ev(.Move,1,350.0,350.0))
+    assert d.v[0] == 0.25
+}
+test "strict plot: a menu opened by a second finger does not hurt the first" {
+    let d = a_plot()
+    d.pass(ev(.Press,1,233.0,380.0))
+    d.pass(ev(.Press,2,20.0,20.0))
+    d.pass(ev(.Release,2,20.0,20.0))
+    d.pass(ev(.Move,1,300.0,350.0))
+    d.pass(ev(.Release,1,300.0,350.0))
+    assert d.v[0] > 0.25 && d.v[7] == 0.0
+}
+test "strict drag: also with a high ID" {
+    let d = a_plot()
+    let live: [f64; 0] = []
+    let _ = input(mut d.ui[..],mut d.v[..],live,900.0,760.0,ev(.Press,1,50.0,50.0),{ (mut p: Page) -> () => {
+        if p.drag(0x92345678,"Pan","",orng.hands.area(0.0,0.0,100.0,100.0)) is .Some(k) && k.what == .Began { p.v[0] = 1.0 }
+    } })
+    assert d.v[0] == 1.0
+}
+
+test "plot: while a hand has a number, wheel, arrows and a screen reader leave it alone too" {
+    let d = a_plot()
+    let live: [f64; 0] = []
+    let dial = d.at(3)
+    let (x, y) = d.at(4)
+    d.send(ev(.Press, 1, x, y))
+    assert d.send(orng.hands.Event { phase: .Wheel, x: dial.0, y: dial.1, steps: 5.0 }) && d.v[3] == 0.75
+    assert !adjust(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 3, 0.1, { (mut p: Page) -> () => bands(mut p) }) && d.v[3] == 0.75
+    assert !adjust(mut d.ui[..], mut d.v[..], live, 900.0, 760.0, 4, 0.1, { (mut p: Page) -> () => bands(mut p) }) && d.v[4] == 0.5
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Tab })
+    for _ in 0..8u64 { if d.on() != 3 { d.send(orng.hands.Event { phase: .KeyDown, key: .Tab }) } }
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Right })
+    assert d.v[3] == 0.75 && d.v[4] == 0.5
+    d.send(ev(.Release, 1, x, y))
+    assert d.send(orng.hands.Event { phase: .Wheel, x: dial.0, y: dial.1, steps: 5.0 }) && same(d.v[3], 0.8)
+    // The width of a handle is its own number: the wheel turns it while the handle is held.
+    let (x, y) = d.at(1)
+    d.send(ev(.Press, 1, x, y))
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, steps: 5.0 }) && same(d.v[2], 0.55)
+}
+
+test "strict span: Escape brings an edge back, but not past the other one that has moved and stayed" {
+    let away = 868.0f64
+    let esc = orng.hands.Event { phase: .KeyDown, key: .Escape }
+    // The left edge is held at 0 while the right one goes to 0.1 and is let go.
+    let d = a_plot()
+    let (x, y) = d.at(5)
+    let (z, u) = d.at(6)
+    d.send(ev(.Press, 1, x, y))
+    d.send(ev(.Move, 1, x - 0.2*away, y))
+    assert same(d.v[5], 0.0)
+    d.send(ev(.Press, 2, z, u))
+    d.send(ev(.Move, 2, z - 0.5*away, u))
+    d.send(ev(.Release, 2, z - 0.5*away, u))
+    let right = d.v[6]
+    d.send(esc)
+    assert d.v[6] == right && d.v[5] + 0.099999 <= d.v[6] && d.held().len() == 0
+    // The other way round, with steps: the end stays on the grid.
+    let d = a_plot()
+    d.v[12] = 1.0
+    d.v[5] = 0.25
+    d.v[6] = 0.5
+    let (x, y) = d.at(5)
+    let (z, u) = d.at(6)
+    d.send(ev(.Press, 1, z, u))
+    d.send(ev(.Move, 1, z + 0.5*away, u))
+    d.send(ev(.Press, 2, x, y))
+    d.send(ev(.Move, 2, x + 0.5*away, y))
+    d.send(ev(.Release, 2, x + 0.5*away, y))
+    assert same(d.v[5], 0.75) && same(d.v[6], 1.0)
+    d.send(esc)
+    assert same(d.v[5], 0.75) && same(d.v[6], 1.0)
+    // Both held: both go back to the very numbers they had, whichever was taken first.
+    for turn in [false, true] {
+        let d = a_plot()
+        let (x, y) = d.at(5)
+        let (z, u) = d.at(6)
+        d.send(ev(.Press, if turn { 2 } else { 1 }, x, y))
+        d.send(ev(.Press, if turn { 1 } else { 2 }, z, u))
+        d.send(ev(.Move, if turn { 2 } else { 1 }, x - 0.2*away, y))
+        d.send(ev(.Move, if turn { 1 } else { 2 }, z - 0.5*away, u))
+        d.send(esc)
+        assert d.v[5] == 0.2 && d.v[6] == 0.6
+    }
+    // The right one stayed at 0.1 and is in the hand again: it goes back to 0.1, and the left one fits before it.
+    let d = a_plot()
+    let (x, y) = d.at(5)
+    let (z, u) = d.at(6)
+    d.send(ev(.Press, 1, x, y))
+    d.send(ev(.Move, 1, x - 0.2*away, y))
+    d.send(ev(.Press, 2, z, u))
+    d.send(ev(.Move, 2, z - 0.5*away, u))
+    d.send(ev(.Release, 2, z - 0.5*away, u))
+    let right = d.v[6]
+    let (z, u) = d.at(6)
+    d.send(ev(.Press, 2, z, u))
+    d.send(ev(.Move, 2, z + 0.4*away, u))
+    d.send(esc)
+    assert d.v[6] == right && d.v[5] + 0.099999 <= right
+    // A span that was shorter than its least length from the start comes back as it was.
+    let d = a_plot()
+    d.v[6] = 0.23
+    let (x, y) = d.at(5)
+    d.send(ev(.Press, 1, x - 1.0, y))
+    d.send(ev(.Move, 1, x - 0.1*away, y))
+    assert d.v[5] < 0.2
+    d.send(esc)
+    assert d.v[5] == 0.2 && d.v[6] == 0.23
+    // Also with both edges in two hands.
+    let (z, u) = d.at(6)
+    d.send(ev(.Press, 1, x - 1.0, y))
+    d.send(ev(.Press, 2, z + 1.0, u))
+    d.send(ev(.Move, 1, x - 0.2*away, y))
+    d.send(ev(.Move, 2, z + 1.0 + 0.02*away, u))
+    assert same(d.v[6], 0.25) && d.v[5] < 0.01
+    d.send(esc)
+    assert d.v[5] == 0.2 && d.v[6] == 0.23
+}
+
+test "strict span: an edge let go while the other is held keeps its place, also when it is taken again before Escape" {
+    let away = 868.0f64
+    // The left one or the right one stays held, and it goes down as pointer 1 or as pointer 2.
+    for left in [false, true] { for held in [1u64, 2] {
+        let d = a_plot()
+        d.v[12] = 1.0
+        d.v[5] = if left { 0.5 } else { 0.25 }
+        d.v[6] = if left { 0.75 } else { 0.5 }
+        let (hold, free) = if left { (5u32, 6u32) } else { (6u32, 5u32) }
+        let to = if left { -0.5*away } else { 0.5*away }
+        let other = 3 - held
+        let (x, y) = d.at(hold)
+        d.send(ev(.Press, held, x, y))
+        d.send(ev(.Move, held, x + to, y))
+        let (x, y) = d.at(free)
+        d.send(ev(.Press, other, x, y))
+        d.send(ev(.Move, other, x + to, y))
+        d.send(ev(.Release, other, x + to, y))
+        let (a, b) = if left { (0.0f64, 0.25f64) } else { (0.75f64, 1.0f64) }
+        assert same(d.v[5], a) && same(d.v[6], b)
+        let (x, y) = d.at(free)
+        d.send(ev(.Press, other, x, y))
+        d.send(ev(.Move, other, x - to, y))
+        assert same(d.v[5], a) != same(d.v[6], b)
+        d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+        assert same(d.v[5], a) && same(d.v[6], b) && d.held().len() == 0
+    } }
+}
+
+test "strict span: thousands of strange pulls with two fingers and Escape never turn it round, and Escape moves nothing that is let go" {
+    let r = 77u64
+    for round in 0..40u64 {
+        let d = a_plot()
+        d.v[12] = (round % 2).to_f64()
+        d.v[5] = 0.25
+        d.v[6] = 0.5
+        for _ in 0..60u64 {
+            r = (r*1103515245 + 12345) % 2147483648
+            let finger = 1 + (r >> 5) % 2
+            let what = (r >> 8) % 8
+            let x = 16.0 + ((r >> 12) % 101).to_f64()*8.68
+            let (from, to) = (d.at(5), d.at(6))
+            let old = (d.v[5], d.v[6])
+            let held = d.held()
+            if what < 3 { let at = if (r >> 11) % 2 == 0 { from } else { to }; d.send(ev(.Press, finger, at.0, at.1)) }
+            else if what < 6 { d.send(ev(.Move, finger, x, from.1)) }
+            else if what < 7 { d.send(ev(.Release, finger, x, from.1)) }
+            else {
+                d.send(orng.hands.Event { phase: .KeyDown, key: .Escape })
+                assert d.held().len() == 0
+                if !held.contains(5) { assert d.v[5] == old.0 }
+                if !held.contains(6) { assert d.v[6] == old.1 }
+            }
+            assert d.v[5] >= 0.0 && d.v[6] <= 1.0 && d.v[5] + 0.099999 <= d.v[6]
+            if round % 2 == 1 { assert same(d.v[5]*4.0, (d.v[5]*4.0).round()) && same(d.v[6]*4.0, (d.v[6]*4.0).round()) }
+        }
+    }
+}

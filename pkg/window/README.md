@@ -56,5 +56,5 @@ VoiceOver finds each control by its name, and a choice by name and option:
 Mac tries the built plug-in without showing it. `blood test pkg/window` runs the
 tests of this package.
 
-Not tried yet: a person with a screen reader. On Windows and Linux the plug-in
-builds, and the host shows its own controls.
+Not tried yet: a person with a screen reader, and a music program on Windows.
+On Linux the plug-in builds, and the host shows its own controls.

@@ -56,6 +56,14 @@ fn Page.opened(p: Page) -> Option<Opened> {
 
 // Nothing else can be touched while a list is open.
 fn Page.only_list(mut p: Page) {
+    // A number with a dial or a slider of its own is not listed a second time for its handle.
+    for i in 0..p.ways.len() {
+        let c = p.ways[i].clone()
+        let twice = false
+        for k in p.list { if k.id == c.id { twice = true } }
+        if !twice { p.list.push(c) }
+    }
+    p.ways = []
     let id = p.s.open ?? return
     let m = popped(p.pops[..], id) ?? return
     p.list = []

@@ -50,6 +50,12 @@ pub fn paint_part(mut rgb: [u32], width: u32, height: u32, scale: f64, a: orng.h
     if !(scale > 0.0) { return }
     // Whole pixels, one more on each side.
     let part = (((a.x*scale).floor() - 1.0).max(0.0).to_u32(), ((a.y*scale).floor() - 1.0).max(0.0).to_u32(), (((a.x + a.w)*scale).ceil() + 1.0).to_u32(), (((a.y + a.h)*scale).ceil() + 1.0).to_u32())
+    paint_pixels(mut rgb, width, height, scale, part, v, live, ui, window)
+}
+
+/// The same for a rectangle in pixels: left, top, right, bottom. No pixel outside it is touched.
+pub fn paint_pixels(mut rgb: [u32], width: u32, height: u32, scale: f64, part: (u32, u32, u32, u32), v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) {
+    if !(scale > 0.0) { return }
     let p = page_part(mut rgb, width, height, scale, part, width.to_f64()/scale, height.to_f64()/scale, v, live, ui, .Paint, NO_EVENT)
     p.q.fill(p.rest, 0.0, p.look.panel, 1.0)
     window(mut p)

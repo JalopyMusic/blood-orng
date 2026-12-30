@@ -245,7 +245,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             if db(peak(sound)) < -80.0 { say("LOOK: the instrument stays silent when eight notes are played, 53 to 69, and eight drums, 36 to 49.")?; return 3 }
             std.sys.Fs.write("$folder/sound.wav", wav(sound, RATE, 1.0))?
             let top = tenth(db(peak(sound)))
-            say("Eight ${if drums { "drums" } else { "notes" }}, four soft and four loud. Highest peak $top dB (0 is full level).")?
+            say("Eight ${if drums { "drum notes" } else { "notes" }}, four soft and four loud. Highest peak $top dB (0 is full level).")?
             turn(path, cid, true, if drums { DRUMS } else { TUNE }, [], sound)?
             return 0
         }

@@ -1,0 +1,9 @@
+Package {
+    name: "patchbay"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.sound" }, Dep { name: "orng.page" }, Dep { name: "orng.pane" }]
+    ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_packet", "orng_tail",
+        "orng_open", "orng_clear", "orng_close", "orng_process_held",
+        "orng_window_open", "orng_window_close", "orng_window_size", "orng_window_event", "orng_window_paint", "orng_window_items", "orng_window_act", "orng_gesture"] }
+}

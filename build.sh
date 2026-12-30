@@ -65,5 +65,8 @@ if test "${1:-}" = --test; then
     echo 'Stereo samples and bypass fade match check/sound.blood.'
 fi
 echo
+# A project with a window of its own: a hand goes through it. What it finds is said, the plug-in stays.
+if test -f look.sh; then sh look.sh || echo "LOOK: the window does not work under a hand yet. The lines above say where." ; fi
 sh hear.sh
 sh next.sh
+if test -f look.sh; then echo "Nobody has seen the window yet. Open $out/pictures/opened.png and look: is it what your person asked for?"; fi

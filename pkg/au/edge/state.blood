@@ -71,7 +71,7 @@ fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native,
         let _ = orng.native.Native.add_8(u + RECALL, 1, ORDER)
         for i in 0..count(u) {
             // Planted 2: the first control is forgotten.
-            direct(u, i, if FAULT == 2 && i == 0 { first_value(u, 0) } else { gf(work + 512 + 8*i) })
+            direct(u, i, if (FAULT == 2 && i == 0) || (FAULT == 14 && switched(u, i)) { first_value(u, i) } else { gf(work + 512 + 8*i) })
         }
         // A change the host scheduled before this preset must not land on top of it.
         orng.native.Native.store_8(u + RECALL_TAIL, orng.native.Native.load_8(u + TAIL, ORDER), ORDER)

@@ -1,0 +1,121 @@
+namespace orng.pane
+
+// What a strict caller asks of the door. Each number in `faults` and `bad` is one thing that once went wrong.
+
+test "strict: a press at no place, Escape, two fingers and a refusal leave nothing open" {
+    let faults = 0u64
+    let k = host()
+    let g = k.at(0)
+    k.mouse(orng.vst3.WINDOW_PRESS,std.f64.NAN,g.1)
+    if k.used == 0 && k.again != 0 { faults += 1 }
+    if k.act(0,-1,orng.vst3.ACT_SET,0.75) != 1 { faults += 2 }
+    k.send(orng.vst3.WindowEvent {kind:orng.vst3.WINDOW_CANCEL_ALL})
+    k.values[0] = 0.5
+    let _ = k.words()
+    k.mouse(orng.vst3.WINDOW_PRESS,g.0,g.1)
+    k.mouse(orng.vst3.WINDOW_MOVE,g.0,g.1-30.0)
+    k.key(6)
+    if k.open.len() != 0 { faults += 4 }
+    k.mouse(orng.vst3.WINDOW_RELEASE,g.0,g.1)
+    if k.open.len() != 0 || k.words().contains("WRONG") { faults += 8 }
+    k.mouse(orng.vst3.WINDOW_PRESS,g.0,g.1)
+    k.mouse(orng.vst3.WINDOW_MOVE,g.0,g.1-20.0)
+    let b = k.at(101)
+    k.send(orng.vst3.WindowEvent {kind:orng.vst3.WINDOW_PRESS,pointer:9,touch:40.0,x:b.0,y:b.1})
+    k.send(orng.vst3.WindowEvent {kind:orng.vst3.WINDOW_RELEASE,pointer:9,touch:40.0,x:b.0,y:b.1})
+    if !k.open.contains(0) { faults += 16 }
+    k.open = []
+    k.values[0] = 0.75
+    let _ = k.words()
+    k.send(orng.vst3.WindowEvent {kind:orng.vst3.WINDOW_REFUSED,control:0})
+    k.mouse(orng.vst3.WINDOW_RELEASE,g.0,g.1)
+    if k.words() != "" || k.values[0] != 0.75 || k.again != 0 { faults += 32 }
+    if k.act(0,-1,orng.vst3.ACT_SET,std.f64.NAN) != 0 { faults += 64 }
+    k.values[2] = 0.1f32.to_f64()
+    let a = k.at(100)
+    k.drag(a,(a.0+50.0,a.1))
+    if k.values[2] != 0.2f32.to_f64() || k.open.len() != 0 { faults += 128 }
+    close(k.window)
+    assert faults == 0
+}
+test "strict: a press beside everything holds nothing, and a refusal's rest comes with the next picture" {
+    let bad = 0u64
+    let k = host()
+    k.mouse(orng.vst3.WINDOW_PRESS,20.0,12.0)
+    if k.used == 0 && k.again != 0 && k.act(0,-1,orng.vst3.ACT_SET,0.25) == 0 { bad += 1 }
+    close(k.window)
+    let live = Pane { width: W, height: H, spans: [10.0,4.0], window: lively }
+    let w = open(live)
+    let values = [0.1f32.to_f64(),0.25f64]
+    let list = Vec.filled(8, orng.vst3.WindowItem {})
+    let _ = items(live,w,mut list[..],values,[])
+    let a = list[0]
+    let held = false
+    for kind in [orng.vst3.WINDOW_PRESS,orng.vst3.WINDOW_MOVE,orng.vst3.WINDOW_REFUSED,orng.vst3.WINDOW_FRAME,orng.vst3.WINDOW_RELEASE] {
+        let r = orng.vst3.WindowReply.new()
+        let shift = if kind == orng.vst3.WINDOW_MOVE { 50.0 } else { 0.0 }
+        let _ = event(live,w,orng.vst3.WindowEvent {kind,control:0,pointer:1,button:1,x:a.x+a.w*0.5+shift,y:a.y+a.h*0.5+shift,width:W,height:H},values,[],mut r)
+        if kind == orng.vst3.WINDOW_REFUSED {
+            assert held && values[1] == 0.5
+            if r.edits > 0 { bad += 2 }
+            continue
+        }
+        for i in 0..r.edits.to_u64() {
+            let e = r.edit[i]
+            if e.control == 0 { continue }
+            if e.what == orng.vst3.EDIT_BEGIN { assert !held; held = true }
+            if e.what == orng.vst3.EDIT_PERFORM { assert held; values[1] = e.value.to_f32().to_f64() }
+            if e.what == orng.vst3.EDIT_END { assert held; held = false }
+        }
+    }
+    if held { bad += 4 }
+    if values[1] != 0.25 { bad += 8 }
+    close(w)
+    assert bad == 0
+}
+test "strict: no pixel outside the rectangle, at four scales" {
+    let k = host()
+    for scale in [1.0f64,1.25,1.5,2.0] {
+        let w = (W*scale).to_u32()
+        let h = (H*scale).to_u32()
+        let n = (w*h).to_u64()
+        let whole = Vec.filled(n,0u32)
+        assert paint(pane(),k.window,mut whole[..],w,h,0,0,w,h,scale,k.values[..],[]) == 1
+        for (l,t,r,b) in [(0u32,0u32,1u32,1u32),(45,32,308,190),(101,202,102,350),(w-1,h-1,w,h),(40,40,40,80),(w-5,h-5,w+7,h+2)] {
+            let part = Vec.filled(n,0xabcdefffu32)
+            let _ = paint(pane(),k.window,mut part[..],w,h,l,t,r,b,scale,k.values[..],[])
+            let outside = 0u64
+            let inside = 0u64
+            for i in 0..n {
+                let x = (i%w.to_u64()).to_u32()
+                let y = (i/w.to_u64()).to_u32()
+                if x >= l && x < r && y >= t && y < b { if part[i] != whole[i] { inside += 1 } }
+                else if part[i] != 0xabcdefff { outside += 1 }
+            }
+            assert outside == 0
+            assert inside == 0
+        }
+    }
+    close(k.window)
+}
+fn twins(mut p: orng.page.Page) { p.tools([orng.page.dial(0,"A",""),orng.page.dial(1,"B","")]) }
+test "strict: two fingers on two knobs, let go in either order" {
+    let model = Pane { width:W,height:H,spans:[1.0,1.0],window:twins }
+    for reverse in [true,false] {
+        let k = host()
+        close(k.window)
+        k.window = open(model)
+        let list = Vec.filled(4,orng.vst3.WindowItem {})
+        assert items(model,k.window,mut list[..],k.values[..],[]) == 2
+        for (kind,i) in [(orng.vst3.WINDOW_PRESS,0u64),(orng.vst3.WINDOW_PRESS,1),(orng.vst3.WINDOW_MOVE,1),(orng.vst3.WINDOW_MOVE,0),(orng.vst3.WINDOW_RELEASE,if reverse {1} else {0}),(orng.vst3.WINDOW_RELEASE,if reverse {0} else {1})] {
+            let a = list[i]
+            let r = orng.vst3.WindowReply.new()
+            let e = orng.vst3.WindowEvent {kind,pointer:0x100000001u64+i,touch:21.0,button:1,x:a.x+a.w*0.5,y:a.y+a.h*0.5-(if kind == orng.vst3.WINDOW_PRESS {0.0} else {18.0}),width:W,height:H}
+            assert event(model,k.window,e,k.values[..],[],mut r) == 1
+            k.hear(r)
+        }
+        if reverse { assert k.words() == "b0 b1 p1 p0 e1 e0 " } else { assert k.words() == "b0 b1 p1 p0 e0 e1 " }
+        assert k.open.len() == 0 && k.again == 0
+        close(k.window)
+    }
+}

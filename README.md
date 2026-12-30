@@ -166,7 +166,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window.
+Add `--from one-knob` to start with a single Mix knob, `--from stairwell` to start from the echo below, or `--from patchbay` for an effect with a [patch page](#a-patch-page-with-cables) as its window. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window.
 
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
@@ -280,6 +280,7 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.field`](pkg/field) | What is where in something larger than its window, and the hand on it: scroll, zoom, drag |
 | [`orng.song`](pkg/song) | Painters for songs, notes, waves and steps, for `orng.field` |
 | [`orng.window`](pkg/window) | A whole window of a plug-in from one list of controls: mouse, keys, wheel, VoiceOver, automation, and only what changed is painted |
+| [`orng.pane`](pkg/pane) | An `orng.page` as the window of a plug-in, saved with the song, with undo and automation |
 | [`orng.referee`](pkg/referee) | Uses your window like a hand and says in sentences what does not work |
 | [`orng.panel`](pkg/panel) | Moulded plastic, rubber, metal and glass under one lamp: pads, knobs, faders and displays like a hardware box |
 | [Five looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
@@ -288,7 +289,7 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
 
-Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 72 short programs that use them, one line about each.
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 73 short programs that use them, one line about each.
 
 `orng.draw` needs `orng.hands`, so take both. `orng.page` needs those two, `orng.field` and `orng.song`. [Holdfast](examples/holdfast) is drawn with them. The next chapter shows how a window works that does everything itself.
 
@@ -302,7 +303,24 @@ blood build patch.main --release --offline --frozen -o build/patch && build/patc
 
 The page is one function. It says which boxes and cables there are, and the board answers with what the hand did: `Place`, `Join`, `Cut`. What you do not carry out does not happen. Mouse, two fingers, wheel, zoom and arrows come with it, and Delete takes away the cable you clicked. To make it yours, change `NAMES` and `COLORS`, run the line again and look at the new picture. Each box needs its own name.
 
-**Not there yet:** the kit does not connect a page to a plug-in's window by itself. That takes the `orng_window` functions below, and your plug-in has to save where the boxes lie and which cables there are. Tried so far with made-up events only, not with real fingers and not with a screen reader.
+**In your own plug-in:** [`examples/patchbay`](examples/patchbay) is an effect with such a page as its window, a drive and an echo whose cables say what goes where. Start from it with
+
+```sh
+python3 new.py ../mypatch "My Patch" "Your Name" com.yourname.mypatch --from patchbay
+cd ../mypatch && sh build.sh && sh look.sh
+```
+
+Every box and every cable is a parameter of the music program, so they are saved with the song, and undo and automation work on them. [`orng.pane`](pkg/pane) does that. A plug-in has at most 256 parameters; four boxes with all their cables and three knobs take 19. In REAPER 7.86 on a Mac a script moved a box, pulled a cable, deleted it and turned a knob with made-up mouse and key events. One undo took each back, and the saved song opened again with the same 19 values. Not tried: a real hand, a screen reader, automation in a music program.
+
+### A curve you pull, and a loop
+
+[`checks/plot/window.blood`](checks/plot/window.blood) has a curve with three handles that move both ways, and a sound with a loop whose edges and middle you pull. Build it, let it pull its own handles, and look:
+
+```sh
+blood build plot.main --release --offline --frozen -o build/plot && build/plot build/plot.png
+```
+
+A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape come with it, and a screen reader finds each number by name. It works inside a plug-in like the patch page: give `orng.pane` a `window` that calls it.
 
 ### Use one library in your own Blood program
 

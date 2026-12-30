@@ -1,0 +1,10 @@
+Package {
+    name: "plot"
+    entry: "plot.main"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "orng.hands" }
+        Dep { name: "orng.page" }
+        Dep { name: "orng.referee" }
+    ]
+}

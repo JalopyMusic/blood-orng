@@ -54,6 +54,7 @@ blood build firstbounce.main --release --offline --frozen -o build/firstbounce &
 | miditempo, midiclock, miditimecode | The tempo is found in a jittering clock, a bar plays from a song position, and timecode is chased forwards and backwards |
 | midilearn, midifilter, midilayers | A learned fader waits until it meets the saved value, a filter lets through what it should, and a split may change while notes ring |
 | midinotes, midizone, midisend, midiafter | Two notes on one key stay two notes, with their own bend and pressure, under the pedal too |
+| plot | A hand pulls a handle in two directions at once, turns the wheel over it, and pulls the end of a loop. The numbers follow. From `orng.page` |
 | midipatch, midiid, midireplug | A bank waits for its program, a device says what it is, and a pulled cable leaves no note hanging |
 | midible, midibledump | Bluetooth MIDI packets, also across the wrap of their clock. No radio is used |
 | midiump, midibridge, mididump, midiname | MIDI 2 packets, their way to MIDI 1 and back, long dumps and names in several packets |

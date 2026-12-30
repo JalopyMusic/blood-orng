@@ -1,0 +1,384 @@
+namespace orng.pane
+
+// Two boxes with a cable, a knob and a choice, in a host that keeps what it is told.
+
+const W: f64 = 640.0
+const H: f64 = 400.0
+
+fn face(mut p: orng.page.Page) {
+    p.head(orng.page.Head { name: "Test" })
+    p.moves(orng.hands.area(600.0, 10.0, 20.0, 30.0)) // a lamp for the sound
+    p.tools([orng.page.dial(0, "Gain", "${(p.v[0]*100.0).round()}"), orng.page.choice(1, "Shape", ["Sine", "Saw", "Square"])])
+    let boxes: [orng.page.Thing; 2] = [
+        orng.page.Thing { id: 100, x: p.v[2], y: p.v[3], w: 2.0, name: "A", outs: ["Out"] }
+        orng.page.Thing { id: 101, x: p.v[4], y: p.v[5], w: 2.0, name: "B", ins: ["In"] }
+    ]
+    let wire = orng.page.Wire { from: 100, to: 101 }
+    let wires: Vec<orng.page.Wire> = if p.v[6] >= 0.5 { [wire] } else { [] }
+    let chosen: Option<u32> = if p.v[7] > 0.0 { .Some(p.v[7].to_u32()) } else { .None }
+    for d in p.board(orng.page.Board { chosen, cell: 50.0, ..orng.page.board(12.0, 5.0) }, boxes, wires[..]) {
+        match d.what {
+            .Choose => { p.v[7] = d.id.to_f64() }
+            .Clear => { p.v[7] = 0.0 }
+            .Place => { let i = ((d.id - 100)*2).to_u64(); p.v[2 + i] = d.x; p.v[3 + i] = d.y }
+            .Join => { p.v[6] = 1.0 }
+            .Cut => { p.v[6] = 0.0 }
+            _ => {}
+        }
+    }
+}
+fn pane() -> Pane { Pane { width: W, height: H, spans: [1.0, 2.0, 10.0, 4.0, 10.0, 4.0, 1.0], own: [0.0], window: face } }
+
+struct Host { window: u64, values: Vec<f64>, open: Vec<i32>, log: str, deaf: bool, used: u32, parts: u32, again: u32, clock: u64, wide: f64 }
+fn host() -> Host { Host { window: open(pane()), values: [0.5, 0.0, 0.1, 0.25, 0.6, 0.5, 0.0], open: [], log: "", deaf: false, used: 0, parts: 0, again: 0, clock: 1000, wide: W } }
+
+// Every begin has its end, nothing is performed outside of one, and every value is from 0 to 1.
+fn Host.hear(mut k: Host, r: orng.vst3.WindowReply) {
+    k.used = r.used
+    k.parts = r.parts
+    k.again = r.again
+    for i in 0..r.edits.to_u64() {
+        let e = r.edit[i]
+        if e.what == orng.vst3.EDIT_BEGIN {
+            if k.open.contains(e.control) { k.log = "${k.log}TWICE " }
+            k.open.push(e.control)
+            k.log = "${k.log}b${e.control} "
+        } else if e.what == orng.vst3.EDIT_PERFORM {
+            if !k.open.contains(e.control) || !(e.value >= 0.0 && e.value <= 1.0) { k.log = "${k.log}WRONG " }
+            k.log = "${k.log}p${e.control} "
+            if !k.deaf { k.values[e.control.to_u64()] = e.value.to_f32().to_f64() } // some hosts keep less
+        } else {
+            if !k.open.contains(e.control) { k.log = "${k.log}WRONG " }
+            k.open = [c for c in k.open if c != e.control]
+            k.log = "${k.log}e${e.control} "
+        }
+    }
+}
+fn Host.send(mut k: Host, e: orng.vst3.WindowEvent) {
+    let r = orng.vst3.WindowReply.new()
+    k.clock += 16000000
+    let _ = event(pane(), k.window, orng.vst3.WindowEvent { width: k.wide, height: H, time_ns: k.clock, ..e }, k.values[..], [], mut r)
+    // The edge drops what is asked for in the answer to these three.
+    if e.kind == orng.vst3.WINDOW_REFUSED || e.kind == orng.vst3.WINDOW_CHANGED || e.kind == orng.vst3.WINDOW_RESIZED { r.edits = 0 }
+    k.hear(r)
+}
+fn Host.mouse(mut k: Host, kind: u32, x: f64, y: f64) { k.send(orng.vst3.WindowEvent { kind, pointer: 1, button: 1, clicks: 1, x, y }) }
+fn Host.key(mut k: Host, key: i32) { k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_DOWN, key }); k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_UP, key }) }
+fn Host.drag(mut k: Host, a: (f64, f64), b: (f64, f64)) {
+    k.mouse(orng.vst3.WINDOW_PRESS, a.0, a.1)
+    k.mouse(orng.vst3.WINDOW_MOVE, (a.0 + b.0)*0.5, (a.1 + b.1)*0.5)
+    k.mouse(orng.vst3.WINDOW_MOVE, b.0, b.1)
+    k.mouse(orng.vst3.WINDOW_RELEASE, b.0, b.1)
+}
+fn Host.list(k: Host) -> Vec<orng.vst3.WindowItem> {
+    let out = Vec.filled(64, orng.vst3.WindowItem {})
+    let n = items(pane(), k.window, mut out[..], k.values[..], [])
+    [out[i] for i in 0..n.to_u64()]
+}
+fn Host.at(k: Host, id: u32) -> (f64, f64) { for i in k.list() { if i.id == id { return (i.x + i.w*0.5, i.y + i.h*0.5) } }; (-1.0, -1.0) }
+fn Host.words(mut k: Host) -> str { let s = k.log.clone(); k.log = ""; s }
+fn Host.act(mut k: Host, id: u32, option: i32, what: u32, value: f64) -> i32 {
+    let r = orng.vst3.WindowReply.new()
+    let done = act(pane(), k.window, id, option, what, value, k.values[..], mut r)
+    k.hear(r)
+    done
+}
+const OUT: u32 = 0x40000000 + 100*64
+const IN: u32 = 0x40000000 + 101*64 + 32
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.00001 }
+
+test "a box that is moved is one edit of its two numbers, on whole places, and may be moved back exactly" {
+    let k = host()
+    let a = k.at(100)
+    k.drag(a, (a.0 + 100.0, a.1 + 50.0))
+    assert k.words() == "b2 p2 b3 p3 e2 e3 "
+    assert near(k.values[2], 0.3) && near(k.values[3], 0.5)
+    k.drag((a.0 + 100.0, a.1 + 50.0), a)
+    assert k.words() == "b2 p2 b3 p3 e2 e3 " && near(k.values[2], 0.1) && near(k.values[3], 0.25)
+    assert k.open.len() == 0
+    close(k.window)
+}
+
+test "a cable is laid with the hand, and taken away with the Delete key of a host that names no letter" {
+    let k = host()
+    let (from, to) = (k.at(OUT), k.at(IN))
+    k.drag(from, to)
+    assert k.words() == "b6 p6 e6 " && k.values[6] == 1.0
+    let mid = ((from.0 + to.0)*0.5, (from.1 + to.1)*0.5)
+    for key in [22i32, 1] {
+        k.values[6] = 1.0
+        k.mouse(orng.vst3.WINDOW_PRESS, mid.0, mid.1)
+        k.mouse(orng.vst3.WINDOW_RELEASE, mid.0, mid.1)
+        assert k.words() == ""
+        k.key(key)
+        assert k.words() == "b6 p6 e6 " && k.values[6] == 0.0
+    }
+    close(k.window)
+}
+
+test "a knob is held from the press on, and two fingers hold two things" {
+    let k = host()
+    let g = k.at(0)
+    k.mouse(orng.vst3.WINDOW_PRESS, g.0, g.1)
+    assert k.words() == "b0 "
+    k.mouse(orng.vst3.WINDOW_MOVE, g.0, g.1 - 20.0)
+    assert k.words() == "p0 "
+    let b = k.at(101)
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_PRESS, pointer: 9, touch: 40.0, x: b.0, y: b.1 })
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_RELEASE, pointer: 9, touch: 40.0, x: b.0, y: b.1 })
+    assert k.words() == ""
+    k.mouse(orng.vst3.WINDOW_RELEASE, g.0, g.1 - 20.0)
+    assert k.words() == "e0 " && k.values[0] > 0.5
+    close(k.window)
+}
+
+test "a choice of three comes to the host as 0, a half and 1, also by key and wheel" {
+    let k = host()
+    let all = k.list()
+    let last = all[0]
+    for i in all { if i.id == 1 && i.option == 2 { last = i } }
+    k.drag((last.x + last.w*0.5, last.y + last.h*0.5), (last.x + last.w*0.5, last.y + last.h*0.5))
+    assert k.words() == "b1 p1 e1 " && k.values[1] == 1.0
+    k.values[1] = 0.5
+    let on = 9
+    for i in k.list() { if i.id == 1 && (i.flags & orng.vst3.ITEM_SELECTED) != 0 { on = i.option } }
+    assert on == 1
+    let g = k.at(0)
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_WHEEL, pointer: 1, x: g.0, y: g.1, dy: -40.0 })
+    assert k.words() == "b0 p0 e0 " && k.used == 1 && near(k.values[0], 0.51)
+    close(k.window)
+}
+
+test "whatever interrupts a hand, every edit has its end" {
+    for how in [orng.vst3.WINDOW_CANCEL, orng.vst3.WINDOW_CANCEL_ALL, orng.vst3.WINDOW_RELEASE] {
+        for bad in [0.0f64, std.f64.NAN] {
+            for id in [0u32, 100, OUT] {
+                let k = host()
+                let a = k.at(id)
+                k.mouse(orng.vst3.WINDOW_PRESS, a.0, a.1)
+                k.mouse(orng.vst3.WINDOW_MOVE, a.0 + 30.0, a.1 - 25.0)
+                k.send(orng.vst3.WindowEvent { kind: how, pointer: 1, x: a.0 + bad, y: a.1, dx: bad })
+                assert k.open.len() == 0
+                k.drag(k.at(0), (k.at(0).0, 5.0))
+                assert k.open.len() == 0 && k.values[0] > 0.5
+                close(k.window)
+            }
+        }
+    }
+}
+
+test "the host refuses, keeps its own value, and the next edit begins anew" {
+    let k = host()
+    let g = k.at(0)
+    k.mouse(orng.vst3.WINDOW_PRESS, g.0, g.1)
+    k.mouse(orng.vst3.WINDOW_MOVE, g.0, g.1 - 10.0)
+    assert k.words() == "b0 p0 "
+    k.values[0] = 0.9 // its own
+    k.open = []
+    k.deaf = true
+    let _ = k.words()
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_REFUSED, control: 0 })
+    k.mouse(orng.vst3.WINDOW_MOVE, g.0, g.1 - 30.0)
+    k.mouse(orng.vst3.WINDOW_RELEASE, g.0, g.1 - 30.0)
+    assert k.words() == "" && k.values[0] == 0.9
+    k.deaf = false
+    k.values[0] = 0.5
+    k.drag(g, (g.0, g.1 - 30.0))
+    assert k.values[0] > 0.5 && k.open.len() == 0
+    close(k.window)
+}
+
+test "undo and automation in the host move boxes and cables in the picture" {
+    let k = host()
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_CHANGED })
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_CHANGED })
+    assert k.parts == 0
+    let a = k.at(100)
+    k.values[2] = 0.3
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_CHANGED, control: 2 })
+    assert k.parts > 0 && near(k.at(100).0, a.0 + 100.0) && k.words() == ""
+    k.values[6] = 1.0
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_CHANGED, control: 6 })
+    assert k.parts > 0
+    let connected = false
+    for i in k.list() { if i.id == IN { connected = i.words[..i.words_bytes.to_u64()] == b"Connected" } }
+    assert connected
+    close(k.window)
+}
+
+test "a helper sets, steps and presses, joins two sockets, and waits while a hand is there" {
+    let k = host()
+    assert k.act(0, -1, orng.vst3.ACT_SET, 0.8) == 1 && k.words() == "b0 p0 e0 " && near(k.values[0], 0.8)
+    assert k.act(0, -1, orng.vst3.ACT_LESS, 0.0) == 1 && k.values[0] < 0.8
+    let _ = k.words()
+    assert k.act(1, 1, orng.vst3.ACT_PRESS, 0.0) == 1 && k.words() == "b1 p1 e1 " && k.values[1] == 0.5
+    assert k.act(OUT, -1, orng.vst3.ACT_PRESS, 0.0) == 1 && k.words() == ""
+    assert k.act(IN, -1, orng.vst3.ACT_PRESS, 0.0) == 1 && k.words() == "b6 p6 e6 " && k.values[6] == 1.0
+    assert k.act(100, -1, orng.vst3.ACT_FOCUS, 0.0) == 1
+    let on = 0u32
+    for i in k.list() { if (i.flags & orng.vst3.ITEM_FOCUSED) != 0 { on = i.id } }
+    assert on == 100
+    for bad in [std.f64.NAN, std.f64.INFINITY] { assert k.act(0, -1, orng.vst3.ACT_SET, bad) == 0 }
+    assert k.act(0, -1, orng.vst3.ACT_PRESS, 0.0) == 0 && k.act(77, -1, orng.vst3.ACT_PRESS, 0.0) == 0
+    let g = k.at(0)
+    k.mouse(orng.vst3.WINDOW_PRESS, g.0, g.1)
+    assert k.act(1, 0, orng.vst3.ACT_PRESS, 0.0) == 0
+    k.mouse(orng.vst3.WINDOW_RELEASE, g.0, g.1)
+    close(k.window)
+}
+
+test "a part painted again is the whole picture again, and nothing beside the part is touched" {
+    let k = host()
+    let (w, h) = (960u32, 600u32)
+    let n = (w*h).to_u64()
+    let whole = Vec.filled(n, 0u32)
+    assert paint(pane(), k.window, mut whole[..], w, h, 0, 0, w, h, 1.5, k.values[..], []) == 1
+    let part = Vec.filled(n, 7u32)
+    assert paint(pane(), k.window, mut part[..], w, h, 101, 203, 555, 407, 1.5, k.values[..], []) == 1
+    let wrong = 0u64
+    for i in 0..n {
+        let (x, y) = ((i % w.to_u64()).to_u32(), (i/w.to_u64()).to_u32())
+        let inside = x >= 101 && x < 555 && y >= 203 && y < 407
+        if part[i] != (if inside { whole[i] } else { 7u32 }) { wrong += 1 }
+    }
+    assert wrong == 0
+    assert paint(pane(), 999999, mut part[..], w, h, 0, 0, w, h, 1.5, k.values[..], []) == 0
+    close(k.window)
+}
+
+fn doubled(mut p: orng.page.Page) { p.tools([orng.page.dial(0, "A", ""), orng.page.dial(0, "B", "")]) }
+test "a page that is not sound is named and not opened, and too few values change nothing" {
+    let bad = pane()
+    bad.window = doubled
+    assert hostable(bad) == "two controls have the same ID" && open(bad) == 0
+    bad = pane()
+    bad.spans[3] = 0.0
+    assert hostable(bad) == "span 3 is not a number above 0" && open(bad) == 0
+    assert hostable(pane()) == ""
+    let k = host()
+    let r = orng.vst3.WindowReply.new()
+    assert event(pane(), k.window, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_PRESS }, [0.5], [], mut r) == 0 && r.edits == 0
+    close(k.window)
+}
+
+test "a place on the grid is a whole number again, also from a host that keeps 32 bits" {
+    for i in 0..11u32 {
+        let kept = (i.to_f64()/10.0).to_f32().to_f64()
+        assert seen(pane(), [0.0f64, 0.0, kept, 0.0, 0.0, 0.0, 0.0], [])[2] == i.to_f64()
+    }
+    assert seen(pane(), [0.0f64, 0.0, 0.123456, 0.0, 0.0, 0.0, 0.0], [])[2] == 0.123456*10.0
+}
+
+test "what is under the pointer is told apart, and no more when the pointer has left" {
+    let k = host()
+    let g = k.at(0)
+    k.mouse(orng.vst3.WINDOW_MOVE, 5.0, 5.0)
+    k.mouse(orng.vst3.WINDOW_MOVE, 6.0, 5.0)
+    assert k.parts == 0
+    k.mouse(orng.vst3.WINDOW_MOVE, g.0, g.1)
+    assert k.parts > 0
+    k.mouse(orng.vst3.WINDOW_LEAVE, 0.0, 0.0)
+    assert k.parts > 0 && k.words() == ""
+    close(k.window)
+}
+
+test "two fingers on a trackpad zoom the board" {
+    let k = host()
+    let gap = k.at(101).0 - k.at(100).0
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_ZOOM, pointer: 1, x: 300.0, y: 200.0, zoom: 1.6 })
+    assert k.used == 1 && k.at(101).0 - k.at(100).0 > gap*1.2 && k.words() == ""
+    close(k.window)
+}
+
+test "a box held at the edge brings the board along, picture by picture, and only as long as it is held" {
+    let k = host()
+    k.wide = 320.0
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_RESIZED })
+    let a = k.at(100)
+    let b = k.at(IN)
+    k.mouse(orng.vst3.WINDOW_PRESS, a.0, a.1)
+    k.mouse(orng.vst3.WINDOW_MOVE, 200.0, a.1)
+    k.mouse(orng.vst3.WINDOW_MOVE, 312.0, a.1 + 100.0)
+    assert k.again == 1
+    for i in 0..10 { k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME }) }
+    assert k.at(IN).0 < b.0 - 5.0 && k.again == 1
+    k.mouse(orng.vst3.WINDOW_RELEASE, 312.0, a.1 + 100.0)
+    assert k.again == 0 && k.open.len() == 0
+    let c = k.at(IN)
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME })
+    assert k.at(IN).0 == c.0
+    close(k.window)
+}
+
+test "a new level paints its lamp again, the same level nothing" {
+    let k = host()
+    k.send(orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_CHANGED })
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME, width: W, height: H }
+    for (level, parts) in [(0.5f64, 1u32), (0.5, 0), (0.0, 1)] {
+        let r = orng.vst3.WindowReply.new()
+        assert event(pane(), k.window, e, k.values[..], [level], mut r) == 1 && r.parts == parts
+        if parts == 1 { assert r.part[0] == [600, 10, 620, 40] }
+    }
+    close(k.window)
+}
+
+// A board that tells every movement, not only where the hand lets go.
+fn lively(mut p: orng.page.Page) {
+    let box: [orng.page.Thing; 1] = [orng.page.Thing { id: 100, x: p.v[0], y: p.v[1], w: 2.0, name: "A" }]
+    for d in p.board(orng.page.Board { live: true, chosen: .Some(100), cell: 50.0, ..orng.page.board(12.0, 5.0) }, box, []) { if d.what == .Place { p.v[0] = d.x; p.v[1] = d.y } }
+}
+test "a refusal while a box moves: the refused number is left alone, the other one goes back and ends" {
+    for has in [0.1f64, 0.3] {
+        let live = Pane { width: W, height: H, spans: [10.0, 4.0], window: lively }
+        let w = open(live)
+        let values = [0.1f64, 0.25]
+        let at = (0.0f64, 0.0f64)
+        let list = Vec.filled(8, orng.vst3.WindowItem {})
+        let _ = items(live, w, mut list[..], values, [])
+        at = (list[0].x + list[0].w*0.5, list[0].y + list[0].h*0.5)
+        let log = ""
+        let before = 0u32
+        for (kind, control, x, y) in [(orng.vst3.WINDOW_PRESS, -1i32, 0.0f64, 0.0f64), (orng.vst3.WINDOW_MOVE, -1, 100.0, 50.0), (orng.vst3.WINDOW_REFUSED, 0, 0.0, 0.0), (orng.vst3.WINDOW_FRAME, -1, 0.0, 0.0), (orng.vst3.WINDOW_RELEASE, -1, 100.0, 50.0)] {
+            let r = orng.vst3.WindowReply.new()
+            if kind == orng.vst3.WINDOW_REFUSED { values[0] = has } // what it was, or another one
+            let _ = event(live, w, orng.vst3.WindowEvent { kind, control, pointer: 1, button: 1, x: at.0 + x, y: at.1 + y, width: W, height: H }, values, [], mut r)
+            if before == orng.vst3.WINDOW_REFUSED { assert r.parts > 0 } // what went back is painted
+            before = kind
+            // The edge drops what is asked for in the answer to a refusal.
+            if kind == orng.vst3.WINDOW_REFUSED { r.edits = 0 }
+            for i in 0..r.edits.to_u64() {
+                let e = r.edit[i]
+                if e.what == orng.vst3.EDIT_PERFORM { values[e.control.to_u64()] = e.value }
+                log = "$log${["", "b", "p", "e"][e.what.to_u64()]}${e.control} "
+            }
+            log = "$log| "
+        }
+        assert log == "| b0 p0 b1 p1 | | p1 e1 | | "
+        assert values[1] == 0.25 && values[0] == has
+        close(w)
+    }
+}
+
+fn twoway(mut p: orng.page.Page) { let a = p.plot(0.0, [], []); p.handles(a, [orng.page.handle("Low", orng.page.way(0, "Frequency", ""), orng.page.way(1, "Gain", ""))]) }
+test "a handle that moves both ways is one hand on two parameters, held from the press on" {
+    let two = Pane { width: W, height: H, spans: [1.0, 1.0], window: twoway }
+    let w = open(two)
+    let values = [0.5f64, 0.5]
+    let list = Vec.filled(8, orng.vst3.WindowItem {})
+    assert items(two, w, mut list[..], values, []) == 2
+    let (x, y) = (list[0].x + list[0].w*0.5, list[0].y + list[0].h*0.5)
+    let log = ""
+    for (kind, dx, dy) in [(orng.vst3.WINDOW_PRESS, 0.0f64, 0.0f64), (orng.vst3.WINDOW_MOVE, 40.0, 0.0), (orng.vst3.WINDOW_MOVE, 40.0, -30.0), (orng.vst3.WINDOW_RELEASE, 40.0, -30.0)] {
+        let r = orng.vst3.WindowReply.new()
+        let _ = event(two, w, orng.vst3.WindowEvent { kind, pointer: 1, button: 1, x: x + dx, y: y + dy, width: W, height: H }, values, [], mut r)
+        for i in 0..r.edits.to_u64() {
+            let e = r.edit[i]
+            if e.what == orng.vst3.EDIT_PERFORM { values[e.control.to_u64()] = e.value }
+            log = "$log${["", "b", "p", "e"][e.what.to_u64()]}${e.control} "
+        }
+        log = "$log| "
+    }
+    assert log == "b0 b1 | p0 | p1 | e0 e1 | "
+    assert values[0] > 0.5 && values[1] > 0.5
+    close(w)
+}

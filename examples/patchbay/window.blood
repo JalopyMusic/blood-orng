@@ -1,0 +1,53 @@
+namespace patchbay
+
+// The window: three knobs, and boxes with cables. `p.v` holds the parameters in the order of CONTROLS, then what is chosen.
+
+const NAMES: [str; 4] = ["In", "Drive", "Echo", "Out"]
+const COLORS: [u32; 4] = [0x8a8f98, 0xd9803a, 0x5b82c9, 0x8a8f98]
+// Which box each cable goes from and to, in the order of the parameters.
+const ROUTES: [orng.page.Wire; 7] = [
+    orng.page.Wire { from: 0, to: 1 }, orng.page.Wire { from: 0, to: 2 }, orng.page.Wire { from: 0, to: 3 },
+    orng.page.Wire { from: 1, to: 2 }, orng.page.Wire { from: 1, to: 3 }, orng.page.Wire { from: 2, to: 1 }, orng.page.Wire { from: 2, to: 3 }
+]
+const CHOSEN: u64 = COUNT // 0 when no box is chosen, else its number plus 1
+
+fn pane() -> orng.pane.Pane {
+    let spans = Vec.filled(COUNT, 1.0f64)
+    for i in 0..4u64 { spans[ACROSS + i] = 10.0; spans[DOWN + i] = 4.0 }
+    orng.pane.Pane { width: 800.0, height: 480.0, spans, own: [0.0], window: page }
+}
+
+fn page(mut p: orng.page.Page) {
+    let boxes: Vec<orng.page.Thing> = []
+    for i in 0..4u64 {
+        boxes.push(orng.page.Thing { id: 100 + i.to_u32(), x: p.v[ACROSS + i], y: p.v[DOWN + i], w: 2.0, name: NAMES[i], color: .Some(COLORS[i])
+            ins: if i == 0 { [] } else { ["In"] }, outs: if i == 3 { [] } else { ["Out"] } })
+    }
+    let cables: Vec<orng.page.Wire> = []
+    for i in 0..7u64 { if p.v[CABLES + i] >= 0.5 { cables.push(route(100, ROUTES[i])) } }
+    let chosen: Option<u32> = if p.v[CHOSEN] > 0.0 { .Some(p.v[CHOSEN].to_u32() + 99) } else { .None }
+
+    p.head(orng.page.Head { name: "Patchbay" })
+    p.tools([
+        orng.page.dial(DIRT.to_u32(), "Dirt", "${(p.v[DIRT]*100.0).round().to_i64()} %")
+        orng.page.dial(TIME.to_u32(), "Time", "${orng.vst3.real(CONTROLS[TIME], p.v[TIME]).round().to_i64()} ms")
+        orng.page.dial(REPEATS.to_u32(), "Repeats", "${(p.v[REPEATS]*100.0).round().to_i64()} %")
+    ])
+    for d in p.board(orng.page.Board { chosen, cell: 60.0, hint: "Pull a cable from one dot to another", ..orng.page.board(12.0, 5.0) }, boxes[..], cables[..]) {
+        match d.what {
+            .Choose => { p.v[CHOSEN] = (d.id - 99).to_f64() }
+            .Clear => { p.v[CHOSEN] = 0.0 }
+            .Place => { let i = (d.id - 100).to_u64(); p.v[ACROSS + i] = d.x; p.v[DOWN + i] = d.y }
+            .Join => { plug(mut p, d.wire, 1.0) }
+            .Cut => { plug(mut p, d.wire, 0.0) }
+            _ => {}
+        }
+    }
+}
+
+// The numbers of the boxes begin at 100, past those of the knobs.
+fn route(first: u32, w: orng.page.Wire) -> orng.page.Wire { orng.page.Wire { from: first + w.from, to: first + w.to } }
+fn plug(mut p: orng.page.Page, w: orng.page.Wire, on: f64) { for i in 0..7u64 { if route(100, ROUTES[i]) == w { p.v[CABLES + i] = on } } }
+
+// What the host has at first, for a look at the window without a host.
+fn start() -> Vec<f64> { [CONTROLS[i].initial for i in 0..COUNT] }

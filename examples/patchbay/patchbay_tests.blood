@@ -1,0 +1,48 @@
+namespace patchbay
+
+fn run(cables: [f64; 7], dirt: f64, repeats: f64, seconds: f64, input: fn(u64) -> f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let p = start()
+    p[DIRT] = dirt
+    p[REPEATS] = repeats
+    for i in 0..7u64 { p[CABLES + i] = cables[i] }
+    let built: Option<Sound> = try build(8000.0)
+    if built is .Some(s) {
+        for i in 0..(seconds*8000.0).to_u64() {
+            let x = input(i)
+            out.push(stereo(mut s, orng.vst3.Frame { left: x, right: x, offset: i, rate: 8000.0, value: 0.0 }, p[..], []).left)
+        }
+    }
+    move out
+}
+fn tone(i: u64) -> f64 { 0.5*std.f64.sin(i.to_f64()*0.3) }
+fn click(i: u64) -> f64 { if i == 100 { 0.5 } else { 0.0 } }
+
+test "the sound goes where the cables go" {
+    // In, Drive, Echo, Out: 0 to 1, 0 to 2, 0 to 3, 1 to 2, 1 to 3, 2 to 1, 2 to 3.
+    for x in run([0.0f64; 7], 0.5, 0.5, 1.0, tone) { assert x == 0.0 }
+    for x in run([1.0f64, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0], 0.5, 0.5, 1.0, tone) { assert x == 0.0 }
+    let straight = run([0.0f64, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], 0.5, 0.5, 1.0, tone)
+    for i in 40..straight.len() { assert straight[i] == tone(i) }
+    // The echo alone is silent until its time, 375 ms, has passed.
+    let echo = run([0.0f64, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], 0.5, 0.5, 1.0, click)
+    let first = 0u64
+    for i in 0..echo.len() { if first == 0 && echo[i].abs() > 0.001 { first = i } }
+    assert first >= 3090 && first <= 3110
+}
+
+test "the drive in a circle with the echo stays within bounds" {
+    let top = 0.0f64
+    for x in run([1.0f64, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], 1.0, 1.0, 20.0, tone) { assert x.is_finite(); top = top.max(x.abs()) }
+    assert top > 0.5 && top < 8.0
+}
+
+test "the window opens, and every cable of the window has its parameter" {
+    assert orng.pane.hostable(pane()) == "" && start().len() == COUNT && pane().spans.len() == COUNT
+    for i in 0..7u64 {
+        let w = ROUTES[i]
+        assert CONTROLS[CABLES + i].name == "${NAMES[w.from.to_u64()]} to ${NAMES[w.to.to_u64()]}"
+    }
+    for i in 0..4u64 { assert CONTROLS[ACROSS + i].high == pane().spans[ACROSS + i] && CONTROLS[DOWN + i].high == pane().spans[DOWN + i] }
+    assert orng.pane.spilled(pane(), start()[..], 600.0, 360.0) == ""
+}
