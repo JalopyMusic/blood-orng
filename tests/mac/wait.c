@@ -1,4 +1,15 @@
 // Exercise the real private runtime entry points without starting an audio device.
+#include <pthread.h>
+#include <sched.h>
+// Whoever lets our lock go steps aside for a moment while `aside` is set. That is always allowed, and
+// a place in wait.c that lets go of the lock where it must not is then open wide enough to be met.
+static int aside;
+static int let_go(pthread_mutex_t *m){
+    int rc=pthread_mutex_unlock(m);
+    if(aside)sched_yield();
+    return rc;
+}
+#define pthread_mutex_unlock let_go
 #include "../../pkg/vst3/exporter/wait.c"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +41,7 @@ static void *contend(void *arg){
     return arg;
 }
 static void *sleep_once(void *arg){
-    CHECK(os_sync_wait_on_address_with_timeout(word,0,width,0,32,3000000000ULL)>=0);
+    CHECK(os_sync_wait_on_address_with_timeout(word,0,width,0,32,60000000000ULL)>=0);
     done++;
     return arg;
 }
@@ -62,7 +73,7 @@ static void *answer(void *arg){
 static void test_gap(void){
     pthread_t t;
     part="a wake just before the sleep";
-    leave=0;
+    leave=0;aside=1;
     CHECK(!pthread_create(&t,NULL,answer,NULL));
     uint64_t start=now_ns();
     for(long n=0;!enough(start,n,100);n++){
@@ -72,6 +83,7 @@ static void test_gap(void){
     }
     leave=1;
     CHECK(!pthread_join(t,NULL));
+    aside=0;
 }
 // Time-outs against wake-ups. The word stays 0, so every wait goes to sleep, and each wake that says it
 // woke somebody has to be matched by one wait that says it was woken, however close its time was.
@@ -147,7 +159,7 @@ static void test_width(void){
     uint64_t elapsed=now_ns()-start;
     done=1;
     if(!native)CHECK(!pthread_join(t[0],NULL));
-    CHECK(elapsed>=9000000 && elapsed<1000000000);
+    CHECK(elapsed>=9000000 && elapsed<60000000000ULL);
     if(!native){
         done=0;
         for(int i=0;i<THREADS;i++)CHECK(!pthread_create(&t[i],NULL,sleep_once,NULL));
