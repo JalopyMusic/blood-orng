@@ -181,6 +181,31 @@ if (cd "$product" && sh au.sh >"$out/product-au.log" 2>&1) && grep -q '^Same sam
 else
     say "FAIL sh au.sh in a product made with new.py, see $out/product-au.log"; tail -n 5 "$out/product-au.log"; status=1
 fi
+# A sandbox can keep macOS from loading any Audio Unit, as the default one of some coding
+# agents does. Then nothing was tested, and sh au.sh has to say so: no success, and no word
+# against the plug-in. A unit that is broken still has to fail, inside and outside.
+closed='(version 1)(allow default)(deny mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))'
+if ! /usr/bin/sandbox-exec -p "$closed" /usr/bin/true 2>/dev/null; then
+    say "not run: sh au.sh in a closed sandbox. These checks run in a sandbox already, and macOS allows no second."
+else
+    before=$(shasum "$product/build/mylevel.component/Contents/MacOS/mylevel" 2>/dev/null || true)
+    answer=0
+    (cd "$product" && /usr/bin/sandbox-exec -p "$closed" sh au.sh >"$out/product-closed.log" 2>&1 </dev/null) || answer=$?
+    if test "$answer" = 3 && grep -q '^NOT TESTED' "$out/product-closed.log" && ! grep -q 'disagree\|Same samples' "$out/product-closed.log" &&
+        test "$before" = "$(shasum "$product/build/mylevel.component/Contents/MacOS/mylevel" 2>/dev/null || true)"; then
+        say "in a closed sandbox sh au.sh says NOT TESTED, ends with 3 and leaves the last unit alone"
+    else
+        say "FAIL sh au.sh in a closed sandbox, exit $answer, see $out/product-closed.log"; status=1
+    fi
+    answer=0
+    /usr/bin/sandbox-exec -p "$closed" "$out/dualgain-host" "$out/dualgain-vst3/dualgain.vst3/Contents/MacOS/dualgain" "$out/dualgain-vst3/dualgain.vst3/Contents/MacOS/dualgain" >"$out/closed-broken.log" 2>&1 || answer=$?
+    if test "$answer" = 2; then say "caught in a closed sandbox too: a program that is no Audio Unit"
+    else say "FAIL a program that is no Audio Unit ends with $answer in a closed sandbox"; status=1; fi
+fi
+answer=0
+(cd "$product" && ORNG_FAULT=1 sh au.sh >"$out/product-fault.log" 2>&1 </dev/null) || answer=$?
+if test "$answer" = 1 && grep -q 'disagree' "$out/product-fault.log"; then say "caught by sh au.sh: every edit lands at the block start"
+else say "FAIL sh au.sh with a planted fault, exit $answer, see $out/product-fault.log"; status=1; fi
 # Most checks turn the first knob, some turn all. It may have any range, also one
 # without 0 to 100 in it, and there may be 2 to 32 controls. In the last product
 # another switch stands before the bypass.

@@ -1168,6 +1168,9 @@ static void run(const char *name, void (*test)(void), const char *only) {
     printf("%s %s\n", failures == before ? "PASS" : "FAIL", name);
     fflush(stdout);
 }
+// Makes nothing. It only shows whether macOS takes any Audio Unit at all here.
+static AudioComponentPlugInInterface *nobody(const AudioComponentDescription *d) { (void)d; return NULL; }
+// Ends with 0: all right, 1: a check failed, 2: the unit cannot be loaded, 3: no unit can be tested here.
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: host UNIT-PROGRAM|linked VST3-PROGRAM [test]\n"); return 2; }
     vst3_path = argv[2];
@@ -1194,7 +1197,15 @@ int main(int argc, char **argv) {
     probe->Close(probe); // never opened: only asked which kind it is
     d.componentFlags = kAudioComponentFlag_SandboxSafe; // As its Info.plist says. In some sandboxes macOS opens no other.
     component = AudioComponentRegister(&d, CFSTR("ORNG: Under test"), 0x100, factory);
-    if (!component) { fprintf(stderr, "could not register the factory in this process\n"); return 2; }
+    if (!component) {
+        AudioComponentDescription empty = {kAudioUnitType_Effect, 'None', 'OrnG', kAudioComponentFlag_SandboxSafe, 0};
+        if (!AudioComponentRegister(&empty, CFSTR("ORNG: Nobody"), 0x100, nobody)) {
+            fprintf(stderr, "macOS registers no Audio Unit in this process, not even an empty one\n");
+            return 3;
+        }
+        fprintf(stderr, "could not register the factory in this process\n");
+        return 2;
+    }
     Rig *r = rig_new(48000, 2, 512);
     if (!r) { fprintf(stderr, "could not open an instance\n"); return 2; }
     UInt32 size = sizeof ids;
