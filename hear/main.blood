@@ -87,12 +87,15 @@ fn through(path: str, cid: [u8; 16], rate: u32, dry: [f32], block: u64, edits: [
     lined
 }
 
-fn played(path: str, cid: [u8; 16], edits: [(u32, f64)]) -> Vec<f32>
+const TUNE: [i16; 8] = [57i16, 60, 64, 69, 53, 57, 60, 65]
+// Where a drum machine listens: kick, snare, hat, clap, kick, tom, open hat, cymbal.
+const DRUMS: [i16; 8] = [36i16, 38, 42, 39, 36, 45, 46, 49]
+
+fn played(path: str, cid: [u8; 16], edits: [(u32, f64)], pitches: [i16; 8]) -> Vec<f32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
     let synth = orng.vst3host.instrument(path, cid, RATE, 480)?
     defer orng.vst3host.Instance.close(move synth)
     for e in edits { synth.edit(e.0, e.1)? }
-    let pitches = [57i16, 60, 64, 69, 53, 57, 60, 65]
     let sound: Vec<f32> = []
     let out = Vec.filled(960, 0.0f32)
     for b in 0..800u64 {
@@ -146,7 +149,7 @@ fn draw(before: [f32], after: [f32]) -> Picture {
 }
 
 // Every knob at both ends: it must stay sane, and it should do something.
-fn turn(path: str, cid: [u8; 16], synth: bool, dry: [f32], normal: [f32])
+fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], normal: [f32])
     needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let fx = if synth { orng.vst3host.instrument(path, cid, RATE, 480)? } else { orng.vst3host.load(path, cid, RATE, 480)? }
     defer orng.vst3host.Instance.close(move fx)
@@ -163,8 +166,8 @@ fn turn(path: str, cid: [u8; 16], synth: bool, dry: [f32], normal: [f32])
         let range = "$low to $high$gap$unit"
         let start = "$now$gap$unit"
         say("  $name: $start (from $range)")?
-        let least = if synth { played(path, cid, [(p.id, 0.0)])? } else { through(path, cid, RATE, dry, 480, [(p.id, 0.0)])? }
-        let most = if synth { played(path, cid, [(p.id, 1.0)])? } else { through(path, cid, RATE, dry, 480, [(p.id, 1.0)])? }
+        let least = if synth { played(path, cid, [(p.id, 0.0)], pitches)? } else { through(path, cid, RATE, dry, 480, [(p.id, 0.0)])? }
+        let most = if synth { played(path, cid, [(p.id, 1.0)], pitches)? } else { through(path, cid, RATE, dry, 480, [(p.id, 1.0)])? }
         let down = against(least, normal)
         let up = against(most, normal)
         say("    all the way down: $down, all the way up: $up")?
@@ -236,12 +239,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             return 0
         }
         if synth {
-            let sound = played(path, cid, [])?
-            if db(peak(sound)) < -80.0 { say("LOOK: the instrument stays silent when eight notes are played.")?; return 3 }
+            let sound = played(path, cid, [], TUNE)?
+            let drums = db(peak(sound)) < -80.0
+            if drums { sound = played(path, cid, [], DRUMS)? }
+            if db(peak(sound)) < -80.0 { say("LOOK: the instrument stays silent when eight notes are played, 53 to 69, and eight drums, 36 to 49.")?; return 3 }
             std.sys.Fs.write("$folder/sound.wav", wav(sound, RATE, 1.0))?
             let top = tenth(db(peak(sound)))
-            say("Eight notes, four soft and four loud. Highest peak $top dB (0 is full level).")?
-            turn(path, cid, true, [], sound)?
+            say("Eight ${if drums { "drums" } else { "notes" }}, four soft and four loud. Highest peak $top dB (0 is full level).")?
+            turn(path, cid, true, if drums { DRUMS } else { TUNE }, [], sound)?
             return 0
         }
         let before = tune()
@@ -275,7 +280,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         let still = through(path, cid, RATE, Vec.filled(96000, 0.0f32), 480, [])?
         if db(peak(still)) > -90.0 { say("LOOK: it makes a sound of its own when nothing goes in.")? }
         sides(path, cid, before)?
-        turn(path, cid, false, before, after)?
+        turn(path, cid, false, TUNE, before, after)?
     }
     0
 }

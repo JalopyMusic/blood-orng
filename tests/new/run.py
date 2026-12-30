@@ -29,6 +29,28 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
     if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company.")
 print("New projects build, save and reopen.")
 
+# The same project as an instrument. It has no sound input, so the check may not send any. This one is a drum: it hears note 36 only.
+project = folder / "synth"
+subprocess.run([sys.executable, "-I", root / "new.py", project, "My Synth", "Example Audio", "com.example.synth"], check=True)
+main = project / "starter/main.blood"
+text = main.read_text(encoding="utf-8")
+head = "fn stereo("
+if text.count(".Effect") != 1 or text.count(head) != 1: sys.exit("The sound of a new project has another shape now, update this test.")
+text = text.replace(".Effect", ".Instrument")
+DRUM = """fn stereo(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == 36.0 { s[0] = 1.0 } }
+    s[0] = s[0]*0.999
+    orng.vst3.Stereo { left: s[0]*p[0], right: s[0]*p[1] }
+}
+"""
+end = text.index("\n}\n", text.index(head)) + 3
+for sound, words in ((DRUM, "Eight drums"), (DRUM.replace("== 36.0", "== 1.0"), "stays silent")):
+    main.write_text(text[:text.index(head)] + sound + text[end:], encoding="utf-8")
+    done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    said = done.stdout + done.stderr
+    if "Saved the first two controls" not in said or words not in said: sys.exit(f"A new project does not build as an instrument:\n{said[-1500:]}")
+print("A new project becomes an instrument.")
+
 # After a change of the sound, --build-only builds it and leaves the checked plug-in alone, and the sound test notices.
 def sums(bundle):
     return {p.relative_to(bundle).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in bundle.rglob("*") if p.is_file()}

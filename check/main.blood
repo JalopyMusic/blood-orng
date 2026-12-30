@@ -65,19 +65,26 @@ fn agrees(fx: orng.vst3host.Instance) -> bool
     true
 }
 
+// Four samples of sound for an effect. An instrument has no input: it plays without a note.
+fn run(mut fx: orng.vst3host.Instance, synth: bool)
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let out = [0.0f32; 4]
+    if synth { fx.play([], mut out)? } else { fx.process([0.75, -0.25, -0.5, 0.125], mut out)? }
+}
+
 fn save(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let classes = orng.vst3host.scan(path)?
     if classes.len() != 2 || classes[0].cid != PROCESSOR || classes[1].cid != CONTROLLER { return 3 }
-    let fx = orng.vst3host.load(path, PROCESSOR, 48000, 32)?
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let fx = if synth { orng.vst3host.instrument(path, PROCESSOR, 48000, 32)? } else { orng.vst3host.load(path, PROCESSOR, 48000, 32)? }
     defer orng.vst3host.Instance.close(move fx)
     let ids = knobs(fx)?
     if ids.len() == 0 { return 4 }
     if !agrees(fx)? { return 14 }
-    let out = [0.0f32; 4]
     for i in 0..ids.len() {
         fx.edit(ids[i], target(i))?
-        fx.process([0.75, -0.25, -0.5, 0.125], mut out)?
+        run(mut fx, synth)?
     }
     if !settings(fx)? { return 8 }
     let data = [0u8; 512]
@@ -99,12 +106,12 @@ fn save(path: str, file: str) -> u8
 fn reopen(path: str, file: str) -> u8
     needs { std.sys.Fs, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let data = std.sys.Fs.read(file)?
-    let fx = orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)?
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
     defer orng.vst3host.Instance.close(move fx)
     // Read the controller before processing can refresh it.
     if !settings(fx)? { return 9 }
-    let out = [0.0f32; 4]
-    fx.process([0.75, -0.25, -0.5, 0.125], mut out)?
+    run(mut fx, synth)?
     if !settings(fx)? { return 11 }
     let next = [0u8; 512]
     let n = fx.save(mut next)?

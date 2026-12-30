@@ -90,7 +90,7 @@ LOOK: it makes a sound of its own when nothing goes in.|it makes a sound of its 
  dB above full level at its starting knobs.|it is too loud at its starting knobs
  dB above full level. That can hurt ears and speakers.|a knob makes it far too loud
  makes silence at both ends.|a knob makes silence at both ends
-LOOK: the instrument stays silent when eight notes are played.|the instrument stays silent
+LOOK: the instrument stays silent when eight notes are played|the instrument stays silent
 Listening to the plug-in failed (exit |listening stopped with an error
 END
 } > build/report.md
