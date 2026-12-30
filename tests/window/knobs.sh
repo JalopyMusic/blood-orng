@@ -79,7 +79,7 @@ if "$work/knobs" "$work/part/duet.vst3" parts >"$work/part.log" 2>&1; then
     failed=1
     echo "UNPROVED parts passes when a part is too small"
 fi
-for name in drags tab lost-release other-knob late-answers switch parts other-thread helpers; do
+for name in drags tab lost-release other-knob late-answers switch parts other-thread helpers refusal; do
     # The same host with Left and Right mixed up must fail, or the case proves nothing.
     if "$work/knobs" "$work/duet/duet.vst3" "$name" mixed >"$work/$name.mixed.log" 2>&1; then
         failed=1

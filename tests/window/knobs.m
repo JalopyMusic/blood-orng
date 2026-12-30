@@ -25,7 +25,7 @@ enum { LEFT=100,RIGHT=101,SWAP=102,BYPASS=103,SPACE=7,RETURN=4,TAB=2,ARROW=13,SH
 
 static void *edit;
 static const Controller *c;
-static bool mixed,reject;
+static bool mixed,reject,reject_begin;
 static char calls[64];
 static double sent[32];
 static int count,late=-1; // answer Left this many performs behind
@@ -41,7 +41,7 @@ static I call(U id,char what){
     if(late<0 && n<sizeof calls-1){calls[n]=(char)(id==SWAP?what=='B'?'1':what=='P'?'2':'3':which(id)==LEFT?what:what+32);calls[n+1]=0;}
     return OK;
 }
-static I begin(void *p,U id){(void)p;return call(id,'B');}
+static I begin(void *p,U id){(void)p;I rc=call(id,'B');return reject_begin?NO:rc;}
 static I perform(void *p,U id,double v){
     (void)p;
     if(late>=0 && id==LEFT && count<32){sent[count++]=v;if(count>late)put(LEFT,sent[count-1-late]);}
@@ -193,6 +193,34 @@ static int run(const char *name,void *view){
         press(RIGHT);pull(20);press(LEFT);CHECK(left(1,RIGHT,0.6));lift(); // a lost release
         press(LEFT);pull(20);
         CHECK(V->remove(view)==OK && left(1,LEFT,0.46));
+    }else if(!strcmp(name,"refusal")){
+        id left=named(@"Left"),right=named(@"Right"),swap=named(@"Swap");
+        CHECK(left && right && swap);
+        // A refusal leaves the picture and the keyboard on the same control.
+        NSData *before=picture();
+        reject=true;
+        CHECK(![right accessibilityPerformIncrement] && said("bpe"));
+        reject=false;
+        CHECK([before isEqualToData:picture()] && near(value(RIGHT),0.75));
+        CHECK(V->down(view,0,SPACE,0)!=OK && said(""));
+        CHECK(V->down(view,0,ARROW,0)==OK && said("BPE"));
+        [right setAccessibilityFocused:YES];
+        before=picture();
+        reject=true;
+        [left setAccessibilityValue:@60];
+        reject=false;
+        CHECK(said("BPE") && [before isEqualToData:picture()]);
+        CHECK(V->down(view,0,ARROW,0)==OK && said("bpe"));
+        [swap setAccessibilityFocused:YES];
+        reject=true;
+        CHECK(![left accessibilityPerformIncrement] && said("BPE"));
+        reject=false;
+        CHECK(V->down(view,0,SPACE,0)==OK && said("123") && value(SWAP)==1);
+        [left setAccessibilityFocused:YES];
+        reject_begin=true;
+        CHECK(![right accessibilityPerformIncrement] && said("b"));
+        reject_begin=false;
+        CHECK(V->down(view,0,ARROW,0)==OK && said("BPE"));
     }else if(!strcmp(name,"helpers")){
         id left=[named(@"Left") retain],right=named(@"Right");
         CHECK(left && right);

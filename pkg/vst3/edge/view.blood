@@ -675,8 +675,14 @@ pub fn view_adjust(v: u64, i: i32, event: i32, x: i32) -> i32 {
         if flag(v + CLOSED) || flag(v + ATTACHING) || flag(v + OPEN) || flag(u + CALLING) { return 0 }
         if event != 0 && (event == TOGGLE) != switch(u, i) { return 0 }
         let _ = view_hold(v)
-        if i != chosen(v) { move_to(u, v, i) }
+        let previous = chosen(v)
+        if i != previous { move_to(u, v, i) }
         let done = event == 0 || edit(v, own(event, x)) == DONE
+        // A refused edit must not redirect the next key. The host may have
+        // closed the editor while answering.
+        if !done && i != previous && !flag(v + CLOSED) && get<u64>(u + PANEL) == v && chosen(v) == i {
+            move_to(u, v, previous)
+        }
         let _ = view_drop(v)
         if done { 1 } else { 0 }
     }
