@@ -253,6 +253,28 @@ static void compare(const Score *s, double rate, int channels, const char *what)
     rig_free(r); v3_close(v);
     free(input); free(ul); free(ur); free(vl); free(vr);
 }
+// A drum kit answers few keys. Two that sound, so that every test has something to hear.
+static int key_a = 60, key_b = 72;
+static bool sounds(int key) {
+    float l[512], rr[512];
+    double energy = 0;
+    Rig *r = rig_new(48000, 2, 512);
+    if (r && !MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key, 100, 0) && !rig_render(r, l, rr, 512))
+        for (int i = 0; i < 512; i++) energy += fabs(l[i]);
+    rig_free(r);
+    return energy > 0.01;
+}
+static void find_keys(void) {
+    if (sounds(key_a) && sounds(key_b)) return;
+    int found[2], n = 0;
+    for (int i = 0; i < 128 && n < 2; i++) {
+        int key = (36 + i) % 128; // the bass drum of most kits first
+        if (sounds(key)) found[n++] = key;
+    }
+    if (!n) return; // the tests say that it is silent
+    key_a = found[0];
+    key_b = found[n - 1];
+}
 static const int mixed_blocks[] = {1, 7, 64, 512, 3, 256, 100, 511, 2};
 static Score main_score(Edit *edits, Key *keys) {
     Score s = {.edits = edits, .keys = keys, .frames = 6000, .blocks = mixed_blocks, .block_count = 9};
@@ -262,7 +284,7 @@ static Score main_score(Edit *edits, Key *keys) {
     memcpy(edits, e, sizeof e);
     s.edit_count = 9;
     if (instrument) {
-        Key k[] = {{10, 0x90, 60, 100}, {10, 0x91, 64, 90}, {777, 0x90, 67, 127}, {2000, 0x80, 60, 0},
+        Key k[] = {{10, 0x90, key_a, 100}, {10, 0x91, 64, 90}, {777, 0x90, 67, 127}, {2000, 0x80, key_a, 0},
                    {2500, 0x91, 64, 0}, {4000, 0x90, 67, 0}, {4100, 0x92, 48, 1}};
         memcpy(keys, k, sizeof k);
         s.key_count = 7;
@@ -742,7 +764,7 @@ static void test_two_copies(void) {
         ea[i] = (Edit){0, continuous[i], part(continuous[i], 10 + 5 * (i % 8))};
         eb[i] = (Edit){0, continuous[i], part(continuous[i], 90 - 5 * (i % 8))};
     }
-    Key ka[] = {{5, 0x90, 60, 100}}, kb[] = {{5, 0x90, 72, 100}};
+    Key ka[] = {{5, 0x90, key_a, 100}}, kb[] = {{5, 0x90, key_b, 100}};
     static const int blocks[] = {64};
     int before = failures;
     Score a = {ea, continuous_count, ka, instrument, 2048, blocks, 1}, b = {eb, continuous_count, kb, instrument, 2048, blocks, 1};
@@ -758,8 +780,8 @@ static void test_two_copies(void) {
     }
     for (int at = 0; at < 2048; at += 64) {
         if (instrument && at == 0) {
-            MusicDeviceMIDIEvent(ra->u, 0x90, 60, 100, 5);
-            MusicDeviceMIDIEvent(rb->u, 0x90, 72, 100, 5);
+            MusicDeviceMIDIEvent(ra->u, 0x90, (UInt32)key_a, 100, 5);
+            MusicDeviceMIDIEvent(rb->u, 0x90, (UInt32)key_b, 100, 5);
         }
         CHECK(!rig_render(ra, al + at, ar + at, 64) && !rig_render(rb, bl + at, br + at, 64), "render");
     }
@@ -818,7 +840,7 @@ static void test_close_during_render(void) {
         Job job = {.r = r};
         pthread_t renderer, other;
         CHECK(!AudioUnitAddRenderNotify(r->u, hold, &latch), "notify");
-        if (instrument) MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
+        if (instrument) MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0);
         pthread_create(&renderer, NULL, one_render, &job);
         while (!atomic_load(&latch.inside)) usleep(200);
         pthread_create(&other, NULL, closer, &latch);
@@ -864,7 +886,7 @@ static void *race_render(void *context) {
 static void *race_keys(void *context) {
     Race *x = context;
     for (int i = 0; i < 3000; i++) {
-        if (instrument) MusicDeviceMIDIEvent(x->r->u, i & 1 ? 0x90 : 0x80, 60 + i % 12, 100, (UInt32)(i % 64));
+        if (instrument) MusicDeviceMIDIEvent(x->r->u, i & 1 ? 0x90 : 0x80, (UInt32)(i % 4 < 2 ? key_a : key_b), 100, (UInt32)(i % 64));
         set(x->r, continuous[0], x->places[i % 101], (UInt32)(i % 64));
         (void)get(x->r, continuous[0]);
     }
@@ -953,7 +975,7 @@ static void test_keys(void) {
     static const int spots[] = {1, 17, 255, 510, 511};
     float first[1024], other[1024], l[1024], rr[1024];
     Rig *r = rig_new(48000, 2, 512);
-    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 69, 100, 0), "key refused");
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
     rig_render(r, first, rr, 512);
     rig_render(r, first + 512, rr, 512);
     rig_free(r);
@@ -963,7 +985,7 @@ static void test_keys(void) {
     int wrong = 0;
     for (int k = 0; k < 5; k++) {
         r = rig_new(48000, 2, 512);
-        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 69, 100, (UInt32)spots[k]), "key refused");
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, (UInt32)spots[k]), "key refused");
         rig_render(r, l, other, 512);
         rig_render(r, l + 512, other + 512, 512);
         rig_free(r);
@@ -987,7 +1009,7 @@ static void test_after_reset(void) {
     if (instrument) {
         rig_render(r, l, rr, 512);
         AudioUnitReset(r->u, G, 0);
-        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0), "key refused");
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
         rig_render(r, l, rr, 512);
         double heard = 0;
         for (int i = 0; i < 512; i++) heard += fabs(l[i]);
@@ -995,7 +1017,7 @@ static void test_after_reset(void) {
         // And a key from before the Reset is gone.
         rig_free(r);
         r = rig_new(48000, 2, 512);
-        MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
+        MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0);
         AudioUnitReset(r->u, G, 0);
         rig_render(r, l, rr, 512);
         heard = 0;
@@ -1044,8 +1066,8 @@ static void test_notes_off(void) {
     for (int controller = 120; controller <= 123; controller += 3) {
         Rig *r = rig_new(48000, 2, 512);
         Rig *held = rig_new(48000, 2, 512);
-        MusicDeviceMIDIEvent(r->u, 0x90, 60, 100, 0);
-        MusicDeviceMIDIEvent(held->u, 0x90, 60, 100, 0);
+        MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0);
+        MusicDeviceMIDIEvent(held->u, 0x90, (UInt32)key_a, 100, 0);
         rig_render(r, l, rr, 512);
         rig_render(held, l, rr, 512);
         CHECK(!MusicDeviceMIDIEvent(r->u, 0xb0, (UInt32)controller, 0, 0), "controller %d refused", controller);
@@ -1076,14 +1098,14 @@ static void test_panic(void) {
             for (UInt32 controller = 120; controller <= 123; controller += 3)
                 refused += MusicDeviceMIDIEvent(r->u, 0xb0 | channel, controller, 0, 0) != noErr;
     CHECK(refused == 0, "%d of 96 panic messages refused", refused);
-    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, 72, 100, 100), "the key after a panic is refused");
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_b, 100, 100), "the key after a panic is refused");
     rig_render(r, l, rr, 512);
     for (int block = 0; block < 400; block++) rig_render(r, l, rr, 512);
     // Beside it: a unit that only ever got the new key, at the same frame.
     static float bl[512], br[512];
     Rig *alone = rig_new(48000, 2, 512);
     rig_render(alone, bl, br, 512);
-    MusicDeviceMIDIEvent(alone->u, 0x90, 72, 100, 100);
+    MusicDeviceMIDIEvent(alone->u, 0x90, (UInt32)key_b, 100, 100);
     for (int block = 0; block < 401; block++) rig_render(alone, bl, br, 512);
     double after = 0, only = 0;
     for (int i = 0; i < 512; i++) { after += fabs(l[i]); only += fabs(bl[i]); }
@@ -1094,7 +1116,7 @@ static void test_panic(void) {
     rig_free(alone);
     // A key the host has sent for a later frame of the block is pressed after the panic, and the next one lets it go.
     Rig *late = rig_new(48000, 2, 512);
-    MusicDeviceMIDIEvent(late->u, 0x90, 60, 100, 300);
+    MusicDeviceMIDIEvent(late->u, 0x90, (UInt32)key_a, 100, 300);
     MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
     rig_render(late, l, rr, 512);
     double heard = 0;
@@ -1102,7 +1124,7 @@ static void test_panic(void) {
     CHECK(heard > 0.01, "a key at frame 300 is silent because of all notes off at frame 0");
     MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
     Rig *held = rig_new(48000, 2, 512);
-    MusicDeviceMIDIEvent(held->u, 0x90, 60, 100, 300);
+    MusicDeviceMIDIEvent(held->u, 0x90, (UInt32)key_a, 100, 300);
     rig_render(held, bl, br, 512);
     for (int block = 0; block < 400; block++) { rig_render(late, l, rr, 512); rig_render(held, bl, br, 512); }
     double let_go = 0, still = 0;
@@ -1172,6 +1194,10 @@ int main(int argc, char **argv) {
     }
     rig_free(r);
     printf("%s with %d controls, %s\n", instrument ? "instrument" : "effect", id_count, argv[1]);
+    if (instrument) {
+        find_keys();
+        printf("keys %d and %d\n", key_a, key_b);
+    }
     run("parameters", test_parameters, only);
     run("units", test_units, only);
     run("same-samples", test_same_samples, only);

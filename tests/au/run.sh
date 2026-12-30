@@ -6,7 +6,8 @@
 # two copies, stop and close during a render. Then the same under the address
 # and thread sanitizers, and with faults planted on purpose that each have to be
 # caught. Then a plug-in whose knobs speak in dB and Hz, and a product made with
-# new.py, also with 1, 5, 12 and 30 knobs of other ranges. Apple silicon. No window, no audio device, nothing installed.
+# new.py, also with 1, 5, 12 and 30 knobs of other ranges, and as a drum that
+# answers one key. Apple silicon. No window, no audio device, nothing installed.
 set -eu
 if test "$#" -ne 1; then
     echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
@@ -208,5 +209,27 @@ done <<KNOBS
 -20 to 40 dB|30|1|knob(100, "Left", -20.0, 40.0, 0.0, "dB", 1)
 KNOBS
 if test "$passed" -ne 4; then status=1; fi
+# A drum answers few keys, here one: the host has to find it. One that never sounds has to fail.
+for key in 36 200; do
+    awk -v key="$key" '
+        /^fn stereo\(/ {
+            print "fn stereo(mut s: [f64], _f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {"
+            print "    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == " key ".0 { s[0] = 1.0 } }"
+            print "    s[0] = s[0]*0.999"
+            print "    orng.vst3.Stereo { left: s[0]*p[0], right: s[0]*p[1] }"
+            skip = 1; next
+        }
+        skip { if ($0 == "}") skip = 0; else next }
+        { sub(/\.Effect/, ".Instrument"); print }' "$out/plain.blood" >"$product/starter/main.blood"
+    answer=0
+    (cd "$product" && sh au.sh >"$out/product-key$key.log" 2>&1 </dev/null) || answer=$?
+    if test "$key" = 36 && test "$answer" = 0; then
+        say "sh au.sh passes with a drum that answers key 36 only"
+    elif test "$key" = 200 && test "$answer" = 1 && grep -q 'the output is silent' "$out/product-key$key.log"; then
+        say "caught: an instrument that never sounds"
+    else
+        say "FAIL with an instrument that answers key $key, exit $answer, see $out/product-key$key.log"; status=1
+    fi
+done
 if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
 exit "$status"
