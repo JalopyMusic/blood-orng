@@ -2,7 +2,7 @@
 # the most lines it may have, and why it is not Blood. Lines without text do not
 # count. Make a number smaller when a file shrinks. To add C, add a line here.
 pkg/vst3/edge/abi.h      144  The layouts of VST3's own tables, for export.c and the tests
-pkg/vst3/edge/export.c  508  VST3 factory, including Windows COM identity and editor thread ownership
+pkg/vst3/edge/export.c  625  VST3 factory, including Windows COM identity and editor thread ownership
 pkg/vst3/edge/view.h  423  Shared VST3 editor, dispatching to the native main thread and host scale interface
 pkg/vst3/edge/child.h  24  Native child boundary shared by the editor and AppKit
 pkg/vst3/edge/child.m    126  The Mac window itself

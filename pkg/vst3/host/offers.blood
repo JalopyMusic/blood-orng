@@ -49,6 +49,16 @@ pub fn offer_restart(this: u64, flags: i32) -> i32 needs { Bridge } {
     if (flags & ~52) != 0 { unimplemented() } else { OK }
 }
 
+/// The host's stand-in for one half of a plug-in. Word 4 is the real half.
+@c_fn("ov3_courier")
+pub fn offer_courier(this: u64, other: u64) -> i32 { OK }
+@c_fn("ov3_pass_on")
+pub fn offer_pass_on(this: u64, message: u64) -> i32 needs { Bridge } {
+    let half = word(this + 32)
+    if half == 0 || message == 0 { return invalid() }
+    Bridge.cp(method(half, 5), half, message)
+}
+
 @c_fn("ov3_id")
 pub fn offer_id(this: u64) -> u32 needs { Bridge } { word(this + 24).to_u32() }
 @c_fn("ov3_count")

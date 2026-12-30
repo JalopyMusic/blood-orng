@@ -90,8 +90,6 @@ The same two processes check recall. The bundle contains `Contents/x86_64-linux/
 
 For a trusted bundle on a Mac or x86_64 Linux, run `sh check.sh --vst3 build/dualgain.vst3` from this checkout. It needs two external validators and opens REAPER if found. Use `--no-reaper` to skip the DAW. See the [setup, failure example and Mac and Linux results](tools/check-vst3/README.md).
 
-**Troubleshooting REAPER scripts** — If a project reopens with the previous knob value, let REAPER process the edit before saving. Setting a parameter and saving in the same script turn can miss the change while playback is stopped.
-
 ## Change the gain
 
 Open [`starter/main.blood`](starter/main.blood). In `stereo`, change `f.left * (2.0 * p[0])` to `f.left * (1.0 * p[0])`. Run `sh build.sh` again. The left channel now has half its previous gain. The build checks that the controls survive reopening, so you can change the sound freely.

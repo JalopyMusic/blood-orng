@@ -58,10 +58,20 @@ static const Component component;
 static const Controller controller;
 typedef struct Unit Unit;
 typedef struct {const void *vt; Unit *unit;} Face;
-typedef struct { uint64_t serial; double values[MAX_CONTROLS]; } Preset;
+typedef struct { uint64_t serial; double values[MAX_CONTROLS]; uint64_t news[MAX_CONTROLS]; } Preset;
+typedef struct { UNKNOWN; I (*connect)(void *,void *),(*part)(void *,void *),(*notify)(void *,void *); } Link;
+static const Link link_table;
+GUID(linkID,0x70a4156f,0x6e6e4026,0x989148bf,0xaa60d8d1);
+// A value that was shown and that no block has brought yet. 'news' is how many
+// blocks had brought this control something when it was shown.
+typedef struct { bool on; double value; uint64_t news; } Waiting;
 typedef struct { Preset slots[3]; I front,back; _Atomic I middle; } Mailbox;
 struct Unit {
-    Face main,audio,context,mapping;
+    Face main,audio,context,mapping,link;
+    void *other;                     // the other half, or what the host put between
+    Waiting waiting[MAX_CONTROLS];   // the processor's, under 'looking'
+    atomic_flag looking;
+    uint64_t news[MAX_CONTROLS];     // the audio thread's
 #if ORNG_GESTURE
 #ifdef _WIN32
     _Atomic DWORD ui_thread;
@@ -99,6 +109,7 @@ static U release(void *p){
 #endif
     U n=atomic_fetch_sub(&u->refs,1)-1;
     if(!n){
+        if(u->other)VT(Unknown,u->other)->release(u->other);
 #if ORNG_GESTURE
         if(u->handler)VT(Unknown,u->handler)->release(u->handler);
 #endif
@@ -117,6 +128,7 @@ static I query(void *p,ID id,void **out){
     if(eq(id,unknownID)||eq(id,baseID)||eq(id,edit?controllerID:componentID))*out=&u->main;
     else if(!edit && eq(id,processorID))*out=&u->audio;
     else if(!edit && eq(id,contextID))*out=&u->context;
+    else if(eq(id,linkID))*out=&u->link;
     if(!*out)return NO_INTERFACE;
     retain(p);return OK;
 }
@@ -132,10 +144,17 @@ static I init(void *p,void *host){
 static I retire(Unit *);
 static void redraw(Unit *);
 #endif
+// Each half holds the other, so terminate lets go as well.
+static void unlink_other(Unit *u){
+    void *other=u->other;
+    u->other=NULL;
+    if(other)VT(Unknown,other)->release(other);
+}
 static I term(void *p){
 #if ORNG_GESTURE
-    if(unit(p)->main.vt==&controller)return retire(unit(p));
+    if(unit(p)->main.vt==&controller && retire(unit(p))!=OK)return NO;
 #endif
+    unlink_other(unit(p));
     unit(p)->initialized=0;return OK;
 }
 static I controller_id(void *p,Byte *id){
@@ -187,11 +206,12 @@ enum { DIRTY=4 };
 static void initialize(Mailbox *box){
     box->front=0;box->back=1;atomic_init(&box->middle,2);
 }
-static void post(Mailbox *box,const double *values,uint64_t serial){
+static void post(Mailbox *box,const double *values,uint64_t serial,const uint64_t *news){
     Preset *dst=&box->slots[box->back];
     dst->serial=serial;
     for(I j=0;j<control_count;j++)
         dst->values[j]=controls[j].steps==1?(values[j]>=0.5):values[j];
+    if(news)memcpy(dst->news,news,sizeof dst->news);
     box->back=atomic_exchange(&box->middle,box->back|DIRTY)&~DIRTY;
 }
 static const Preset *latest(Mailbox *box){
@@ -199,7 +219,7 @@ static const Preset *latest(Mailbox *box){
         box->front=atomic_exchange(&box->middle,box->front)&~DIRTY;
     return &box->slots[box->front];
 }
-static void publish(Unit *u){post(&u->snapshot,u->state,0);}
+static void publish(Unit *u){post(&u->snapshot,u->state,0,u->news);}
 static void apply_pending(Unit *u){
     const Preset *next=latest(&u->pending);
     if(next->serial==atomic_load(&u->applied))return;
@@ -213,6 +233,34 @@ static void apply_pending(Unit *u){
     publish(u);
     atomic_store(&u->applied,next->serial);
 }
+// What the host sets it shows to the controller at once and sends to the
+// processor with a later block. A save in between has to hold what was shown,
+// so the controller tells the processor through the connection the host makes.
+// Without one a save holds the values of the last block.
+//
+// A block may also bring something older than the last value shown, so one that
+// brings something else leaves it waiting. The second is automation that goes
+// on, and wins. So with three or more values on their way a save can hold one
+// from the middle, until the last has arrived.
+static bool same(double a,double b){return a==b || (float)a==(float)b;} // hosts round to 32 bits
+static const Preset *held(Unit *u){
+    return u->restored.serial!=atomic_load(&u->applied)?&u->restored:latest(&u->snapshot);
+}
+static bool still_waiting(Unit *u,I j){
+    Waiting *w=&u->waiting[j];
+    const Preset *now=latest(&u->snapshot);
+    uint64_t blocks=now->news[j]-w->news;
+    if(blocks>1 || (blocks && same(now->values[j],w->value)))w->on=false;
+    return w->on;
+}
+static void shown(Unit *u,I j,double v){
+    bool on=still_waiting(u,j);
+    uint64_t news=latest(&u->snapshot)->news[j];
+    bool old=!on || news!=u->waiting[j].news;
+    u->waiting[j]=(Waiting){!(old && same(held(u)->values[j],v)),v,news};
+}
+static void look(Unit *u){while(atomic_flag_test_and_set(&u->looking)){}}
+static void looked(Unit *u){atomic_flag_clear(&u->looking);}
 static I transfer(void *p,void *s,int save){
     if(!s)return INVALID;
     Unit *u=unit(p);
@@ -222,9 +270,13 @@ static I transfer(void *p,void *s,int save){
     if(save){
         // Host state calls share the main thread. Preserve read-after-write
         // even while the audio thread is acquiring the new preset.
-        const Preset *src=u->restored.serial!=atomic_load(&u->applied)
-                          ?&u->restored:latest(&u->snapshot);
-        memcpy(values,src->values,control_count*sizeof(double));
+        // First what still waits, then the last block: one that comes in between
+        // is then in the copy.
+        look(u);
+        for(I j=0;j<control_count;j++)still_waiting(u,j);
+        memcpy(values,held(u)->values,control_count*sizeof(double));
+        for(I j=0;j<control_count;j++)if(u->waiting[j].on)values[j]=u->waiting[j].value;
+        looked(u);
         if(!orng_packet(values,control_count,data,size,1))return NO;
     }
     for(I at=0;at<size;){
@@ -234,8 +286,11 @@ static I transfer(void *p,void *s,int save){
     }
     if(!save){
         if(!orng_packet(values,control_count,data,size,0))return NO;
+        look(u);
         memcpy(u->restored.values,values,control_count*sizeof(double));
-        post(&u->pending,values,++u->restored.serial);
+        post(&u->pending,values,++u->restored.serial,NULL);
+        memset(u->waiting,0,sizeof u->waiting);
+        looked(u);
         if(u->main.vt==&controller)apply_pending(u);
 #if ORNG_GESTURE
         redraw(u);
@@ -369,6 +424,7 @@ static I process(void *p,Block *d){
     if(!orng_process_many(u->state+control_count,PRIVATE_WORDS+1,u->io,2*n,u->setup.rate,
                           u->state,control_count,lanes,3*control_count,u->points,used,u->notes,nn))return NO;
 #endif
+    for(I j=0;j<control_count;j++)u->news[j]+=lanes[3*j+1]!=0;
     publish(u);
     if(n)u->rendered=1;
     else if(u->rendered)u->state[control_count]=before;
@@ -424,10 +480,71 @@ static I parse(void *p,U id,W *src,double *dst){
     *dst=norm(p,id,v);return OK;
 }
 static double get(void *p,U id){I j=slot(id);return j<0?0:unit(p)->state[j];}
+
+// The message that tells the processor what was shown. A host may keep it for
+// as long as it likes. Another maker's object does not know 'noteID'.
+typedef struct {
+    UNKNOWN; const char *(*name)(void *); void (*rename)(void *,const char *); void *(*list)(void *);
+} Message;
+typedef struct { const void *vt; _Atomic U refs; U id; double value; } Note;
+GUID(messageID,0x936f033b,0xc6c047db,0xbb0882f8,0x13c1e613);
+GUID(noteID,0x6f726e67,0x73617665,0x8d1f4b52,0xa3c07e19);
+static U note_hold(void *p){return atomic_fetch_add(&((Note *)p)->refs,1)+1;}
+static U note_drop(void *p){
+    U n=atomic_fetch_sub(&((Note *)p)->refs,1)-1;
+    if(!n)free(p);
+    return n;
+}
+static I note_query(void *p,ID id,void **out){
+    if(!out)return INVALID;
+    *out=eq(id,unknownID)||eq(id,messageID)||eq(id,noteID)?p:NULL;
+    if(!*out)return NO_INTERFACE;
+    note_hold(p);return OK;
+}
+static const char *note_name(void *p){(void)p;return "OrngValueShown";}
+static void note_rename(void *p,const char *name){(void)p;(void)name;}
+static void *note_list(void *p){(void)p;return NULL;}
+static const Message note_table={note_query,note_hold,note_drop,note_name,note_rename,note_list};
+static void tell(Unit *u,I j){
+    void *other=u->other;
+    Note *note=other?malloc(sizeof *note):NULL;
+    if(!note)return;
+    *note=(Note){.vt=&note_table,.id=controls[j].id,.value=u->state[j]};
+    atomic_init(&note->refs,1);
+    // The host's code may run in here and part the two.
+    VT(Unknown,other)->retain(other);
+    VT(Link,other)->notify(other,note);
+    VT(Unknown,other)->release(other);
+    note_drop(note);
+}
+static I link_connect(void *p,void *other){
+    Unit *u=unit(p);
+    if(!other || u->other)return NO;
+    VT(Unknown,other)->retain(other);u->other=other;return OK;
+}
+static I link_part(void *p,void *other){
+    if(!other || unit(p)->other!=other)return NO;
+    unlink_other(unit(p));return OK;
+}
+static I link_notify(void *p,void *message){
+    Unit *u=unit(p);
+    void *found=NULL;
+    if(!message)return INVALID;
+    if(VT(Unknown,message)->query(message,noteID,&found)!=OK || !found)return NO;
+    const Note *note=found;
+    I j=u->main.vt==&controller?-1:slot(note->id);
+    // Some hosts show automation from the audio thread, which must not wait.
+    // Only a save at the same moment gets in the way, and it then misses this.
+    if(j>=0 && !atomic_flag_test_and_set(&u->looking)){shown(u,j,note->value);looked(u);}
+    note_drop(found);
+    return j<0?NO:OK;
+}
+static const Link link_table={query,retain,release,link_connect,link_part,link_notify};
 static I set(void *p,U id,double v){
     I j=slot(id);
     if(j<0 || !(v>=0 && v<=1))return INVALID;
     unit(p)->state[j]=controls[j].steps?(v>=0.5):v;publish(unit(p));
+    tell(unit(p),j);
 #if ORNG_GESTURE
     redraw(unit(p));
 #endif
@@ -482,7 +599,8 @@ static I create(void *p,ID cid,ID iid,void **out){
     if(!u)return ERROR;
     u->main=(Face){edit?(const void *)&controller:(const void *)&component,u};
     u->audio=(Face){&processor,u};u->refs=1;
-    u->context=(Face){&requirements,u};
+    u->context=(Face){&requirements,u};u->link=(Face){&link_table,u};
+    atomic_flag_clear(&u->looking);
     u->key_layout=STEREO;u->layout=STEREO;u->setup.rate=44100;
     if(!edit){
         // A stopped host can flush changes before setupProcessing.

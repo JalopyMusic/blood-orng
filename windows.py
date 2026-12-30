@@ -180,6 +180,7 @@ def checks(stage):
     run("blood.exe", "lint", "--frozen", "--db", stage / "lint-db")
     run("blood.exe", "test", "--engine", "native", "--offline", "--frozen", "--db", stage / "test-db")
     run(sys.executable, "-I", "tests/unload/run.py", OUT / "dualgain.vst3")
+    run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3")
     game = stage / "game.exe"
     build(stage, "gameinput.main", game)
     run(sys.executable, "-I", "examples/gameinput/check.py", game)

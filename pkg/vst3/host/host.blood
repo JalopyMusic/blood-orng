@@ -24,7 +24,10 @@ priv const BLOCK: u64 = 720
 priv const SETUP: u64 = 800
 priv const SPEAKERS: u64 = 824
 priv const LANE_LIST: u64 = 848
-priv const DESK_BYTES: u64 = 3408
+priv const COURIER_TABLE: u64 = 3408
+priv const COURIERS: u64 = 3456 // one to each half
+priv const COURIER_BYTES: u64 = 40
+priv const DESK_BYTES: u64 = 3536
 
 /// Queued automation for one control. The plug-in reads the points at `values`.
 @derive(Copy)
@@ -45,6 +48,8 @@ linear struct Host {
     priv ready: bool
     priv owns_controller: bool
     priv listening: bool
+    priv introduced: bool
+    priv between: bool
     priv active: bool
     priv started: bool
     priv synth: bool
@@ -62,6 +67,7 @@ linear struct Host {
 fn Host.close(move h: Host) needs { Bridge } {
     if h.started { let _ = Bridge.cb(method(h.audio, 8), h.audio, 0) }
     if h.active { let _ = Bridge.cb(method(h.unit, 11), h.unit, 0) }
+    if h.introduced { let _ = h.link(4) }
     if h.listening { let _ = Bridge.cp(method(h.edit, 16), h.edit, 0) }
     drop(h.units)
     if h.owns_controller { let _ = Bridge.c(method(h.edit, 4), h.edit) }
@@ -101,6 +107,9 @@ priv fn furnish(desk: u64) needs { Bridge } {
         [query, fixed, fixed, count, Bridge.at_event().raw(), Bridge.at_add_event().raw()], 48)
     let _ = Bridge.write_words(desk + STREAM_TABLE,
         [query, fixed, fixed, Bridge.at_read().raw(), Bridge.at_write().raw(), Bridge.at_seek().raw(), Bridge.at_tell().raw()], 56)
+    let courier = Bridge.at_courier().raw()
+    let _ = Bridge.write_words(desk + COURIER_TABLE, [query, fixed, fixed, courier, courier, Bridge.at_pass_on().raw()], 48)
+    for i in 0u64..2u64 { place(desk + COURIERS + COURIER_BYTES*i, desk + COURIER_TABLE, CONNECTION) }
     place(desk + LISTENER, desk + HANDLER_TABLE, HANDLER)
     place(desk + CHANGE_LIST, desk + CHANGES_TABLE, CHANGES)
     put(desk + CHANGE_LIST + 32, desk + LANE_LIST)
@@ -129,7 +138,7 @@ priv fn open(path: str) -> Host needs { Bridge } fails { Error } {
     let h = Host {
         bundle: 0, leave: 0, factory: 0, unit: 0, audio: 0, edit: 0, units: 0
         desk: Bridge.calloc(1, DESK_BYTES), planes: 0, notes: 0, controller_id: .None
-        ready: false, owns_controller: false, listening: false, active: false, started: false
+        ready: false, owns_controller: false, listening: false, introduced: false, between: false, active: false, started: false
         synth: false, wide: false, cued: false
         inputs: 0, channels: 0, key: 0, key_width: 0, maximum: 0, queued: 0, lanes: [none; 64]
     }
@@ -427,8 +436,8 @@ fn Host.rewind(h: Host, from: u64, to: u64, size: u64, limit: u64) needs { Bridg
     keep(h.desk + TAPE, Stream { from, to, at: 0, size, limit, failed: false })
 }
 /// The component's own bytes, at most `limit` of them.
-fn Host.save(mut h: Host, limit: u64) -> Vec<u8> needs { Bridge } fails { Error } {
-    if h.queued != 0 { fail Error.Pending }
+fn Host.save(mut h: Host, limit: u64, live: bool) -> Vec<u8> needs { Bridge } fails { Error } {
+    if h.queued != 0 && !live { fail Error.Pending }
     if !h.started { fail Error.State }
     let room = Bridge.calloc(1, limit)
     if room == 0 { fail Error.State }
@@ -441,9 +450,9 @@ fn Host.save(mut h: Host, limit: u64) -> Vec<u8> needs { Bridge } fails { Error 
     let _ = Bridge.read_bytes(mut body, room, s.size)
     body
 }
-fn Host.restore(mut h: Host, data: [u8]) -> bool needs { Bridge } {
+fn Host.restore(mut h: Host, data: [u8], live: bool) -> bool needs { Bridge } {
     let n = data.len()
-    if h.active || n == 0 || n > STATE_LIMIT { return false }
+    if (h.active && !live) || n == 0 || n > STATE_LIMIT { return false }
     let room = Bridge.calloc(1, n)
     if room == 0 { return false }
     defer Bridge.free(room)

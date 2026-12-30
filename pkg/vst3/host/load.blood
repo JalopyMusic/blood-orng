@@ -113,7 +113,7 @@ priv fn construct(path: str, cid: [u8; 16], rate: u32, maximum: u32, state: [u8]
     errdefer Host.close(move h)
     let _ = select(h, cid)?
     if !h.create(cid) || !h.controller() { fail Error.Instance }
-    if !(if state.len() == 0 { h.sync_initial() } else { h.restore(state) }) { fail Error.State }
+    if !(if state.len() == 0 { h.sync_initial() } else { h.restore(state, false) }) { fail Error.State }
     if !prepare(mut h, rate, maximum, synth, wide, layout) { fail Error.Layout }
     let n = maximum.to_u64()
     Instance {

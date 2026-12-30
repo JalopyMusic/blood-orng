@@ -1,0 +1,66 @@
+namespace orng.vst3host
+
+// What a DAW does while a session is open: it moves a knob before any block has
+// run, saves in the middle, and loads a preset into a plug-in that is playing.
+// `edit`, `save` and `resume` are the strict offline versions of the same.
+
+/// Introduce the processor and its controller to each other, as REAPER does
+/// before it first asks for state. False if either half takes no introduction,
+/// or if both are one object. `close` parts them again. With `between` each
+/// half gets an object of the host instead, which passes messages on.
+pub fn Instance.introduce(mut inst: Instance, between: bool) -> bool needs { Bridge } {
+    let h = inst.host
+    if h.introduced { return true }
+    if !h.owns_controller { return false }
+    inst.host.between = between
+    inst.host.introduced = inst.host.link(3)
+    if !inst.host.introduced { let _ = inst.host.link(4) }
+    inst.host.introduced
+}
+/// Call connect (3) or disconnect (4) on both halves.
+fn Host.link(mut h: Host, place: u64) -> bool needs { Bridge } {
+    let unit = interface(h.unit, CONNECTION)
+    let edit = interface(h.edit, CONNECTION)
+    let both = unit.0 == OK && edit.0 == OK && unit.1 != 0 && edit.1 != 0
+    let done = false
+    if both {
+        let to_edit = h.desk + COURIERS
+        let to_unit = to_edit + COURIER_BYTES
+        if h.between {
+            put(to_edit + 32, edit.1)
+            put(to_unit + 32, unit.1)
+        }
+        let first = Bridge.cp(method(unit.1, place), unit.1, if h.between { to_edit } else { edit.1 }) == OK
+        let second = Bridge.cp(method(edit.1, place), edit.1, if h.between { to_unit } else { unit.1 }) == OK
+        done = first && second
+    }
+    if unit.0 == OK { drop(unit.1) }
+    if edit.0 == OK { drop(edit.1) }
+    done
+}
+
+/// Show a value in the controller. The processor hears nothing before a block
+/// or a flush carries it, see `send`.
+pub fn Instance.show(mut inst: Instance, id: u32, value: f64) needs { Bridge } fails { Error } {
+    if !(value >= 0.0 && value <= 1.0) || inst.host.declared(id) is .None { fail Error.Edit }
+    if Bridge.cud(method(inst.host.edit, 15), inst.host.edit, id, value) != OK { fail Error.Edit }
+}
+
+/// Queue a value for the next block or flush without showing it, as a DAW does
+/// with an envelope. Replaces what was queued for this control.
+pub fn Instance.send(mut inst: Instance, id: u32, value: f64) needs { Bridge } fails { Error } {
+    if !(value >= 0.0 && value <= 1.0) { fail Error.Edit }
+    if !inst.host.enqueue(id, [Point { offset: 0, value }], false) { fail Error.Edit }
+}
+
+/// `save` as a DAW calls it: at any moment, also with values still queued.
+/// What the packet holds then is the plug-in's own answer.
+pub fn Instance.save_now(mut inst: Instance, mut dst: [u8]) -> u64 needs { Bridge } fails { Error } {
+    pack(mut inst, true, mut dst)?
+}
+
+/// Load a packet into a running plug-in, first the processor, then the
+/// controller. Values still queued stay queued.
+pub fn Instance.restore_now(mut inst: Instance, data: [u8]) needs { Bridge } fails { Error } {
+    if !inst.host.restore(body(inst.cid, data)?, true) { fail Error.State }
+}

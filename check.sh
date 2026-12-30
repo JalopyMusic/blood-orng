@@ -24,7 +24,8 @@ part test env BLOOD_TEST_TIMEOUT_MS=120000 blood test --engine native --offline 
 mode=
 if test "$(uname -s)" = Darwin; then mode=--universal; fi
 starter() {
-    sh build.sh ${mode:+"$mode"} --test && python3 -EsB tests/unload/run.py build/dualgain.vst3
+    sh build.sh ${mode:+"$mode"} --test && python3 -EsB tests/unload/run.py build/dualgain.vst3 &&
+        sh tests/save/run.sh "$logs/save"
 }
 part build starter
 part listen sh examples/listen.sh ${mode:+"$mode"}

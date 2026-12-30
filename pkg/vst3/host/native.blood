@@ -80,6 +80,8 @@ pub extern service Bridge {
     @c_symbol("ov3_read") priv fn at_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("ov3_write") priv fn at_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("ov3_seek") priv fn at_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
+    @c_symbol("ov3_courier") priv fn at_courier() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("ov3_pass_on") priv fn at_pass_on() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("ov3_tell") priv fn at_tell() -> std.ffi.CFn<fn(u64, u64) -> i32>
 }
 
@@ -100,6 +102,7 @@ priv const FACTORY3: [u8; 16] = b"\x45\x55\xa2\xab\xc1\x23\x4e\x57\x9b\x12\x29\x
 priv const COMPONENT: [u8; 16] = b"\xe8\x31\xff\x31\xf2\xd5\x43\x01\x92\x8e\xbb\xee\x25\x69\x78\x02"
 priv const PROCESSOR: [u8; 16] = b"\x42\x04\x3f\x99\xb7\xda\x45\x3c\xa5\x69\xe7\x9d\x9a\xae\xc3\x3d"
 priv const CONTROLLER: [u8; 16] = b"\xdc\xd7\xbb\xe3\x77\x42\x44\x8d\xa8\x74\xaa\xcc\x97\x9c\x75\x9e"
+priv const CONNECTION: [u8; 16] = b"\x70\xa4\x15\x6f\x6e\x6e\x40\x26\x98\x91\x48\xbf\xaa\x60\xd8\xd1"
 priv const STREAM: [u8; 16] = b"\xc3\xbf\x6e\xa2\x30\x99\x47\x52\x9b\x6b\xf9\x90\x1e\xe3\x3e\x9b"
 priv const APPLICATION: [u8; 16] = b"\x58\xe5\x95\xcc\xdb\x2d\x49\x69\x8b\x6a\xaf\x8c\x36\xa6\x64\xe5"
 priv const CHANGES: [u8; 16] = b"\xa4\x77\x96\x63\x0b\xb6\x4a\x56\xb4\x43\x84\xa8\x46\x6f\xeb\x9d"

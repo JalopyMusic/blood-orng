@@ -1,0 +1,148 @@
+namespace saves
+
+// What a saved session has to hold. Every case drives the starter the way a DAW
+// does, saves, opens the bytes in a fresh instance and compares both knobs and
+// the sound. A value passes through these steps in any order:
+//   show   the host or a hand sets the controller
+//   send   the host queues a value for the next block
+//   block  the processor receives what is queued
+// The host marks the order of two values by the order in which it shows them.
+
+const LEFT: u32 = 100
+const RIGHT: u32 = 101
+const ID: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x44\xc7\x35\x80"
+
+const CASES: [str; 23] = [
+    "set, no block ever", "set, stopped after playing", "set twice", "both knobs set",
+    "a block without news", "a block with news for the other knob", "a flush delivers",
+    "preset, then set at once", "set, then preset", "preset, then automation", "preset, set, preset of the same values",
+    "older automation, then a hand", "older automation the host never showed", "the hand's own value arrives",
+    "a newer move", "a newer move, shown after its block", "automation wins in the end",
+    "delivered, then automation", "delivered in 32 bits, then automation", "automation back to the same value",
+    "saving twice changes nothing", "the hand goes back to where it began", "never introduced"
+]
+
+fn block(mut fx: orng.vst3host.Instance) needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let out = [0.0f32; 128]
+    fx.process([0.25f32; 128], mut out)?
+}
+
+/// Play one case. Returns the two values the save has to hold.
+fn play(mut fx: orng.vst3host.Instance, i: u64, preset: [u8], mut packet: [u8]) -> (f64, f64)
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    // From the preset: left 0.75, right 0.125. The plug-in starts at 0.5.
+    if i != 0 { block(mut fx)? }
+    match i {
+        0 | 1 | 22 => { fx.show(LEFT, 0.625)?; fx.send(LEFT, 0.625)? }
+        2 => { fx.show(LEFT, 0.25)?; fx.show(LEFT, 0.625)?; fx.send(LEFT, 0.625)? }
+        3 => { fx.show(LEFT, 0.625)?; fx.show(RIGHT, 0.25)?; return (0.625, 0.25) }
+        4 => { fx.show(LEFT, 0.625)?; block(mut fx)?; block(mut fx)?; block(mut fx)? }
+        5 => {
+            fx.show(LEFT, 0.625)?
+            for v in [0.25f64, 0.375, 0.875] { fx.send(RIGHT, v)?; block(mut fx)? }
+            return (0.625, 0.875)
+        }
+        6 => { fx.show(LEFT, 0.625)?; fx.send(LEFT, 0.625)?; fx.flush()? }
+        7 => { fx.restore_now(preset)?; fx.show(LEFT, 0.625)?; return (0.625, 0.125) }
+        8 => { fx.show(LEFT, 0.625)?; fx.restore_now(preset)?; return (0.75, 0.125) }
+        9 => { fx.restore_now(preset)?; fx.send(LEFT, 0.625)?; block(mut fx)?; return (0.625, 0.125) }
+        10 => { fx.restore_now(preset)?; fx.show(LEFT, 0.625)?; fx.restore_now(preset)?; return (0.75, 0.125) }
+        11 => { fx.show(LEFT, 0.25)?; fx.send(LEFT, 0.25)?; fx.show(LEFT, 0.625)?; block(mut fx)? }
+        12 => { fx.send(LEFT, 0.25)?; fx.show(LEFT, 0.625)?; block(mut fx)? }
+        13 => {
+            fx.show(LEFT, 0.25)?; fx.send(LEFT, 0.25)?; fx.show(LEFT, 0.625)?; block(mut fx)?
+            fx.send(LEFT, 0.625)?; block(mut fx)?; block(mut fx)?
+        }
+        14 => { fx.show(LEFT, 0.25)?; fx.show(LEFT, 0.625)?; fx.send(LEFT, 0.625)?; block(mut fx)? }
+        15 => { fx.show(LEFT, 0.25)?; fx.send(LEFT, 0.625)?; block(mut fx)?; fx.show(LEFT, 0.625)? }
+        // Nothing marks the order here. One block may be older than the hand,
+        // two are automation that goes on.
+        16 => { fx.show(LEFT, 0.25)?; for v in [0.375f64, 0.625] { fx.send(LEFT, v)?; block(mut fx)? } }
+        17 => {
+            fx.show(LEFT, 0.25)?; fx.send(LEFT, 0.25)?; block(mut fx)?
+            fx.send(LEFT, 0.625)?; block(mut fx)?
+        }
+        18 => {
+            // REAPER rounds a value to 32 bits on its way to the block.
+            let v = 0.3f64
+            fx.show(LEFT, v)?; fx.send(LEFT, v.to_f32().to_f64())?; block(mut fx)?
+            fx.send(LEFT, 0.625)?; block(mut fx)?
+        }
+        19 => {
+            fx.send(LEFT, 0.25)?; block(mut fx)?; fx.show(LEFT, 0.25)?
+            fx.send(LEFT, 0.625)?; block(mut fx)?
+        }
+        21 => {
+            fx.show(LEFT, 0.25)?; fx.send(LEFT, 0.25)?; fx.show(LEFT, 0.5)?; block(mut fx)?
+            return (0.5, 0.5)
+        }
+        _ => {
+            fx.show(LEFT, 0.625)?
+            let _ = fx.save_now(mut packet)?
+        }
+    }
+    (0.625, 0.5)
+}
+
+fn one(path: str, i: u64, between: bool) -> str needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let preset = [0u8; 4096]
+    let n = 0u64
+    if true {
+        let maker = orng.vst3host.load(path, ID, 48000, 128)?
+        defer orng.vst3host.Instance.close(move maker)
+        maker.edit(LEFT, 0.75)?
+        maker.edit(RIGHT, 0.125)?
+        maker.flush()?
+        n = maker.save(mut preset)?
+    }
+    let packet = [0u8; 4096]
+    let size = 0u64
+    let want: (f64, f64) = (0.0, 0.0)
+    if true {
+        let fx = orng.vst3host.load(path, ID, 48000, 128)?
+        defer orng.vst3host.Instance.close(move fx)
+        // Without an introduction the processor cannot know what was shown.
+        // There a save holds what the last block brought.
+        // A host goes on when a plug-in takes no introduction, and so do we.
+        if i != 22 { let _ = fx.introduce(between) }
+        want = play(mut fx, i, preset[..n], mut packet)?
+        if i == 22 { want = (0.5, 0.5) }
+        size = fx.save_now(mut packet)?
+        let again = [0u8; 4096]
+        if fx.save_now(mut again)? != size || again != packet { return "a second save differs" }
+    }
+    let fresh = orng.vst3host.resume(path, ID, 48000, 128, packet[..size])?
+    defer orng.vst3host.Instance.close(move fresh)
+    let left = fresh.controller_value(LEFT)?
+    let right = fresh.controller_value(RIGHT)?
+    if left != want.0 || right != want.1 { return "saved $left and $right instead of ${want.0} and ${want.1}" }
+    let out = [0.0f32; 256]
+    fresh.process([0.25f32; 256], mut out)?
+    let heard = (out[254].to_f64()/0.5, out[255].to_f64()/0.5)
+    if heard != want { return "sounds like ${heard.0} and ${heard.1} instead of ${want.0} and ${want.1}" }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let bad = 0u8
+    provide { orng.vst3host.Bridge } {
+        match try orng.vst3host.load(args[0], ID, 48000, 128) {
+            .Ok(fx) => orng.vst3host.Instance.close(move fx)
+            .Err(e) => { std.sys.Stdio.write_out("The starter does not load: $e\n")?; return 3 }
+        }
+        // REAPER hands each half the other one. Hosts built on the SDK's own
+        // sample put an object of theirs in between, which only passes notes on.
+        for between in [false, true] {
+            std.sys.Stdio.write_out(if between { "== the host in between\n" } else { "== hand in hand\n" })?
+            for i in 0..CASES.len() {
+                let said = match try one(args[0], i, between) { .Ok(s) => s, .Err(e) => "the host stopped: $e" }
+                if said == "" { std.sys.Stdio.write_out("ok      ${CASES[i]}\n")? }
+                else { bad += 1; std.sys.Stdio.write_out("WRONG   ${CASES[i]}: $said\n")? }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("save: ${2*CASES.len()} cases, $bad wrong\n")?
+    if bad == 0 { 0 } else { 1 }
+}
