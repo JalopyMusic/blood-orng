@@ -76,6 +76,7 @@ priv const NOTE_METERS: u64 = 40 // the answer to ASKS, and the note holds it
 priv const SHOWS: u32 = 0
 priv const LEAVES: u32 = 1
 priv const ASKS: u32 = 2
+priv const ASKS_DESK: u32 = 3 // answered in the same place: the desk of steps.blood is held and let go as meters are
 
 /// The controller has a new value for control `j`. On a Mac only from the main
 /// thread: a host that sets values from others is answered as before, and a
@@ -89,6 +90,8 @@ fn hand_left(u: u64, j: u64) needs { std.Unsafe, orng.native.Native } {
 
 /// The processor's meters, held once for the caller, or zero.
 fn ask_meters(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } { say(u, ASKS, 0) }
+/// The processor's desk, held once for the caller, or zero.
+fn ask_desk(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } { say(u, ASKS_DESK, 0) }
 
 priv fn say(u: u64, kind: u32, j: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     let other = get<u64>(u + OTHER)
@@ -163,6 +166,10 @@ pub fn link_notify(this: u64, message: u64) -> i32 {
         if kind == ASKS {
             // Once: a host that delivers it twice gets no second count.
             if get<u64>(note + NOTE_METERS) == 0 { put<u64>(note + NOTE_METERS, meters_hold(get<u64>(u + METERS))) }
+            return OK
+        }
+        if kind == ASKS_DESK {
+            if get<u64>(note + NOTE_METERS) == 0 { put<u64>(note + NOTE_METERS, desk_hold(get<u64>(u + DESK))) }
             return OK
         }
         let id = get<u32>(note + NOTE_ID)

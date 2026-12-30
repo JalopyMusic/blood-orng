@@ -56,7 +56,14 @@ pub fn main() -> u8 {
 
 const LEVEL: orng.vst3.Control = orng.vst3.knob(1, "Level", -60.0, 0.0, -18.0, "dB", 1)
 
-pub fn main() -> u8 { if orng.vst3.real(LEVEL, 1.0) == 0.0 { 0 } else { 1 } }
+// What a window calls for its own saved data. Without a window there is none.
+fn saved(data: u64) -> bool needs { orng.vst3.Saved } {
+    let n = orng.vst3.steps(data)
+    orng.vst3.document(data) != 0 || orng.vst3.edit(data, [1u64, 2, 3]) || orng.vst3.undo(data) || orng.vst3.redo(data) || n[0] + n[1] != 0
+}
+pub fn main() -> u8 {
+    provide { orng.vst3.Saved } { if orng.vst3.real(LEVEL, 1.0) == 0.0 && !saved(0) { 0 } else { 1 } }
+}
 """,
 }
 # orng.vst3 holds one C file, so it needs a yes. The README sends people to new.py for it.

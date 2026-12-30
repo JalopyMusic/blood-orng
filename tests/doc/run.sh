@@ -98,10 +98,10 @@ plant version saved.blood ' || get<u32>(room + 4) != DOC_VERSION' '' 'any versio
 plant empty unit.blood '    let left = if own { keep_loaded(u, doc, serial) } else { [0u64; 2] }' '    let left = if own && doc != 0 { keep_loaded(u, doc, serial) } else { [0u64; 2] }' 'an old song does not empty the kept document'
 plant silent unit.blood '    if own { offer_loaded(u, twin) }' '    if own && doc != 0 { offer_loaded(u, twin) }' 'an old song does not empty the sound'
 plant early unit.blood '        let .Some(loaded) = load_doc(u, stream) else { return NO }' '        let .Some(loaded) = load_doc(u, stream) else { return OK }' 'a refused document is called loaded'
-plant hand component.blood '        hand_kept(u, memory)
+plant hand component.blood '        hand_kept(u, memory, true)
 ' '' 'a new sound does not get the kept document'
 plant seal saved.blood '    let last = orng.native.Plugin.doc_seal(memory)' '    let last = 0u64' 'a take cut off by switching off is lost'
-plant taken saved.blood '    put<u64>(u + TAKEN, serial)
+plant taken saved.blood '    orng.native.Native.store_8(u + TAKEN, serial << 32, 5)
     let spare' '    let spare' 'after a load nothing the sound makes is kept'
 plant spare saved.blood '    if spare != 0 {
         // The main' '    if false {

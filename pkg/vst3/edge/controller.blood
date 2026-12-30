@@ -110,7 +110,7 @@ pub fn handler(this: u64, h: u64) -> i32 {
 }
 @c_fn("oe3_view")
 pub fn view(this: u64, name: u64) -> u64 {
-    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable, DeskTable } {
         if (std.os.target() is .MacOs || std.os.target() is .Windows) { open_view(unit(this), name) } else { 0 }
     }
 }

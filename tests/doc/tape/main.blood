@@ -9,7 +9,7 @@ namespace tape
 // A take begins with the first sample of the document the sound had when the
 // take began, so the test can tell which song a take comes from.
 //
-// The sound never frees. It records into one of six shells; a shell that
+// The sound never frees. It records into one of twelve shells; a shell that
 // nobody else holds any more is written again. A loaded document that a take
 // or another load has replaced goes back to the edge the next time the sound
 // takes one. One thing is a toy on purpose: a tape that begins with -1 it
@@ -34,6 +34,7 @@ priv extern service Raw {
     fn free(p: u64) = "free"
     fn read_bytes(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
     fn write_bytes(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
     fn add(p: u64, by: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
     fn sub(p: u64, by: u64, order: i32) -> u64 = "__atomic_fetch_sub_8"
     fn load(p: u64, order: i32) -> u64 = "__atomic_load_8"
@@ -62,6 +63,16 @@ priv fn offered() needs { Raw } {
         _ => Raw.find(0, c"probe_offered")
     }
     if f != 0 { Raw.count(f, 1) }
+}
+// The test may want to do something in the middle of what the edge does:
+// when it asks for one more holder, and when it has a tape edited.
+priv fn between() needs { Raw } {
+    let f = match std.os.target() {
+        .Windows => Raw.symbol(Raw.host(0), c"probe_between")
+        .MacOs => Raw.find(-2, c"probe_between")
+        _ => Raw.find(0, c"probe_between")
+    }
+    if f != 0 { Raw.count(f, 0) }
 }
 priv fn fresh(room: u64) -> u64 needs { std.Unsafe, Raw } {
     let doc = Raw.calloc(1, DATA + room)
@@ -142,32 +153,40 @@ pub fn read(doc: u64, offset: u64, mut out: [u8]) -> u64 {
 }
 @export("orng_doc_hold")
 pub fn hold(doc: u64) -> u64 {
-    provide { std.Unsafe } { provide { Raw } { let _ = Raw.add(doc + REFS, 1, 5); doc } }
+    provide { std.Unsafe } { provide { Raw } { let _ = Raw.add(doc + REFS, 1, 5); between(); doc } }
 }
 @export("orng_doc_drop")
-pub fn drop(doc: u64) { provide { std.Unsafe } { provide { Raw } { let_go(doc) } } }
+pub fn drop(doc: u64) {
+    provide { std.Unsafe } { provide { Raw } {
+        // The edge never gives up nothing. A copy of the edge that a test has
+        // changed does, to hold the sound thread still at a place it chose.
+        if doc == 0 { between(); return }
+        let_go(doc)
+    } }
+}
 
 // The sound.
 struct Sound {
     doc: u64, at: u64          // what it plays, and where in it
     take: u64, filled: u64     // the shell it records into
     recording: bool, changed: bool
-    parked: [u64; 8]           // shells to write again, and a loaded one on its way back
+    parked: [u64; 24]          // shells to write again, shells of a sound before, and a loaded one on its way back
+    values: [f64; 3] = [0.5, 0.0, 0.0] // of its controls, for the instrument in tests/doc/steps/player.blood
 }
 priv fn park(mut s: Sound, doc: u64) -> bool {
     if doc == 0 { return true }
-    for i in 0..8 { if s.parked[i] == 0 { s.parked[i] = doc; return true } }
+    for i in 0..24 { if s.parked[i] == 0 { s.parked[i] = doc; return true } }
     false
 }
 priv fn places(s: Sound) -> u32 {
     let free = 0u32
-    for i in 0..8 { if s.parked[i] == 0 { free += 1 } }
+    for i in 0..24 { if s.parked[i] == 0 { free += 1 } }
     free
 }
 // A parked document that nobody else holds and that is big enough is a shell again.
 priv fn find_take(mut s: Sound) needs { std.Unsafe, Raw } {
     if s.take != 0 { return }
-    for i in 0..8 {
+    for i in 0..24 {
         let doc = s.parked[i]
         if doc != 0 && Raw.load(doc + REFS, 5) == 1 && is_shell(doc) {
             s.take = doc
@@ -217,7 +236,8 @@ priv fn tick(mut s: Sound, f: orng.vst3.Frame, p: [f64]) -> orng.vst3.Stereo nee
 pub fn open(_rate: f64) -> u64 {
     provide { std.Unsafe } { provide { Raw } {
         let sound = Sound { doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,
-                            parked: [shell(), shell(), shell(), shell(), shell(), 0, 0, 0] }
+                            parked: [shell(), shell(), shell(), shell(), shell(), shell(), shell(), shell(),
+                                     shell(), shell(), shell(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
         orng.vst3.hold<Sound>(move sound)
     } }
 }
@@ -239,7 +259,7 @@ pub fn close(memory: u64) {
         if taken is .Some(s) {
             let_go(s.doc)
             let_go(s.take)
-            for i in 0..8 { let_go(s.parked[i]) }
+            for i in 0..24 { let_go(s.parked[i]) }
             let _ = std.hot.try_box_put<Sound>(memory, move s)
         }
         orng.vst3.let_go<Sound>(memory)
@@ -264,13 +284,29 @@ pub fn take_over(memory: u64, doc: u64) -> u64 {
         if samples(doc) != 0 && sample(doc, 0) == -1.0 { return doc } // it keeps its own
         let taken = std.hot.try_box_take<Sound>(memory)
         if taken is .Some(s) {
+            // A step back or forward may bring a tape that the sound made
+            // itself and still holds: then one of its two holds is enough.
+            if doc != 0 && doc == s.doc {
+                let _ = Raw.sub(doc + REFS, 1, 5)
+                s.at = 0
+                s.recording = false
+                let _ = std.hot.try_box_put<Sound>(memory, move s)
+                return 0
+            }
+            for i in 0..24 {
+                if doc != 0 && s.parked[i] == doc {
+                    s.parked[i] = 0
+                    let _ = Raw.sub(doc + REFS, 1, 5)
+                    break
+                }
+            }
             let old = s.doc
             s.doc = doc
             s.at = 0
             s.recording = false // a take of the song before ends without a trace
             // A loaded one that a take replaced earlier, or the one replaced now.
             let give = 0u64
-            for i in 0..8 {
+            for i in 0..24 {
                 let parked = s.parked[i]
                 if parked != 0 && !is_shell(parked) { give = parked; s.parked[i] = 0; break }
             }

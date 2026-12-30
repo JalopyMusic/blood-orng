@@ -48,6 +48,7 @@ pub extern service Native {
     @indirect fn event(f: u64, this: u64, index: i32, @ptr mut to: [u64]) -> i32
     @indirect fn move_bytes(f: u64, this: u64, bytes: u64, n: i32, mut done: i32) -> i32
     @indirect fn edit(f: u64, this: u64, id: u32) -> i32
+    @indirect fn switch_to(f: u64, this: u64, on: u8) -> i32
     @indirect fn edit_to(f: u64, this: u64, id: u32, value: f64) -> i32
     @indirect fn input(f: u64, panel: u64, event: i32, x: i32, y: i32, time_ns: u64, modifiers: u32, pointer: u32, cancelled: u32) -> i32
     @indirect fn paint(f: u64, panel: u64, rgb: u64, width: u32, height: u32) -> i32
@@ -134,6 +135,9 @@ pub extern service Plugin {
     fn doc_made(memory: u64) -> u64 = "orng_doc_made"
     fn doc_back(memory: u64, doc: u64) = "orng_doc_back"
     fn doc_seal(memory: u64) -> u64 = "orng_doc_seal"
+    fn doc_edit(doc: u64, rows: u64, n: u64) -> u64 = "orng_doc_edit"
+    fn doc_rows(memory: u64, rows: u64, n: u64) = "orng_doc_rows"
+    fn doc_steps() -> u32 = "orng_doc_steps"
     fn window_open(data: u64) -> u64 = "orng_window_open"
     fn window_close(window: u64) = "orng_window_close"
     fn window_size(window: u64, mut size: [i32]) -> i32 = "orng_window_size"
@@ -184,6 +188,7 @@ pub const WINDOW_FRAME: u32 = 11
 pub const WINDOW_CHANGED: u32 = 12
 pub const WINDOW_REFUSED: u32 = 13
 pub const WINDOW_RESIZED: u32 = 14
+pub const WINDOW_DATA: u32 = 15
 /// Bits of `flags`.
 pub const WINDOW_EXACT: u32 = 1
 pub const WINDOW_REPEATS: u32 = 2
@@ -196,7 +201,7 @@ pub const WINDOW_NOTCH: f64 = 40.0
 @derive(Copy)
 pub struct Features {
     pub memory: bool, pub tail: bool, pub life: bool, pub touch: bool, pub meters: bool, pub editor: bool, pub many: bool
-    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub own_window: bool, pub items: bool, pub inst: bool, pub window: std.ffi.CStr
+    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub edits: bool, pub own_window: bool, pub items: bool, pub inst: bool, pub window: std.ffi.CStr
 }
 
 pub fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }

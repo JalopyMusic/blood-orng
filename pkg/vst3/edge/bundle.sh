@@ -52,7 +52,7 @@ has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
-memory=false tail=false life=false touch=false meters=false doc=false
+memory=false tail=false life=false touch=false meters=false doc=false edits=false
 editor=false many=false part=false meter_paint=false tick=false own_window=false items=false inst=false
 if has orng_inst_open || has orng_inst_process; then
     # An instrument that hears everything, see instrument.blood.
@@ -66,6 +66,9 @@ if has orng_meters; then meters=true; fi
 # Data of its own beside the controls: all eleven, and memory to keep it in.
 docs="orng_doc_begin orng_doc_feed orng_doc_end orng_doc_size orng_doc_read orng_doc_hold orng_doc_drop orng_doc_use orng_doc_made orng_doc_back orng_doc_seal"
 for name in $docs; do if has "$name"; then all $docs; $memory || all orng_open; doc=true; fi; done
+# A window that edits that data and steps back: all three, and the eleven.
+steps="orng_doc_edit orng_doc_rows orng_doc_steps"
+for name in $steps; do if has "$name"; then all $steps $docs; edits=true; fi; done
 if has orng_window_open || has orng_window_event; then
     all orng_window_open orng_window_close orng_window_size orng_window_event orng_window_paint orng_gesture
     own_window=true
@@ -118,7 +121,7 @@ namespace orng_wrap
     provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
         orng.vst3edge.factory(orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
-            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
+            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, edits: $edits, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
         })
     } }
 }
@@ -183,6 +186,9 @@ stub orng_doc_use '_memory: u64, _doc: u64' '-> u64 { 0 }'
 stub orng_doc_made '_memory: u64' '-> u64 { 0 }'
 stub orng_doc_back '_memory: u64, _doc: u64' '{ }'
 stub orng_doc_seal '_memory: u64' '-> u64 { 0 }'
+stub orng_doc_edit '_doc: u64, _rows: u64, _n: u64' '-> u64 { 0 }'
+stub orng_doc_rows '_memory: u64, _rows: u64, _n: u64' '{ }'
+stub orng_doc_steps '' '-> u32 { 0 }'
 link='macos: Link { frameworks: ["AppKit"] }'
 if test -n "$blood_check"; then link=; fi # a static library cannot carry it, nor what the plug-in itself links
 # What the plug-in may do, such as read files, the joining package has to allow as well.

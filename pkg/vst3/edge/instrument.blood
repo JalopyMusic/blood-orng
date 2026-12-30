@@ -48,7 +48,7 @@ fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, o
     look(u)
     tail_of(u, held(u) + 8, s.rate)
     looked(u)
-    hand_kept(u, memory)
+    hand_kept(u, memory, true)
     OK
 }
 /// Switched off: every note ends, wheels and pedals are back at rest. The next
@@ -63,6 +63,12 @@ fn inst_rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin 
     }
     put<u32>(u + ANEW, 1)
     seal_docs(u, memory) // what the reset has finished, a take cut off for one
+}
+/// Switched on again. The sound has lived on since its setup, but an edit or
+/// a step from the window went past it while it was off.
+fn inst_wake(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let memory = get<u64>(u + MEMORY)
+    if memory != 0 && steps_asleep(u) { hand_kept(u, memory, false) }
 }
 /// A host may ask on the sound thread, so the answer lies ready: from the last
 /// setup, load or change of a control.
@@ -127,7 +133,9 @@ fn inst_run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     if (get<u32>(c + WANTS) & WANTS_PLACE) != 0 && d.context != 0 { inst_place(mut m, get<Song>(d.context)) }
     // A song the host loaded since the last block, and everything once after
     // a start. Both jump to their values.
+    let waiting = fetch_steps(u)
     apply_pending(u)
+    take_steps(u, waiting)
     let controls = count(c)
     let anew = get<u32>(u + ANEW) != 0
     if anew {

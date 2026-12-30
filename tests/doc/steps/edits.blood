@@ -1,0 +1,91 @@
+namespace tape
+
+// The tape recorder with a tape that can be edited: tests/doc/steps.sh puts
+// these files beside main.blood.
+//
+// One gesture is rows of three numbers:
+//   1, i, x   sample i becomes x, the bits of an f64
+//   2, n, 0   the tape is cut to its first n samples
+//   3, n, x   n samples of x are added at the end
+// A tape longer than a take is not edited and none becomes longer than one,
+// because the sound writes the edited tape into a shell.
+
+/// The tape `from` with the rows done to it, written to `to`, which has room
+/// for a take. False: one of the rows cannot be done, and `to` is scrap.
+priv fn rewrite(from: u64, to: u64, rows: [u64]) -> bool needs { std.Unsafe, Raw } {
+    let n = samples(from)
+    if n > TAKE || rows.len() % 3 != 0 { return false }
+    put<u64>(to + DATA, MAGIC)
+    if n != 0 { let _ = Raw.copy(to + DATA + 8, from + DATA + 8, 8*n) }
+    for k in 0..rows.len()/3 {
+        let what = rows[3*k]
+        let a = rows[3*k + 1]
+        let x = rows[3*k + 2]
+        if what == 1 && a < n {
+            put<u64>(to + DATA + 8 + 8*a, x)
+            if !fits(to, a) { return false }
+        } else if what == 2 && a <= n {
+            n = a
+        } else if what == 3 && a >= 1 && a <= TAKE - n {
+            for i in n..n + a { put<u64>(to + DATA + 8 + 8*i, x) }
+            if !fits(to, n) { return false }
+            n = n + a
+        } else {
+            return false
+        }
+    }
+    put<u64>(to + BYTES, 8 + 8*n)
+    true
+}
+// A number a tape could hold, as a load asks too.
+priv fn fits(doc: u64, i: u64) -> bool needs { std.Unsafe } {
+    let x = get<f64>(doc + DATA + 8 + 8*i)
+    x >= -1000000.0 && x <= 1000000.0
+}
+
+/// Off the audio thread. A new document, or 0 when the rows cannot be done.
+@export("orng_doc_edit")
+pub fn edit(doc: u64, rows: [u64]) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let to = fresh(16 + 8*TAKE) // not the room of a shell: the sound tells them by it
+        if to == 0 { return 0 }
+        if !rewrite(doc, to, rows) { let_go(to); return 0 }
+        between()
+        to
+    } }
+}
+
+/// The audio thread, before a block: the same rows, for the tape it plays.
+@export("orng_doc_rows")
+pub fn rows(memory: u64, rows: [u64]) {
+    provide { std.Unsafe } { provide { Raw } {
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            let to = 0u64
+            for i in 0..24 {
+                let doc = s.parked[i]
+                if doc != 0 && Raw.load(doc + REFS, 5) == 1 && is_shell(doc) {
+                    to = doc
+                    s.parked[i] = 0
+                    break
+                }
+            }
+            if to == 0 {
+                alive(1000000) // no shell left: the test sees that
+            } else if rewrite(s.doc, to, rows) {
+                let old = s.doc
+                s.doc = to
+                // What it plays changed by an edit, which the edge has
+                // already: `changed` stays as it is.
+                if !park(mut s, old) { alive(1000000) }
+            } else {
+                let _ = park(mut s, to)
+            }
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+        }
+    } }
+}
+
+/// How many documents the edge may keep besides the current one.
+@export("orng_doc_steps")
+pub fn steps() -> u32 { 4 }

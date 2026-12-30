@@ -115,7 +115,7 @@ pub fn active(this: u64, on: u8) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         let u = unit(this)
         if on == 0 { rest(u); rest_meters(u) }
-        if plays(card(u)) { if on == 0 { inst_rest(u) }; return OK }
+        if plays(card(u)) { if on == 0 { inst_rest(u) } else { inst_wake(u) }; return OK }
         if get<u32>(card(u) + HAS_MEMORY) == 0 { return OK }
         let old = get<u64>(u + MEMORY)
         put<u64>(u + MEMORY, 0)
@@ -124,7 +124,7 @@ pub fn active(this: u64, on: u8) -> i32 {
         let memory = orng.native.Plugin.open(get<f64>(u + RATE))
         put<u64>(u + MEMORY, memory)
         if memory == 0 { return NO }
-        hand_kept(u, memory)
+        hand_kept(u, memory, true)
         OK
     }
 }

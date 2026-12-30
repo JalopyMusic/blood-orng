@@ -37,7 +37,11 @@ priv const REPLY_EDITS: u64 = 16
 priv const REPLY_PARTS: u64 = 1552
 priv const REPLY_ROWS: u64 = 2064   // how many rows for the sound, then the rows
 priv const REPLY_BYTES: u64 = 6168
-const DOOR_BYTES: u64 = REPLY + REPLY_BYTES
+priv const DATA: u64 = REPLY + REPLY_BYTES // what orng_window_open gets, see the end of steps.blood
+priv const OWED: u64 = DATA + DATA_BYTES // what could not be told while the plug-in was inside a function of its own
+const DOOR_BYTES: u64 = OWED + 8
+priv const OWED_END: u32 = 1   // WINDOW_CANCEL_ALL
+priv const OWED_SIZE: u32 = 2  // WINDOW_RESIZED
 
 priv const ASKED: i32 = -11       // orng_gesture: the edge asks the host for this value. x is 1 for a begin
 priv const MOST_POINTS: i32 = 8192
@@ -47,6 +51,20 @@ priv const MOST_POINTS: i32 = 8192
 @repr(C) @derive(Copy) struct Extent { w: f64, h: f64 }
 
 fn door(v: u64) -> u64 needs { std.Unsafe } { get<u64>(v + DOOR) }
+
+// IComponentHandler2. Its setDirty says that something besides the controls
+// has changed since the last save. Nothing more exists for a plug-in's own
+// data: no host keeps undo steps for it.
+priv const HANDLER_TWO: [u8; 16] = b"\xf0\x40\xb4\xb3\xa3\x60\x45\xec\xab\xcd\xc0\x45\xb4\xd5\xa2\xcc"
+priv const SET_DIRTY: u64 = 3
+priv fn tell_changed(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let h = get<u64>(u + HANDLER)
+    if h == 0 || !orng.native.on_main() { return }
+    let two = 0u64
+    if orng.native.Native.query(orng.native.method(h, 0), h, native_id(HANDLER_TWO), mut two) != OK || two == 0 { return }
+    let _ = orng.native.Native.switch_to(orng.native.method(two, SET_DIRTY), two, 1)
+    orng.native.let_go(two)
+}
 fn owns_window(u: u64) -> bool needs { std.Unsafe } { get<u32>(card(u) + HAS_OWN_WINDOW) != 0 }
 priv const SET_WORDS: u64 = ROOM/64
 priv const SET_BYTES: u64 = 8*SET_WORDS
@@ -69,12 +87,13 @@ fn door_size(v: u64) -> Extent needs { std.Unsafe } { get<Extent>(door(v) + SIZE
 fn door_make(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let d = door(v)
     if get<u64>(d + WINDOW_HANDLE) != 0 { return true }
-    let window = orng.native.Plugin.window_open(0)
-    if window == 0 { return false }
+    data_open(get<u64>(v + OWNER), d + DATA)
+    let window = orng.native.Plugin.window_open(d + DATA)
+    if window == 0 { data_close(d + DATA); return false } // it may have read its document already
     let s = [0i32; 6]
     let good = orng.native.Plugin.window_size(window, mut s) != 0
     for i in 0..2u64 { good = good && s[i+2] >= 1 && s[i+2] <= s[i] && s[i] <= s[i+4] && s[i+4] <= MOST_POINTS }
-    if !good { orng.native.Plugin.window_close(window); return false }
+    if !good { orng.native.Plugin.window_close(window); data_close(d + DATA); return false }
     let at = [SIZE_NOW, LEAST, MOST_SIZE]
     let known = door_size(v).w > 0.0
     for i in 0..3u64 {
@@ -96,6 +115,7 @@ fn door_close(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin
     if window == 0 { return }
     orng.native.Plugin.window_close(window)
     let_all_go(get<u64>(v + OWNER))
+    data_close(door(v) + DATA)
 }
 priv fn door_event(kind: u32, time_ns: u64) -> orng.native.WindowEvent { orng.native.WindowEvent { kind, time_ns } }
 
@@ -115,7 +135,13 @@ priv fn door_send(v: u64, what: orng.native.WindowEvent) -> bool
     let d = door(v)
     let window = get<u64>(d + WINDOW_HANDLE)
     if what.kind == orng.native.WINDOW_CANCEL_ALL { put<u64>(d + HANDS, 0) }
-    if window == 0 || get<u32>(d + INSIDE) != 0 { return false }
+    if window == 0 { return false }
+    if get<u32>(d + INSIDE) != 0 {
+        // A file dialog of its own, for one: the host's loop turns in there.
+        if what.kind == orng.native.WINDOW_CANCEL_ALL { put<u32>(d + OWED, get<u32>(d + OWED) | OWED_END) }
+        if what.kind == orng.native.WINDOW_RESIZED { put<u32>(d + OWED, get<u32>(d + OWED) | OWED_SIZE) }
+        return false
+    }
     let u = get<u64>(v + OWNER)
     let size = door_size(v)
     let e = orng.native.WindowEvent { width: size.w, height: size.h, ..what }
@@ -127,7 +153,7 @@ priv fn door_send(v: u64, what: orng.native.WindowEvent) -> bool
     let understood = orng.native.Plugin.window_event(window, mut e, values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()], r)
     put<u32>(d + INSIDE, 0)
     if understood != 1 { return false }
-    door_reply(v, e.kind != orng.native.WINDOW_CHANGED && e.kind != orng.native.WINDOW_REFUSED && e.kind != orng.native.WINDOW_RESIZED)
+    door_reply(v, e.kind != orng.native.WINDOW_CHANGED && e.kind != orng.native.WINDOW_REFUSED && e.kind != orng.native.WINDOW_RESIZED && e.kind != orng.native.WINDOW_DATA)
 }
 // What the plug-in wants. In the answer to news its edits do not count: they would chase the host.
 priv fn door_reply(v: u64, edits: bool) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
@@ -351,6 +377,17 @@ fn door_news(v: u64, i: i32) needs { std.Unsafe } {
 priv fn door_tell_news(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let u = get<u64>(v + OWNER)
     let d = door(v)
+    if get<u32>(d + INSIDE) != 0 { return } // it would be taken and not told
+    let owed = get<u32>(d + OWED)
+    put<u32>(d + OWED, 0)
+    if (owed & OWED_SIZE) != 0 { let _ = door_send(v, door_event(orng.native.WINDOW_RESIZED, orng.native.uptime())) }
+    if (owed & OWED_END) != 0 {
+        let down = get<u64>(d + HANDS) // the old ones went when it came, these have pressed since
+        let _ = door_send(v, door_event(orng.native.WINDOW_CANCEL_ALL, orng.native.uptime()))
+        put<u64>(d + HANDS, down)
+        put<u32>(d + FORCE, 1) // also what it began on its way out of that function
+        door_run(v)
+    }
     if !fresh(u) { put<u32>(d + ALL_NEW, 1) } // set on another thread
     let all = get<u32>(d + ALL_NEW) != 0
     let some = take_set(d + NEW_VALUES)
@@ -444,10 +481,24 @@ fn door_host_wheel(v: u64, notches: f64) -> i32
 }
 /// One picture of the screen.
 fn door_tick(v: u64, now: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    // The plug-in is inside a function of its own and hears nothing now: the news and its next picture wait.
+    if get<u32>(door(v) + INSIDE) != 0 { return }
     let _ = view_hold(v)
     door_tell_news(v)
     let moved = look_at_meters(v, now)
     let d = door(v)
+    let news = if get<u64>(d + WINDOW_HANDLE) != 0 { data_changed(d + DATA) } else { 0 }
+    if news != 0 {
+        // The plug-in's own data is another document now. The host learns
+        // that the project changed, where it listens, unless a loaded song
+        // was all of it: that one the host has. The window is told unless
+        // its own edit was all that happened.
+        if news != 2 { tell_changed(get<u64>(v + OWNER)) }
+        if news >= 2 {
+            let _ = door_send(v, door_event(orng.native.WINDOW_DATA, now))
+            door_run(v)
+        }
+    }
     if moved || get<u32>(d + AGAIN) != 0 {
         put<u32>(d + AGAIN, 0)
         let _ = door_send(v, door_event(orng.native.WINDOW_FRAME, now))

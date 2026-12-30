@@ -3,6 +3,9 @@ Package {
     version: "0.3.0"
     caps: []
     ffi: Ffi {
-        macos: Link { c_sources: ["wait.c"] }
+        symbols: ["ovx_*"]
+        macos: Link { c_sources: ["wait.c", "saved.c"] }
+        linux: Link { c_sources: ["saved.c"] }
+        windows: Link { c_sources: ["saved.c"] }
     }
 }

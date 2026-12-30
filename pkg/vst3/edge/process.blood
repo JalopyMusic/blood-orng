@@ -53,7 +53,9 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
         else { Loop.take_32(io, 2*n, l, n, r, n) }
     }
 
+    let waiting = fetch_steps(u)
     apply_pending(u)
+    take_steps(u, waiting)
     if n != 0 && get<u8>(c + KIND) == INSTRUMENT { notes = take_notes(u, notes) }
     let own = get<u32>(c + HAS_DOC) != 0 && get<u64>(u + MEMORY) != 0
     let controls = count(c)

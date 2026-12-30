@@ -124,6 +124,11 @@ def wrap(work, name, header, project=ROOT):
         required.update(docs)
         if not inst:
             required.add("orng_open")
+    # A window that edits that data and steps back: all three, and the eleven.
+    steps = {"orng_doc_" + part for part in "edit rows steps".split()}
+    edits = bool(steps & symbols)
+    if edits:
+        required.update(steps | docs)
     if missing := required.difference(symbols):
         sys.exit(f"{name} needs these Blood exports: {', '.join(sorted(missing))}")
 
@@ -175,7 +180,7 @@ def wrap(work, name, header, project=ROOT):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, edits: {str(edits).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
         }})
     }} }}
 }}
@@ -241,6 +246,9 @@ def wrap(work, name, header, project=ROOT):
         "orng_doc_made": "(_memory: u64) -> u64 { 0 }",
         "orng_doc_back": "(_memory: u64, _doc: u64) { }",
         "orng_doc_seal": "(_memory: u64) -> u64 { 0 }",
+        "orng_doc_edit": "(_doc: u64, _rows: u64, _n: u64) -> u64 { 0 }",
+        "orng_doc_rows": "(_memory: u64, _rows: u64, _n: u64) { }",
+        "orng_doc_steps": "() -> u32 { 0 }",
     }
     for symbol, body in optional.items():
         if symbol not in symbols:
@@ -426,6 +434,19 @@ def doc(stage, dist):
     run(driver, plugin, "4000", "8")
     run(driver, plugin, "write", stage / "doc.song")
     run(driver, plugin, "open", stage / "doc.song")
+    # The same list on the tape recorder that can be edited: its takes go another way through the edge.
+    # Its window with the steps back and forward is tested on a Mac, tests/doc/steps.sh.
+    shutil.copyfile(ROOT / "tests/doc/steps/edits.blood", project / "tape/edits.blood")
+    listed = (ROOT / "tests/doc/steps/package.blood").read_text(encoding="utf-8")
+    listed = "".join(line for line in listed.splitlines(keepends=True) if "orng_window_open" not in line)
+    (project / "tape/package.blood").write_text(listed, encoding="utf-8")
+    edited = stage / "edited"
+    edited.mkdir()
+    plugin = bundle(edited, dist, "tape", project) / "Contents/x86_64-win/tape.vst3"
+    wrapped = (edited / "tape").rglob("*.blood")
+    if not any("edits: true" in path.read_text(encoding="utf-8") for path in wrapped):
+        raise SystemExit("The tape recorder with orng_doc_edit was built without it.")
+    run(driver, plugin, "4000", "8")
 
 
 def inst(stage, dist):

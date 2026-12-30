@@ -48,7 +48,14 @@ static uint64_t read_n;
 static void (^answer)(const Happening *,Reply *); // what the plug-in does
 static int refuse_open,refuse_paint,points[6]={400,300,200,150,1000,900};
 #define PROBE __attribute__((visibility("default"),used))
-PROBE uint64_t probe_open(uint64_t data){if(data)exit(9);opened++;return refuse_open?0:4710+(uint64_t)opened;}
+// `data` is how a window reaches the plug-in's own saved data: four calls, as pkg/vst3/exporter/saved.blood
+// makes them. Plane saves none, so there is no document and there are no steps.
+PROBE uint64_t probe_open(uint64_t data){
+    const uint64_t *calls=(const uint64_t *)data;
+    if(!data || ((uint64_t (*)(uint64_t))calls[0])(data) || ((uint32_t (*)(uint64_t,int32_t))calls[3])(data,-1)
+        || ((int32_t (*)(uint64_t,int32_t))calls[2])(data,-1))exit(9);
+    opened++;return refuse_open?0:4710+(uint64_t)opened;
+}
 PROBE void probe_close(uint64_t w){if(w!=4710+(uint64_t)opened)exit(9);closed++;}
 PROBE int32_t probe_size(uint64_t w,int32_t *to,uint64_t n){if(w!=4710+(uint64_t)opened || n!=6)exit(9);memcpy(to,points,sizeof points);return 1;}
 PROBE int32_t probe_event(uint64_t w,const Happening *e,const double *v,uint64_t n,const double *m,uint64_t mn,Reply *r){
@@ -469,6 +476,43 @@ static void run(void){
         c->set(edit,ONE,0.7);c->set(edit,TWO,0.7);tick();(void)said("");
         answer=^(const Happening *e,Reply *r){if(e->kind==CANCEL_ALL){ask(r,1,0,0);ask(r,2,0,0);ask(r,3,0,0);ask(r,1,1,0);ask(r,2,1,0.1);}};
         CHECK(V->remove(view)==OK && said("BPEbpe") && value(ONE)==0 && value(TWO)==0.1);
+        answer=nil;attach();
+    }else if(!strcmp(name,"dialog")){
+        // The plug-in opens a dialog in the middle of an event, and the host's loop turns in there:
+        // pictures come, the host moves a control, the focus goes, and the pointer moves over the window.
+        __block int open=0;
+        __block void (^meanwhile)(void)=^{
+            for(int i=0;i<3;i++)tick();
+            c->set(edit,THREE,1);tick();[child mouseMoved:event(NSEventTypeMouseMoved,5,6)];tick();
+        };
+        answer=^(const Happening *e,Reply *r){
+            r->used=1;
+            if(e->kind==KEY_DOWN)r->again=1; // promises itself a picture
+            if(e->kind==PRESS && open){open=0;inside=0;meanwhile();ask(r,1,0,0);ask(r,2,0,0.25);}
+        };
+        [child keyDown:key(NSEventTypeKeyDown,'k',0,3,0)];
+        forget();open=1;press(1,1);
+        CHECK(events==1 && said("BP"));                       // it heard nothing in there
+        tick();CHECK(count[CHANGED]==1 && count[FRAME]==1 && shown[2]==1); // and all of it afterwards
+        lift(1,1);CHECK(count[RELEASE]==1);
+        CHECK(V->focus(view,0)==OK);(void)said("BPE");calls[0]=0;
+        // The focus goes to the dialog. Afterwards the plug-in hears that everything has ended, before
+        // anything else, and what it began on its way out ends too.
+        forget();open=1;meanwhile=^{CHECK(V->focus(view,0)==OK);tick();};
+        press(1,1);CHECK(events==1 && said("BP"));
+        press(2,2);CHECK(events==4 && seen[1].kind==CANCEL_ALL && seen[2].kind==REFUSED && seen[3].kind==PRESS && said("E"));
+        lift(2,2);tick();CHECK(count[CANCEL_ALL]==1 && count[RELEASE]==1);
+        // The host gives the window another size.
+        forget();open=1;meanwhile=^{I r[4]={0,0,500,360};CHECK(V->resize(view,r)==OK);tick();};
+        press(1,1);CHECK(events==1);tick();CHECK(count[RESIZED]==1 && last.width==500 && last.height==360);
+        CHECK(V->focus(view,0)==OK);calls[0]=0;
+        // The host closes the window: each edit that was open ends once, and none begins any more.
+        forget();answer=^(const Happening *e,Reply *r){
+            r->used=1;
+            if(e->kind==PRESS)ask(r,1,0,0);
+            if(e->kind==MOVE){inside=0;CHECK(V->remove(view)==OK);ask(r,1,1,0);}
+        };
+        press(1,1);CHECK(said("B"));pull(9,9);CHECK(said("E"));
         answer=nil;attach();
     }else CHECK(!"no such case");
 }

@@ -67,6 +67,10 @@ has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
+if has orng_inst_process; then
+    echo "$pkg is an instrument with functions of its own for its notes (orng_inst_process). There is no Audio Unit of such a plug-in yet. The VST3 has it." >&2
+    exit 2
+fi
 memory=false
 tail=false
 if has orng_inst_open || has orng_inst_process; then
@@ -74,7 +78,7 @@ if has orng_inst_open || has orng_inst_process; then
 fi
 if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
-if has orng_gesture; then
+if has orng_gesture || has orng_window_open; then
     echo "The window of $pkg is not in the Audio Unit yet. The host shows its own controls." >&2
 fi
 if has orng_doc_size; then
@@ -118,7 +122,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: false, own_window: false, items: false, inst: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: false, edits: false, own_window: false, items: false, inst: false, window: c""
         })
     }
 }

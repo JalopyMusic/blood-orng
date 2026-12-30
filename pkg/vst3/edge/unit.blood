@@ -41,6 +41,7 @@ const HAS_DOC: u64 = FACTORY_TABLE + 688     // it has data of its own to save, 
 const PLAYS: u64 = FACTORY_TABLE + 692    // an instrument that hears everything, see instrument.blood
 const MIDI_TABLE: u64 = FACTORY_TABLE + 704
 const EXPRESSION_TABLE: u64 = FACTORY_TABLE + 736
+const HAS_EDIT: u64 = FACTORY_TABLE + 696 // its window edits that data and steps back, see steps.blood
 const WANTS: u64 = FACTORY_TABLE + 792    // and what it asks for beside notes
 const CARD_BYTES: u64 = FACTORY_TABLE + 800
 
@@ -100,7 +101,8 @@ const MIDI_FACE: u64 = SPARE + 8
 const EXPRESSION_FACE: u64 = MIDI_FACE + 16
 const ANEW: u64 = EXPRESSION_FACE + 16 // an instrument has to be told every control
 const TAIL: u64 = ANEW + 4              // how long an instrument rings on, for any thread
-const UNIT_BYTES: u64 = ANEW + 8
+const DESK: u64 = ANEW + 8    // where a window finds the document and the steps: memory both halves hold, see steps.blood
+const UNIT_BYTES: u64 = DESK + 8
 
 fn on_ui(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     if std.os.target() is .Windows {
@@ -171,6 +173,7 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     for face in [0u64, AUDIO_FACE, CONTEXT_FACE, LINK_FACE, MIDI_FACE, EXPRESSION_FACE] { put<u64>(u + face + 8, u) }
     put<u32>(u + REFS, 1)
     if !controller && (get<u32>(c + HAS_METERS) != 0 || plays(c) || get<u8>(c + KIND) == INSTRUMENT) { new_meters(u) }
+    if !controller && get<u32>(c + HAS_DOC) != 0 { new_desk(u) }
     put<u64>(u + LAYOUT, STEREO)
     put<u64>(u + KEY_LAYOUT, STEREO)
     put<f64>(u + RATE, 44100.0)
@@ -244,9 +247,11 @@ fn unit_drop(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.
     orng.native.let_go(get<u64>(u + HANDLER))
     unlink(u)
     drop_meters(u)
+    cut_desk(u)
     let memory = get<u64>(u + MEMORY)
     if memory != 0 { seal_docs(u, memory); close_sound(u, memory) }
     forget_docs(u)
+    drop_desk(u)
     orng.native.Native.free(get<u64>(u + IO))
     let c = card(u)
     orng.native.Native.free(u)
@@ -321,7 +326,10 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
     let own = get<u32>(card(u) + HAS_DOC) != 0 && get<u32>(u + IS_CONTROLLER) == 0
     let pinned = [0u64; 3]
     if save {
-        if own { stream_docs(u) }
+        if own {
+            stream_docs(u)
+            settle_docs(u)
+        }
         // Host state calls share the main thread. Give back what was loaded or
         // shown, even while the audio thread has not taken it over.
         // First what still waits, then the last block: one that comes in between

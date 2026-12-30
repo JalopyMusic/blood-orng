@@ -1,0 +1,70 @@
+namespace tape
+
+// The tape recorder as an instrument that hears everything: tests/doc/steps.sh
+// gives the effect's own exports in main.blood another name and puts this beside it.
+// The sound, the tape and the window are the same.
+priv const WORDS: u64 = 8
+
+@export("orng_inst_describe")
+pub fn inst_describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Tape", b"Gain", PROCESSOR, CONTROLLER) }
+@export("orng_inst_wants")
+pub fn inst_wants() -> u32 { 1 } // sound from outside
+@export("orng_inst_params")
+pub fn inst_params(mut out: [u8]) -> i32 { metadata(mut out) }
+@export("orng_inst_text")
+pub fn inst_text(_control: i32, value: f64, mut out: [u8]) -> i32 {
+    if out.len() == 0 { return 0 }
+    out[0] = if value >= 0.5 { 49 } else { 48 }
+    1
+}
+@export("orng_inst_parse")
+pub fn inst_parse(_control: i32, _text: [u8], mut _value: [f64]) -> i32 { 0 }
+@export("orng_inst_plain")
+pub fn inst_plain(_control: i32, value: f64) -> f64 { value }
+@export("orng_inst_norm")
+pub fn inst_norm(_control: i32, value: f64) -> f64 { value }
+@export("orng_inst_midi")
+pub fn inst_midi(_channel: i32, _number: i32) -> i32 { -1 }
+@export("orng_inst_tail")
+pub fn inst_tail(_values: [f64], _rate: f64) -> u32 { 0 }
+@export("orng_inst_save")
+pub fn inst_save(values: [f64], mut data: [u8]) -> i32 {
+    if values.len() != 3 || data.len() < 64 { return 0 }
+    let all = [values[0], values[1], values[2]]
+    let song = [0u8; 64]
+    if packet(mut all, mut song, 1) == 0 { return 0 }
+    for i in 0..64u64 { data[i] = song[i] }
+    64
+}
+@export("orng_inst_load")
+pub fn inst_load(mut values: [f64], data: [u8]) -> i32 {
+    if values.len() != 3 || data.len() != 64 { return 0 }
+    let song = [0u8; 64]
+    for i in 0..64u64 { song[i] = data[i] }
+    packet(mut values, mut song, 0)
+}
+@export("orng_inst_open")
+pub fn inst_open(rate: f64) -> u64 { open(rate) }
+@export("orng_inst_close")
+pub fn inst_close(memory: u64) -> i32 { close(memory); 1 }
+@export("orng_inst_reset")
+pub fn inst_reset(memory: u64) -> i32 { clear(memory); 1 }
+@export("orng_inst_process")
+pub fn inst_process(memory: u64, mut io: [f64], messages: [f64]) -> i32 {
+    provide { std.Unsafe } { provide { Raw } {
+        let s = std.hot.try_box_take<Sound>(memory) ?? return 0
+        let next = 0u64
+        for i in 0..io.len()/2 {
+            while next + WORDS <= messages.len() && messages[next] <= i.to_f64() {
+                if messages[next + 1] == 4.0 { s.values[messages[next + 2].to_u64()] = messages[next + 3] }
+                next = next + WORDS
+            }
+            let values = s.values
+            let out = tick(mut s, orng.vst3.Frame { offset: i, left: io[2*i], right: io[2*i + 1], rate: 48000.0, value: 0.0 }, values)
+            io[2*i] = out.left
+            io[2*i + 1] = out.right
+        }
+        let _ = std.hot.try_box_put<Sound>(memory, move s)
+        1
+    } }
+}

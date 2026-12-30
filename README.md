@@ -248,7 +248,32 @@ On the sound thread, so without asking for memory, freeing or waiting:
 
 `memory` is what `orng_open` returned. The newest document is kept beside your sound and not inside it. So a save waits for no block, a new sample rate keeps the document, and one load is one step. [`tests/doc/tape`](tests/doc/tape/main.blood) is a small tape recorder that does all of this, and the top of [`pkg/vst3/edge/saved.blood`](pkg/vst3/edge/saved.blood) has the bytes in the song.
 
-Not there yet: the host is not told that the project changed when your sound makes a new document, the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
+### Change it in your window, with steps back and forward
+
+A plug-in that owns its window (`orng_window_open` and the rest, below) can change its document there. Export three more functions, all or none, beside the eleven:
+
+- `orng_doc_edit(doc: u64, rows: [u64]) -> u64`, off the sound thread: a new document, which is `doc` with one gesture done to it. The rows are numbers of your own that say what the gesture came to ("clip 7 starts at bar 12"), not the way there. Answer 0 to refuse the gesture, and nothing changes. `doc` is 0 for the empty document.
+- `orng_doc_rows(memory: u64, rows: [u64])`, on the sound thread before a block: the same rows, for your sound to do the same to what it plays. Do not hand the result out with `orng_doc_made`, the edge has it already.
+- `orng_doc_steps() -> u32` says how many documents the edge may keep for steps back and forward, 64 at most. With the current one it holds one more than that.
+
+In the window `data` is the number that `orng_window_open` was given. These need `provide { orng.vst3.Saved }`:
+
+- `orng.vst3.document(data)` is the document as it is now. It stays good until you ask again or the window closes.
+- `orng.vst3.edit(data, rows)` is one gesture from its begin to its end: one call, one step. The next save has it at once, and your sound gets the rows before its next block. Up to 4096 numbers. False means refused, by you, or because eight megabytes of rows still wait for a sound that runs no blocks.
+- `orng.vst3.undo(data)` and `orng.vst3.redo(data)` step back and forward, and `orng.vst3.steps(data)` counts the steps each way, for two buttons. Which keys do it is yours to say: a host's own undo does not reach a plug-in's data in VST3.
+- The event `WINDOW_DATA` tells the window that the document is another one: after a step, a loaded song, or something your sound made. Ask `document(data)` again. Your own `edit` brings no such event. Edits of controls in the answer to it do not count, as with a value the host set: a song that was only opened would count as changed.
+- With the eleven names alone, without these three, a window still gets `data`: `document(data)` reads, `WINDOW_DATA` comes for a loaded song and for what your sound made, and the host hears of the latter. `edit`, `undo` and `redo` answer false.
+
+What happens around it:
+
+- A step back or forward goes to your sound whole, with `orng_doc_use`, as a loaded song does. It can be a document your sound made itself and still holds.
+- What your sound makes is a step too. If it made it before a gesture reached it, the edge does the gesture to it with `orng_doc_edit`, and your sound gets the rows as always. If it made it before a step back reached it, it becomes the last step forward, so it is not lost.
+- A loaded song begins the list anew.
+- The host hears that the project changed, `IComponentHandler2::setDirty`, where it offers that: after an edit, a step, and what your sound made. Not after a loaded song, which the host has; its own undo loads too.
+
+[`tests/doc/steps`](tests/doc/steps/window.blood) is the tape recorder with such a window, and `sh tests/doc/steps.sh NEW_FOLDER` runs it on a Mac with faults planted in the edge. It has not run on Windows.
+
+Not there yet: without your own window open the host is not told that the project changed when your sound makes a new document, the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
 
 ### Listen to parts of it
 
@@ -266,7 +291,7 @@ The way above gives an instrument its notes. When it needs more, the tuning, pre
 - `orng_inst_wants` says whether sound comes in and whether you want the song's place. Without it you get neither.
 - `orng_inst_tail` may be asked on the sound thread: no memory, no waiting.
 - `orng_inst_save` and `orng_inst_load` turn the controls into bytes and back, so a sound you have published keeps opening its old songs. Refuse what is damaged and nothing changes. `orng_doc_` data goes beside it.
-- `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, or rows were lost because there were more than 256.
+- `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A short tap brings its press and its release together, in front of one block: let it sound all the same. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, or rows were lost because there were more than 256.
 
 Such an instrument opens its window with the `orng_window` functions, and `orng_meters` may bring up to 672 readings to it. [`tests/inst/witness`](tests/inst/witness/main.blood) is one with 200 controls that writes down all it hears, and `sh tests/inst/run.sh NEW_FOLDER` reads it back. Not there yet: `new.py` makes no project of this kind, and the Audio Unit does not know it.
 
@@ -381,8 +406,9 @@ For something that moves by itself, also export `orng_tick(now_ns: u64, mut out:
 
 **The whole window yourself.** For a view that zooms and scrolls, export the five `orng_window` functions instead. Then every event of the window comes to you: the mouse with all its buttons, the wheel and the trackpad both ways, zoom, and the keys. You say what to paint, you can move several controls with one hand, and the host may change the size between the least and the most you allow. Nobody has pinched on a real trackpad yet: zoom is tested with events we made ourselves. What you leave unused goes on to the host, so Space still starts playback. [Plane](examples/plane) is a small one, and the records are in [`window.blood`](pkg/vst3/exporter/window.blood). If your plug-in has knobs and switches only, the way above is less work.
 
-VoiceOver finds nothing in such a window until you export two more. `orng_window_items` lists what is in view, each thing with its name, its place, its value in words and what can be done with it. `orng_window_act` does what a helper asks: focus, press, more, less or a value. Keep the `id` of a thing the same for as long as it exists, so that a blind person does not lose their place when the view scrolls. This is tested through the same calls VoiceOver makes; nobody has worked with VoiceOver itself in such a window yet.
+VoiceOver finds nothing in such a window until you export two more. `orng_window_items` lists what is in view, each thing with its name, its place, its value in words and what can be done with it. `orng_window_act` does what a helper asks: focus, press, more, less or a value. Keep the `id` of a thing the same for as long as it exists, so that a blind person does not lose their place when the view scrolls. VoiceOver itself has read and moved the controls of Plane in REAPER, driven by a script; no blind person has worked with such a window yet.
 
+**Show what the last event left.** When you paint a part, and when you list your items, use the values as they are now, not those of your last full picture. The edge paints only what you name in `damage`, and tells you of a control the host has moved. If a small repaint quietly updates what you compare against, the next news finds nothing changed, and an old value stays on the screen.
 
 `sh tests/window/run.sh /absolute/new/folder` checks the window with a scripted host. It presses, drags, closes the window in the middle of a drag, and repeats that with faults planted on purpose. It needs Apple silicon and about a minute.
 

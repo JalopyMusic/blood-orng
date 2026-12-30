@@ -8,8 +8,8 @@ case "${1:-}" in /*) work=$1 ;; *) echo "Give an absolute path to a new folder" 
 cd "$sdk"
 . ./tools.sh
 mkdir "$work"
-cases="events wheel keys two refused during ended values news frames damage sizes voice"
-faults="direction notch swallow leave again twice nested open end refused finite switch own hand repeat clip resized close rest lost unused edits stale mixed gone dumb unended cut last"
+cases="events wheel keys two refused during ended values news frames damage sizes voice dialog"
+faults="direction notch swallow leave again twice nested open end refused finite switch own hand repeat clip resized close rest lost unused edits stale mixed gone dumb unended cut last deaf eaten owed since grown"
 for name in good $faults; do
     mkdir -p "$work/$name/examples"
     cp -R LICENSE STEINBERG-LICENSE.txt tools.sh pkg "$work/$name/"
@@ -27,6 +27,11 @@ def edit(name, path, old, new):
 items = "pkg/native/items.blood"
 window, door, view = "pkg/native/window.blood", "pkg/vst3/edge/door.blood", "pkg/vst3/edge/view.blood"
 plants = [
+    ("deaf", door, "    if get<u32>(door(v) + INSIDE) != 0 { return }\n", ""),
+    ("eaten", door, "    if get<u32>(d + INSIDE) != 0 { return } // it would be taken and not told\n", ""),
+    ("owed", door, " | OWED_END) }", ") }"),
+    ("since", door, "        put<u64>(d + HANDS, down)\n", ""),
+    ("grown", door, " | OWED_SIZE) }", ") }"),
     ("direction", window, "dy: 0.0 - Mac.wheel_y(event)*unit", "dy: Mac.wheel_y(event)*unit"),
     ("notch", window, "if exact { 1.0 } else { WINDOW_NOTCH }", "1.0"),
     ("swallow", window, "if !used { Mac.super_wheel(v, own(v), event) }", "let _ = used"),

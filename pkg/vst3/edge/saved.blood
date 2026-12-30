@@ -99,6 +99,9 @@ priv fn streamed_docs(u: u64) needs { std.Unsafe, orng.native.Native } { orng.na
 /// Gives back the one to give up: the kept one before, or what was made of a
 /// song that a load has replaced since.
 priv fn collect_made(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    // A plug-in whose window edits the document: settle_docs in steps.blood
+    // takes these in, because one may lack an edit and need its rows again.
+    if has_steps(u) { return 0 }
     let box = u + DOCS_OUT
     if !docs_next(box) { return 0 }
     let slot = docs_front(box)
@@ -108,6 +111,7 @@ priv fn collect_made(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     if serial < get<u64>(u + KEPT_NUMBER) { return doc }
     let old = get<u64>(u + KEPT)
     put<u64>(u + KEPT, doc)
+    doc_news(u, true)
     old
 }
 
@@ -122,7 +126,9 @@ fn take_loaded(u: u64, next: u64, serial: u64) needs { std.Unsafe, orng.native.N
     // The sound answers with a document it no longer needs: the one before,
     // or this one if it keeps its own. Either way the load counts as taken:
     // what the sound makes from here on is kept.
-    put<u64>(u + TAKEN, serial)
+    // A load is numbered by its controls, with room below for the edits and
+    // steps that follow it (steps.blood).
+    orng.native.Native.store_8(u + TAKEN, serial << 32, 5)
     let spare = orng.native.Plugin.doc_use(memory, get<u64>(place))
     put<u64>(place, 0)
     put<u64>(place + 8, 0)
@@ -176,18 +182,18 @@ fn drop_spare(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin
 
 /// Main thread, the sound has just been opened and no block runs: it gets the
 /// kept document, whatever rate it was made at.
-fn hand_kept(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+fn hand_kept(u: u64, memory: u64, new: bool) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if get<u32>(card(u) + HAS_DOC) == 0 { return }
     // A load on another thread comes wholly before this or wholly after.
     look(u)
     let kept = get<u64>(u + KEPT)
     let doc = if kept != 0 { orng.native.Plugin.doc_hold(kept) } else { 0 }
-    put<u64>(u + TAKEN, get<u64>(u + KEPT_NUMBER))
+    orng.native.Native.store_8(u + TAKEN, steps_opened(u), 5)
     let unread = unhook_loaded(u, true) // a load that no block saw is in the kept document
     looked(u)
     for old in unread { if old != 0 { orng.native.Plugin.doc_drop(old) } }
     drop_spare(u)
-    if doc == 0 { return } // a sound just opened is empty
+    if doc == 0 && (new || kept != 0) { return } // a sound just opened is empty, and one that lives on keeps its document when the plug-in cannot hold the other
     let spare = orng.native.Plugin.doc_use(memory, doc)
     if spare != 0 { orng.native.Plugin.doc_drop(spare) }
 }
@@ -196,6 +202,12 @@ fn hand_kept(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.n
 /// finish what is unfinished, and wait for a disk to do so.
 fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if get<u32>(card(u) + HAS_DOC) == 0 { return }
+    if has_steps(u) {
+        stream_docs(u)
+        steps_sealed(u, orng.native.Plugin.doc_seal(memory))
+        streamed_docs(u)
+        return
+    }
     let last = orng.native.Plugin.doc_seal(memory)
     look(u)
     let before = collect_made(u)
@@ -203,6 +215,7 @@ fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.n
     if last != 0 && get<u64>(u + TAKEN) >= get<u64>(u + KEPT_NUMBER) {
         other = get<u64>(u + KEPT)
         put<u64>(u + KEPT, last)
+        doc_news(u, true)
     }
     // What the audio thread left for later, now that it stands still.
     let left = unhook_loaded(u, false)
@@ -216,6 +229,7 @@ fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.n
 /// The unit goes, and nobody else is here.
 fn forget_docs(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if get<u32>(card(u) + HAS_DOC) == 0 { return }
+    forget_steps(u)
     drop_spare(u)
     let kept = get<u64>(u + KEPT)
     put<u64>(u + KEPT, 0)
@@ -232,7 +246,8 @@ fn forget_docs(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugi
 fn keep_loaded(u: u64, doc: u64, serial: u64) -> [u64; 2] needs { std.Unsafe, orng.native.Native } {
     let old = get<u64>(u + KEPT)
     put<u64>(u + KEPT, doc)
-    put<u64>(u + KEPT_NUMBER, serial)
+    put<u64>(u + KEPT_NUMBER, serial << 32)
+    doc_news(u, false)
     let made = collect_made(u) // of the song before: its serial keeps it out
     [old, made]
 }

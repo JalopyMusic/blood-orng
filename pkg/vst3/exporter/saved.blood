@@ -1,0 +1,46 @@
+namespace orng.vst3
+
+// Your own saved data, from your window. `data` is the number that
+// orng_window_open got; it stays the same while the window lives. Call these
+// from orng_window_event and orng_window_paint.
+//
+// The data is a document (the eleven orng_doc_ functions). It never changes:
+// an edit makes a new one, and WINDOW_DATA says when to ask again.
+
+pub extern service Saved {
+    priv fn shown(data: u64) -> u64 = "ovx_shown"
+    priv fn edited(data: u64, @ptr rows: [u64], n: u64) -> i32 = "ovx_edited"
+    priv fn stepped(data: u64, way: i32) -> i32 = "ovx_stepped"
+    priv fn counted(data: u64, way: i32) -> u32 = "ovx_counted"
+}
+
+/// The document to show now. It stays good until you ask again for this
+/// window, or the window closes: orng_doc_hold it to keep it longer. 0 is the
+/// empty document, or a host that keeps the window's half apart from the sound.
+pub fn document(data: u64) -> u64 needs { Saved } {
+    if data == 0 { return 0 }
+    Saved.shown(data)
+}
+
+/// One gesture, from its begin to its end, as rows that say the result. The
+/// document becomes what orng_doc_edit makes of it, the sound gets the same
+/// rows with orng_doc_rows before its next block, and it is one step to undo.
+/// False: refused, nothing has changed.
+pub fn edit(data: u64, rows: [u64]) -> bool needs { Saved } {
+    if data == 0 { return false }
+    Saved.edited(data, rows, rows.len()) != 0
+}
+
+/// One step back. False: there is none.
+pub fn undo(data: u64) -> bool needs { Saved } {
+    data != 0 && Saved.stepped(data, -1) != 0
+}
+/// One step forward again.
+pub fn redo(data: u64) -> bool needs { Saved } {
+    data != 0 && Saved.stepped(data, 1) != 0
+}
+/// How many steps there are back, and forward: for buttons in your picture.
+pub fn steps(data: u64) -> [u32; 2] needs { Saved } {
+    if data == 0 { return [0u32, 0] }
+    [Saved.counted(data, -1), Saved.counted(data, 1)]
+}

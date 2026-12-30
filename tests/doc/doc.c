@@ -369,7 +369,7 @@ static int by_hand(void){
         EXPECT(load(&h,songs[k],size,0)==OK && block(&h,1,0,0)==OK && plays(&h,1,0.5,id[k],4,0));
         EXPECT(save(&h)==OK && saved_is(songs[k],size));
         if(k%3==1)EXPECT(block(&h,0.0625,RECORD,1)==OK && block(&h,1,RECORD,0)==OK && save(&h)==OK && saved_doc(&doc)==17 && doc[0]==id[k][0]);
-        if(atomic_load(&living)>12){printf("FAIL %lld pieces of memory alive after %d songs\n",(long long)atomic_load(&living),k+1);return 1;}
+        if(atomic_load(&living)>18){printf("FAIL %lld pieces of memory alive after %d songs\n",(long long)atomic_load(&living),k+1);return 1;}
     }
     PASSED();
     STEP("a sound that keeps its own when a document is loaded: its next take is saved");

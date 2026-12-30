@@ -1,0 +1,13 @@
+Package {
+    name: "tape"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }]
+    ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_packet",
+        "orng_open", "orng_clear", "orng_close", "orng_process_held",
+        "orng_doc_begin", "orng_doc_feed", "orng_doc_end", "orng_doc_size", "orng_doc_read", "orng_doc_hold",
+        "orng_doc_drop", "orng_doc_use", "orng_doc_made", "orng_doc_back", "orng_doc_seal",
+        "orng_doc_edit", "orng_doc_rows", "orng_doc_steps",
+        "orng_window_open", "orng_window_close", "orng_window_size", "orng_window_event", "orng_window_paint", "orng_gesture",
+        "calloc", "free", "memcpy", "__atomic_*", "dlsym", "GetProcAddress", "GetModuleHandleW", "@indirect"] }
+}

@@ -45,6 +45,7 @@ part new python3 -EsB tests/new/run.py
 part git python3 -EsB tests/git/run.py
 part life sh tests/life/run.sh "$logs/life"
 part doc env FAULTS=no sh tests/doc/run.sh "$logs/doc"
+part steps env FAULTS=no sh tests/doc/steps.sh "$logs/steps"
 part inst env FAULTS=no sh tests/inst/run.sh "$logs/inst"
 part play env FAULTS=no sh tests/play/run.sh "$logs/play"
 part native python3 -EsB tests/native/run.py
@@ -78,7 +79,7 @@ if test -n "$mode"; then echo "Intel Mac: NOT TESTED on this machine."; fi
 if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
     echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
 fi
-echo "doc, inst, play: their planted faults were not run, they take many builds. sh tests/doc/run.sh NEW_FOLDER, sh tests/inst/run.sh NEW_FOLDER, sh tests/play/run.sh NEW_FOLDER"
+echo "doc, steps, inst, play: their planted faults were not run, they take many builds. sh tests/doc/run.sh NEW_FOLDER, sh tests/doc/steps.sh NEW_FOLDER, sh tests/inst/run.sh NEW_FOLDER, sh tests/play/run.sh NEW_FOLDER"
 if ! test -e "$logs/sounds.result"; then echo "sounds: not run, it needs one download. python3 sounds/run.py"; fi
 if test "$bad" -eq 0 && test -e .git && test -z "${ORNG_GIVE:-}"; then echo 'Repaired something others would meet too? python3 give.py --help'; fi
 exit "$bad"

@@ -939,7 +939,7 @@ priv fn paintable(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.n
 }
 /// The host asks for the editor. Zero: it shows its own controls.
 fn open_view(u: u64, name: u64) -> u64
-    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable } {
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable, DeskTable } {
     if get<u32>(card(u) + HAS_EDITOR) == 0 { return 0 }
     claim_ui(u)
     if !on_ui(u) || !same_text(name, b"editor\0") { return 0 }
@@ -962,6 +962,7 @@ fn open_view(u: u64, name: u64) -> u64
     put<i32>(v + ACTIVE, if all { 0 } else { first_knob(u) })
     if all {
         put<u64>(v + DOOR, orng.native.Native.calloc(1, DOOR_BYTES))
+        if door(v) != 0 { data_table(v) }
         if door(v) == 0 || !door_make(v) || !door_paintable(v) {
             if door(v) != 0 { door_close(v) }
             orng.native.turn_end(wake)

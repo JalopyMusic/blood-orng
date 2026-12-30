@@ -20,6 +20,7 @@ pub const WINDOW_FRAME: u32 = 11     // you asked for it with `again`, or the me
 pub const WINDOW_CHANGED: u32 = 12   // the host set `control`, or all of them (-1)
 pub const WINDOW_REFUSED: u32 = 13   // the edit of `control` is over, without an end from you
 pub const WINDOW_RESIZED: u32 = 14   // everything is painted anew without being asked
+pub const WINDOW_DATA: u32 = 15      // your own saved data is another document now: ask document(data) again
 
 // Bits of `flags`.
 pub const WINDOW_EXACT: u32 = 1      // the wheel moved by points, not by notches

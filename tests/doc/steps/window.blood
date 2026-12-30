@@ -1,0 +1,111 @@
+namespace tape
+
+// The tape recorder's window, for tests/doc/steps.m. A key is a gesture:
+//   a  four samples of 0.25 are added at the end
+//   h  the tape is cut to half
+//   s  the first sample becomes 0.5
+//   b  two rows in one gesture: a sample of 0.75 is added, and the first becomes 0.125
+//   q  a gesture that cannot be done: a sample far past the end
+//   z  one step back        y  one step forward
+// Everything it does and hears it tells the test, which has no other way to
+// look into a window.
+struct Look { data: u64 = 0, samples: u64 = 0 }
+
+priv extern service Told {
+    @indirect fn say(f: u64, what: u64, a: u64, b: u64, back: u32, forward: u32)
+    @indirect fn refuses(f: u64) -> i32
+}
+priv fn probe(name: std.ffi.CStr) -> u64 needs { Raw } {
+    match std.os.target() {
+        .Windows => Raw.symbol(Raw.host(0), name)
+        .MacOs => Raw.find(-2, name)
+        _ => Raw.find(0, name)
+    }
+}
+priv fn tell(look: Look, what: u64, a: u64, b: u64) needs { std.Unsafe, Raw, Told, orng.vst3.Saved } {
+    let f = probe(c"probe_window")
+    let steps = orng.vst3.steps(look.data)
+    if f != 0 { Told.say(f, what, a, b, steps[0], steps[1]) }
+}
+// The document as it is now: how many samples, and the bits of the first.
+priv fn look_again(mut look: Look) -> u64 needs { std.Unsafe, orng.vst3.Saved } {
+    let doc = orng.vst3.document(look.data)
+    look.samples = samples(doc)
+    if look.samples != 0 { get<u64>(doc + DATA + 8) } else { 0 }
+}
+
+@export("orng_window_open")
+pub fn window_open(data: u64) -> u64 {
+    provide { std.Unsafe, Raw, Told, orng.vst3.Saved } {
+        let look = Look { data }
+        let first = look_again(mut look)
+        tell(look, 0, look.samples, first)
+        // A window that has read its document and then cannot open after all.
+        let f = probe(c"probe_refuses")
+        if f != 0 && Told.refuses(f) != 0 { return 0 }
+        if std.hot.try_box_new(look) is .Ok(id) { id } else { 0 }
+    }
+}
+@export("orng_window_close")
+pub fn window_close(window: u64) { let _ = std.hot.try_box_drop<Look>(window) }
+@export("orng_window_size")
+pub fn window_size(_window: u64, mut points: [i32]) -> i32 {
+    if points.len() != 6 { return 0 }
+    let all = [320i32, 120, 320, 120, 320, 120]
+    for i in 0..6u64 { points[i] = all[i] }
+    1
+}
+@export("orng_window_event")
+pub fn window_event(window: u64, mut e: orng.vst3.WindowEvent, _values: [f64], _meters: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    provide { std.Unsafe, Raw, Told, orng.vst3.Saved } {
+        let look = std.hot.try_box_take<Look>(window) ?? return 0
+        if e.kind == orng.vst3.WINDOW_DATA {
+            let first = look_again(mut look)
+            tell(look, 15, look.samples, first)
+            // An edit in the answer to news does not count.
+            let _ = reply.begin(0)
+            let _ = reply.perform(0, 0.75)
+            let _ = reply.end(0)
+            reply.damage_all()
+        }
+        if e.kind == orng.vst3.WINDOW_KEY_DOWN {
+            let done = match e.letter {
+                97 => orng.vst3.edit(look.data, [3u64, 4, 0x3FD0000000000000])
+                104 => orng.vst3.edit(look.data, [2u64, look.samples/2, 0])
+                115 => orng.vst3.edit(look.data, [1u64, 0, 0x3FE0000000000000])
+                98 => orng.vst3.edit(look.data, [3u64, 1, 0x3FE8000000000000, 1, 0, 0x3FC0000000000000])
+                113 => orng.vst3.edit(look.data, [1u64, 1000000000, 0])
+                122 => orng.vst3.undo(look.data)
+                121 => orng.vst3.redo(look.data)
+                _ => false
+            }
+            if done {
+                // Its own change is no news to it: it reads again by itself.
+                let _ = look_again(mut look)
+                reply.damage_all()
+            }
+            tell(look, e.letter.to_u64(), if done { 1 } else { 0 }, look.samples)
+            reply.used = 1
+        }
+        let _ = std.hot.try_box_put(window, move look)
+        1
+    }
+}
+// One line across for each sample, up to the height of the window.
+@export("orng_window_paint")
+pub fn window_paint(window: u64, mut rgb: [u32], width: u32, height: u32, _left: u32, _top: u32, right: u32, bottom: u32,
+                    _scale: f64, _now_ns: u64, _values: [f64], _meters: [f64]) -> i32 {
+    if right > width || bottom > height || rgb.len() != width.to_u64()*height.to_u64() { return 0 }
+    let look = std.hot.try_box_take<Look>(window) ?? return 0
+    let lines = std.num.min(look.samples, height.to_u64())
+    let _ = std.hot.try_box_put(window, move look)
+    for y in 0..height.to_u64() {
+        let color = if y < lines { 0x00d0d0d0u32 } else { 0x00202428u32 }
+        for x in 0..width.to_u64() { rgb[y*width.to_u64() + x] = color }
+    }
+    1
+}
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}
