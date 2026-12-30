@@ -8,7 +8,6 @@ Lock {
       commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
       hash: "blake3:1ab8e3a438d4491e9dbdc2dcefb51cd262143647378396bf605e09bb9cb001a1"
       path: "pkg/audio"
-      caps: [.Fs]
     }
   ]
 }

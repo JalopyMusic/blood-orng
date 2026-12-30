@@ -4,6 +4,6 @@ Package {
     deps: [
         Dep { name: "orng.state" }
         Dep { name: "orng.hosting" }
-        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "audio", source: .Blood }
     ]
 }
