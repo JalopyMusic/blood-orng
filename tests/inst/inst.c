@@ -361,9 +361,13 @@ static int window(void){
         if(i%50)continue;
         while(atomic_load(&heard)<i/50*8){} // now and then the sound catches up
         // Where both threads share one processor, 50 presses can always come at once: then
-        // there is a gap each time and nothing else. So two presses, which have room, and two blocks.
+        // there is a gap each time and nothing else. So two blocks take what waits, and two
+        // presses that now have room are heard whole.
+        for(int was=atomic_load(&heard);atomic_load(&heard)-was<2;){}
+        int before=atomic_load(&whole);
         for(int k=0;k<2;k++)[child rightMouseDown:event(NSEventTypeRightMouseDown,1)];
         for(int was=atomic_load(&heard);atomic_load(&heard)-was<2;){}
+        EXPECT(whole-before==128);
     }
     atomic_store(&over,1);pthread_join(sound,NULL);
     printf("        %d rows heard while hands and blocks ran together, %d times let go, %d out of order\n",whole,gaps,torn);
