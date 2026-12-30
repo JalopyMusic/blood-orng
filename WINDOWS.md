@@ -36,6 +36,15 @@ In an existing clone just run `.\build.cmd --listen`. It checks the tools, build
 
 For the stereo starter, run `.\build.cmd`. It writes `build\dualgain.vst3` after checking save and recall in separate processes. Add `--test` for the expected sound. The same commands work in a new effect made with `new.py`.
 
+## Open Glint in Helio
+
+We tried [Helio 3.18 portable for Windows x64](https://helio.fm/). You can check the editor without playing a note.
+
+1. Click **Studio** to return home. Click it again and choose **Orchestra pit**. Choose **Scan custom plugin folder** and select the folder containing `glint.vst3`.
+2. Under **Available audio plugins** select **Glint**. Click **Glint** in the top bar and choose **Create new instrument**. It appears under **Instruments on stage**.
+3. Start a new project. Open the **Track 1** menu and pick **Set instrument** → **Glint**. Press F4 to open its window. Drag the knob up or down.
+4. Save your work and quit. Restart Helio in the same workspace, return to the track and press F4. Compare the percentage with the one you saved. See [what we saw](HOSTS.md#windows-11-x64-desktop).
+
 ## If something stops
 
 - The Steinberg validator we tested could not open plug-ins in paths containing non-ASCII letters, even its own ADelay. If you see a LoadLibraryW error, copy the whole bundle to an ASCII-only path for validation. Glint loaded from the original folder in the offline host and DawDreamer.
