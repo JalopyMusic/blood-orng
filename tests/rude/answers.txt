@@ -405,9 +405,9 @@ stream to read
   read nothing: ok
   read 6: ok
   got 6
-  read too much: no
+  read too much: ok
   got 10: 1 2 3 4 5 6 7 8 0 0 0 0 0 1 2 1  
-  read at the end: no
+  read at the end: ok
   to the start: ok
 layout 1 in 1 out, 3 3
 setup 2 0 64 48000
@@ -2030,6 +2030,180 @@ stopped after 0: no, wrote 0
 save in 30 bytes: Error.State
 start 0
 active 0
+leave
+exit 0
+== apart
+enter
+leave
+class 4 18 0 0
+enter
+processor ends
+leave
+profile 2 ports true true
+enter
+processor meets the other half
+controller meets the other half
+controller, met 1, reads 64: ok, got 8
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+control 1 Level 0 0.0 1 0
+control 2 Level 1 0.25 1 -1
+control 3 Level 2 0.5 2 -2
+display 0.250
+parse 1.0
+plain 0.25
+normalized 0.25
+shows 0.5
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+  shown 1 0.25
+first edit: ok
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+  shown 1 1
+a long curve: ok
+too short a block: Error.Shape
+block 2 0 4096, 1 in 1 out
+  control 1 at 0 is 1
+  control 1 at 1 is 1
+  control 1 at 2 is 1
+  control 1 at 4095 is 1
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.5 to 0.5, sum 447398485
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+  shown 2 0.75
+edit without audio: ok
+save too early: Error.Pending
+start 0
+block 2 0 0, 0 in 0 out
+  control 2 at 0 is 0.75
+start 1
+flush: ok
+saved 32, sum 1440947535
+save in 30 bytes: Error.State
+start 0
+active 0
+processor parts from it
+controller parts from it
+controller ends
+processor ends
+leave
+enter
+processor meets the other half
+controller meets the other half
+processor, met 1, reads 64: ok, got 8
+controller, met 1, reads 64: ok, got 8
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.375 to 0.375, sum 1188803769
+start 0
+active 0
+processor parts from it
+controller parts from it
+controller ends
+processor ends
+leave
+exit 0
+== apart-half
+enter
+leave
+class 4 18 0 0
+enter
+processor ends
+leave
+profile 2 ports true true
+enter
+processor meets the other half
+controller meets the other half
+processor parts from it
+controller parts from nobody
+controller, met 0, reads 64: ok, got 8
+layout 1 in 1 out, 3 3
+setup 2 0 4096 48000
+active 1
+start 1
+latency 4294967280 tail Tail.Frames { 0: 7 }
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+display: Error.Edit
+parse: Error.Edit
+plain: Error.Edit
+normalized: Error.Edit
+shows: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+plain block: ok
+0.25 to 0.25, sum 4179695722
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 3
+quiet block: ok
+first edit: Error.Edit
+a read-only control: Error.Edit
+an unknown control: Error.Edit
+a long curve: Error.Edit
+block 2 0 32, 1 in 1 out
+  in 0: 2 channels, silent 0
+too short a block: ok
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+block with edits: ok
+0.25 to 0.25, sum 3328118351
+block 2 0 4096, 1 in 1 out
+  in 0: 2 channels, silent 0
+same block again: ok
+edit without audio: Error.Edit
+saved 32
+flush: ok
+saved 32, sum 1662359845
+save in 30 bytes: Error.State
+start 0
+active 0
+controller ends
+processor ends
+leave
+enter
+processor meets the other half
+controller meets the other half
+processor parts from it
+controller parts from nobody
+processor, met 0, reads 64: ok, got 8
+controller, met 0, reads 64: ok, got 8
+layout 1 in 1 out, 3 3
+setup 2 0 64 48000
+active 1
+start 1
+block 2 0 64, 1 in 1 out
+  in 0: 2 channels, silent 0
+block after resume: ok
+0.25 to 0.25, sum 1617691157
+start 0
+active 0
+controller ends
+processor ends
 leave
 exit 0
 == notes

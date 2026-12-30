@@ -104,7 +104,7 @@ pub fn scan(path: str) -> Vec<Class> needs { Bridge } fails { Error } {
     h.classes()?
 }
 
-priv fn construct(path: str, cid: [u8; 16], rate: u32, maximum: u32, state: [u8], synth: bool, wide: bool, layout: Layout) -> Instance
+priv fn construct(path: str, cid: [u8; 16], rate: u32, maximum: u32, state: [u8], synth: bool, wide: bool, layout: Layout, how: Meeting) -> Instance
     needs { Bridge } fails { Error } {
     if cid == [0u8; 16] { fail Error.Class }
     if layout.main < 1 || layout.main > 2 || layout.key > 2 || (synth && layout.key != 0) { fail Error.Layout }
@@ -113,6 +113,7 @@ priv fn construct(path: str, cid: [u8; 16], rate: u32, maximum: u32, state: [u8]
     errdefer Host.close(move h)
     let _ = select(h, cid)?
     if !h.create(cid) || !h.controller() { fail Error.Instance }
+    h.meet(how)
     if !(if state.len() == 0 { h.sync_initial() } else { h.restore(state, false) }) { fail Error.State }
     if !prepare(mut h, rate, maximum, synth, wide, layout) { fail Error.Layout }
     let n = maximum.to_u64()

@@ -98,18 +98,20 @@ fn one(path: str, i: u64, between: bool) -> str needs { orng.vst3host.Bridge } f
     let packet = [0u8; 4096]
     let size = 0u64
     let want: (f64, f64) = (0.0, 0.0)
+    let how: orng.vst3host.Meeting = if i == 22 { .Never } else if between { .Between } else { .Direct }
     if true {
-        let fx = orng.vst3host.load(path, ID, 48000, 128)?
+        let fx = orng.vst3host.load_meeting(path, ID, 48000, 128, how)?
         defer orng.vst3host.Instance.close(move fx)
         // Without an introduction the processor cannot know what was shown.
         // There a save holds what the last block brought.
-        // A host goes on when a plug-in takes no introduction, and so do we.
-        if i != 22 { let _ = fx.introduce(between) }
         want = play(mut fx, i, preset[..n], mut packet)?
         if i == 22 { want = (0.5, 0.5) }
         size = fx.save_now(mut packet)?
         let again = [0u8; 4096]
         if fx.save_now(mut again)? != size || again != packet { return "a second save differs" }
+        // The plug-in speaks up when a hand moves a knob. In case 9 none does.
+        let passed = fx.passed_on()
+        if (how == .Between && i != 9) != (passed != 0) { return "$passed messages went through the host" }
     }
     let fresh = orng.vst3host.resume(path, ID, 48000, 128, packet[..size])?
     defer orng.vst3host.Instance.close(move fresh)

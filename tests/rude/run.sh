@@ -3,7 +3,7 @@
 # awkward questions and breaks one promise at a time. The answers must stay
 # those in answers.txt, which an earlier host written in C gave. It mixed up
 # the channels in "swap" and crashed in "clear", so those two were worked out
-# by hand.
+# by hand. Since then a short read is OK, and apart and apart-half are new.
 set -eu
 cd "$(dirname "$0")/../.."
 . ./tools.sh
@@ -29,7 +29,7 @@ echo 'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.28" }' > "
 {
     for how in none ask no-processor init channels activate active layout mono-mask f32-only setup start start-unimplemented \
         process swap clear silent silent-all unwritten infinite tail no-controls info same-id text refuse many no-class two class full \
-        create create-nothing factory enter save save-empty save-null save-big; do echo "$how effect"; done
+        create create-nothing factory enter save save-empty save-null save-big apart apart-half; do echo "$how effect"; done
     for how in notes notes-ask; do echo "$how notes"; done
 } > "$work/cases"
 cat > "$work/one" <<'O'

@@ -24,8 +24,28 @@ static const Processor audio_table; static const Controller edit_table;
 static struct {const void *vt;} factory={&factory_table},unit={&unit_table},audio={&audio_table},edit={&edit_table};
 static double value=0.5; static void *card,*handler; static I frames; static int wide;
 
+// "apart": two halves that show no knobs before they have met, and a reader that
+// asks for more than there is. Good plug-ins from other kits do both.
+GUID(linkID,0x70a4156f,0x6e6e4026,0x989148bf,0xaa60d8d1);
+static int apart(void){const char *s=getenv("RUDE");return s && !strncmp(s,"apart",5);}
+typedef struct {UNKNOWN; I (*meet)(void *,void *); I (*part)(void *,void *); I (*notify)(void *,void *);} Link;
+static const Link link_table;
+static struct {const void *vt;} unit_end={&link_table},edit_end={&link_table};
+static void *met[2];
+static const char *half(int k){return k?"controller":"processor";}
+static I meet(void *p,void *other){
+    int k=p==&edit_end; SAY("%s meets %s\n",half(k),other==&edit_end || other==&unit_end?"the other half":"somebody");
+    if(k && rude("apart-half"))return NO;
+    met[k]=other;return OK;
+}
+static I part(void *p,void *other){
+    int k=p==&edit_end; SAY("%s parts from %s\n",half(k),other && met[k]==other?"it":"nobody");
+    met[k]=NULL;return OK;
+}
 static I query(void *p,ID id,void **out){
-    (void)p;*out=NULL;
+    *out=NULL;
+    if(apart() && p==&unit && eq(id,controllerID))return NO_INTERFACE;
+    if(apart() && eq(id,linkID)){*out=p==&edit?&edit_end:&unit_end;return OK;}
     if(eq(id,componentID))*out=&unit;
     else if(eq(id,processorID) && !rude("no-processor"))*out=&audio;
     else if(eq(id,controllerID))*out=&edit;
@@ -33,7 +53,14 @@ static I query(void *p,ID id,void **out){
     return *out?OK:NO_INTERFACE;
 }
 static U one(void *p){(void)p;return 1;}
-static I ok(void *p){(void)p;return OK;}
+static I end(void *p){if(apart())SAY("%s ends\n",half(p==&edit));return OK;}
+static I pass(void *p,void *m){(void)p;(void)m;return OK;}
+static const Link link_table={query,one,one,meet,part,pass};
+static I greedy(const char *who,void *s){
+    Byte b[64]; I n=-1,r=VT(Stream,s)->read(s,b,64,&n); SAY("%s, met %d, reads 64: %s, got %d\n",who,met[0]!=NULL && met[1]!=NULL,answer(r),n);
+    if(r || n!=8)return ERROR;
+    memcpy(&value,b,8);return OK;
+}
 
 // Host objects.
 static void identity(const char *name,void *p,ID own){
@@ -106,7 +133,14 @@ static void ask_stream(void *s,int writing){
 }
 
 // Component.
-static I controller(void *p,Byte *out){(void)p;(void)out;return NO;}
+static I controller(void *p,Byte *out){
+    (void)p;if(!apart())return NO;
+    memcpy(out,cid,16);out[15]='2';
+#ifdef _WIN32
+    ov3_swap_uid(out);
+#endif
+    return OK;
+}
 static I mode(void *p,I m){(void)p;(void)m;return OK;}
 static I count(void *p,I media,I dir){(void)p;return media?(dir?0:synth()):(dir?1:!synth());}
 static I bus(void *p,I media,I dir,I i,Bus *b){
@@ -118,6 +152,7 @@ static I activate(void *p,I m,I d,I i,Byte on){(void)p;(void)m;(void)d;(void)i;(
 static I active(void *p,Byte on){(void)p;SAY("active %d\n",on);return on && rude("active")?ERROR:OK;}
 static I restore(void *p,void *s){
     (void)p;if(rude("ask"))ask_stream(s,0);
+    if(apart())return greedy("processor",s);
     I n; double v; if(VT(Stream,s)->read(s,&v,8,&n))return rude("ask")?OK:ERROR;
     if(!rude("ask"))value=v;
     return OK;
@@ -185,7 +220,8 @@ static I process(void *p,Block *d){
 static U tail(void *p){(void)p;return rude("tail")?0xffffffff:7;}
 // Controller.
 static I sync(void *p,void *s){(void)p;(void)s;return OK;}
-static I controls(void *p){(void)p;return rude("no-controls")?-1:3;}
+static I tell(void *p,void *s){(void)p;return apart()?greedy("controller",s):OK;}
+static I controls(void *p){(void)p;return rude("no-controls")?-1:apart() && !met[1]?0:3;}
 static I info(void *p,I i,Param *x){
     (void)p;if(i<0 || i>2 || (rude("info") && i==1))return INVALID;
     memset(x,0,sizeof *x); x->id=rude("same-id")?1:1+(U)i; ov3_wide(x->title,"Level"); x->value=0.25*i; x->flags=i==2?2:1; x->steps=i; x->group=-i; return OK;
@@ -211,13 +247,13 @@ static I class_at(void *p,I i,Class *c){
 }
 static I make(void *p,ID c,ID id,void **out){(void)p;(void)c;if(rude("create")){*out=NULL;return ERROR;}if(rude("create-nothing")){*out=NULL;return OK;}return query(NULL,id,out);}
 static const Factory factory_table={query,one,one,who,classes,class_at,make,NULL};
-static const Component unit_table={query,one,one,begin,ok,controller,mode,count,bus,route,activate,active,restore,save};
+static const Component unit_table={query,one,one,begin,end,controller,mode,count,bus,route,activate,active,restore,save};
 static const Processor audio_table={query,one,one,set,get,supports,latency,setup,start,process,tail};
-static const Controller edit_table={query,one,one,begin,ok,sync,sync,sync,controls,info,format,parse,same,same,shown,take,set_handler,view};
+static const Controller edit_table={query,one,one,begin,end,tell,sync,sync,controls,info,format,parse,same,same,shown,take,set_handler,view};
 SHOW void *GetPluginFactory(void){return rude("factory")?NULL:&factory;}
 static int entered;
 // A Mac may keep the code loaded between two openings, Linux does not.
-static int enter(void){SAY("enter\n");entered++;value=0.5;card=NULL;return !rude("enter");}
+static int enter(void){SAY("enter\n");entered++;value=0.5;card=NULL;met[0]=met[1]=NULL;return !rude("enter");}
 static int leave(void){SAY("leave\n");entered--;return 1;}
 #ifdef _WIN32
 SHOW char InitDll(void){return (char)enter();}

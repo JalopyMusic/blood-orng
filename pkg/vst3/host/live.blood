@@ -4,18 +4,30 @@ namespace orng.vst3host
 // run, saves in the middle, and loads a preset into a plug-in that is playing.
 // `edit`, `save` and `resume` are the strict offline versions of the same.
 
-/// Introduce the processor and its controller to each other, as REAPER does
-/// before it first asks for state. False if either half takes no introduction,
-/// or if both are one object. `close` parts them again. With `between` each
-/// half gets an object of the host instead, which passes messages on.
-pub fn Instance.introduce(mut inst: Instance, between: bool) -> bool needs { Bridge } {
-    let h = inst.host
-    if h.introduced { return true }
-    if !h.owns_controller { return false }
-    inst.host.between = between
-    inst.host.introduced = inst.host.link(3)
-    if !inst.host.introduced { let _ = inst.host.link(4) }
-    inst.host.introduced
+/// How the two halves of a plug-in, processor and controller, come to know each
+/// other. Each needs the other's address to send it messages.
+@derive(Copy, Eq, Show)
+pub enum Meeting {
+    Direct   // each gets the other half, as in REAPER. All other functions do this
+    Between  // each gets an object of the host instead, which passes messages on
+    Never    // the host forgets. For a test of what a plug-in does then
+}
+/// `load` with a meeting of your choice.
+pub fn load_meeting(path: str, cid: [u8; 16], rate: u32, maximum: u32, how: Meeting) -> Instance
+    needs { Bridge } fails { Error } {
+    construct(path, cid, rate, maximum, [], false, false, stereo(), how)?
+}
+/// How many messages have gone through the host so far. Always 0 without Between.
+pub fn Instance.passed_on(inst: Instance) -> u64 needs { Bridge } {
+    word(inst.host.desk + COURIERS + 24) + word(inst.host.desk + COURIERS + COURIER_BYTES + 24)
+}
+/// Before any state goes in: some plug-ins show their knobs only after this.
+/// One that takes no introduction still plays. `close` parts the halves again.
+fn Host.meet(mut h: Host, how: Meeting) needs { Bridge } {
+    if how == .Never || !h.owns_controller { return }
+    h.between = how == .Between
+    h.introduced = h.link(3)
+    if !h.introduced { let _ = h.link(4) } // one half may have said yes
 }
 /// Call connect (3) or disconnect (4) on both halves.
 fn Host.link(mut h: Host, place: u64) -> bool needs { Bridge } {

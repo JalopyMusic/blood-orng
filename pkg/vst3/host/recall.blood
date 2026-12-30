@@ -2,7 +2,7 @@ namespace orng.vst3host
 
 pub fn load(path: str, cid: [u8; 16], rate: u32, maximum: u32) -> Instance
     needs { Bridge } fails { Error } {
-    construct(path, cid, rate, maximum, [], false, false, stereo())?
+    construct(path, cid, rate, maximum, [], false, false, stereo(), .Direct)?
 }
 
 /// End the current processing interval to deliver pending controls without
@@ -35,7 +35,7 @@ priv fn pack(mut inst: Instance, live: bool, mut dst: [u8]) -> u64 needs { Bridg
 /// independently. Keep the live instance until the new one proves usable.
 pub fn resume(path: str, cid: [u8; 16], rate: u32, maximum: u32, data: [u8]) -> Instance
     needs { Bridge } fails { Error } {
-    construct(path, cid, rate, maximum, body(cid, data)?, false, false, stereo())?
+    construct(path, cid, rate, maximum, body(cid, data)?, false, false, stereo(), .Direct)?
 }
 
 fn body(cid: [u8; 16], data: [u8]) -> [u8] fails { Error } {

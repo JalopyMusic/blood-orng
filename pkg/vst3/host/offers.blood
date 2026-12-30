@@ -56,6 +56,7 @@ pub fn offer_courier(this: u64, other: u64) -> i32 { OK }
 pub fn offer_pass_on(this: u64, message: u64) -> i32 needs { Bridge } {
     let half = word(this + 32)
     if half == 0 || message == 0 { return invalid() }
+    put(this + 24, word(this + 24) + 1)
     Bridge.cp(method(half, 5), half, message)
 }
 
@@ -147,7 +148,7 @@ pub fn offer_read(this: u64, to: u64, n: i32, got: u64) -> i32 needs { Bridge } 
     s.at += k
     keep(this, s)
     if got != 0 { put_int(got, k.to_i32()) }
-    if k == n.to_u64() { OK } else { NO }
+    OK // also when fewer bytes were left than asked for: the count says so
 }
 @c_fn("ov3_write")
 pub fn offer_write(this: u64, from: u64, n: i32, wrote: u64) -> i32 needs { Bridge } {

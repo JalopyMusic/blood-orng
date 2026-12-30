@@ -15,12 +15,12 @@ pub struct Note {
 
 pub fn instrument(path: str, cid: [u8; 16], rate: u32, maximum: u32) -> Instance
     needs { Bridge } fails { Error } {
-    construct(path, cid, rate, maximum, [], true, false, stereo())?
+    construct(path, cid, rate, maximum, [], true, false, stereo(), .Direct)?
 }
 
 pub fn resume_instrument(path: str, cid: [u8; 16], rate: u32, maximum: u32, data: [u8]) -> Instance
     needs { Bridge } fails { Error } {
-    construct(path, cid, rate, maximum, body(cid, data)?, true, false, stereo())?
+    construct(path, cid, rate, maximum, body(cid, data)?, true, false, stereo(), .Direct)?
 }
 
 fn valid(notes: [Note], frames: u64) -> bool {
