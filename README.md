@@ -194,6 +194,12 @@ sh build.sh --test
 A plug-in may also export these. Without them nothing changes.
 
 - `orng_made(host: [u8]) -> u64` and `orng_gone(made: u64)` go together. Each processor calls the first once when it begins, with the name of the host in UTF-8, or nothing if the host has none. The second gets your number back when the processor ends, once, also in a host that forgets to say so. `orng_made` runs on the main thread. `orng_gone` runs on the thread that lets go of the last hold.
+- `orng_join_sound(made: u64, memory: u64)` and `orng_join_window(made: u64, window: u64)`, both or neither, bring the number from `orng_made` to your sound and to your window, so that the two can share one thing of yours. They need `orng_made` and `orng_gone`.
+  - The sound gets it on the main thread after every `orng_open` or `orng_inst_open`, before a document and before its first block. The window gets it on its own thread as soon as its half has found the processor. That can be with a later picture, or never, in a host that keeps the halves apart: a window has to work without it.
+  - Either can come again with a new number, when the host ends a processor and begins it anew, or puts another one under the window. Then the old number is over.
+  - Count the holders yourself: one more in a join, one fewer in `orng_close` or `orng_inst_close` and in `orng_window_close`. `orng_gone` gives back only what `orng_made` took, your sound and your window may still have theirs. No join brings a number whose `orng_gone` has begun.
+  - `orng_join_window` runs under the lock that window and processor share. Only count there: do not wait, do not clean up, and do not call `document`, `edit`, `undo`, `redo` or `steps`, they would wait for that lock for ever. A `WINDOW_FRAME` follows with the next picture. Let go of an old number there.
+  - The Audio Unit does not call `orng_made`, `orng_gone` or these two yet. A sound has to work there without them, and the build says so.
 - `orng_let_go(made: u64, control: u32, value: f64)` comes when a hand or a key has finished a change in your window and the host took it. It names the control by its ID. Automation, presets and a refused change do not call it. It needs `orng_made` and `orng_gone`.
 
 The kit does nothing with any of this and sends nothing anywhere.
@@ -270,10 +276,11 @@ What happens around it:
 - What your sound makes is a step too. If it made it before a gesture reached it, the edge does the gesture to it with `orng_doc_edit`, and your sound gets the rows as always. If it made it before a step back reached it, it becomes the last step forward, so it is not lost.
 - A loaded song begins the list anew.
 - The host hears that the project changed, `IComponentHandler2::setDirty`, where it offers that: after an edit, a step, and what your sound made. Not after a loaded song, which the host has; its own undo loads too.
+- With your window closed as well, on a Mac and on Windows. While the host has given the controller its handler, the controller of a plug-in with data of its own looks by itself four times a second, on the host's main thread: three numbers while nothing has happened, and when your sound has made a document it takes that in and tells the host, within the second. If a save is being written just then, it comes again. A gesture in your window that closed before its next picture is told the same way. REAPER 7.86 writes a line "Edit FX parameter" into its undo history each time it is told. Nothing is added to what the host sees of your plug-in: no control in its list, nothing in an envelope. When the sound is stopped the host hears there and then of whatever it has not been told, over the connection between the two halves. On Linux that is the only time: there is no loop to look from without a window, so the host is not told while the sound runs on with your window closed. A host has to join the two halves for any of this, as for your window.
 
 [`tests/doc/steps`](tests/doc/steps/window.blood) is the tape recorder with such a window, and `sh tests/doc/steps.sh NEW_FOLDER` runs it on a Mac with faults planted in the edge. It has not run on Windows.
 
-Not there yet: without your own window open the host is not told that the project changed when your sound makes a new document, the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
+Not there yet: on Linux a take with your window closed is told only when the sound stops; on Windows with no window open the edge cannot tell the host's main thread from another and takes the host's word that it calls a controller there, and a host that gives the handler on a thread which then reads no messages gets no look from it: there a take is told when the sound stops, or while your window is open; the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
 
 ### Listen to parts of it
 

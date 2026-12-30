@@ -3,5 +3,5 @@ Package {
     version: "0.1.0"
     caps: []
     deps: [Dep { name: "orng.vst3", allow_ffi: true }]
-    ffi: Ffi { symbols: ["orng_inst_*", "orng_meters", "orng_gesture", "orng_window_*"] }
+    ffi: Ffi { symbols: ["orng_inst_*", "orng_meters", "orng_made", "orng_gone", "orng_join_*", "dlsym", "GetModuleHandleW", "GetProcAddress", "@indirect", "orng_gesture", "orng_window_*"] }
 }

@@ -16,6 +16,9 @@ cp LICENSE STEINBERG-LICENSE.txt "$work/kit/"
 cp -R tests/doc/tape "$work/kit/"
 sed 's/members: \[/members: ["tape", /' workspace.blood >"$work/kit/workspace.blood"
 (cd "$work/kit" && blood pkg lock --offline >/dev/null)
+# The test turns a Mac's main loop, as a host does.
+loop=
+if test "$(uname -s)" = Darwin; then loop="-framework CoreFoundation"; fi
 make() { # name, sanitizer: the plug-in and the test program
     (cd "$work/kit" && EDGE_CHECK=$2 sh pkg/vst3/edge/bundle.sh tape org.example.tape "$work/$1") >"$work/$1.txt" 2>&1 ||
         { tail -8 "$work/$1.txt" >&2; exit 3; }
@@ -27,7 +30,7 @@ make() { # name, sanitizer: the plug-in and the test program
         clang -Wall -Wextra -Werror -fsanitize=thread -dynamiclib tests/life/see.c -install_name "$see" -o "$see"
     fi
     # shellcheck disable=SC2086
-    clang -std=gnu11 -O1 -Wall -Wextra -Werror ${2:+-fsanitize=$2} -rdynamic tests/doc/doc.c $see -lm -ldl -pthread -o "$work/doc-$1"
+    clang -std=gnu11 -O1 -Wall -Wextra -Werror ${2:+-fsanitize=$2} -rdynamic tests/doc/doc.c $see -lm -ldl -pthread $loop -o "$work/doc-$1"
 }
 make plain ""
 library=$(cat "$work/plain.library")
@@ -41,6 +44,18 @@ if test "$(uname -s)" = Darwin; then
     "$work/doc-checked" "$(cat "$work/checked.library")" 4000 8
     make threads thread
     "$work/doc-threads" "$(cat "$work/threads.library")" 4000 8
+fi
+
+# A copy of the edge in which the stop of the controller's clock stands still
+# for a moment (tests/doc/stands.py): the controller ended on another thread
+# while the loop turns. Linux keeps no clock.
+if test "$(uname -s)" = Darwin; then
+    python3 -B tests/doc/stands.py "$work/kit/pkg/vst3/edge"
+    (cd "$work/kit" && sh pkg/vst3/edge/bundle.sh tape org.example.tape "$work/stands") >"$work/stands.txt" 2>&1 || { tail -8 "$work/stands.txt" >&2; exit 3; }
+    cp pkg/vst3/edge/clock.blood "$work/kit/pkg/vst3/edge/clock.blood"
+    DOC_PAUSED=1 "$work/doc-plain" "$(find "$work/stands/tape.vst3/Contents/MacOS" -type f | head -1)" 200 1 >"$work/stands.out" 2>&1 || { tail -30 "$work/stands.out" >&2; exit 1; }
+    grep "terminate on another thread" "$work/stands.out"
+    echo "ok      the same with that thread standing in the stop of the clock"
 fi
 
 # A plug-in without the eleven names is built as before; one with ten of them is refused.
@@ -100,6 +115,11 @@ plant silent unit.blood '    if own { offer_loaded(u, twin) }' '    if own && do
 plant early unit.blood '        let .Some(loaded) = load_doc(u, stream) else { return NO }' '        let .Some(loaded) = load_doc(u, stream) else { return OK }' 'a refused document is called loaded'
 plant hand component.blood '        hand_kept(u, memory, true)
 ' '' 'a new sound does not get the kept document'
+plant joined component.blood '        join_sound(u, memory)
+        hand_kept(u, memory, true)
+' '        hand_kept(u, memory, true)
+        join_sound(u, memory)
+' 'a new sound gets a document before orng_join_sound'
 plant seal saved.blood '    let last = orng.native.Plugin.doc_seal(memory)' '    let last = 0u64' 'a take cut off by switching off is lost'
 plant taken saved.blood '    orng.native.Native.store_8(u + TAKEN, serial << 32, 5)
     let spare' '    let spare' 'after a load nothing the sound makes is kept'
@@ -131,5 +151,13 @@ plant late saved.blood '    put<u64>(to, serial)
     put<u64>(to + SLOT_DOC + 8, WAITS)
     let back = orng.native.Native.swap_4(box + DOC_MIDDLE, get<u32>(box + DOC_BACK) | DOC_FRESH, 5) & ~DOC_FRESH
     put<u64>(to, serial)' 'a take is sent before its number is written' thread
+plant count saved.blood '    // fetched: who reads this count first and fetches then has it.
+    made_one(u)
+' '    // fetched: who reads this count first and fetches then has it.
+' 'the sound never counts what it made, and with no window a take is not told: not by the clock, not at the stop'
+plant waits saved.blood '    if made_waits(u) { tell_made(u) }
+}' '    if last != 0 { tell_made(u) }
+}' 'a finished take that nobody has taken in is not told when the sound stops'
+echo "NOT RUN planted, the stop of the clock has no hold of its own on the clock's memory: only Windows shows it, in the copy of tests/doc/stands.py; a Mac's timer holds that memory by itself"
 echo "$count faults planted, $((count-missed)) caught, $missed not"
 test "$missed" = 0

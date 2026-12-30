@@ -7,8 +7,8 @@
 #define Component PlugComponent
 #define Class PlugClass
 #include <pthread.h>
-#include <stdatomic.h>
 #endif
+#include <stdatomic.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -283,6 +283,55 @@ static int off_and_on(void){
     return 0;
 }
 
+// orng_made's number, on its way to the sound and to the window. The witness calls this for each thing it hears.
+#ifdef _WIN32
+#define SHOWN __declspec(dllexport)
+static void rest_a_little(void){Sleep(1);}
+#else
+#include <unistd.h>
+#define SHOWN __attribute__((visibility("default"),used))
+static void rest_a_little(void){usleep(200);}
+#endif
+enum { LIVES=20000 };
+static atomic_int lives,dead_joins,sound_joins,window_joins,frames;
+static atomic_uchar living[LIVES+1];
+static uint64_t opened,joined_sound,sound_number,window_number,window_handed; // the newest of each
+static int unjoined;                                                          // sounds that closed without a number
+static int slow;                                                              // a join takes its time, so that an end can come in between
+SHOWN uint64_t probe_join(U what,uint64_t made,uint64_t other){
+    if(what==1){int n=atomic_fetch_add(&lives,1)+1;if(n<=LIVES)atomic_store(&living[n],1);return (uint64_t)n;}
+    if(what==2){if(made && made<=LIVES)atomic_store(&living[made],0);}
+    if(what==3 || what==4){
+        int well=made && made<=LIVES && atomic_load(&living[made]);
+        if(slow){rest_a_little();well=well && atomic_load(&living[made]);}
+        if(!well)atomic_fetch_add(&dead_joins,1);
+    }
+    if(what==3){atomic_fetch_add(&sound_joins,1);sound_number=made;joined_sound=other;}
+    if(what==4){atomic_fetch_add(&window_joins,1);window_number=made;window_handed=other;}
+    if(what==5)opened=other;
+    if(what==6 && other!=joined_sound && other==opened)unjoined++;
+    if(what==7)atomic_fetch_add(&frames,1);
+    return 0;
+}
+static int joins(void){
+    // One number for the sound at every rate, and it is there before the first block.
+    int n=atomic_load(&lives),s=atomic_load(&sound_joins);
+    EXPECT(n>0 && sound_number==(uint64_t)n && joined_sound==opened && !unjoined);
+    for(int i=1;i<=2;i++){
+        if(plug_off())return 1;
+        Setup rate={0,1,N,i==1?96000:48000};
+        EXPECT(P->setup(g.p,&rate)==OK && atomic_load(&sound_joins)==s+i && sound_number==(uint64_t)n && joined_sound==opened);
+        EXPECT(C->active(g.c,1)==OK && P->start(g.p,1)==OK && run(N,NULL,NULL,NULL,0)==OK);
+    }
+    // The host ends the processor and begins it again: a new number, and the sound that lived on gets it.
+    if(plug_off())return 1;
+    uint64_t same=joined_sound;
+    EXPECT(C->term(g.c)==OK && !atomic_load(&living[n]) && C->init(g.c,NULL)==OK);
+    EXPECT(atomic_load(&lives)==n+1 && sound_number==(uint64_t)n+1 && joined_sound==same && atomic_load(&living[n+1]));
+    EXPECT(!unjoined && !atomic_load(&dead_joins));
+    return plug_on(1,0);
+}
+
 #ifdef __APPLE__
 typedef struct {
     UNKNOWN; I (*supports)(void *,const char *), (*attach)(void *,void *,const char *), (*remove)(void *);
@@ -382,6 +431,67 @@ static int window(void){
     for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
     return 0;
 }
+static void picture(void){[child performSelector:@selector(tick:) withObject:nil];}
+static atomic_int ending;
+static void *end_and_begin(void *p){ // a host that ends and begins a processor on a thread of its own
+    int enough=atomic_load(&window_joins)+300;
+    for(int i=0;i<15000 && atomic_load(&window_joins)<enough;i++){C->term(g.c);C->init(g.c,NULL);rest_a_little();}
+    atomic_store(&ending,1);
+    return p;
+}
+static int window_joined(void){
+    if(plug_off())return 1;
+    void *ends[2],*view;
+    int w=atomic_load(&window_joins);
+    EXPECT(C->query(g.c,jointID,&ends[0])==OK && E->query(g.e,jointID,&ends[1])==OK);
+    NSWindow *win=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,100,100) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    win.releasedWhenClosed=NO;
+    view=E->view(g.e,"editor");
+    EXPECT(view && VT(View,view)->attach(view,win.contentView,"NSView")==OK && win.contentView.subviews.count==1);
+    child=win.contentView.subviews.firstObject;
+    // Nobody has joined the halves yet: the window lives without a number.
+    for(int i=0;i<20;i++)picture();
+    EXPECT(atomic_load(&window_joins)==w);
+    // Now they are: with the next picture it has the processor's number, once, and a picture comes for it.
+    EXPECT(VT(Joint,ends[0])->connect(ends[0],ends[1])==OK && VT(Joint,ends[1])->connect(ends[1],ends[0])==OK);
+    int f=atomic_load(&frames);
+    picture();
+    EXPECT(atomic_load(&window_joins)==w+1 && window_number==sound_number && window_handed==7 && atomic_load(&frames)==f+1);
+    for(int i=0;i<20;i++)picture();
+    EXPECT(atomic_load(&window_joins)==w+1 && atomic_load(&frames)==f+1);
+    // The processor ends: no number that has gone. It begins again: the new one.
+    EXPECT(C->term(g.c)==OK);
+    for(int i=0;i<20;i++)picture();
+    EXPECT(atomic_load(&window_joins)==w+1 && C->init(g.c,NULL)==OK);
+    picture();
+    EXPECT(atomic_load(&window_joins)==w+2 && window_number==(uint64_t)atomic_load(&lives) && window_number==sound_number);
+    // Another processor under the same window, forty times: its desk may lie where the old one was.
+    for(int i=0;i<40;i++){
+        for(int k=0;k<2;k++)VT(Joint,ends[k])->part(ends[k],ends[1-k]);
+        VT(Joint,ends[0])->release(ends[0]);
+        P->release(g.p);
+        EXPECT(C->term(g.c)==OK && C->release(g.c)==0);
+        Class a;
+        EXPECT(VT(Factory,factory)->get(factory,0,&a)==OK && VT(Factory,factory)->create(factory,a.cid,componentID,&g.c)==OK && C->init(g.c,NULL)==OK);
+        EXPECT(C->query(g.c,processorID,(void **)&g.p)==OK && C->query(g.c,jointID,&ends[0])==OK);
+        EXPECT(VT(Joint,ends[0])->connect(ends[0],ends[1])==OK && VT(Joint,ends[1])->connect(ends[1],ends[0])==OK);
+        picture();
+        EXPECT(atomic_load(&window_joins)==w+3+i && window_number==(uint64_t)atomic_load(&lives));
+    }
+    // It ends and begins on another thread while pictures come: a window is never handed a number that has gone.
+    pthread_t other;int dead=atomic_load(&dead_joins),many=atomic_load(&window_joins);
+    slow=1;
+    EXPECT(!pthread_create(&other,NULL,end_and_begin,NULL));
+    while(!atomic_load(&ending))picture();
+    pthread_join(other,NULL);
+    slow=0;picture();
+    EXPECT(atomic_load(&dead_joins)==dead && atomic_load(&window_joins)>=many+300 && window_number==(uint64_t)atomic_load(&lives));
+    printf("        %d numbers handed to a window while its processor ended and began\n",atomic_load(&window_joins)-many);
+    EXPECT(VT(View,view)->remove(view)==OK && !VT(View,view)->release(view));
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->part(ends[i],ends[1-i]);
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
+    return plug_on(1,0);
+}
 #endif
 
 #define STEP(f) do{if(f())return 1;printf("ok      %s\n",#f);}while(0)
@@ -413,12 +523,14 @@ static int all(void){
         EXPECT(P->process(g.p,&b)==OK && C->save(g.c,&t)==OK && (memcpy(&v,t.data+28+12*5,8),v)==(i?start_of(5):0.9));
     }
     if(plug_on(1,0))return 1;
-    STEP(everything_at_first);STEP(each_message);STEP(place_and_input);STEP(song);STEP(off_and_on);
+    STEP(everything_at_first);STEP(each_message);STEP(place_and_input);STEP(song);STEP(off_and_on);STEP(joins);
 #ifdef __APPLE__
-    STEP(window);
+    STEP(window_joined);STEP(window); // in this order: once joined, a window's side keeps its way to a processor that lives
 #endif
     STEP(tiny);
     if(plug_off() || plug_close())return 1;
+    for(int i=1;i<=atomic_load(&lives);i++)EXPECT(!atomic_load(&living[i]));
+    EXPECT(!unjoined && !atomic_load(&dead_joins));
     return 0;
 }
 int main(int argc,char **argv){

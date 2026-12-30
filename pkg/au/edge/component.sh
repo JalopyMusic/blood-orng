@@ -78,6 +78,9 @@ if has orng_inst_open || has orng_inst_process; then
 fi
 if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
+if has orng_made; then
+    echo "The Audio Unit does not call orng_made, orng_gone or orng_join_sound yet. The sound of $pkg has to work there without them." >&2
+fi
 if has orng_gesture || has orng_window_open; then
     echo "The window of $pkg is not in the Audio Unit yet. The host shows its own controls." >&2
 fi
@@ -122,7 +125,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: false, edits: false, own_window: false, items: false, inst: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: false, edits: false, join: false, own_window: false, items: false, inst: false, window: c""
         })
     }
 }

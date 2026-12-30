@@ -49,7 +49,11 @@ priv const D_DOCS_IN: u64 = 96   // an undone or redone document on its way to t
 priv const D_UNDO: u64 = 208
 priv const PILE: u32 = 64
 priv const D_REDO: u64 = 720
-priv const D_BYTES: u64 = 1232
+// For the controller's clock, see clock.blood: anybody may read the two.
+priv const D_MADE: u64 = 1232    // how often the sound made a document. The audio thread counts, or the stop
+priv const D_LOOKED: u64 = 1236  // D_MADE as it stood when somebody last took in what was made. Under STREAMING
+priv const D_LIVES: u64 = 1240   // how often orng_made has come for this processor. Under D_LOCK
+priv const D_BYTES: u64 = 1248
 priv const ROWS_MOST: u64 = 4096       // words in one gesture
 priv const WAITING_MOST: u64 = 1048576 // words that wait for a block: past this an edit is refused
 
@@ -102,15 +106,50 @@ priv fn desk_enter(d: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
 }
 priv fn desk_leave(d: u64) needs { orng.native.Native } { orng.native.Native.store_4(d + D_LOCK, 0, 5) }
 
+/// The processor's own side of the lock, whether it has a desk or not.
+priv fn desk_shut(d: u64) needs { orng.native.Native } {
+    if d != 0 { while orng.native.Native.swap_4(d + D_LOCK, 1, 5) != 0 { let _ = orng.native.Native.give_way() } }
+}
+/// orng_made has given its number: a window may have it now.
+fn desk_made(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let d = if get<u32>(card(u) + HAS_JOIN) != 0 { get<u64>(u + DESK) } else { 0 }
+    desk_shut(d)
+    put<u32>(u + IS_MADE, 1)
+    if d != 0 {
+        orng.native.Native.store_4(d + D_LIVES, get<u32>(d + D_LIVES) + 1, 5)
+        desk_leave(d)
+    }
+}
+/// True once for each number, and then nobody is handed it any more.
+fn desk_gone(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    if get<u32>(u + IS_CONTROLLER) != 0 || get<u32>(u + IS_MADE) == 0 { return false }
+    let d = if get<u32>(card(u) + HAS_JOIN) != 0 { get<u64>(u + DESK) } else { 0 }
+    desk_shut(d)
+    put<u32>(u + IS_MADE, 0)
+    if d != 0 { desk_leave(d) }
+    true
+}
+
 fn has_steps(u: u64) -> bool needs { std.Unsafe } { get<u32>(card(u) + HAS_EDIT) != 0 && get<u64>(u + DESK) != 0 }
 /// The kept document has changed. `work`: by an edit, a step or the sound,
 /// which the host has to hear of. A song that was loaded is no work: the
-/// host has it already, and its own undo loads too.
+/// host has it already, and its own undo loads too. Work is counted before
+/// its news, so whoever has seen the news and then reads the work has it.
 fn doc_news(u: u64, work: bool) needs { std.Unsafe, orng.native.Native } {
     let d = get<u64>(u + DESK)
     if d == 0 { return }
     if work { let _ = orng.native.Native.add_4(d + D_WORK, 1, 5) }
     let _ = orng.native.Native.add_4(d + D_NEWS, 1, 5)
+}
+/// The sound's half, audio thread or the stop: the sound has made a document.
+fn made_one(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let d = get<u64>(u + DESK)
+    if d != 0 { let _ = orng.native.Native.add_4(d + D_MADE, 1, 5) }
+}
+/// The sound's half: has it made something that nobody has taken in?
+fn made_waits(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let d = get<u64>(u + DESK)
+    d != 0 && orng.native.Native.load_4(d + D_MADE, 5) != orng.native.Native.load_4(d + D_LOOKED, 5)
 }
 priv fn drop_doc(doc: u64) needs { orng.native.Plugin } { if doc != 0 { orng.native.Plugin.doc_drop(doc) } }
 
@@ -518,7 +557,7 @@ priv const DATA_VIEW: u64 = 32
 priv const DATA_SHOWN: u64 = 40
 priv const DATA_SEEN: u64 = 48   // u32
 priv const DATA_OWN: u64 = 52    // u32: the news that was this window's own edit and nothing else
-priv const DATA_WORK: u64 = 56   // u32: the work the host has been told of
+priv const DATA_JOINED: u64 = 56 // the desk's turn and D_LIVES of the number that this window was handed
 const DATA_BYTES: u64 = 64
 
 pub extern service DeskTable {
@@ -537,6 +576,15 @@ fn data_table(v: u64) needs { std.Unsafe, orng.native.Native, DeskTable } {
 /// Before the plug-in is asked for its window. The controller asks the other
 /// half for the desk once; without a connection there is none.
 fn data_open(u: u64, data: u64) needs { std.Unsafe, orng.native.Native } {
+    let d = find_desk(u)
+    let news = if d != 0 { orng.native.Native.load_4(d + D_NEWS, 5) } else { 0 }
+    put<u32>(data + DATA_SEEN, news)
+    put<u32>(data + DATA_OWN, news)
+    put<u64>(data + DATA_JOINED, 0)
+}
+/// The controller's unit, main thread: the desk of the sound's half, asked
+/// for once over the connection. Zero: there is no way there.
+priv fn find_desk(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     // The desk of a sound's half that has ended is of no use: there may be
     // another one by now.
     let old = get<u64>(u + DESK)
@@ -544,12 +592,97 @@ fn data_open(u: u64, data: u64) needs { std.Unsafe, orng.native.Native } {
         put<u64>(u + DESK, 0)
         desk_let_go(old)
     }
-    if get<u64>(u + DESK) == 0 { put<u64>(u + DESK, ask_desk(u)) }
+    if get<u64>(u + DESK) == 0 {
+        let d = ask_desk(u)
+        put<u64>(u + DESK, d)
+        // A new desk counts its work from nothing.
+        if d != 0 {
+            put<u32>(u + HOST_KNOWS, 0)
+            put<u32>(u + DESK_TURN, get<u32>(u + DESK_TURN) + 1)
+        }
+    }
+    get<u64>(u + DESK)
+}
+/// The controller's unit: how much work the sound's half has counted.
+fn desk_work(u: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
     let d = get<u64>(u + DESK)
-    let news = if d != 0 { orng.native.Native.load_4(d + D_NEWS, 5) } else { 0 }
-    put<u32>(data + DATA_SEEN, news)
-    put<u32>(data + DATA_OWN, news)
-    put<u32>(data + DATA_WORK, if d != 0 { orng.native.Native.load_4(d + D_WORK, 5) } else { 0 })
+    if d == 0 { get<u32>(u + HOST_KNOWS) } else { orng.native.Native.load_4(d + D_WORK, 5) }
+}
+/// The controller's unit, main thread, again and again: the desk, or zero.
+priv fn near_desk(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let old = get<u64>(u + DESK)
+    if old == 0 || orng.native.Native.load_8(old + D_UNIT, 5) == 0 {
+        // No desk yet, or that of a sound's half that has ended. Asking is
+        // a call through the host, and where its connection does not carry
+        // the question the answer stays the same: so only some times after
+        // a handler, a connection, or the end of the sound's half that the
+        // desk was of. A window and the stop of the sound ask as before.
+        if old != 0 { put<u32>(u + DESK_ASKS, DESK_ASK_TIMES) }
+        let left = get<u32>(u + DESK_ASKS)
+        if left == 0 || get<u64>(u + OTHER) == 0 { return 0 }
+        put<u32>(u + DESK_ASKS, left - 1)
+    }
+    find_desk(u)
+}
+/// The controller's unit, main thread: has the sound made something that
+/// nobody has taken in? With a desk that is two words of it, and no step
+/// into the other half.
+fn desk_waits(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let d = near_desk(u)
+    d != 0 && orng.native.Native.load_4(d + D_MADE, 5) != orng.native.Native.load_4(d + D_LOOKED, 5)
+}
+/// The controller's unit, main thread, the window open or not: let the
+/// sound's half take in what the sound has made. False: no desk.
+fn desk_look(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let d = find_desk(u)
+    if d == 0 { return false }
+    let p = desk_enter(d)
+    if p != 0 {
+        take_in(p)
+        desk_leave(d)
+    }
+    true
+}
+/// Inside the sound's half, through the desk.
+priv fn take_in(p: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    // Somebody saves or loads right now: next time. With the window closed
+    // the next time is the controller's clock, which comes again because
+    // the count below was not written.
+    if orng.native.Native.swap_4(p + STREAMING, 1, 5) != 0 { return }
+    let d = get<u64>(p + DESK)
+    let made = orng.native.Native.load_4(d + D_MADE, 5)
+    if has_steps(p) {
+        settle_docs(p)
+    } else {
+        look(p)
+        let old = collect_made(p)
+        looked(p)
+        drop_doc(old)
+        drop_spare(p)
+    }
+    // Everything the sound had made by that count is taken in now.
+    orng.native.Native.store_4(d + D_LOOKED, made, 5)
+    streamed_docs(p)
+}
+/// The controller's unit, the window's thread: hand the window the number of
+/// orng_made, once for each number. True: it has a new one. The number is
+/// handed over under the lock, and orng_gone comes only after its own turn
+/// there, so it is never one that has gone.
+fn data_join(u: u64, data: u64, window: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_JOIN) == 0 { return false }
+    let d = near_desk(u)
+    if d == 0 { return false }
+    let turn = get<u32>(u + DESK_TURN).to_u64() << 32
+    if get<u64>(data + DATA_JOINED) == (turn | orng.native.Native.load_4(d + D_LIVES, 5).to_u64()) { return false }
+    let p = desk_enter(d)
+    if p == 0 { return false }
+    let made = get<u32>(p + IS_MADE) != 0
+    if made {
+        put<u64>(data + DATA_JOINED, turn | get<u32>(d + D_LIVES).to_u64())
+        orng.native.Plugin.join_window(get<u64>(p + MADE), window)
+    }
+    desk_leave(d)
+    made
 }
 /// After the plug-in has closed its window.
 fn data_close(data: u64) needs { std.Unsafe, orng.native.Plugin } {
@@ -560,39 +693,24 @@ fn data_close(data: u64) needs { std.Unsafe, orng.native.Plugin } {
 priv fn data_desk(data: u64) -> u64 needs { std.Unsafe } {
     if data == 0 { return 0 }
     let v = get<u64>(data + DATA_VIEW)
-    if v == 0 { 0 } else { get<u64>(get<u64>(v + OWNER) + DESK) }
+    if v == 0 { return 0 }
+    let u = get<u64>(v + OWNER)
+    // A desk may be there for the join alone. Then there is no data.
+    if get<u32>(card(u) + HAS_DOC) == 0 { 0 } else { get<u64>(u + DESK) }
 }
 /// With each picture: let the sound's half take in what the sound has made,
 /// and say whether the document is another one than this window knows.
-/// 0: no. 1: yes, by this window's own edit and nothing else. 2: yes, and
-/// all of it was loaded. 3: yes, with work in it that the host has to save.
+/// 0: no. 1: yes, by this window's own edit and nothing else. 2: yes.
 fn data_changed(data: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let d = data_desk(data)
     let p = desk_enter(d)
     if p == 0 { return 0 }
-    // Somebody saves or loads right now: next picture.
-    if orng.native.Native.swap_4(p + STREAMING, 1, 5) == 0 {
-        if has_steps(p) {
-            settle_docs(p)
-        } else {
-            look(p)
-            let old = collect_made(p)
-            looked(p)
-            drop_doc(old)
-            drop_spare(p)
-        }
-        streamed_docs(p)
-    }
+    take_in(p)
     desk_leave(d)
-    // Work is counted before its news, and read after it here: news that
-    // is seen has its work seen with it.
     let news = orng.native.Native.load_4(d + D_NEWS, 5)
-    let work = orng.native.Native.load_4(d + D_WORK, 5)
     if news == get<u32>(data + DATA_SEEN) { return 0 }
     put<u32>(data + DATA_SEEN, news)
-    let worked = work != get<u32>(data + DATA_WORK)
-    put<u32>(data + DATA_WORK, work)
-    if news == get<u32>(data + DATA_OWN) { 1 } else if worked { 3 } else { 2 }
+    if news == get<u32>(data + DATA_OWN) { 1 } else { 2 }
 }
 
 @c_fn("oe3_desk_shown")

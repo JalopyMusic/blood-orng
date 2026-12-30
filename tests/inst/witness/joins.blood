@@ -1,0 +1,26 @@
+namespace witness
+
+// What the edge hands to the witness goes to the test around it, which counts.
+pub extern service Around {
+    @target(os: "windows") fn host(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os: "windows") fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn told(f: u64, what: u32, made: u64, other: u64) -> u64
+}
+/// 1 made, 2 gone, 3 the sound joined, 4 the window joined, 5 a sound opened, 6 it closes, 7 a picture for the window.
+fn tell(what: u32, made: u64, other: u64) -> u64 needs { std.Unsafe, Around } {
+    let f = match std.os.target() {
+        .Windows => Around.symbol(Around.host(0), c"probe_join")
+        .MacOs => Around.find(-2, c"probe_join")
+        _ => Around.find(0, c"probe_join")
+    }
+    if f == 0 { 0 } else { Around.told(f, what, made, other) }
+}
+@export("orng_made")
+pub fn made(_host: [u8]) -> u64 { provide { std.Unsafe, Around } { tell(1, 0, 0) } }
+@export("orng_gone")
+pub fn gone(made: u64) { provide { std.Unsafe, Around } { let _ = tell(2, made, 0) } }
+@export("orng_join_sound")
+pub fn join_sound(made: u64, memory: u64) { provide { std.Unsafe, Around } { let _ = tell(3, made, memory) } }
+@export("orng_join_window")
+pub fn join_window(made: u64, window: u64) { provide { std.Unsafe, Around } { let _ = tell(4, made, window) } }

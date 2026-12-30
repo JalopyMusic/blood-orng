@@ -10,6 +10,17 @@
 #include "../abi.h"
 #ifdef _WIN32
 #include <process.h>
+#pragma comment(lib,"user32")
+// The thread's messages for so long: a host's main loop.
+static void turn_loop(double seconds){
+    ULONGLONG end=GetTickCount64()+(ULONGLONG)(1000*seconds);
+    MSG m;
+    do{
+        while(PeekMessageW(&m,NULL,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+        Sleep(5);
+    }while(GetTickCount64()<end);
+}
+#define HAS_LOOP 1
 static void *open_library(const char *path){
     HMODULE lib=LoadLibraryExA(path,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     unsigned char (*start)(void)=lib?(unsigned char (*)(void))(void *)GetProcAddress(lib,"InitDll"):NULL;
@@ -31,6 +42,26 @@ static Thread begin(void *(*run)(void *)){Thread t;return pthread_create(&t,NULL
 static void join(Thread t){pthread_join(t,NULL);}
 #define PLAY void *
 #define SHOWN __attribute__((visibility("default")))
+#include <unistd.h>
+#ifdef __APPLE__
+#ifndef __OBJC__
+// The Mac's main loop, by name: its headers have a Point of their own.
+extern const void *const kCFRunLoopDefaultMode;
+extern int CFRunLoopRunInMode(const void *mode,double seconds,unsigned char once);
+extern double CFAbsoluteTimeGetCurrent(void);
+#endif
+// The main loop for so long, as a host turns it. 1: it had nothing to wait for.
+static void turn_loop(double seconds){
+    double end=CFAbsoluteTimeGetCurrent()+seconds;
+    for(double left=seconds;left>0;left=end-CFAbsoluteTimeGetCurrent())
+        if(CFRunLoopRunInMode(kCFRunLoopDefaultMode,left,0)==1)usleep(2000);
+}
+#define HAS_LOOP 1
+#else
+// Linux: a host has a loop, but nothing of the plug-in is in it without a window.
+static void turn_loop(double seconds){(void)seconds;}
+#define HAS_LOOP 0
+#endif
 #endif
 #define EXPECT(x) do{if(!(x)){printf("FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 
@@ -70,9 +101,13 @@ static void crashed(int which){
 // The plug-in tells us each piece of memory it asks for and gives back.
 static _Atomic long long living;
 SHOWN void probe_alive(long long by){atomic_fetch_add(&living,by);}
+// How often the tape recorder was asked for one more holder of a document.
+static atomic_int k_holds;
 // And each time a document is offered to its sound.
 static _Atomic long long offers;
 SHOWN void probe_offered(long long by){atomic_fetch_add(&offers,by);}
+static _Atomic long long unowned; // offered before orng_join_sound
+SHOWN void probe_unowned(long long by){atomic_fetch_add(&unowned,by);}
 
 // XXH64 with seed 0 and CRC-32C, from their published descriptions.
 #define P1 11400714785074694791ULL
@@ -255,7 +290,13 @@ static int by_hand(void){
 
     STEP("loaded with no block running: the next save has it, byte for byte");
     // A load while no block runs is in the next save, whole. So is one that came 7 bytes at a time.
-    EXPECT(load(&g,a,an,0)==OK && save(&g)==OK && saved_is(a,an));
+    // The save holds the document while it writes it. Asked here, before anything
+    // more happens to a document that was given up without a hold.
+    EXPECT(load(&g,a,an,0)==OK);
+    int held=atomic_load(&k_holds);
+    EXPECT(save(&g)==OK);
+    if(atomic_load(&k_holds)==held){puts("FAIL a save wrote a document that it did not hold");return 1;}
+    EXPECT(saved_is(a,an));
     EXPECT(load(&g,b,bn,7)==OK && save(&g)==OK && saved_is(b,bn));
     EXPECT(load(&g,a,an,1)==OK && save(&g)==OK && saved_is(a,an));
     PASSED();
@@ -393,6 +434,173 @@ static int by_hand(void){
     if(plug_close(&h,1))return 1;
     EXPECT(atomic_load(&living)==0);
     PASSED();
+    return 0;
+}
+
+// "The project changed", with no window anywhere. The controller of a
+// plug-in with data of its own looks by itself: by a clock in the host's
+// main loop on a Mac and on Windows. Linux has no such loop, there the host
+// hears of a take when the sound stops. Nothing of the edge stands in the
+// plug-in's list of controls. tests/doc/steps.m has the hard cases, on a Mac.
+typedef struct { UNKNOWN; I (*connect)(void *,void *); I (*part)(void *,void *); I (*notify)(void *,void *); } Joint;
+GUID(jointID,0x70a4156f,0x6e6e4026,0x989148bf,0xaa60d8d1);
+GUID(handler2ID,0xf040b4b3,0xa36045ec,0xabcdc045,0xb4d5a2cc);
+typedef struct { UNKNOWN; I (*dirty)(void *,Byte); I (*open)(void *,const char *); I (*start)(void *); I (*finish)(void *); } Handler2;
+static int k_dirty,k_depth,k_deepest;
+static int (*k_inside)(void); // what this host does inside its setDirty, once
+static int k_went;
+static I k_query(void *p,ID id,void **out);
+static I k2_dirty(void *p,Byte on){
+    (void)p;
+    k_dirty+=on!=0;
+    if(++k_depth>k_deepest)k_deepest=k_depth;
+    if(k_inside){int (*f)(void)=k_inside;k_inside=NULL;k_went=f();}
+    k_depth--;
+    return OK;
+}
+static I k2_open(void *p,const char *name){(void)p;(void)name;return NO;}
+static I k2_group(void *p){(void)p;return OK;}
+static const Handler2 k_table2={k_query,q_one,q_one,k2_dirty,k2_open,k2_group,k2_group};
+static const Handler2 *k_face2=&k_table2;
+static I k_edit(void *p,U id){(void)p;(void)id;return OK;}
+static I k_perform(void *p,U id,double v){(void)p;(void)id;(void)v;return OK;}
+static I k_restart(void *p,I flags){(void)p;(void)flags;return UNIMPL;}
+static const EditHandler k_table1={k_query,q_one,q_one,k_edit,k_perform,k_edit,k_restart};
+static const EditHandler *k_face1=&k_table1;
+static I k_query(void *p,ID id,void **out){
+    (void)p;
+    if(!memcmp(id,handler2ID,16)){*out=(void *)&k_face2;return OK;}
+    *out=NULL;return NO_INTERFACE;
+}
+// The loop turns until the host has heard so often, `most` seconds at the longest.
+static int k_told(int want,double most){
+    for(double t=0;t<most && k_dirty<want;t+=0.05)turn_loop(0.05);
+    return k_dirty==want;
+}
+static Plug k_plug;
+static int k_take(double in){return block(&k_plug,in,RECORD,1)==OK && block(&k_plug,1,RECORD,0)==OK;}
+static int k_stop(void){return VT(Processor,k_plug.sound)->start(k_plug.sound,0)==OK && VT(Component,k_plug.c)->active(k_plug.c,0)==OK;}
+static int k_go(void){return VT(Component,k_plug.c)->active(k_plug.c,1)==OK && VT(Processor,k_plug.sound)->start(k_plug.sound,1)==OK;}
+// The controller ended on another thread than the host's main one.
+static atomic_int k_armed,k_stood,k_back;
+static PLAY k_end(void *none){
+    (void)none;
+    (void)VT(Controller,k_plug.e)->term(k_plug.e);
+    atomic_store(&k_back,1);
+    return 0;
+}
+#ifndef OWN_BETWEEN
+// A copy of the edge that a test has changed (tests/doc/stands.py) calls
+// this through the tape recorder in the stop of the clock, when the
+// controller is out of the clock's block and the stop has not read on.
+// That thread stands here for a good half second: the clock comes by
+// meanwhile, and on Windows it ends itself then.
+// The tape recorder also calls it each time it is asked for one more holder.
+SHOWN void probe_between(long long none){
+    (void)none;
+    atomic_fetch_add(&k_holds,1);
+    if(!atomic_load(&k_armed))return;
+    atomic_store(&k_stood,1);
+    for(int i=0;i<120 && atomic_load(&k_armed);i++){
+#ifdef _WIN32
+        Sleep(5);
+#else
+        usleep(5000);
+#endif
+    }
+}
+#endif
+// Inside setDirty: another take, and the loop turned as for a dialog.
+static int k_nested(void){
+    if(!k_take(0.6))return 0;
+    turn_loop(0.7);
+    return 1;
+}
+static int no_window(void){
+    void *ends[2];
+    Byte a[256];
+    double one[4]={0.5,-0.25,0.125,0.0625};
+    int64_t an=song(a,0.5,one,4);
+    Param p;
+    STEP("no window anywhere: the list of controls has the plug-in's three and nothing of the edge");
+    EXPECT(!plug_open(&k_plug,48000,1));
+    Controller const *e=VT(Controller,k_plug.e);
+    EXPECT(e->count(k_plug.e)==3 && e->info(k_plug.e,3,&p)!=OK);
+    for(I i=0;i<3;i++)EXPECT(e->info(k_plug.e,i,&p)==OK && p.id==GAIN+(U)i && !(p.flags&16));
+    PASSED();
+
+    STEP(HAS_LOOP?"no window anywhere: a take marks the project as changed within the second, once; a loaded song and controls set again do not"
+                 :"no window anywhere, and no loop to keep a clock in: a take leaves the project unmarked while the sound runs on");
+    EXPECT(VT(Joint,k_plug.c)->query(k_plug.c,jointID,&ends[0])==OK && VT(Joint,k_plug.e)->query(k_plug.e,jointID,&ends[1])==OK);
+    EXPECT(VT(Joint,ends[0])->connect(ends[0],ends[1])==OK && VT(Joint,ends[1])->connect(ends[1],ends[0])==OK);
+    EXPECT(e->handler(k_plug.e,(void *)&k_face1)==OK);
+    k_dirty=0;
+    EXPECT(load(&k_plug,a,an,0)==OK && block(&k_plug,0,0,0)==OK && block(&k_plug,0,0,0)==OK);
+    turn_loop(0.7);
+    EXPECT(!k_dirty && k_take(0.3));
+    if(HAS_LOOP)EXPECT(k_told(1,5));
+    turn_loop(0.7);
+    for(I i=0;i<3;i++)EXPECT(e->info(k_plug.e,i,&p)==OK && e->set(k_plug.e,p.id,e->get(k_plug.e,p.id))==OK);
+    turn_loop(0.3);
+    EXPECT(k_dirty==HAS_LOOP);
+    PASSED();
+
+    STEP("the sound stops: the host hears there and then of a take that nobody has taken in, and of one that the stop ends");
+    // Without a loop the take from before still waits. With one, a new take, and the loop does not turn before the stop.
+    int had=k_dirty;
+    if(HAS_LOOP)EXPECT(k_take(0.4));
+    EXPECT(k_stop() && k_dirty==had+1 && k_go());
+    EXPECT(block(&k_plug,0.8,RECORD,1)==OK && k_stop() && k_dirty==had+2);
+    turn_loop(0.7);
+    EXPECT(k_dirty==had+2 && k_go() && block(&k_plug,1,RECORD,0)==OK);
+    PASSED();
+
+    if(HAS_LOOP){
+        STEP("a host that turns its loop inside setDirty, as for a dialog of its own: the clock does not come in again meanwhile, and tells afterwards");
+        k_deepest=0;k_went=0;k_inside=k_nested;
+        EXPECT(k_take(0.5) && k_told(had+3,5) && k_went==1 && k_deepest==1);
+        EXPECT(k_told(had+4,5) && k_deepest==1);
+        PASSED();
+    }
+
+    STEP("the plug-in ends with the handler still given, and the loop turns on: nothing comes after it");
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->part(ends[i],ends[1-i]);
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
+    int last=k_dirty;
+    if(plug_close(&k_plug,1))return 1;
+    turn_loop(0.7);
+    EXPECT(k_dirty==last && atomic_load(&living)==0);
+    PASSED();
+
+    if(HAS_LOOP){
+        STEP("terminate on another thread while the loop turns: the call comes back, the clock has gone, and its memory is not read after it is given back");
+        EXPECT(!plug_open(&k_plug,48000,1));
+        e=VT(Controller,k_plug.e);
+        EXPECT(VT(Joint,k_plug.c)->query(k_plug.c,jointID,&ends[0])==OK && VT(Joint,k_plug.e)->query(k_plug.e,jointID,&ends[1])==OK);
+        EXPECT(VT(Joint,ends[0])->connect(ends[0],ends[1])==OK && VT(Joint,ends[1])->connect(ends[1],ends[0])==OK);
+        EXPECT(e->handler(k_plug.e,(void *)&k_face1)==OK);
+        last=k_dirty;
+        EXPECT(k_take(0.3) && k_told(last+1,5));
+        atomic_store(&k_armed,1);
+        Thread t=begin(k_end);
+        EXPECT(t);
+        // Three seconds at the longest: a stop that reads a block which the clock has freed may wait for ever.
+        for(double s=0;s<3 && !atomic_load(&k_back);s+=0.05)turn_loop(0.05);
+        atomic_store(&k_armed,0);
+        EXPECT(atomic_load(&k_back)==1);
+        join(t);
+        // DOC_PAUSED: this is the copy of the edge in which that thread stands in the stop.
+        if(getenv("DOC_PAUSED"))EXPECT(atomic_load(&k_stood)==1);
+        EXPECT(k_take(0.7));
+        turn_loop(0.7);
+        EXPECT(k_dirty==last+1);
+        for(int i=0;i<2;i++)VT(Joint,ends[i])->part(ends[i],ends[1-i]);
+        for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
+        if(plug_close(&k_plug,1))return 1;
+        turn_loop(0.3);
+        EXPECT(atomic_load(&living)==0);
+        PASSED();
+    }
     return 0;
 }
 
@@ -581,8 +789,11 @@ int main(int n,char **v){
     EXPECT(VT(Factory,factory)->get(factory,0,&first)==OK && VT(Factory,factory)->get(factory,1,&second)==OK);
     if(n==4 && (!strcmp(v[2],"write") || !strcmp(v[2],"open")))return across(v[2],v[3]);
     int rc=by_hand();
+    if(!rc)rc=no_window();
     if(!rc)rc=big(n>3?atoi(v[3]):128);
     if(!rc)rc=race(n>2?atoi(v[2]):20000);
+    if(!rc && atomic_load(&unowned)){printf("FAIL a sound was offered a document before orng_join_sound, %lld times\n",(long long)atomic_load(&unowned));rc=1;}
+    if(!rc && atomic_load(&offers))puts("ok      every sound knew its processor before its first document");
     VT(Factory,factory)->release(factory);
     free(saved.data);
     return rc;

@@ -172,6 +172,9 @@ fn give_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.n
     if made == 0 { return }
     let unread = docs_send(u + DOCS_OUT, get<u64>(u + TAKEN), made)
     if unread != 0 { orng.native.Plugin.doc_back(memory, unread) }
+    // For the host, see clock.blood. After the document lies where it is
+    // fetched: who reads this count first and fetches then has it.
+    made_one(u)
 }
 
 /// Main thread. What the sound gave back when it took a document.
@@ -203,9 +206,14 @@ fn hand_kept(u: u64, memory: u64, new: bool) needs { std.Unsafe, orng.native.Nat
 fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if get<u32>(card(u) + HAS_DOC) == 0 { return }
     if has_steps(u) {
+        let ended = orng.native.Plugin.doc_seal(memory)
         stream_docs(u)
-        steps_sealed(u, orng.native.Plugin.doc_seal(memory))
+        steps_sealed(u, ended)
         streamed_docs(u)
+        if ended != 0 { made_one(u) }
+        // No block follows. The controller hears here of all that nobody has
+        // taken in: on Linux it has no clock.
+        if made_waits(u) { tell_made(u) }
         return
     }
     let last = orng.native.Plugin.doc_seal(memory)
@@ -224,6 +232,8 @@ fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.n
     if other != 0 { orng.native.Plugin.doc_drop(other) }
     drop_spare(u)
     for old in left { if old != 0 { orng.native.Plugin.doc_drop(old) } }
+    if last != 0 { made_one(u) }
+    if made_waits(u) { tell_made(u) }
 }
 
 /// The unit goes, and nobody else is here.

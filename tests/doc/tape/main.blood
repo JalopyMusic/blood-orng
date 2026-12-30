@@ -64,6 +64,15 @@ priv fn offered() needs { Raw } {
     }
     if f != 0 { Raw.count(f, 1) }
 }
+// And how often that sound had not heard yet which processor it belongs to.
+priv fn unowned() needs { Raw } {
+    let f = match std.os.target() {
+        .Windows => Raw.symbol(Raw.host(0), c"probe_unowned")
+        .MacOs => Raw.find(-2, c"probe_unowned")
+        _ => Raw.find(0, c"probe_unowned")
+    }
+    if f != 0 { Raw.count(f, 1) }
+}
 // The test may want to do something in the middle of what the edge does:
 // when it asks for one more holder, and when it has a tape edited.
 priv fn between() needs { Raw } {
@@ -169,7 +178,7 @@ pub fn drop(doc: u64) {
 struct Sound {
     doc: u64, at: u64          // what it plays, and where in it
     take: u64, filled: u64     // the shell it records into
-    recording: bool, changed: bool
+    recording: bool, changed: bool, owned: bool // the last: it has heard which processor it belongs to
     parked: [u64; 24]          // shells to write again, shells of a sound before, and a loaded one on its way back
     values: [f64; 3] = [0.5, 0.0, 0.0] // of its controls, for the instrument in tests/doc/steps/player.blood
 }
@@ -235,7 +244,7 @@ priv fn tick(mut s: Sound, f: orng.vst3.Frame, p: [f64]) -> orng.vst3.Stereo nee
 @export("orng_open")
 pub fn open(_rate: f64) -> u64 {
     provide { std.Unsafe } { provide { Raw } {
-        let sound = Sound { doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,
+        let sound = Sound { owned: false, doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,
                             parked: [shell(), shell(), shell(), shell(), shell(), shell(), shell(), shell(),
                                      shell(), shell(), shell(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
         orng.vst3.hold<Sound>(move sound)
@@ -284,6 +293,7 @@ pub fn take_over(memory: u64, doc: u64) -> u64 {
         if samples(doc) != 0 && sample(doc, 0) == -1.0 { return doc } // it keeps its own
         let taken = std.hot.try_box_take<Sound>(memory)
         if taken is .Some(s) {
+            if !s.owned { unowned() }
             // A step back or forward may bring a tape that the sound made
             // itself and still holds: then one of its two holds is enough.
             if doc != 0 && doc == s.doc {

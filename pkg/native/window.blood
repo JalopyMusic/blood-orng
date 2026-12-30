@@ -167,6 +167,12 @@ pub extern service Mac {
     pub fn source_signal(source: u64) = "CFRunLoopSourceSignal"
     pub fn source_end(source: u64) = "CFRunLoopSourceInvalidate"
     pub fn wake(run_loop: u64) = "CFRunLoopWakeUp"
+    // A call again and again on the main thread, with no window.
+    pub fn now() -> f64 = "CFAbsoluteTimeGetCurrent"
+    pub fn timer_new(allocator: u64, first: f64, every: f64, flags: u64, order: i64, f: u64, @ptr mut context: [u64]) -> u64 = "CFRunLoopTimerCreate"
+    pub fn timer_tolerance(timer: u64, seconds: f64) = "CFRunLoopTimerSetTolerance"
+    pub fn timer_add(run_loop: u64, timer: u64, mode: u64) = "CFRunLoopAddTimer"
+    pub fn timer_end(timer: u64) = "CFRunLoopTimerInvalidate"
     @c_symbol("kCFRunLoopCommonModes") pub fn common_modes() -> std.ffi.Ptr<u64>
 }
 

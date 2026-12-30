@@ -44,8 +44,10 @@ pub fn init(this: u64, host: u64) -> i32 {
 pub fn term(this: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         let u = unit(this)
+        clock_stop(u) // first of all: nothing calls into a controller that is ending
         let windowed = get<u32>(u + IS_CONTROLLER) != 0 && get<u32>(card(u) + HAS_EDITOR) != 0
         if windowed { claim_ui(u); if !on_ui(u) { return NO } }
+        keep_handler(u, 0) // the one held for "the project changed", see clock.blood
         unlink(u)
         if (std.os.target() is .MacOs || std.os.target() is .Windows) && windowed { return retire(u) }
         gone(u)
@@ -124,6 +126,7 @@ pub fn active(this: u64, on: u8) -> i32 {
         let memory = orng.native.Plugin.open(get<f64>(u + RATE))
         put<u64>(u + MEMORY, memory)
         if memory == 0 { return NO }
+        join_sound(u, memory)
         hand_kept(u, memory, true)
         OK
     }

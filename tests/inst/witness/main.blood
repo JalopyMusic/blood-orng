@@ -102,9 +102,13 @@ pub fn load(mut values: [f64], data: [u8]) -> i32 {
 }
 
 @export("orng_inst_open")
-pub fn open(_rate: f64) -> u64 { orng.vst3.hold(Notebook {}) }
+pub fn open(_rate: f64) -> u64 {
+    let memory = orng.vst3.hold(Notebook {})
+    provide { std.Unsafe, Around } { let _ = tell(5, 0, memory) }
+    memory
+}
 @export("orng_inst_close")
-pub fn close(memory: u64) -> i32 { orng.vst3.let_go<Notebook>(memory); 1 }
+pub fn close(memory: u64) -> i32 { provide { std.Unsafe, Around } { let _ = tell(6, 0, memory) }; orng.vst3.let_go<Notebook>(memory); 1 }
 @export("orng_inst_reset")
 pub fn reset(memory: u64) -> i32 {
     let s = std.hot.try_box_take<Notebook>(memory) ?? return 0
@@ -156,6 +160,7 @@ pub fn window_close(_window: u64) { }
 pub fn window_size(_window: u64, mut points: [i32]) -> i32 { for i in 0..points.len() { points[i] = 100 }; 1 }
 @export("orng_window_event")
 pub fn window_event(_window: u64, mut e: orng.vst3.WindowEvent, values: [f64], readings: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    if e.kind == orng.vst3.WINDOW_FRAME { provide { std.Unsafe, Around } { let _ = tell(7, 0, 0) } }
     if e.kind == orng.vst3.WINDOW_PRESS {
         let rows = if e.button == 2 { 64u64 } else { 1 }
         for i in 0..rows { let _ = reply.act([4, i, values.len(), 0, 0, 0, 0, 0]) }

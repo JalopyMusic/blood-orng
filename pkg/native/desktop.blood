@@ -72,6 +72,52 @@ pub fn turn_ask(it: u64) needs { Mac, Win } {
 pub fn turn_end(it: u64) needs { Mac, Win } {
     match std.os.target() { .MacOs => Mac.source_end(it), .Windows => { let _ = Win.destroy(it) }, _ => () }
 }
+
+/// A call again and again with no window, every `seconds`: `f` with the clock
+/// and `what`. Zero if there is none: Linux has no loop to keep one in.
+///
+/// On a Mac the calls come on the main thread, whoever makes the clock, in
+/// every mode its loop runs in, so also under a menu or a dialog. The clock
+/// holds `what` through `hold` and `drop` from its making to its end and
+/// during each call, so any thread may end it. On Windows they come on the
+/// thread that makes it while that thread reads its messages, nothing is
+/// held, and only that thread may end it.
+pub fn clock_new(f: u64, hold: u64, drop: u64, what: u64, seconds: f64) -> u64 needs { std.Unsafe, Native, Mac, Win, WinMethods } {
+    match std.os.target() {
+        .MacOs => {
+            let context = [0u64, what, hold, drop, 0]
+            let it = Mac.timer_new(0, Mac.now() + seconds, seconds, 0, 0, f, mut context)
+            if it != 0 {
+                // The Mac may wake up once for several of them.
+                Mac.timer_tolerance(it, seconds/5.0)
+                Mac.timer_add(Mac.main_loop(), it, Mac.common_modes().read())
+                Mac.wake(Mac.main_loop())
+            }
+            it
+        }
+        .Windows => win_clock_new(f, what, (1000.0*seconds).to_u32())
+        _ => 0
+    }
+}
+/// No call begins after this.
+pub fn clock_end(it: u64) needs { Mac, Win } {
+    match std.os.target() {
+        .MacOs => { Mac.timer_end(it); Mac.cf_release(it) }
+        .Windows => { let _ = Win.destroy(it) }
+        _ => ()
+    }
+}
+/// Windows: the thread that made the clock has ended, and the clock with it.
+pub fn clock_gone(it: u64) -> bool needs { Win } { std.os.target() is .Windows && Win.thread_of(it, 0) == 0 }
+/// Windows: the library that has `code` in it stays in memory until the
+/// program ends. For a clock that another thread than its own had to stop:
+/// its last call is still to come.
+pub fn clock_stays(code: u64) needs { Win } {
+    if std.os.target() is .Windows {
+        let module = 0u64
+        let _ = Win.module_of(5, code, mut module) // found by an address, and pinned
+    }
+}
 /// On a Mac its memory lives until the last holder lets go, on any thread.
 pub fn turn_hold(it: u64) needs { Mac } { if std.os.target() is .MacOs { let _ = Mac.cf_retain(it) } }
 pub fn turn_let_go(it: u64) needs { Mac } { if std.os.target() is .MacOs { Mac.cf_release(it) } }

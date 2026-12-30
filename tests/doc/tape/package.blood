@@ -4,7 +4,7 @@ Package {
     caps: []
     deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }]
     ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_packet",
-        "orng_open", "orng_clear", "orng_close", "orng_process_held",
+        "orng_made", "orng_gone", "orng_join_sound", "orng_join_window", "orng_open", "orng_clear", "orng_close", "orng_process_held",
         "orng_doc_begin", "orng_doc_feed", "orng_doc_end", "orng_doc_size", "orng_doc_read", "orng_doc_hold",
         "orng_doc_drop", "orng_doc_use", "orng_doc_made", "orng_doc_back", "orng_doc_seal",
         "calloc", "free", "memcpy", "__atomic_*", "dlsym", "GetProcAddress", "GetModuleHandleW", "@indirect"] }

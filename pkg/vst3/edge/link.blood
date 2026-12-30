@@ -77,6 +77,7 @@ priv const SHOWS: u32 = 0
 priv const LEAVES: u32 = 1
 priv const ASKS: u32 = 2
 priv const ASKS_DESK: u32 = 3 // answered in the same place: the desk of steps.blood is held and let go as meters are
+priv const ENDED: u32 = 4     // the other way, from the sound's half: a take ended with the sound, look and tell the host
 
 /// The controller has a new value for control `j`. On a Mac only from the main
 /// thread: a host that sets values from others is answered as before, and a
@@ -92,6 +93,9 @@ fn hand_left(u: u64, j: u64) needs { std.Unsafe, orng.native.Native } {
 fn ask_meters(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } { say(u, ASKS, 0) }
 /// The processor's desk, held once for the caller, or zero.
 fn ask_desk(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } { say(u, ASKS_DESK, 0) }
+/// The sound's half, main thread, nothing held: the sound has made a document
+/// at its end. The controller looks, as its clock would.
+fn tell_made(u: u64) needs { std.Unsafe, orng.native.Native } { let _ = say(u, ENDED, 0) }
 
 priv fn say(u: u64, kind: u32, j: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     let other = get<u64>(u + OTHER)
@@ -141,6 +145,7 @@ pub fn link_connect(this: u64, other: u64) -> i32 {
         if other == 0 || get<u64>(u + OTHER) != 0 { return NO }
         orng.native.hold(other)
         put<u64>(u + OTHER, other)
+        put<u32>(u + DESK_ASKS, DESK_ASK_TIMES) // the controller's clock may ask for the desk again
         OK
     }
 }
@@ -161,8 +166,13 @@ pub fn link_notify(this: u64, message: u64) -> i32 {
         let note = 0u64
         if orng.native.Native.query(orng.native.method(message, 0), message, native_id(TOLD), mut note) != OK || note == 0 { return NO }
         defer orng.native.let_go(note)
-        if get<u32>(u + IS_CONTROLLER) != 0 { return NO }
         let kind = get<u32>(note + NOTE_KIND)
+        if kind == ENDED {
+            if get<u32>(u + IS_CONTROLLER) == 0 { return NO }
+            let _ = host_look(u)
+            return OK
+        }
+        if get<u32>(u + IS_CONTROLLER) != 0 { return NO }
         if kind == ASKS {
             // Once: a host that delivers it twice gets no second count.
             if get<u64>(note + NOTE_METERS) == 0 { put<u64>(note + NOTE_METERS, meters_hold(get<u64>(u + METERS))) }

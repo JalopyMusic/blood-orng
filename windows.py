@@ -104,7 +104,11 @@ def wrap(work, name, header, project=ROOT):
     items = "orng_window_items" in symbols or "orng_window_act" in symbols
     if items:
         required.update(window | {"orng_window_items", "orng_window_act"})
-    if life or touch:
+    joins = {"orng_join_sound", "orng_join_window"}
+    join = bool(joins & symbols)
+    if join:
+        required.update(joins)
+    if life or touch or join:
         required.update(("orng_made", "orng_gone"))
     if own_window:
         required.update(window | {"orng_gesture"})
@@ -180,7 +184,7 @@ def wrap(work, name, header, project=ROOT):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, edits: {str(edits).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, edits: {str(edits).lower()}, join: {str(join).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
         }})
     }} }}
 }}
@@ -219,6 +223,8 @@ def wrap(work, name, header, project=ROOT):
         "orng_editor_size": "(_size: u64, _n: u64) -> i32 { 0 }",
         "orng_made": "(_host: u64, _n: u64) -> u64 { 0 }",
         "orng_gone": "(_made: u64) { }",
+        "orng_join_sound": "(_made: u64, _memory: u64) { }",
+        "orng_join_window": "(_made: u64, _window: u64) { }",
         "orng_let_go": "(_made: u64, _control: u32, _value: f64) { }",
         "orng_meters": "(_memory: u64, _state: u64, _state_n: u64, _to: u64, _to_n: u64) -> i32 { 0 }",
         "orng_paint_meters": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32, _meters: u64, _meters_n: u64) -> i32 { 0 }",

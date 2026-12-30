@@ -103,9 +103,23 @@ pub fn change_to(this: u64, id: u32, v: f64) -> i32 {
 // Without a window of its own a plug-in makes no edits, so it needs no handler.
 @c_fn("oe3_handler")
 pub fn handler(this: u64, h: u64) -> i32 {
-    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, ClockTable } {
         let u = unit(this)
-        if (std.os.target() is .MacOs || std.os.target() is .Windows) && get<u32>(card(u) + HAS_EDITOR) != 0 { take_handler(u, h) } else { OK }
+        // A plug-in with data of its own keeps the handler for "the project
+        // changed", window or not, and a clock while it has one: clock.blood.
+        let data = get<u32>(card(u) + HAS_DOC) != 0
+        if data {
+            if h == 0 { clock_stop(u) }
+            keep_handler(u, h)
+        }
+        let taken = if (std.os.target() is .MacOs || std.os.target() is .Windows) && get<u32>(card(u) + HAS_EDITOR) != 0 { take_handler(u, h) } else { OK }
+        // Work that found nobody to tell has waited for this. Last, when
+        // everything here knows the handler.
+        if data && h != 0 {
+            tell_work(u)
+            clock_start(u)
+        }
+        taken
     }
 }
 @c_fn("oe3_view")

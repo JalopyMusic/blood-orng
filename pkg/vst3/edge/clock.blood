@@ -1,0 +1,229 @@
+namespace orng.vst3edge
+
+// "The project changed", when the plug-in's own window is closed.
+//
+// A plug-in with data of its own changes that data by itself: its sound
+// records a take. The host has to hear of it, or it closes the project
+// without asking. Only the controller may say so, on the host's main
+// thread, and with the window closed nothing of the plug-in runs there.
+//
+// So the controller of such a plug-in keeps a clock there, from the moment
+// the host gives it a handler until the host takes the handler back or the
+// controller ends. Four times a second it reads two counts in the desk:
+// what the sound has made and what was taken in. When they differ it goes
+// through the desk to the sound's half and lets it take in what was made.
+// Then, and when they are the same, it tells the host if the count of work
+// there is another than the host was told: a third word. The window's
+// pictures ask the same count, so each change is told once, and a gesture
+// in a window that closed before its next picture is told from here.
+//
+// Nothing is added to what a host sees of the plug-in: no control in its
+// list, no point in an envelope. The host has to join the two halves, as
+// for the window. Linux has no loop to keep a clock in without a window:
+// there the host hears of a take when the sound stops, and not before.
+//
+// The danger of a clock is a call after the plug-in has gone. So the clock
+// has a block of memory of its own. The block knows the controller until
+// the clock is stopped and not a moment longer, a call holds the controller
+// while it is in it, and the block is freed by whoever lets go of it last:
+// the clock at its end, the stop, or the call that was running then. A
+// call takes only a controller that still has a holder.
+
+// IComponentHandler2. Its setDirty says that something besides the controls
+// has changed since the last save. Nothing more exists for a plug-in's own
+// data: no host keeps undo steps for it.
+priv const HANDLER_TWO: [u8; 16] = b"\xf0\x40\xb4\xb3\xa3\x60\x45\xec\xab\xcd\xc0\x45\xb4\xd5\xa2\xcc"
+priv const SET_DIRTY: u64 = 3
+
+priv const SECONDS: f64 = 0.25
+// The clock's block.
+priv const K_HOLDERS: u64 = 0 // the clock, and each call that is running
+priv const K_LOCK: u64 = 4
+priv const K_INSIDE: u64 = 8  // a call is in the controller
+priv const K_OVER: u64 = 12   // Windows: the clock's own hold has been let go
+priv const K_UNIT: u64 = 16   // the controller, 0 from the stop on
+priv const K_CLOCK: u64 = 24  // what orng.native made
+priv const K_THREAD: u64 = 32 // the thread that made it: on Windows the one its calls come on
+priv const K_CODE: u64 = 40   // an address in this library
+priv const K_BYTES: u64 = 48
+
+pub extern service ClockTable {
+    @c_symbol("oe3_clock_tick") priv fn tick() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("oe3_clock_hold") priv fn hold() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("oe3_clock_drop") priv fn drop() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+/// The controller keeps the host's handler for this, with or without a
+/// window, until the host takes it back or the controller ends. Zero: none.
+fn keep_handler(u: u64, h: u64) needs { std.Unsafe, orng.native.Native } {
+    let old = get<u64>(u + DIRTY_TO)
+    if old == h { return }
+    orng.native.hold(h)
+    put<u64>(u + DIRTY_TO, h)
+    orng.native.let_go(old)
+}
+/// Is this the thread on which a controller may look and tell? A Mac has
+/// one main thread. On Windows it is the window's thread while a window is
+/// open, whose pictures tell then; with none open, and on Linux, the edge
+/// cannot know and takes the host's word that it calls a controller on the
+/// right thread.
+priv fn at_home(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    if std.os.target() is .Windows { return orng.native.Native.load_8(u + PANEL, 5) == 0 || on_ui(u) }
+    orng.native.on_main()
+}
+/// 1: the host was told. 2: this host has no way to hear it, and has said
+/// so. 0: not now, there is no handler or this is not the thread for it.
+priv fn tell_changed(u: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
+    let h = get<u64>(u + DIRTY_TO)
+    if h == 0 || !at_home(u) { return 0 }
+    let two = 0u64
+    if orng.native.Native.query(orng.native.method(h, 0), h, native_id(HANDLER_TWO), mut two) != OK || two == 0 { return 2 }
+    let _ = orng.native.Native.switch_to(orng.native.method(two, SET_DIRTY), two, 1)
+    orng.native.let_go(two)
+    1
+}
+/// The controller, main thread: tell the host of work it has not heard of.
+/// The count is raised before the call, because a host may come here again
+/// from inside it. It is put back when there was nobody to tell just now,
+/// so that the try comes again with the next picture, look or handler; a
+/// host that cannot hear it at all is asked once for each change.
+fn tell_work(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let work = desk_work(u)
+    let knew = get<u32>(u + HOST_KNOWS)
+    if work == knew { return }
+    put<u32>(u + HOST_KNOWS, work)
+    if tell_changed(u) == 0 && get<u32>(u + HOST_KNOWS) == work { put<u32>(u + HOST_KNOWS, knew) }
+}
+/// The controller: go to the sound's half, let it take in what the sound
+/// made, and tell the host if that was work. 1: looked. 0: there is no way
+/// there. 2: not from this thread: a look takes locks, gives documents back
+/// to the plug-in and writes the controller's own words. What was made then
+/// stays untaken, and the clock comes again.
+fn host_look(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if !at_home(u) { return 2 }
+    if !desk_look(u) { return 0 }
+    tell_work(u)
+    1
+}
+
+priv fn block_hold(k: u64) needs { orng.native.Native } { let _ = orng.native.Native.add_4(k + K_HOLDERS, 1, 5) }
+priv fn block_let_go(k: u64) needs { orng.native.Native } {
+    if orng.native.Native.sub_4(k + K_HOLDERS, 1, 5) == 1 { orng.native.Native.free(k) }
+}
+priv fn block_lock(k: u64) needs { orng.native.Native } {
+    while orng.native.Native.swap_4(k + K_LOCK, 1, 5) != 0 { let _ = orng.native.Native.give_way() }
+}
+priv fn block_unlock(k: u64) needs { orng.native.Native } { orng.native.Native.store_4(k + K_LOCK, 0, 5) }
+
+/// The controller of a plug-in with data of its own, when the host has
+/// given it a handler. Without a clock (Linux, or no memory) the host hears
+/// of a take when the sound stops or a window is open.
+fn clock_start(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win, orng.native.WinMethods, ClockTable } {
+    if get<u64>(u + CLOCK) != 0 { return }
+    let k = orng.native.Native.calloc(1, K_BYTES)
+    if k == 0 { return }
+    orng.native.Native.store_8(k + K_UNIT, u, 5)
+    put<u32>(u + DESK_ASKS, DESK_ASK_TIMES)
+    put<u64>(k + K_THREAD, orng.native.Native.thread())
+    put<u64>(k + K_CODE, ClockTable.tick().raw())
+    // A Mac's clock holds the block by itself. On Windows this is the clock's hold.
+    if std.os.target() is .Windows { put<u32>(k + K_HOLDERS, 1) }
+    let it = orng.native.clock_new(ClockTable.tick().raw(), ClockTable.hold().raw(), ClockTable.drop().raw(), k, SECONDS)
+    if it == 0 { orng.native.Native.free(k); return }
+    put<u64>(k + K_CLOCK, it)
+    put<u64>(u + CLOCK, k)
+}
+/// The controller: the host takes its handler back, terminate, or the last
+/// holder lets go. From here on no call of the clock comes into the unit,
+/// and one that is in it on another thread has left when this returns.
+fn clock_stop(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    // One of them gets it, if two come at the same time.
+    let k = orng.native.Native.swap_8(u + CLOCK, 0, 5)
+    if k == 0 { return }
+    let windows = std.os.target() is .Windows
+    // The thread its calls come on: a Mac's main thread, on Windows the one that made it.
+    let home = if windows { get<u64>(k + K_THREAD) == orng.native.Native.thread() } else { orng.native.on_main() }
+    // A hold of its own: as soon as the unit is out of the block, a Windows
+    // clock on its own thread may end itself and let go of it.
+    block_hold(k)
+    block_lock(k)
+    orng.native.Native.store_8(k + K_UNIT, 0, 5)
+    block_unlock(k)
+    // At home a call that is inside is the caller of this, some way up: the
+    // host ends the controller from inside its setDirty. Waiting for it
+    // would wait for ever.
+    if !home { while orng.native.Native.load_4(k + K_INSIDE, 5) != 0 { let _ = orng.native.Native.give_way() } }
+    let it = get<u64>(k + K_CLOCK)
+    if !windows {
+        // Any thread may end a Mac's clock. It lets go of the block then, and
+        // a call that is just beginning has a hold of its own. Such a call
+        // may still be in this code when the host has let go of everything:
+        // a Mac does not take a library out of memory that has Objective-C
+        // in it, and this one has, for its window.
+        orng.native.clock_end(it)
+    } else if home {
+        clock_over(k, it, true)
+    } else if orng.native.clock_gone(it) {
+        // Its thread has ended, or its own call was here first.
+        clock_over(k, it, false)
+    } else {
+        // Only its own thread may end a Windows clock: its next call does,
+        // and frees the block. That call is still to come, so the library
+        // may not leave memory before it.
+        orng.native.clock_stays(get<u64>(k + K_CODE))
+    }
+    block_let_go(k)
+}
+/// Windows: the clock's own hold of the block is let go once, by its own
+/// thread with its window, or by the stop when that thread has gone.
+priv fn clock_over(k: u64, it: u64, ends: bool) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    if orng.native.Native.swap_4(k + K_OVER, 1, 5) != 0 { return }
+    if ends { orng.native.clock_end(it) }
+    block_let_go(k)
+}
+
+/// The clock's thread, four times a second.
+@c_fn("oe3_clock_tick")
+pub fn clock_tick(it: u64, k: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if k == 0 { return }
+        block_lock(k)
+        let u = orng.native.Native.load_8(k + K_UNIT, 5)
+        let goes = false
+        // No call inside a call: a host may turn its loop in setDirty, for a dialog of its own.
+        if u != 0 && orng.native.Native.load_4(k + K_INSIDE, 5) == 0 {
+            // The host may let go of the controller in there, and stop the
+            // clock: so this call holds it. Not a controller whose last
+            // holder has just let go on another thread: its stop waits for
+            // this lock, so it is memory still, and it is left alone.
+            goes = unit_take(u)
+        }
+        if goes {
+            orng.native.Native.store_4(k + K_INSIDE, 1, 5)
+            block_hold(k)
+        }
+        block_unlock(k)
+        if u == 0 && std.os.target() is .Windows {
+            // Stopped by another thread, which could not end it.
+            clock_over(k, it, true)
+            return
+        }
+        if !goes { return }
+        // Three words while nothing has happened: two of what the sound has
+        // made, and one of work that found nobody to tell. A gesture in a
+        // window that closed before its next picture is such work.
+        if desk_waits(u) { let _ = host_look(u) } else { tell_work(u) }
+        // If this is the last hold the controller ends here, and its stop
+        // finds this call at home.
+        let _ = unit_drop(u)
+        orng.native.Native.store_4(k + K_INSIDE, 0, 5)
+        block_let_go(k)
+    }
+}
+@c_fn("oe3_clock_hold")
+pub fn clock_hold(k: u64) -> u64 {
+    provide { std.Unsafe, orng.native.Native } { block_hold(k) }
+    k
+}
+@c_fn("oe3_clock_drop")
+pub fn clock_drop(k: u64) { provide { std.Unsafe, orng.native.Native } { block_let_go(k) } }

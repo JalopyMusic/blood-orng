@@ -1,4 +1,4 @@
-// steps BUNDLE [KEYS | eleven | seam]   The tape recorder with a window that edits its tape
+// steps BUNDLE [KEYS | eleven | seam | closed | late | order | ticks | dying | inside]   The tape recorder with a window that edits its tape
 // (tests/doc/steps beside tests/doc/tape). A gesture in the window is in the
 // next save at once and in the sound at its next block; a step back or
 // forward takes it out and puts it in again, in both; what the sound records
@@ -13,6 +13,7 @@
 #define Class PlugClass
 #define Point PlugPoint
 #define main doc_main
+#define OWN_BETWEEN
 #include "doc.c"
 #undef main
 #undef Class
@@ -23,15 +24,20 @@ typedef struct {
     I (*down)(void *,W,int16_t,int16_t), (*up)(void *,W,int16_t,int16_t), (*size)(void *,I *), (*resize)(void *,I *);
     I (*focus)(void *,Byte), (*frame)(void *,void *), (*can_resize)(void *), (*constrain)(void *,I *);
 } View;
-typedef struct { UNKNOWN; I (*connect)(void *,void *); I (*part)(void *,void *); I (*notify)(void *,void *); } Joint;
-GUID(jointID,0x70a4156f,0x6e6e4026,0x989148bf,0xaa60d8d1);
 
 // The DAW's handler, with the second face that hears "the project changed".
-GUID(handler2ID,0xf040b4b3,0xa36045ec,0xabcdc045,0xb4d5a2cc);
-typedef struct { UNKNOWN; I (*dirty)(void *,Byte); I (*open)(void *,const char *); I (*start)(void *); I (*finish)(void *); } Handler2;
+// Joint, Handler2 and their names are doc.c's.
 static int dirty,cleaned;
+static void set_inside(void); static int denied(void);
+static void (^in_dirty)(void); // what this DAW does inside its setDirty, once
 static I h_query(void *p,ID id,void **out);
-static I h2_dirty(void *p,Byte on){(void)p;if(on)dirty++;else cleaned++;return OK;}
+static I h2_dirty(void *p,Byte on){
+    (void)p;
+    if(on)dirty++;else cleaned++;
+    set_inside();
+    if(in_dirty){void (^b)(void)=in_dirty;in_dirty=nil;b();}
+    return OK;
+}
 static I h2_open(void *p,const char *name){(void)p;(void)name;return NO;}
 static I h2_group(void *p){(void)p;return OK;}
 static const Handler2 table2={h_query,q_one,q_one,h2_dirty,h2_open,h2_group,h2_group};
@@ -44,7 +50,7 @@ static const EditHandler table1={h_query,q_one,q_one,h_edit,h_perform,h_edit,h_r
 static const EditHandler *face1=&table1;
 static I h_query(void *p,ID id,void **out){
     (void)p;
-    if(!memcmp(id,handler2ID,16)){*out=(void *)&face2;return OK;}
+    if(!memcmp(id,handler2ID,16)){if(denied()){*out=NULL;return NO_INTERFACE;}*out=(void *)&face2;return OK;}
     *out=NULL;return NO_INTERFACE;
 }
 
@@ -55,16 +61,35 @@ static I h_query(void *p,ID id,void **out){
 typedef struct { uint64_t what,a,b; uint32_t back,forward; } Told;
 static Told told[1<<16];
 static int tolds;
+static void (^in_event)(void); // what comes while the window's own function runs, once
 SHOWN void probe_window(uint64_t what,uint64_t a,uint64_t b,uint32_t back,uint32_t forward){
     if(tolds<(int)(sizeof told/sizeof *told))told[tolds]=(Told){what,a,b,back,forward};
     tolds++;
+    if(in_event && what==15){void (^f)(void)=in_event;in_event=nil;f();}
 }
 // The window reads its document and then refuses to open.
 static int refuse;
 SHOWN int probe_refuses(void){return refuse;}
 // Once, in the middle of what the edge does when it holds or edits a tape.
 static void (^between)(void);
-SHOWN void probe_between(long long none){(void)none;if(between){void (^b)(void)=between;between=nil;b();}}
+static _Atomic int betweens; // how often the edge came by there
+// For the copy that has the call in the last release of a unit as well.
+// 1: the test waits for a thread to come by there. 2: one stands there.
+static atomic_int standing;
+SHOWN void probe_between(long long none){
+    (void)none;betweens++;
+    int s=atomic_load(&standing);
+    if(s && pthread_main_np()){
+        // The main thread turns its loop and nothing else meanwhile: this is the clock, in a controller that nobody holds.
+        if(s==2){puts("FAIL the clock came into a controller whose last holder had let go");fflush(stdout);_exit(1);}
+        return;
+    }
+    if(s){
+        if(s==1){atomic_store(&standing,2);for(int i=0;i<4000 && atomic_load(&standing)==2;i++)usleep(1000);}
+        return;
+    }
+    if(between){void (^b)(void)=between;between=nil;b();}
+}
 
 static Plug g;
 static void *view,*ends[2];
@@ -72,10 +97,50 @@ static NSView *child,*box;
 static double when=1;
 static uint64_t bits(double x){uint64_t v;memcpy(&v,&x,8);return v;}
 
-static int open_window(void){
+// The DAW joins the two halves and gives the controller its handler, window or not.
+static int joined;
+static int couple(void){
+    if(joined)return 0;
     EXPECT(VT(Joint,g.c)->query(g.c,jointID,&ends[0])==OK && VT(Joint,g.e)->query(g.e,jointID,&ends[1])==OK);
     EXPECT(VT(Joint,ends[0])->connect(ends[0],ends[1])==OK && VT(Joint,ends[1])->connect(ends[1],ends[0])==OK);
     EXPECT(VT(Controller,g.e)->handler(g.e,(void *)&face1)==OK);
+    joined=1;
+    return 0;
+}
+// The two halves apart again; the controller keeps the handler.
+static void unjoin(void){
+    if(!joined)return;
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->part(ends[i],ends[1-i]);
+    for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
+    joined=0;
+}
+static int part(void){
+    if(!joined)return 0;
+    unjoin();
+    EXPECT(VT(Controller,g.e)->handler(g.e,NULL)==OK);
+    return 0;
+}
+// The DAW's main loop turns. The clock of a plug-in with data of its own runs
+// there, and nowhere else: between two turns nothing of it happens.
+static void run_for(double seconds){turn_loop(seconds);}
+// It turns until the DAW has heard so often that the project changed, five
+// seconds at the longest: a quarter of one is the clock's, the rest is for a
+// machine that has much else to do.
+static int heard(int want){
+    for(double t=0;t<5 && dirty<want;t+=0.05)turn_loop(0.05);
+    return dirty==want;
+}
+// The same in another mode of the loop: a Mac has one while a menu is open
+// and one for a dialog.
+static int heard_in(NSRunLoopMode mode,int want){
+    CFAbsoluteTime end=CFAbsoluteTimeGetCurrent()+5;
+    while(dirty<want && CFAbsoluteTimeGetCurrent()<end)
+        if(CFRunLoopRunInMode((__bridge CFStringRef)mode,0.05,false)==kCFRunLoopRunFinished)usleep(2000);
+    return dirty==want;
+}
+
+static int open_window(void){
+    if(couple())return 1;
     NSWindow *win=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,400,300) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
     win.releasedWhenClosed=0;
     box=[[NSView alloc] initWithFrame:NSMakeRect(0,0,400,300)];win.contentView=box;
@@ -87,10 +152,7 @@ static int open_window(void){
 static int close_window(void){
     (void)VT(View,view)->remove(view);
     EXPECT([box subviews].count==0 && !VT(View,view)->release(view));
-    for(int i=0;i<2;i++)VT(Joint,ends[i])->part(ends[i],ends[1-i]);
-    for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
-    EXPECT(VT(Controller,g.e)->handler(g.e,NULL)==OK);
-    return 0;
+    return part();
 }
 // One key in the window: 1 the window did it, 0 it did not, -1 it said nothing.
 static int key(char letter){
@@ -325,14 +387,14 @@ static int by_keys(void){
     EXPECT(key('z')==1);
     tick();
     mark=tolds;
-    int heard=dirty;
+    int so_far=dirty;
     EXPECT(load(&g,b,bn,0)==OK);
     tick();
     now=two;backs=forwards=0;
     EXPECT(news(mark)==1 && told[tolds-1].a==3 && told[tolds-1].b==bits(7) && !agree());
     // The window is told, the host is not: the song is the host's own, and
     // a project that was only opened has not changed.
-    EXPECT(dirty==heard);
+    EXPECT(dirty==so_far);
     EXPECT(key('z')==0 && key('y')==0 && !agree() && saved_is(b,bn));
     PASSED();
 
@@ -380,6 +442,370 @@ static int by_keys(void){
     EXPECT(key('y')==1 && steps_forward() && !agree() && key('z')==1 && steps_back() && !off_and_on() && !agree() && now.n==0);
     EXPECT(key('y')==1 && steps_forward() && !agree() && now.n==4);
     EXPECT(!close_window() && !plug_close(&g,1) && atomic_load(&living)==0);
+    PASSED();
+
+    STEP("a gesture, and the window closes before its next picture: the clock tells the host of it, once");
+    EXPECT(!plug_open(&g,48000,1) && block(&g,0,0,0)==OK && !open_window());
+    int untold=dirty;
+    EXPECT(key('a')==1 && dirty==untold);
+    // The window goes, the handler stays: no picture came between.
+    (void)VT(View,view)->remove(view);
+    EXPECT([box subviews].count==0 && !VT(View,view)->release(view) && dirty==untold);
+    EXPECT(heard(untold+1));
+    run_for(0.7);
+    EXPECT(dirty==untold+1 && !part() && !plug_close(&g,1) && atomic_load(&living)==0);
+    now=(Roll){{0},0};backs=forwards=0;
+    PASSED();
+    return 0;
+}
+
+// The DAW has no window of the plug-in open. What the sound records has to
+// mark the project as changed all the same: the controller keeps a clock in
+// the DAW's main loop while it has a handler, and looks by itself.
+static int take(double in){return block(&g,in,RECORD,1)==OK && block(&g,1,RECORD,0)==OK;}
+static int halt(void){return VT(Processor,g.sound)->start(g.sound,0)==OK && VT(Component,g.c)->active(g.c,0)==OK;}
+static int go(void){return VT(Component,g.c)->active(g.c,1)==OK && VT(Processor,g.sound)->start(g.sound,1)==OK;}
+static int closed(void){
+    Byte a[256];
+    double one[4]={0.5,-0.25,0.125,0.0625};
+    int64_t an=song(a,0.5,one,4);
+    Controller const *e;
+    const double *doc;
+    Param q;
+    STEP("the list of controls is the plug-in's own: nothing of the edge stands in it");
+    EXPECT(!plug_open(&g,48000,1) && !couple());
+    e=VT(Controller,g.e);
+    I n=e->count(g.e);
+    EXPECT(n>=2 && e->info(g.e,n,&q)!=OK);
+    // The tape recorder's own are 900 to 902, and none of them is hidden from the user.
+    for(I i=0;i<n;i++)EXPECT(e->info(g.e,i,&q)==OK && q.id>=GAIN && q.id<=GAIN+2 && !(q.flags&16));
+    PASSED();
+
+    STEP("window closed, a song loaded: the loop turns, the host hears nothing");
+    EXPECT(load(&g,a,an,0)==OK && block(&g,0,0,0)==OK && block(&g,0,0,0)==OK);
+    run_for(0.7);
+    EXPECT(!dirty);
+    PASSED();
+
+    STEP("window closed, a take: within the second the host hears that the project changed, once");
+    EXPECT(take(0.3) && !dirty && heard(1));
+    run_for(0.7);
+    EXPECT(dirty==1 && save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.3);
+    PASSED();
+
+    STEP("two takes between two turns of the loop: the host hears once, and the save has the second");
+    EXPECT(take(0.4) && take(0.6) && heard(2));
+    run_for(0.7);
+    EXPECT(dirty==2 && save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.6);
+    PASSED();
+
+    STEP("the loop in the mode it has under a menu, and in the one for a dialog: a take is told all the same");
+    EXPECT(take(0.7) && heard_in(NSEventTrackingRunLoopMode,3) && take(0.72) && heard_in(NSModalPanelRunLoopMode,4));
+    PASSED();
+
+    STEP("a song loaded with the window closed, and every control set again by the DAW: the host hears nothing");
+    EXPECT(load(&g,a,an,0)==OK && block(&g,0,0,0)==OK);
+    for(I i=0;i<n;i++)EXPECT(e->info(g.e,i,&q)==OK && e->set(g.e,q.id,e->get(g.e,q.id))==OK);
+    run_for(0.7);
+    EXPECT(dirty==4);
+    PASSED();
+
+    STEP("the sound stops: the host hears there and then of a take that nobody has taken in, and of one that the stop ends");
+    // The loop does not turn between the take and the stop: no clock has come by.
+    EXPECT(take(0.75) && dirty==4 && halt() && dirty==5 && go());
+    EXPECT(block(&g,0.8,RECORD,1)==OK && halt() && dirty==6);
+    EXPECT(save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.8 && go());
+    EXPECT(block(&g,0,RECORD,0)==OK && block(&g,0,0,0)==OK);
+    run_for(0.7);
+    EXPECT(dirty==6);
+    PASSED();
+
+    STEP("window open and a take: the window's picture and the clock tell the host once, whichever comes first");
+    EXPECT(!open_window());
+    int mark=tolds;
+    EXPECT(take(0.9));
+    tick();
+    EXPECT(dirty==7 && news(mark)==1);
+    run_for(0.7);
+    EXPECT(dirty==7 && take(0.95) && heard(8));
+    tick();
+    EXPECT(dirty==8 && news(mark)==2);
+    run_for(0.7);
+    tick();
+    EXPECT(dirty==8 && news(mark)==2);
+    PASSED();
+
+    STEP("the plug-in ends with its handler still given, and the loop turns on: nothing comes after it");
+    EXPECT(!close_window() && !couple());
+    unjoin();
+    EXPECT(!plug_close(&g,1));
+    run_for(0.7);
+    EXPECT(dirty==8 && atomic_load(&living)==0);
+    PASSED();
+    return 0;
+}
+
+// Looks that come to nothing, and hosts that do it another way. A reviewer's
+// probe, kept as a test, and what a clock adds: the plug-in may go while it runs.
+static atomic_int inside,go_on;
+static int slow,asked_face,no_face,gives_inside,deep;
+static I (*real_write)(void *,void *,I,I *);
+static I slow_write(void *p,void *b,I n,I *d){
+    if(slow){slow=0;atomic_store(&inside,1);while(!atomic_load(&go_on))usleep(200);}
+    return real_write(p,b,n,d);
+}
+static Stream slowed;
+static void *saver(void *a){(void)a;empty(&saved);saved.vt=&slowed;VT(Component,g.c)->save(g.c,&saved);return NULL;}
+static atomic_int stopped,ended;
+static void *stopper(void *a){(void)a;atomic_store(&stopped,halt());return NULL;}
+static void *ender(void *a){(void)a;(void)VT(Controller,g.e)->term(g.e);atomic_store(&ended,1);return NULL;}
+static int denied(void){asked_face++;return no_face;}
+static void set_inside(void){if(gives_inside && deep<50){deep++;VT(Controller,g.e)->handler(g.e,(void *)&face1);}}
+static CFBundleRef bundle;
+// A DAW that joins the halves through an object of its own, and that object
+// does not carry the edge's own messages: it counts them.
+static int deaf_heard;
+static I deaf_join(void *p,void *other){(void)p;(void)other;return OK;}
+static I deaf_notify(void *p,void *message){(void)p;(void)message;deaf_heard++;return NO;}
+static const Joint deaf_table={q_none,q_one,q_one,deaf_join,deaf_join,deaf_notify};
+static const Joint *deaf=&deaf_table;
+// The loop turns until it has been asked so often since `from`, six seconds at the longest.
+static int asks_to(int from,int want){
+    for(double t=0;t<6 && deaf_heard-from<want;t+=0.05)turn_loop(0.05);
+    return deaf_heard-from==want;
+}
+static int late(void){
+    pthread_t t;
+    Controller const *e;
+    const double *doc;
+    STEP("a take while a save is being written: the look gives way, the clock comes again, and the host hears when the save is through");
+    EXPECT(!plug_open(&g,48000,1) && !couple());
+    e=VT(Controller,g.e);
+    EXPECT(take(0.3) && heard(1));
+    slowed=tape_table;real_write=(void *)slowed.write;slowed.write=(void *)slow_write;
+    slow=1;
+    EXPECT(!pthread_create(&t,NULL,saver,NULL));
+    while(!atomic_load(&inside))usleep(200);
+    EXPECT(take(0.4));
+    run_for(1.0);
+    EXPECT(dirty==1);
+    atomic_store(&go_on,1);
+    pthread_join(t,NULL);
+    EXPECT(saved_doc(&doc)==17 && doc[1]==0.3 && heard(2));
+    run_for(0.7);
+    EXPECT(dirty==2 && save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.4);
+    PASSED();
+
+    STEP("a host that gives the handler again inside its setDirty: told once, no round without end");
+    gives_inside=1;deep=0;
+    EXPECT(take(0.7) && heard(3) && deep==1);
+    gives_inside=0;
+    run_for(0.7);
+    EXPECT(dirty==3);
+    PASSED();
+
+    STEP("a controller without a handler keeps no clock: the take waits, and is told within the second when the host gives one");
+    EXPECT(e->handler(g.e,NULL)==OK && take(0.75));
+    run_for(0.7);
+    EXPECT(dirty==3 && e->handler(g.e,(void *)&face1)==OK && heard(4));
+    run_for(0.7);
+    EXPECT(dirty==4);
+    PASSED();
+
+    STEP("a take that the stop ends while there is no handler: told there and then when the host gives one");
+    EXPECT(e->handler(g.e,NULL)==OK && block(&g,0.78,RECORD,1)==OK && halt() && dirty==4);
+    EXPECT(e->handler(g.e,(void *)&face1)==OK && dirty==5 && go() && block(&g,0,RECORD,0)==OK);
+    run_for(0.7);
+    EXPECT(dirty==5);
+    PASSED();
+
+    STEP("a take that the stop ends, the stop on another thread: not told from there; the clock tells it from the main thread");
+    EXPECT(block(&g,0.8,RECORD,1)==OK);
+    EXPECT(!pthread_create(&t,NULL,stopper,NULL));
+    pthread_join(t,NULL);
+    EXPECT(atomic_load(&stopped) && dirty==5 && heard(6));
+    EXPECT(save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.8 && go() && block(&g,0,RECORD,0)==OK);
+    PASSED();
+
+    STEP("a host that cannot hear \"the project changed\": asked once for each take, by the clock and by the window's pictures");
+    no_face=1;asked_face=0;
+    EXPECT(take(0.82));
+    run_for(1.2);
+    EXPECT(asked_face==1 && dirty==6 && !open_window() && take(0.83));
+    for(int i=0;i<600;i++)tick();
+    run_for(0.6);
+    EXPECT(asked_face==2 && dirty==6);
+    no_face=0;
+    EXPECT(take(0.85) && heard(7) && !close_window());
+    PASSED();
+
+    STEP("the host ends the controller inside its setDirty, with terminate and its last release: the call that told it holds the controller until it is through");
+    EXPECT(!couple() && take(0.9) && heard(8));
+    unjoin();
+    __block int through=-1,left=-1;
+    in_dirty=^{through=e->term(g.e)==OK;left=(int)e->release(g.e);};
+    EXPECT(take(0.95) && heard(9) && through==1 && left==1);
+    run_for(0.7);
+    EXPECT(dirty==9 && VT(Component,g.c)->term(g.c)==OK);
+    VT(Processor,g.sound)->release(g.sound);
+    EXPECT(VT(Component,g.c)->release(g.c)==0 && atomic_load(&living)==0);
+    PASSED();
+
+    STEP("terminate from another thread while the clock is in the controller: it comes back only when that call has left, and nothing comes after it");
+    EXPECT(!plug_open(&g,48000,1) && !couple());
+    e=VT(Controller,g.e);
+    __block pthread_t other;
+    __block int began=-1,early=-1;
+    // The DAW's main thread stays in setDirty for a tenth of a second, while another thread ends the controller.
+    in_dirty=^{began=!pthread_create(&other,NULL,ender,NULL);usleep(100000);early=atomic_load(&ended);};
+    EXPECT(take(0.3) && heard(10) && began==1 && early==0);
+    pthread_join(other,NULL);
+    EXPECT(atomic_load(&ended)==1 && take(0.4));
+    run_for(0.7);
+    EXPECT(dirty==10 && !part() && !plug_close(&g,1) && atomic_load(&living)==0);
+    PASSED();
+
+    STEP("a host whose connection does not carry the question for the sound's half: the clock asks eight times after a handler or a new connection, and then no more");
+    EXPECT(!plug_open(&g,48000,1));
+    e=VT(Controller,g.e);
+    void *end;
+    EXPECT(VT(Joint,g.e)->query(g.e,jointID,&end)==OK && VT(Joint,end)->connect(end,(void *)&deaf)==OK);
+    EXPECT(e->handler(g.e,(void *)&face1)==OK);
+    int asked=deaf_heard;
+    EXPECT(asks_to(asked,8));
+    run_for(0.8);
+    EXPECT(deaf_heard-asked==8);
+    // A new connection: it may carry the question now.
+    EXPECT(VT(Joint,end)->part(end,(void *)&deaf)==OK && VT(Joint,end)->connect(end,(void *)&deaf)==OK);
+    asked=deaf_heard;
+    EXPECT(asks_to(asked,1));
+    // A handler anew: eight times from there, whatever was left.
+    EXPECT(e->handler(g.e,NULL)==OK && e->handler(g.e,(void *)&face1)==OK);
+    asked=deaf_heard;
+    EXPECT(asks_to(asked,8));
+    run_for(0.8);
+    EXPECT(deaf_heard-asked==8);
+    EXPECT(e->handler(g.e,NULL)==OK && VT(Joint,end)->part(end,(void *)&deaf)==OK);
+    VT(Joint,end)->release(end);
+    EXPECT(!plug_close(&g,1) && atomic_load(&living)==0);
+    PASSED();
+
+    STEP("a thousand plug-ins made, given a handler and ended, some with a take told and some with the handler still given; then the library leaves and the loop turns for a second");
+    for(int i=0;i<1000;i++){
+        EXPECT(!plug_open(&g,48000,1) && !couple());
+        if(i%50==7){int was=dirty;EXPECT(take(0.3) && heard(was+1));}
+        if(i%3)unjoin();
+        else EXPECT(!part());
+        EXPECT(!plug_close(&g,1));
+    }
+    run_for(0.6);
+    EXPECT(atomic_load(&living)==0);
+    VT(Factory,factory)->release(factory);
+    bool (*leave)(void)=CFBundleGetFunctionPointerForName(bundle,CFSTR("bundleExit"));
+    if(leave)leave();
+    CFBundleUnloadExecutable(bundle);
+    run_for(1.0);
+    PASSED();
+    return 0;
+}
+
+// tests/doc/steps.sh has put a second pause: in a look, after it has taken
+// in what the sound made and before it writes down how much that was.
+static int order(void){
+    const double *doc;
+    STEP("a take made while a look is on its way: it is not counted as looked at, and the clock comes for it");
+    EXPECT(!plug_open(&g,48000,1) && !couple());
+    EXPECT(take(0.3));
+    __block int done=0;
+    // Inside the look that the clock brings for the first take: a second one.
+    between=^{done=take(0.4);};
+    EXPECT(heard(1) && done==1 && between==nil && heard(2));
+    run_for(0.7);
+    EXPECT(dirty==2 && save(&g)==OK && saved_doc(&doc)==17 && doc[1]==0.4);
+    EXPECT(!part() && !plug_close(&g,1) && atomic_load(&living)==0);
+    PASSED();
+    return 0;
+}
+
+// In this copy tests/doc/steps.sh has put the same call into the clock: each
+// time it comes into the controller, the test hears of it.
+static int ticks(void){
+    Controller const *e;
+    STEP("the clock comes into the controller about four times a second while the host has given a handler, and never without one");
+    EXPECT(!plug_open(&g,48000,1));
+    e=VT(Controller,g.e);
+    int was=betweens;
+    run_for(0.7);
+    EXPECT(betweens==was && !couple());
+    run_for(1.1);
+    int came=betweens-was;
+    // Four in a second, fewer on a machine that has much else to do.
+    EXPECT(came>=2 && came<=5);
+    PASSED();
+
+    STEP("the host takes its handler back: no call after that; it gives one again: they come again");
+    EXPECT(e->handler(g.e,NULL)==OK);
+    was=betweens;
+    run_for(0.7);
+    EXPECT(betweens==was && e->handler(g.e,(void *)&face1)==OK);
+    run_for(0.7);
+    EXPECT(betweens>was);
+    PASSED();
+
+    STEP("terminate, and the host still holds the controller: no call after that");
+    EXPECT(e->term(g.e)==OK);
+    was=betweens;
+    run_for(0.7);
+    EXPECT(betweens==was);
+    unjoin();
+    EXPECT(VT(Component,g.c)->term(g.c)==OK);
+    VT(Processor,g.sound)->release(g.sound);
+    EXPECT(VT(Component,g.c)->release(g.c)==0 && e->release(g.e)==0 && atomic_load(&living)==0);
+    PASSED();
+    return 0;
+}
+
+// In the same copy tests/doc/steps.sh has put the call into the last release
+// of a unit as well, between the count that comes to nothing and the stop of
+// the clock. A DAW may let go of a controller without terminate, and on
+// another thread than its main one.
+static atomic_int all_gone;
+static void *last_holder(void *a){(void)a;atomic_store(&all_gone,VT(Controller,g.e)->release(g.e)==0);return NULL;}
+// The plug-in's window is in a function of its own, as with a file dialog, while the host's loop turns.
+static int in_dialog(void){
+    STEP("a take made while the window is inside its own function, pictures coming all the time: the window hears of it afterwards");
+    EXPECT(!plug_open(&g,48000,1) && block(&g,0,0,0)==OK && !open_window());
+    EXPECT(block(&g,0.3,RECORD,1)==OK && block(&g,1,RECORD,0)==OK);
+    __block int done=0; int mark=tolds;
+    in_event=^{done=take(0.6);for(int i=0;i<5;i++)tick();};
+    tick();
+    EXPECT(done==1 && news(mark)==1);
+    for(int i=0;i<20;i++)tick();
+    printf("        the sound has the second take, the window was told of %d of 2\n",news(mark));
+    EXPECT(news(mark)==2);
+    EXPECT(!close_window() && !plug_close(&g,1) && atomic_load(&living)==0);
+    PASSED();
+    return 0;
+}
+static int dying(void){
+    pthread_t t;
+    STEP("the last holder lets go on another thread, with no terminate and the handler still given, and stands between its count and the stop while the clock comes by: the clock leaves a controller alone that nobody holds");
+    EXPECT(!plug_open(&g,48000,1) && !couple());
+    unjoin();
+    run_for(0.4);
+    atomic_store(&standing,1);
+    EXPECT(!pthread_create(&t,NULL,last_holder,NULL));
+    for(int i=0;i<5000 && atomic_load(&standing)!=2;i++)usleep(1000);
+    EXPECT(atomic_load(&standing)==2);
+    run_for(0.8);
+    atomic_store(&standing,3);
+    pthread_join(t,NULL);
+    atomic_store(&standing,0);
+    EXPECT(atomic_load(&all_gone)==1);
+    run_for(0.6);
+    EXPECT(VT(Component,g.c)->term(g.c)==OK);
+    VT(Processor,g.sound)->release(g.sound);
+    EXPECT(VT(Component,g.c)->release(g.c)==0 && atomic_load(&living)==0);
     PASSED();
     return 0;
 }
@@ -488,17 +914,23 @@ int main(int argc,char **argv){@autoreleasepool{
 #ifndef OWN_REPORT
     signal(SIGSEGV,crashed);signal(SIGBUS,crashed);signal(SIGILL,crashed);signal(SIGABRT,crashed);signal(SIGTRAP,crashed);
 #endif
-    if(argc<2){puts("steps BUNDLE [KEYS | eleven | seam]");return 2;}
+    if(argc<2){puts("steps BUNDLE [KEYS | eleven | seam | closed | late | order | ticks | dying | inside]");return 2;}
     [NSApplication sharedApplication];
-    CFBundleRef bundle=CFBundleCreate(NULL,(CFURLRef)[NSURL fileURLWithPath:@(argv[1])]);
+    bundle=CFBundleCreate(NULL,(CFURLRef)[NSURL fileURLWithPath:@(argv[1])]);
     if(!bundle || !CFBundleLoadExecutable(bundle)){puts("The bundle does not load.");return 2;}
     bool (*enter)(CFBundleRef)=CFBundleGetFunctionPointerForName(bundle,CFSTR("bundleEntry"));
     void *(*entry)(void)=CFBundleGetFunctionPointerForName(bundle,CFSTR("GetPluginFactory"));
     EXPECT(enter && entry && enter(bundle));
     factory=entry();
-    EXPECT(VT(Factory,factory)->get(factory,0,&first)==OK && VT(Factory,factory)->get(factory,1,&second)==OK);
+    EXPECT(factory && VT(Factory,factory)->get(factory,0,&first)==OK && VT(Factory,factory)->get(factory,1,&second)==OK);
     if(argc>2 && !strcmp(argv[2],"eleven"))return eleven();
     if(argc>2 && !strcmp(argv[2],"seam"))return seam();
+    if(argc>2 && !strcmp(argv[2],"inside"))return in_dialog();
+    if(argc>2 && !strcmp(argv[2],"closed"))return closed();
+    if(argc>2 && !strcmp(argv[2],"late"))return late();
+    if(argc>2 && !strcmp(argv[2],"order"))return order();
+    if(argc>2 && !strcmp(argv[2],"ticks"))return ticks();
+    if(argc>2 && !strcmp(argv[2],"dying"))return dying();
     int rc=by_keys();
     if(!rc)rc=race_keys(argc>2?atoi(argv[2]):3000);
     free(saved.data);

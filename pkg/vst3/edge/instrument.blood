@@ -48,6 +48,7 @@ fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, o
     look(u)
     tail_of(u, held(u) + 8, s.rate)
     looked(u)
+    join_sound(u, memory)
     hand_kept(u, memory, true)
     OK
 }

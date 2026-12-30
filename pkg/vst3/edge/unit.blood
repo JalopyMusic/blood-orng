@@ -42,6 +42,7 @@ const PLAYS: u64 = FACTORY_TABLE + 692    // an instrument that hears everything
 const MIDI_TABLE: u64 = FACTORY_TABLE + 704
 const EXPRESSION_TABLE: u64 = FACTORY_TABLE + 736
 const HAS_EDIT: u64 = FACTORY_TABLE + 696 // its window edits that data and steps back, see steps.blood
+const HAS_JOIN: u64 = FACTORY_TABLE + 700 // its sound and its window get the number of orng_made
 const WANTS: u64 = FACTORY_TABLE + 792    // and what it asks for beside notes
 const CARD_BYTES: u64 = FACTORY_TABLE + 800
 
@@ -102,7 +103,15 @@ const EXPRESSION_FACE: u64 = MIDI_FACE + 16
 const ANEW: u64 = EXPRESSION_FACE + 16 // an instrument has to be told every control
 const TAIL: u64 = ANEW + 4              // how long an instrument rings on, for any thread
 const DESK: u64 = ANEW + 8    // where a window finds the document and the steps: memory both halves hold, see steps.blood
-const UNIT_BYTES: u64 = DESK + 8
+// "The project changed" with the window closed, see clock.blood. All three the controller's.
+const HOST_KNOWS: u64 = DESK + 8  // the count of work the host has been told
+const DIRTY_TO: u64 = DESK + 16   // the host's handler, held
+const CLOCK: u64 = DESK + 24      // the block of its clock, 0 when none runs
+const DESK_ASKS: u64 = DESK + 32  // how often its clock may still ask for a desk that it has not got
+const DESK_TURN: u64 = DESK + 36  // counts the desks it has got: a new one may lie where the old one was
+const UNIT_BYTES: u64 = DESK + 40
+/// So often after a handler or a connection: two seconds of the clock.
+const DESK_ASK_TIMES: u32 = 8
 
 fn on_ui(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     if std.os.target() is .Windows {
@@ -173,7 +182,7 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     for face in [0u64, AUDIO_FACE, CONTEXT_FACE, LINK_FACE, MIDI_FACE, EXPRESSION_FACE] { put<u64>(u + face + 8, u) }
     put<u32>(u + REFS, 1)
     if !controller && (get<u32>(c + HAS_METERS) != 0 || plays(c) || get<u8>(c + KIND) == INSTRUMENT) { new_meters(u) }
-    if !controller && get<u32>(c + HAS_DOC) != 0 { new_desk(u) }
+    if !controller && (get<u32>(c + HAS_DOC) != 0 || get<u32>(c + HAS_JOIN) != 0) { new_desk(u) }
     put<u64>(u + LAYOUT, STEREO)
     put<u64>(u + KEY_LAYOUT, STEREO)
     put<f64>(u + RATE, 44100.0)
@@ -193,14 +202,20 @@ fn made(u: u64, host: u64) needs { std.Unsafe, orng.native.Native, orng.native.P
     let text = orng.native.Native.calloc(1, n + 1)
     if text != 0 { let _ = orng.native.Native.write_bytes(text, name, n) }
     put<u64>(u + MADE, orng.native.Plugin.made(text, if text != 0 { n } else { 0 }))
-    put<u32>(u + IS_MADE, 1)
+    desk_made(u)
     orng.native.Native.free(text)
+    join_sound(u, get<u64>(u + MEMORY)) // a host may end and begin a processor whose sound lives on
+}
+/// Main thread, no block runs: this sound belongs to what orng_made gave.
+fn join_sound(u: u64, memory: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if memory == 0 || get<u32>(card(u) + HAS_JOIN) == 0 || get<u32>(u + IS_MADE) == 0 { return }
+    orng.native.Plugin.join_sound(get<u64>(u + MADE), memory)
 }
 
 /// And ends, once however the host goes about it.
-fn gone(u: u64) needs { std.Unsafe, orng.native.Plugin } {
-    if get<u32>(u + IS_MADE) == 0 { return }
-    put<u32>(u + IS_MADE, 0)
+fn gone(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    // From here on no window gets the number, and one that is getting it has it.
+    if !desk_gone(u) { return }
     orng.native.Plugin.gone(get<u64>(u + MADE))
 }
 
@@ -237,14 +252,27 @@ fn host_name(host: u64, mut out: [u8]) -> u64 needs { std.Unsafe, orng.native.Na
 }
 
 fn unit_hold(u: u64) -> u32 needs { orng.native.Native } { orng.native.Native.add_4(u + REFS, 1, 5) + 1 }
+/// One more holder, for somebody who is not one: only of a unit that still
+/// has a holder. The last one may have let go on another thread a moment
+/// ago, and a count that went from nothing to one would end the unit twice.
+/// The caller sees to it that the unit is still memory.
+fn unit_take(u: u64) -> bool needs { orng.native.Native } {
+    let n = orng.native.Native.load_4(u + REFS, 5)
+    while n != 0 {
+        if orng.native.Native.change_4(u + REFS, mut n, n + 1, 5, 5) { return true }
+    }
+    false
+}
 
 fn unit_drop(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     // A view waiting for the main thread may be the other holder.
     if (std.os.target() is .MacOs || std.os.target() is .Windows) { reap(u) }
     let left = orng.native.Native.sub_4(u + REFS, 1, 5) - 1
     if left != 0 { return left }
+    clock_stop(u)
     gone(u) // a host may let go without terminate
     orng.native.let_go(get<u64>(u + HANDLER))
+    orng.native.let_go(get<u64>(u + DIRTY_TO))
     unlink(u)
     drop_meters(u)
     cut_desk(u)

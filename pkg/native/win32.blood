@@ -37,12 +37,15 @@ pub extern service Win {
     priv fn message_time() -> i32 = "GetMessageTime"
     priv fn clock(w: u64, id: u64, milliseconds: u32, f: u64) -> u64 = "SetTimer"
     priv fn ticks() -> u64 = "GetTickCount64"
+    priv fn module_of(flags: u32, address: u64, mut module: u64) -> i32 = "GetModuleHandleExW"
     @indirect priv fn turn(f: u64, panel: u64)
+    @indirect priv fn tick(f: u64, it: u64, what: u64)
 }
 @target(os: "windows")
 pub extern service WinMethods {
     @c_symbol("onx_message") priv fn message() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
     @c_symbol("onx_wake") priv fn wake() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
+    @c_symbol("onx_clock") priv fn clock() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
 }
 
 // What a child keeps after the fields it shares with the Mac.
@@ -477,6 +480,36 @@ pub fn on_wake(it: u64, message: u32, a: u64, b: u64, _id: u64, what: u64) -> u6
         if message == WM_DESTROYED {
             let _ = Win.untake(it, WinMethods.wake().raw(), 1)
             Native.free(what)
+        }
+        Win.usual(it, message, a, b)
+    }
+}
+
+// A call again and again on the thread that asks for it: a window with no
+// place on the screen that has a timer. Its end is the end of the window.
+fn win_clock_new(f: u64, what: u64, milliseconds: u32) -> u64 needs { std.Unsafe, Native, Win, WinMethods } {
+    let block = Native.calloc(2, 8)
+    if block == 0 { return 0 }
+    put<u64>(block, f)
+    put<u64>(block + 8, what)
+    let it = Win.create(0, STATIC_CLASS, 0, 0, 0, 0, 0, 0, 0xfffffffffffffffd, 0, 0, 0)
+    if it != 0 && Win.take(it, WinMethods.clock().raw(), 1, block) != 0 {
+        if Win.clock(it, 1, milliseconds, 0) != 0 { return it }
+        let _ = Win.destroy(it) // which frees the block
+        return 0
+    }
+    if it != 0 { let _ = Win.destroy(it) }
+    Native.free(block)
+    0
+}
+@target(os: "windows") @c_fn("onx_clock")
+pub fn on_clock(it: u64, message: u32, a: u64, b: u64, _id: u64, block: u64) -> u64 {
+    provide { std.Unsafe, Native, Win, WinMethods } {
+        // The call may end the clock, and with it this window and the block.
+        if message == WM_TIMER { Win.tick(get<u64>(block), it, get<u64>(block + 8)); return 0 }
+        if message == WM_DESTROYED {
+            let _ = Win.untake(it, WinMethods.clock().raw(), 1)
+            Native.free(block)
         }
         Win.usual(it, message, a, b)
     }

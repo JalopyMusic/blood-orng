@@ -31,7 +31,7 @@ host() { # name, sanitizer, library
     if $mac; then
         clang -x objective-c -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations ${2:+-fsanitize=$2} \
             tests/inst/inst.c ${3:+-x none "$3"} -framework AppKit -o "$work/$1"
-    else clang -std=gnu11 -O1 -g -Wall -Wextra -Werror tests/inst/inst.c -lm -ldl -o "$work/$1"; fi
+    else clang -std=gnu11 -O1 -g -Wall -Wextra -Werror tests/inst/inst.c -rdynamic -lm -ldl -o "$work/$1"; fi
 }
 kit good
 build good "" & first=$!
@@ -51,16 +51,40 @@ if $mac; then
     done
     echo "ok      the same with address checks, and with the thread check"
 fi
+# The witness has no data of its own. Here each stand-in for a document's functions
+# crashes: the edge calls none of them, though the two halves share a desk for the joins.
+kit nodata
+python3 -B - "$work/nodata/pkg/vst3/edge/bundle.sh" <<'CRASH'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+bad = "provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(16).write(1) };"
+text, n = re.subn(r"^(stub orng_doc_\w+ '[^']*' ')((?:-> \w+ )?)\{ (0 )?\}'$", lambda m: f"{m[1]}{m[2]}{{ {bad} {m[3] or ''}}}'", text, flags=re.M)
+if n != 14:
+    sys.exit(f"FAIL {n} stand-ins for a document's functions, not 14")
+open(path, "w", encoding="utf-8").write(text)
+CRASH
+build nodata ""
+"$work/inst" "$(library nodata)" >"$work/nodata.out" 2>&1 || { echo "FAIL a plug-in without data of its own was asked for a document: $(tail -1 "$work/nodata.out")" >&2; exit 1; }
+echo "ok      without data of its own a plug-in is never asked for a document"
+# One of the two names that bring orng_made's number is refused without the other.
+kit half
+sed '/^@export("orng_join_window")$/d' tests/inst/witness/joins.blood >"$work/half/witness/joins.blood"
+if build half "" 2>/dev/null; then echo "FAIL a plug-in with orng_join_sound and without orng_join_window was built" >&2; exit 1; fi
+grep -q "also has to export orng_join_window" "$work/half.txt" || { tail -3 "$work/half.txt" >&2; exit 1; }
+echo "ok      one of the two joins: the build says that the other is missing"
 if test "${FAULTS:-}" = no; then echo "NOT RUN faults planted in the edge: left out by FAULTS=no"; exit 0; fi
 
-faults="order stable late early jump once told rest wheel player reload tail off tame fed plays bus range words both spoilt silent rings flush tiny kept"
-if $mac; then faults="$faults full close stop readings controls twice ring"
-else echo "NOT RUN 7 faults in what a window asks of the sound: that needs a Mac"; fi
+faults="order stable late early jump once told rest wheel player reload tail off tame fed plays bus range words both spoilt silent rings flush tiny kept sound rejoined"
+if $mac; then faults="$faults full close stop readings controls twice ring outlived turn lives unasked picture"
+else echo "NOT RUN 12 faults in what a window asks of the sound and is handed: that needs a Mac"; fi
+# Python keeps the last of two entries with one name and says nothing: then a fault is never planted.
+for name in $faults; do test "$(grep -c "^    \"$name\": (" tests/inst/run.sh)" = 1 || { echo "FAIL $name: not exactly one planted fault has this name" >&2; exit 1; }; done
 for name in $faults; do kit "$name"; done
 python3 -B - "$work" $faults <<'PLANT'
 import sys
 work, *names = sys.argv[1:]
-inst, unit, meters, door = "instrument", "unit", "meters", "door"
+inst, unit, meters, door, steps = "instrument", "unit", "meters", "door", "steps"
 plants = {
     "order": (inst, "    if ordered_to(from, 0, n) == n { return from }", "    if n != 0 { return from }"),
     "stable": (inst, "< get<f64>(a + MESSAGE_BYTES*i))\n                put", "<= get<f64>(a + MESSAGE_BYTES*i))\n                put"),
@@ -94,6 +118,14 @@ plants = {
     "readings": (meters, "let most = if plays(card(u)) { MOST_READINGS } else { MOST }", "let most = MOST"),
     "controls": (inst, "read_meters(u, u + STATE, controls)", "read_meters(u, u + STATE, 1)"),
     "twice": (meters, "        at = at + n\n    }\n    orng.native.Native.store_4(m + ROW_FIRST, next, 5)\n", "        at = at + n\n    }\n"),
+    "sound": (inst, "    join_sound(u, memory)\n", ""),
+    "rejoined": (unit, "    join_sound(u, get<u64>(u + MEMORY)) // a host may end and begin a processor whose sound lives on\n", ""),
+    "outlived": (unit, "    if !desk_gone(u) { return }\n    orng.native.Plugin.gone(get<u64>(u + MADE))\n",
+        "    if get<u32>(u + IS_MADE) == 0 { return }\n    orng.native.Plugin.gone(get<u64>(u + MADE))\n    let _ = desk_gone(u)\n"),
+    "turn": (steps, "            put<u32>(u + DESK_TURN, get<u32>(u + DESK_TURN) + 1)\n", ""),
+    "lives": (steps, "        orng.native.Native.store_4(d + D_LIVES, get<u32>(d + D_LIVES) + 1, 5)\n", ""),
+    "unasked": (steps, "HAS_JOIN) == 0 { return false }\n    let d = near_desk(u)\n", "HAS_JOIN) == 0 { return false }\n    let d = get<u64>(u + DESK)\n"),
+    "picture": (door, "d + DATA, window) { put<u32>(d + AGAIN, 1) }", "d + DATA, window) { }"),
     "ring": (meters, "let n = std.num.min(next - at, MOST_ROWS - place)", "let n = next - at"),
 }
 for name in names:

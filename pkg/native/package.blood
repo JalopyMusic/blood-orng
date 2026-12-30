@@ -38,7 +38,7 @@ Package {
             "BeginPaint", "EndPaint", "SetDIBitsToDevice",
             "SetCapture", "GetCapture", "ReleaseCapture", "SetFocus",
             "GetKeyboardState", "ToUnicode", "ScreenToClient", "TrackMouseEvent",
-            "GetKeyState", "GetMessageTime", "SetTimer", "GetTickCount64"
+            "GetKeyState", "GetMessageTime", "SetTimer", "GetTickCount64", "GetModuleHandleExW"
         ]
         windows: Link { libs: ["user32", "gdi32", "comctl32"], c_sources: ["windows.c"] }
     }

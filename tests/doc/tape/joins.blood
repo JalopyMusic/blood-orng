@@ -1,0 +1,12 @@
+namespace tape
+
+// The number of orng_made comes to each sound before its first document. The test program counts.
+@export("orng_made")
+pub fn begun(_host: [u8]) -> u64 { 77 }
+@export("orng_gone")
+pub fn ended(_made: u64) { }
+@export("orng_join_sound")
+pub fn join_sound(made: u64, memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.owned = made == 77 }) }
+// No window here has a use for it, but the two come together.
+@export("orng_join_window")
+pub fn join_window(_made: u64, _window: u64) { }

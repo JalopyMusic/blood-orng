@@ -52,7 +52,7 @@ has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
-memory=false tail=false life=false touch=false meters=false doc=false edits=false
+memory=false tail=false life=false touch=false meters=false doc=false edits=false join=false
 editor=false many=false part=false meter_paint=false tick=false own_window=false items=false inst=false
 if has orng_inst_open || has orng_inst_process; then
     # An instrument that hears everything, see instrument.blood.
@@ -62,6 +62,7 @@ elif has orng_open; then all orng_clear orng_close orng_process_held; memory=tru
 if has orng_tail; then tail=true; fi
 if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
 if has orng_let_go; then all orng_made; touch=true; fi
+if has orng_join_sound || has orng_join_window; then all orng_join_sound orng_join_window orng_made orng_gone; join=true; fi
 if has orng_meters; then meters=true; fi
 # Data of its own beside the controls: all eleven, and memory to keep it in.
 docs="orng_doc_begin orng_doc_feed orng_doc_end orng_doc_size orng_doc_read orng_doc_hold orng_doc_drop orng_doc_use orng_doc_made orng_doc_back orng_doc_seal"
@@ -121,7 +122,7 @@ namespace orng_wrap
     provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
         orng.vst3edge.factory(orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
-            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, edits: $edits, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
+            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, edits: $edits, join: $join, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
         })
     } }
 }
@@ -157,6 +158,8 @@ stub orng_close '_memory: u64' '{ }'
 stub orng_tail '_rate: f64' '-> u32 { 0 }'
 stub orng_made '_host: u64, _n: u64' '-> u64 { 0 }'
 stub orng_gone '_made: u64' '{ }'
+stub orng_join_sound '_made: u64, _memory: u64' '{ }'
+stub orng_join_window '_made: u64, _window: u64' '{ }'
 stub orng_let_go '_made: u64, _control: u32, _value: f64' '{ }'
 stub orng_meters '_memory: u64, _state: u64, _state_n: u64, _to: u64, _to_n: u64' '-> i32 { 0 }'
 stub orng_paint_meters '_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32, _meters: u64, _meters_n: u64' '-> i32 { 0 }'

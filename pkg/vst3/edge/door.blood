@@ -52,19 +52,6 @@ priv const MOST_POINTS: i32 = 8192
 
 fn door(v: u64) -> u64 needs { std.Unsafe } { get<u64>(v + DOOR) }
 
-// IComponentHandler2. Its setDirty says that something besides the controls
-// has changed since the last save. Nothing more exists for a plug-in's own
-// data: no host keeps undo steps for it.
-priv const HANDLER_TWO: [u8; 16] = b"\xf0\x40\xb4\xb3\xa3\x60\x45\xec\xab\xcd\xc0\x45\xb4\xd5\xa2\xcc"
-priv const SET_DIRTY: u64 = 3
-priv fn tell_changed(u: u64) needs { std.Unsafe, orng.native.Native } {
-    let h = get<u64>(u + HANDLER)
-    if h == 0 || !orng.native.on_main() { return }
-    let two = 0u64
-    if orng.native.Native.query(orng.native.method(h, 0), h, native_id(HANDLER_TWO), mut two) != OK || two == 0 { return }
-    let _ = orng.native.Native.switch_to(orng.native.method(two, SET_DIRTY), two, 1)
-    orng.native.let_go(two)
-}
 fn owns_window(u: u64) -> bool needs { std.Unsafe } { get<u32>(card(u) + HAS_OWN_WINDOW) != 0 }
 priv const SET_WORDS: u64 = ROOM/64
 priv const SET_BYTES: u64 = 8*SET_WORDS
@@ -104,9 +91,17 @@ fn door_make(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native
     put<u32>(d + ALL_NEW, 0)
     let _ = take_set(d + NEW_VALUES)
     put<u32>(d + AGAIN, 0)
+    door_join(v)
     let now = door_size(v)
     if now.w != s[0].to_f64() || now.h != s[1].to_f64() { let _ = door_send(v, door_event(orng.native.WINDOW_RESIZED, 0)) }
     true
+}
+/// The window belongs to what orng_made gave, as soon as there is a way to it.
+/// A picture follows, where the plug-in may let go of what it had before.
+priv fn door_join(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let d = door(v)
+    let window = get<u64>(d + WINDOW_HANDLE)
+    if window != 0 && data_join(get<u64>(v + OWNER), d + DATA, window) { put<u32>(d + AGAIN, 1) }
 }
 /// The plug-in hears nothing more. Edits it left behind are ended by door_run.
 fn door_close(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
@@ -485,16 +480,18 @@ fn door_tick(v: u64, now: u64) needs { std.Unsafe, orng.native.Native, orng.nati
     if get<u32>(door(v) + INSIDE) != 0 { return }
     let _ = view_hold(v)
     door_tell_news(v)
+    door_join(v)
     let moved = look_at_meters(v, now)
     let d = door(v)
     let news = if get<u64>(d + WINDOW_HANDLE) != 0 { data_changed(d + DATA) } else { 0 }
+    // And the host, where it listens, of work it has not heard of: an edit,
+    // a step, what the sound made. Not of a loaded song, which the host has.
+    // The clock of clock.blood asks the same count, so each is told once.
+    if get<u64>(d + WINDOW_HANDLE) != 0 { tell_work(get<u64>(v + OWNER)) }
     if news != 0 {
-        // The plug-in's own data is another document now. The host learns
-        // that the project changed, where it listens, unless a loaded song
-        // was all of it: that one the host has. The window is told unless
-        // its own edit was all that happened.
-        if news != 2 { tell_changed(get<u64>(v + OWNER)) }
-        if news >= 2 {
+        // The plug-in's own data is another document now. The window is
+        // told unless its own edit was all that happened.
+        if news == 2 {
             let _ = door_send(v, door_event(orng.native.WINDOW_DATA, now))
             door_run(v)
         }
