@@ -1,0 +1,75 @@
+namespace orng.song
+
+/// Least points between two numbers of a ruler.
+pub const NUMBER: f64 = 52.0
+
+/// Numbers and marks over a field. `first` is the number of unit 0, 1 for bars. `parts` as in `ground`.
+/// `chosen` marks a stretch, from and to in units, nothing when both are equal.
+pub fn ruler(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.field.Axis, first: u64, parts: f64, chosen: (f64, f64), head: f64) {
+    ruler_by(mut p, l, a, x, parts, chosen, head, { (at: f64) -> str => count(at, first) })
+}
+
+/// The same with your own words for the numbers: `name` gets the place in units.
+pub fn ruler_by(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.field.Axis, parts: f64, chosen: (f64, f64), head: f64, name: f64 -> str) {
+    let q = p.only(a)
+    if !q.touches(a) { return }
+    q.fill(a, 0.0, l.panel, 1.0)
+    if chosen.1 > chosen.0 {
+        let from = q.snap(x.pos(chosen.0))
+        let to = q.snap(x.pos(chosen.1))
+        q.fill(orng.hands.area(from, a.y, to - from, a.h), 0.0, l.ink, 0.12)
+        q.fill(orng.hands.area(from, a.y + a.h - 3.0, to - from, 2.0), 0.0, l.ink, 1.0)
+    }
+    let big = x.step(NUMBER, parts)
+    let fine = (big/4.0).max(1.0/parts)
+    let marks = x.marks(fine)
+    for k in marks.first..marks.end {
+        let at = k.to_f64()*fine
+        let strong = (at/big).floor()*big == at
+        let tall = if strong { a.h - 8.0 } else { 5.0 }
+        q.fill(orng.hands.area(q.snap(x.pos(at)), a.y + a.h - tall, q.hair(), tall), 0.0, if strong { orng.draw.mix(l.panel, l.ink, 0.45) } else { orng.draw.mix(l.panel, l.ink, 0.25) }, 1.0)
+    }
+    // One number may begin left of the window.
+    let k = (x.first/big).floor().to_u64()
+    while x.pos(k.to_f64()*big) < a.x + a.w && k.to_f64()*big < x.total {
+        let at = k.to_f64()*big
+        let said = name(at)
+        let left = x.pos(at) + 5.0
+        // Whole units stand out from the parts between them.
+        let whole = at == at.floor()
+        let wide = orng.draw.width(said, l.text, if whole { .Bold } else { .Regular })
+        if left >= a.x + 2.0 && left + wide <= a.x + a.w { q.words(said, orng.hands.area(left, a.y, wide + 1.0, a.h - 9.0), l.text, if whole { .Bold } else { .Regular }, .Left, if whole { l.ink } else { l.quiet }) }
+        k = k + 1
+    }
+    q.fill(orng.hands.area(a.x, a.y + a.h - q.hair(), a.w, q.hair()), 0.0, l.back, 1.0)
+    if head < 0.0 { return }
+    let h = x.pos(head)
+    if h >= a.x - 1.0 && h <= a.x + a.w + 1.0 { q.tip(q.snap(h), a.y + a.h, 9.0, 1.0, l.head) }
+}
+
+/// Unit and part, counted from `first`: 97, or 97.3 between two whole ones, as musicians count bars and beats.
+pub fn count(at: f64, first: u64) -> str {
+    let whole = at.floor()
+    let n = whole.to_u64() + first
+    if at == whole { "$n" } else { "${n}.${((at - whole)*4.0).floor().to_u64() + 1}" }
+}
+
+/// Seconds as a clock says them: 1:05, and 0:03.5 between two whole ones.
+pub fn clock(seconds: f64) -> str {
+    let tenths = (seconds.max(0.0)*10.0 + 0.000001).floor().to_u64()
+    let s = tenths/10
+    let whole = "${s/60}:${s%60/10}${s%10}"
+    if tenths%10 == 0 { whole } else { "${whole}.${tenths%10}" }
+}
+
+/// The scroll handle of an axis on its track. `across` true for one that lies.
+pub fn thumb(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.field.Axis, across: bool, hot: bool) {
+    let q = p.only(a)
+    q.fill(a, 0.0, l.panel, 1.0)
+    let t = x.thumb(HANDLE)
+    if x.last() <= 0.0 { return }
+    let at = if across { orng.hands.area(t.0 + 2.0, a.y + a.h*0.5 - 3.0, t.1 - 4.0, 6.0) } else { orng.hands.area(a.x + a.w*0.5 - 3.0, t.0 + 2.0, 6.0, t.1 - 4.0) }
+    q.fill(at, 3.0, orng.draw.mix(l.panel, l.ink, if hot { 0.8 } else { 0.4 }), 1.0)
+}
+/// The least length of a scroll handle.
+pub const HANDLE: f64 = 40.0

@@ -1,0 +1,71 @@
+namespace orng.song
+
+/// What the line at the top of a window says.
+pub struct Head {
+    pub name: str            // the product
+    pub place: str           // where the song is, the largest thing in the window: "97"
+    pub under: (str, str)    // two short lines beside it: "beat 3", "of 256 bars"
+    pub title: str           // the chosen thing: "Clip 230". With nothing chosen say so: "No clip chosen"
+    pub about: Vec<str>      // more about it, the first one that fits is shown
+    pub color: Option<u32>   // the color of the chosen thing, none for nothing chosen
+}
+
+/// The height the header is drawn for.
+pub const HEADER: f64 = 60.0
+
+/// The line at the top: name, place in the song, chosen thing. `x` is where the place begins, put it above the first bar.
+/// The right end stays free for `slider`, whose area is `zoom_area(a)`.
+pub fn header(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: f64, h: Head) {
+    let q = p.only(a)
+    if !q.touches(a) { return }
+    let mid = a.y + a.h*0.5
+    q.fill(a, 0.0, l.panel, 1.0)
+    q.fill(orng.hands.area(a.x, a.y + a.h - q.hair(), a.w, q.hair()), 0.0, l.strong, 1.0)
+    q.words(h.name, orng.hands.area(a.x + 15.0, a.y, x - a.x - 20.0, a.h), 18.0, .Bold, .Left, l.ink)
+    let wide = orng.draw.width(h.place, 34.0, .Bold)
+    q.words(h.place, orng.hands.area(x, a.y, wide + 1.0, a.h - 2.0), 34.0, .Bold, .Left, l.head)
+    // Room for three figures, so that nothing beside them moves while the song runs.
+    let next = x + orng.draw.width("000", 34.0, .Bold).max(wide) + 8.0
+    let two = orng.draw.width(h.under.0, l.text, .Bold).max(orng.draw.width(h.under.1, l.text, .Regular)).max(66.0) + 1.0
+    q.words(h.under.0, orng.hands.area(next, mid - 18.0, two, 17.0), l.text, .Bold, .Left, l.ink)
+    q.words(h.under.1, orng.hands.area(next, mid, two, 17.0), l.text, .Regular, .Left, l.quiet)
+    let line = next + two + 14.0
+    let end = zoom_area(a).x - 100.0
+    if end - line < 60.0 { return }
+    q.fill(orng.hands.area(q.snap(line), mid - 16.0, q.hair(), 32.0), 0.0, l.strong, 1.0)
+    let at = if h.color is .Some(c) {
+        q.fill(orng.hands.area(line + 16.0, mid - 15.0, 4.0, 30.0), 2.0*l.depth, c, 1.0)
+        line + 29.0
+    } else { line + 16.0 }
+    q.words(h.title, orng.hands.area(at, mid - 18.0, end - at, 17.0), 14.0, .Bold, .Left, l.ink)
+    let _fits = q.best(h.about[..], orng.hands.area(at, mid, end - at, 17.0), l.text, .Regular, .Left, l.quiet)
+}
+
+/// Where the slider of a header stands. Its label and value stand left of it.
+pub fn zoom_area(a: orng.hands.Area) -> orng.hands.Area {
+    let w = (a.w*0.17).max(120.0).min(200.0)
+    orng.hands.area(a.x + a.w - 16.0 - w, a.y + a.h*0.5 - 16.0, w, 32.0)
+}
+
+/// A slider lying down, 0 to 1, with its label and its value in words on the left: "Zoom", "38 bars".
+/// Take the value under a finger from `at_slider`.
+pub fn slider(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, label: str, words: str, value: f64, hot: bool, focus: bool) {
+    let mid = p.snap(a.y + a.h*0.5)
+    let v = value.max(0.0).min(1.0)
+    p.words(label, orng.hands.area(a.x - 92.0, mid - 18.0, 80.0, 17.0), l.text, .Regular, .Right, l.quiet)
+    p.words(words, orng.hands.area(a.x - 92.0, mid, 80.0, 17.0), l.text, .Bold, .Right, l.ink)
+    let k = a.x + KNOB + (a.w - KNOB*2.0)*v
+    let r = if hot { KNOB + 1.0 } else { KNOB }
+    p.fill(orng.hands.area(a.x, mid - 2.0, a.w, 4.0), 2.0*l.depth, orng.draw.mix(l.panel, l.ink, 0.25), 1.0)
+    p.fill(orng.hands.area(a.x, mid - 2.0, k - a.x, 4.0), 2.0*l.depth, l.quiet, 1.0)
+    let round = orng.hands.area(k - r, mid - r, r*2.0, r*2.0)
+    if l.depth > 0.0 {
+        p.glow(orng.hands.area(round.x, round.y + 1.0, round.w, round.h), r, 5.0, 0x000000, 0.45*l.depth)
+        p.fade(round, r, 0xffffff, 0xd9dce0, 1.0)
+    } else { p.fill(round, r, l.ink, 1.0) }
+    if focus { p.border(orng.hands.area(a.x - 5.0, a.y - 1.0, a.w + 10.0, a.h + 2.0), 6.0*l.depth, 2.0, if orng.draw.contrast(l.chosen, l.panel) > 3.0 { l.chosen } else { l.ink }, 1.0) }
+}
+const KNOB: f64 = 9.0
+
+/// The value of a slider under a point.
+pub fn at_slider(a: orng.hands.Area, x: f64) -> f64 { ((x - a.x - KNOB)/(a.w - KNOB*2.0)).max(0.0).min(1.0) }

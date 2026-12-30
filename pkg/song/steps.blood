@@ -1,0 +1,36 @@
+namespace orng.song
+
+/// A step grid of any length: rows are sounds, one unit is one step. `level` answers how hard a step hits, 0 for off.
+/// Only steps in view are asked for. `beat` steps make a beat: every other beat has its own ground.
+/// `now` is the step that plays, below 0 for none.
+pub fn steps(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, beat: u64, now: i64, color: u32 -> u32, level: (u64, u64) -> f64) {
+    let view = f.area()
+    if !p.touches(view) { return }
+    let q = p.only(view)
+    q.fill(view, 0.0, l.back, 1.0)
+    let rows = f.y.seen()
+    let cols = f.x.seen()
+    for r in rows.first..rows.end {
+        for c in cols.first..cols.end {
+            let a = orng.hands.area(f.x.pos(c.to_f64()), f.y.pos(r.to_f64()), f.x.per, f.y.per)
+            if q.touches(a) { step(mut q, l, a, color(r.to_u32()), level(r, c), c.to_i64() == now, (c/std.num.max(beat, 1)) % 2 == 1, false) }
+        }
+    }
+}
+
+/// One step. A soft hit is a low block, a hard one fills the cell, so velocity can be read without color.
+pub fn step(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, color: u32, level: f64, now: bool, other: bool, focus: bool) {
+    let gap = (a.w*0.06).max(1.0).min(2.0)
+    let c = p.snapped(orng.hands.area(a.x + gap*0.5, a.y + gap*0.5, a.w - gap, a.h - gap))
+    let ground = if other { l.other } else { l.lane }
+    p.fill(c, l.radius, if now { orng.draw.mix(ground, l.chosen, 0.26) } else { orng.draw.mix(ground, l.chosen, 0.06) }, 1.0)
+    if l.edge > 0.0 { p.border(c, l.radius, l.edge, l.strong, 1.0) }
+    if level > 0.0 {
+        let h = p.snap(c.h*(0.3 + 0.7*level.min(1.0)))
+        let on = if now { orng.draw.mix(color, 0xffffff, 0.55) } else { orng.draw.mix(l.lane, color, 0.62 + 0.38*level.min(1.0)) }
+        p.fill(orng.hands.area(c.x, c.y + c.h - h, c.w, h), l.radius, on, 1.0)
+        if c.w > 8.0 && l.depth > 0.0 { p.fill(orng.hands.area(c.x + 2.0, c.y + c.h - h, c.w - 4.0, p.hair()), 0.0, 0xffffff, 0.4) }
+    }
+    if now { p.fill(orng.hands.area(c.x, c.y + c.h - 2.0, c.w, 2.0), 0.0, l.head, 1.0) }
+    if focus { p.border(orng.hands.area(c.x - 2.0, c.y - 2.0, c.w + 4.0, c.h + 4.0), l.radius + 2.0, 2.0, l.chosen, 1.0) }
+}

@@ -1,0 +1,124 @@
+namespace orng.page
+
+fn Page.draw(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: [orng.field.Clip], n: orng.field.Index) {
+    let l = p.look
+    let g = p.plan(s, a, blocks)
+    let f = g.f
+    let now = if s.now >= 0.0 { s.now/s.unit } else { -1.0 }
+    let seen = n.seen(clips, f)
+    let pick: Option<u64> = .None
+    for i in 0..clips.len() { if s.chosen is .Some(id) && id == clips[i].id { pick = .Some(i) } }
+    let tints: Vec<u32> = []
+    // A weak one is a little paler when it has a bar for its level.
+    for b in blocks { let c = b.color ?? s.color(l, b.row); tints.push(if s.level.len() > 0 { orng.draw.mix(l.lane, c, 0.72 + 0.28*b.level.max(0.0).min(1.0)) } else { c }) }
+    p.q.fill(a, 0.0, l.panel, 1.0)
+    p.read(s, blocks, pick, tints[..])
+
+    let held = p.s.touch.moving()
+    let plain = l.hue(s.hue)
+    let q = p.q.only(p.q.area())
+    let _rooms = orng.song.under_by(mut q, l, f, clips, seen[..], s.chosen, held, now, s.parts, false,
+        { (c: orng.field.Clip) -> u32 => match find(clips, seen[..], c.id) { .Some(i) => tints[i], .None => plain } },
+        { (c: orng.field.Clip) -> orng.song.Words => match find(clips, seen[..], c.id) {
+        .Some(i) => orng.song.Words { names: [blocks[i].name.clone(), blocks[i].short.clone()], more: "" }
+        .None => orng.song.Words { names: [], more: "" }
+    } })
+    orng.song.over_by(mut q, l, f, clips, seen[..], s.chosen, now, false,
+        { (c: orng.field.Clip) -> u32 => match find(clips, seen[..], c.id) { .Some(i) => tints[i], .None => plain } },
+        { (c: orng.field.Clip) -> orng.song.Words => match find(clips, seen[..], c.id) {
+        .Some(i) => orng.song.Words { names: [blocks[i].name.clone(), blocks[i].short.clone()], more: "" }
+        .None => orng.song.Words { names: [], more: "" }
+    } })
+    if pick is .Some(i) && orng.hands.focused(p.s.hands, BLOCKS, -1) {
+        let at = f.place(clips[i], orng.song.GAP)
+        let q = p.q.only(f.area())
+        q.border(orng.hands.area(at.x - 6.0, at.y - 6.0, at.w + 12.0, at.h + 12.0), 6.0*l.depth, 2.0, l.ink, 1.0)
+    }
+    if blocks.len() == 0 { let _ = p.q.words(if s.add { "Click anywhere to add one" } else { "Nothing here yet" }, f.area(), 16.0, .Bold, .Center, l.quiet) }
+
+    p.around(s, g, blocks, clips, seen[..], pick, now, tints[..])
+}
+
+// Everything around the field: ruler, names or keys, scroll handle, bars, overview.
+fn Page.around(mut p: Page, s: Sheet, g: Plan, blocks: [Block], clips: [orng.field.Clip], seen: [u32], pick: Option<u64>, now: f64, tints: [u32]) {
+    let l = p.look
+    let f = g.f
+    let row: Option<u64> = match pick { .Some(i) => .Some(clips[i].row.to_u64()), .None => .None }
+    p.q.fill(g.corner, 0.0, l.panel, 1.0)
+    let long: (f64, f64) = match pick { .Some(i) => (clips[i].start, clips[i].start + clips[i].long), .None => (0.0, 0.0) }
+    let q = p.q.only(p.q.area())
+    let strip = orng.hands.area(g.ruler.x, g.ruler.y, f.x.long, g.ruler.h)
+    if s.clock { orng.song.ruler_by(mut q, l, strip, f.x, s.parts, long, now, { (at: f64) -> str => orng.song.clock(at*s.unit) }) }
+    else { orng.song.ruler(mut q, l, strip, f.x, s.first, s.parts, long, now) }
+    p.q.fill(orng.hands.area(g.corner.x, g.corner.y + g.corner.h - p.q.hair(), g.corner.w, p.q.hair()), 0.0, l.back, 1.0)
+
+    // Which rows sound now.
+    let on: Vec<bool> = Vec.filled(s.many(), false)
+    for c in clips { if now >= c.start && now < c.start + c.long && c.row.to_u64() < on.len() { on[c.row.to_u64()] = true } }
+    if s.keys > 0 {
+        orng.song.keys(mut p.q, l, g.names, f.y, s.top, row, l.hue(s.hue), { (r: u64) -> bool => r < on.len() && on[r] })
+    } else {
+        p.q.fill(g.names, 0.0, l.panel, 1.0)
+        let rows = f.y.seen()
+        for r in rows.first..rows.end {
+            orng.song.track(mut p.q, l, orng.hands.area(g.names.x, f.y.pos(r.to_f64()), g.names.w, f.y.per), g.names, s.color(l, r.to_u32()), s.rows[r].name, on[r], -1.0, if row is .Some(k) { k == r } else { false })
+        }
+    }
+    if g.rail.w > 0.0 { orng.song.thumb(mut p.q, l, g.rail, f.y, false, p.s.hold.what == .Rail) }
+    if g.lane.h > 0.0 { p.bars(s, g, blocks, clips, seen, pick, now, tints) }
+    if g.all.h <= 0.0 { return }
+    let _ = p.q.words("Overview", orng.hands.area(g.foot.x + 14.0, g.all.y, g.tag.w - 16.0, g.all.h), l.small, .Regular, .Left, l.quiet)
+    let hot = p.s.hold.what == .Overview
+    let plain = l.hue(s.hue)
+    let rows: Vec<u32> = []
+    for r in 0..s.many() { rows.push(s.color(l, r.to_u32())) }
+    let from = g.used.0.to_u32()
+    let few: Vec<orng.field.Clip> = []
+    for c in clips { few.push(orng.field.Clip { row: c.row - std.num.min(from, c.row), ..c }) }
+    let q = p.q.only(g.foot)
+    let around = small(f, g.used)
+    orng.song.overview(mut q, l, g.all, around, few[..], std.num.max(around.y.total.to_u64()/8, 1), s.chosen, now, hot, { (r: u32) -> u32 => if (r + from).to_u64() < rows.len() { rows[(r + from).to_u64()] } else { plain } })
+}
+
+// What is chosen, in the head: a mark in its color, its name, and in words where it is.
+fn Page.read(mut p: Page, s: Sheet, blocks: [Block], pick: Option<u64>, tints: [u32]) {
+    let l = p.look
+    let r = p.reading
+    if r.w < 60.0 { return }
+    let q = p.q.only(r)
+    let i = pick ?? {
+        q.words("Nothing chosen", orng.hands.area(r.x, r.y, r.w, 17.0), 14.0, .Bold, .Left, l.ink)
+        q.words(s.hint, orng.hands.area(r.x, r.y + 18.0, r.w, 17.0), l.text, .Regular, .Left, l.quiet)
+        return
+    }
+    q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, tints[i], 1.0)
+    q.words(blocks[i].name, orng.hands.area(r.x + 13.0, r.y, r.w - 13.0, 17.0), 14.0, .Bold, .Left, l.ink)
+    let more = if s.level.len() > 0 { ["${blocks[i].words}, ${s.level} ${said(blocks[i])}", blocks[i].words.clone()] } else { [blocks[i].words.clone(), ""] }
+    let _ = q.best(more, orng.hands.area(r.x + 13.0, r.y + 18.0, r.w - 13.0, 17.0), l.text, .Regular, .Left, l.quiet)
+}
+
+fn Page.bars(mut p: Page, s: Sheet, g: Plan, blocks: [Block], clips: [orng.field.Clip], seen: [u32], pick: Option<u64>, now: f64, tints: [u32]) {
+    let l = p.look
+    let f = g.f
+    p.q.fill(g.tag, 0.0, l.panel, 1.0)
+    p.q.fill(orng.hands.area(g.tag.x, g.tag.y, g.tag.w, p.q.hair()), 0.0, l.strong, 1.0)
+    p.q.words(s.level, orng.hands.area(g.tag.x + 14.0, g.tag.y + 8.0, g.tag.w - 14.0, 17.0), l.text, .Bold, .Left, l.ink)
+    if pick is .Some(i) { p.q.words(said(blocks[i]), orng.hands.area(g.tag.x + 14.0, g.tag.y + 26.0, g.tag.w - 14.0, 17.0), l.text, .Regular, .Left, l.quiet) }
+    orng.song.lane(mut p.q, l, g.lane)
+    // The chosen one is painted last, over its neighbours.
+    for turn in 0..2u64 { for k in seen {
+        let i = k.to_u64()
+        let c = clips[i]
+        let mine = pick is .Some(v) && v == i
+        if mine != (turn == 1) { continue }
+        let state = if mine { orng.song.State.Chosen } else if now >= c.start && now < c.start + c.long { orng.song.State.Sounding } else { orng.song.State.Rest }
+        orng.song.bar(mut p.q, l, g.lane, f.x.pos(c.start), c.long*f.x.per, tints[i], blocks[i].level, state, said(blocks[i]))
+    } }
+    orng.song.playhead(mut p.q, l, g.lane, f.x.pos(now.max(-1.0)))
+    if orng.hands.focused(p.s.hands, BARS, -1) { p.q.border(orng.hands.area(g.lane.x + 1.0, g.lane.y + 1.0, g.lane.w - 2.0, g.lane.h - 2.0), 4.0*l.depth, 2.0, l.ink, 1.0) }
+}
+
+fn find(clips: [orng.field.Clip], seen: [u32], id: u32) -> Option<u64> {
+    for i in seen { if clips[i.to_u64()].id == id { return .Some(i.to_u64()) } }
+    .None
+}

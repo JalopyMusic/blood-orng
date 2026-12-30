@@ -1,0 +1,72 @@
+namespace orng.page
+
+// What a screen reader asks for, by the ID in `controls`, and what the clock does. Paint again when they answer true.
+
+/// The ID and option of what the keys are on, none when no ring is shown.
+pub fn focused(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> Option<(u32, i32)> {
+    let s = load(ui)
+    let f = orng.hands.focus(s.hands) ?? return .None
+    if !orng.hands.focused(s.hands, f.0, f.1) { return .None }
+    if f.0 < BLOCKS { return .Some(f) }
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    let here = p.here ?? return .None
+    .Some((if f.0 == BLOCKS { here.0 } else { here.1 }, -1))
+}
+
+/// Go to a control. A block is chosen with it and comes into view, a bar chooses its block. False if there is none.
+pub fn focus(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, id: u32, option: i32, window: (mut Page) -> ()) -> bool {
+    let none: [u32; 0] = []
+    let first = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut first)
+    if orng.hands.find(first.stops[..], id, option) is .Some(i) {
+        if !orng.hands.aim(mut first.s.hands, first.stops[..], i) { return false }
+        save(first.s, first.ui[..], mut ui)
+        return true
+    }
+    ask(mut ui, mut v, live, w, h, .Go { id }, 0.0, 0.0, window)
+}
+
+/// Set a slider, a dial or a bar, 0 to 1. False for everything else.
+pub fn adjust(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, id: u32, value: f64, window: (mut Page) -> ()) -> bool {
+    if !(value >= 0.0 && value <= 1.0) { return false }
+    let none: [u32; 0] = []
+    let first = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut first)
+    let stops = move first.stops
+    let i = orng.hands.find(stops[..], id, -1) ?? return ask(mut ui, mut v, live, w, h, .Set { id, value }, 0.0, 0.0, window)
+    let s = load(ui)
+    let _ = orng.hands.adjust(mut s.hands, mut stops[..], i, NO_EVENT, value)
+    if !s.hands.used { return false }
+    let own = first.ui.clone()
+    save(s, own[..], mut ui)
+    let at = id.to_u64()
+    if at >= v.len() || v[at] == stops[i].value { return true }
+    let was = v[at]
+    v[at] = stops[i].value
+    // The sheet hears of it as of a hand: a zoom keeps what is chosen in its place.
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .Act, NO_EVENT)
+    p.turned = .Some((id, was))
+    window(mut p)
+    for k in 0..v.len() { v[k] = p.v[k] }
+    save(p.s, p.ui[..], mut ui)
+    true
+}
+
+/// Call it on every frame while the pointer is down, with where it is: a block held at an edge brings the sheet along.
+pub fn tick(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, x: f64, y: f64, seconds: f64, window: (mut Page) -> ()) -> bool {
+    if !x.is_finite() || !y.is_finite() || !(seconds > 0.0) || !seconds.is_finite() { return false }
+    { let s = load(ui); if !s.touch.busy() && s.reach.has == .Nothing { return false } }
+    ask(mut ui, mut v, live, w, h, .Tick { seconds }, x, y, window)
+}
+
+fn ask(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, what: Ask, x: f64, y: f64, window: (mut Page) -> ()) -> bool {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .Act, orng.hands.Event { x, y, ..NO_EVENT })
+    p.ask = what
+    window(mut p)
+    for i in 0..v.len() { v[i] = p.v[i] }
+    save(p.s, p.ui[..], mut ui)
+    p.used
+}

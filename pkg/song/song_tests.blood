@@ -1,0 +1,255 @@
+namespace orng.song
+
+fn many() -> Vec<orng.field.Clip> {
+    let out: Vec<orng.field.Clip> = []
+    for i in 0..300u32 { out.push(orng.field.Clip { id: i, row: i % 20, start: (i/20*16 + i % 7).to_f64(), long: if i % 3 == 0 { 9.0 } else { 4.0 } }) }
+    // Long ones under and over the others.
+    for i in 0..12u32 { out.push(orng.field.Clip { id: 300 + i, row: i + 1, start: 14.0 + (i*3).to_f64(), long: 26.0 }) }
+    move out
+}
+
+// One picture with every painter in it.
+fn all(mut q: orng.draw.Canvas, l: Look, first: f64, head: f64, held: bool) {
+    let f = orng.field.field(orng.field.axis(60.0, 300.0, 256.0, 9.0, first), orng.field.axis(30.0, 150.0, 20.0, 27.0, 2.4))
+    let clips = many()
+    let seen = orng.field.index(clips[..], 20).seen(clips[..], f)
+    let from: Option<orng.field.Clip> = if held { .Some(orng.field.Clip { id: 63, row: 5, start: first + 2.0, long: 9.0 }) } else { .None }
+    q.fill(orng.hands.area(0.0, 0.0, 400.0, 260.0), 0.0, l.panel, 1.0)
+    let rooms = under(mut q, l, f, clips[..], seen[..], .Some(63), from, head, 4.0, true, { (r: u32) -> u32 => hue(r.to_u64()/5) }, { (c: orng.field.Clip) -> Words => Words { names: ["Clip ${c.id}", "${c.id}"], more: "x" } })
+    for r in rooms { wave(mut q, r.area, r.view, 0.0, 3.0, 90000, l.ink, 0.6) { (a: u64, _b: u64) -> orng.field.Peak => orng.field.Peak { low: -(a % 50).to_f32()/60.0, high: (a % 70).to_f32()/80.0 } } }
+    over(mut q, l, f, clips[..], seen[..], .Some(63), head, true, { (r: u32) -> u32 => hue(r.to_u64()/5) }, { (c: orng.field.Clip) -> Words => Words { names: ["Clip ${c.id}", "${c.id}"], more: "x" } })
+    ruler(mut q, l, orng.hands.area(60.0, 4.0, 300.0, 26.0), f.x, 1, 4.0, (first + 3.0, first + 9.0), head)
+    for r in f.y.seen().first..f.y.seen().end { track(mut q, l, orng.hands.area(0.0, f.y.pos(r.to_f64()), 60.0, 27.0), orng.hands.area(0.0, 30.0, 60.0, 150.0), hue(r), "T $r", r % 2 == 0, if r % 3 == 0 { 0.6 } else { -1.0 }, r == 4) }
+    thumb(mut q, l, orng.hands.area(360.0, 30.0, 14.0, 150.0), f.y, false, false)
+    overview(mut q, l, orng.hands.area(60.0, 186.0, 300.0, 24.0), f, clips[..], 5, .Some(63), head, false) { (r: u32) -> u32 => hue(r.to_u64()/5) }
+    header(mut q, l, orng.hands.area(0.0, 180.0, 400.0, 60.0), 90.0, Head { name: "Song", place: "34", under: ("beat 3", "of 64"), title: "Clip 1", about: ["Track 1"], color: .Some(l.hue(1)) })
+    slider(mut q, l, zoom_area(orng.hands.area(0.0, 180.0, 400.0, 60.0)), "Zoom", "8 bars", 0.4, true, true)
+    let g = orng.field.field(orng.field.axis(60.0, 300.0, 64.0, 22.0, 5.3), orng.field.axis(214.0, 40.0, 8.0, 20.0, 0.0))
+    steps(mut q, l, g, 4, 9, { (r: u32) -> u32 => hue(r.to_u64()) }) { (r: u64, c: u64) -> f64 => if (r*3 + c) % 4 == 0 { 0.7 } else { 0.0 } }
+}
+
+fn paint_all(mut px: [u32], scale: f64, l: Look, first: f64, head: f64, left: u32, top: u32, right: u32, bottom: u32) {
+    let w = (400.0*scale).to_u32()
+    let h = (260.0*scale).to_u32()
+    let c = orng.draw.canvas(mut px, w, h, scale, left, top, right, bottom)
+    all(mut c, l, first, head, true)
+}
+
+fn partly(scale: f64, l: Look) -> bool {
+    let w = (400.0*scale).to_u32()
+    let h = (260.0*scale).to_u32()
+    let n = w.to_u64()*h.to_u64()
+    let full = Vec.filled(n, 0u32)
+    paint_all(mut full[..], scale, l, 20.3, 33.7, 0, 0, w, h)
+    for k in 0..12u32 {
+        let left = (k*97 + 13) % (w - 60)
+        let top = (k*61 + 7) % (h - 50)
+        let right = left + 9 + (k*31) % 51
+        let bottom = top + 5 + (k*17) % 45
+        let part = Vec.filled(n, 0x123456u32)
+        paint_all(mut part[..], scale, l, 20.3, 33.7, left, top, right, bottom)
+        for i in 0..n {
+            let x = (i % w.to_u64()).to_u32()
+            let y = (i/w.to_u64()).to_u32()
+            let inside = x >= left && x < right && y >= top && y < bottom
+            if part[i] != (if inside { full[i] } else { 0x123456 }) { return false }
+        }
+    }
+    true
+}
+
+test "painting a part again gives the same pixels as painting everything, and touches nothing outside, at one point per pixel" { assert partly(1.0, NIGHT) }
+test "the same at two pixels per point, on paper" { assert partly(2.0, PAPER) }
+test "the same at one and a half" { assert partly(1.5, NIGHT) }
+
+test "words on every clip can be read: every color, every state, all looks" {
+    for l in [NIGHT, PAPER, POSTER, PRINT, ENAMEL, CREAM] {
+        assert orng.draw.contrast(l.ink, l.panel) > 7.0 && orng.draw.contrast(l.quiet, l.panel) >= 4.5 && orng.draw.contrast(l.head, l.lane) >= 3.0 && orng.draw.contrast(l.chosen, l.lane) >= 3.0
+        for g in 0..8u64 {
+            for s in [State.Rest, State.Sounding, State.Chosen, State.Held] {
+                // The brightest and the darkest edge of the fade count too.
+                let c = l.clip(l.hue(g), s)
+                for ground in [c, orng.draw.mix(c, 0xffffff, 0.05), orng.draw.mix(c, 0x000000, 0.05)] {
+                    let ink = orng.draw.readable(c, l.bright, l.dark)
+                    assert orng.draw.contrast(ink, ground) >= 4.5
+                    assert orng.draw.contrast(orng.draw.mix(ink, c, 0.12), ground) >= 4.5
+                }
+            }
+            assert l.edge > 0.0 || orng.draw.contrast(l.clip(l.hue(g), .Rest), l.lane) > 1.4
+            assert orng.draw.contrast(l.clip(l.hue(g), .Sounding), l.clip(l.hue(g), .Rest)) > 1.5
+        }
+    }
+}
+
+test "a step grid of any length asks only for steps in view" {
+    let px = Vec.filled(40000, 0u32)
+    let f = orng.field.field(orng.field.axis(0.0, 200.0, 1000000.0, 20.0, 500000.0), orng.field.axis(0.0, 200.0, 4000.0, 20.0, 1000.0))
+    // Only the hundred steps in view exist. Asking for any other one traps.
+    let there: Vec<f64> = Vec.filled(100, 1.0f64)
+    { let c = orng.draw.canvas(mut px[..], 200, 200, 1.0, 0, 0, 200, 200); steps(mut c, NIGHT, f, 4, -1, { (_r: u32) -> u32 => 0xffffff }) { (r: u64, c: u64) -> f64 => if c >= 500010 { there[100] } else { there[(r - 1000)*10 + (c - 500000)] } } }
+    assert px[190*200 + 190] != NIGHT.back
+}
+
+test "counting bars" { assert count(0.0, 1) == "1" && count(96.5, 1) == "97.3" && count(7.75, 1) == "8.4" }
+
+test "a wave painted one column at a time equals the whole wave" {
+    let a = orng.hands.area(10.0, 5.0, 120.0, 60.0)
+    let whole = Vec.filled(9800, 0u32)
+    let parts = Vec.filled(9800, 0u32)
+    let read = 0u64
+    { let c = orng.draw.canvas(mut whole[..], 140, 70, 1.0, 0, 0, 140, 70); wave(mut c, a, a, 0.0, 10.0, 1100, 0xffffff, 0.7) { (i: u64, _to: u64) -> orng.field.Peak => jump(i) } }
+    for x in 0..140u32 { let c = orng.draw.canvas(mut parts[..], 140, 70, 1.0, x, 0, x + 1, 70); wave(mut c, a, a, 0.0, 10.0, 1100, 0xffffff, 0.7) { (i: u64, _to: u64) -> orng.field.Peak => jump(i) } }
+    for i in 0..9800u64 { if whole[i] != parts[i] { read = read + 1 } }
+    assert read == 0
+    // Neighbours that jump from high to low are joined: no hole in the middle row.
+    for x in 11..119u64 { assert whole[35*140 + x] != 0 }
+    assert whole[35*140 + 125] == 0
+}
+fn jump(i: u64) -> orng.field.Peak { if i/10 % 2 == 0 { orng.field.Peak { low: 0.5, high: 0.8 } } else { orng.field.Peak { low: -0.8, high: -0.5 } } }
+
+test "the playhead changes only its own two points, also where it crosses a name" {
+    let clips: Vec<orng.field.Clip> = [orng.field.Clip { id: 1, row: 0, start: 0.0, long: 8.0 }]
+    let f = orng.field.field(orng.field.axis(0.0, 200.0, 8.0, 25.0, 0.0), orng.field.axis(0.0, 40.0, 1.0, 40.0, 0.0))
+    let px = Vec.filled(32000, 0u32)
+    { let q = orng.draw.canvas(mut px[..], 400, 80, 2.0, 0, 0, 400, 80); let _rooms = under(mut q, NIGHT, f, clips[..], [0u32], .None, .None, 1.0, 4.0, false, { (_r: u32) -> u32 => hue(2) }, { (_c: orng.field.Clip) -> Words => Words { names: ["Clip 1"], more: "8 bars" } }) }
+    let was = [p for p in px]
+    { let q = orng.draw.canvas(mut px[..], 400, 80, 2.0, 0, 0, 400, 80); over(mut q, NIGHT, f, clips[..], [0u32], .None, 1.0, false, { (_r: u32) -> u32 => hue(2) }, { (_c: orng.field.Clip) -> Words => Words { names: ["Clip 1"], more: "8 bars" } }) }
+    let line = 0u64
+    for i in 0..32000u64 {
+        let x = i % 400
+        if x < 48 || x >= 52 { assert px[i] == was[i] } else if px[i] == NIGHT.head { line = line + 1 }
+    }
+    // Most of the line stands, and it leaves the middle, where the name is, free.
+    assert line > 150 && px[40*400 + 48] != NIGHT.head && px[6*400 + 48] == NIGHT.head
+}
+
+test "the overview shows clips where they are and nothing where there are none" {
+    let clips: Vec<orng.field.Clip> = [orng.field.Clip { id: 1, row: 0, start: 10.0, long: 20.0 }, orng.field.Clip { id: 2, row: 7, start: 60.0, long: 40.0 }]
+    let f = orng.field.field(orng.field.axis(0.0, 100.0, 100.0, 1.0, 0.0), orng.field.axis(0.0, 80.0, 10.0, 8.0, 0.0))
+    let px = Vec.filled(2000, 0u32)
+    { let c = orng.draw.canvas(mut px[..], 100, 20, 1.0, 0, 0, 100, 20); overview(mut c, NIGHT, orng.hands.area(0.0, 0.0, 100.0, 20.0), f, clips[..], 5, .None, -1.0, false) { (_r: u32) -> u32 => 0xffffff } }
+    // Two pixels for a row are too few: two rows share a line of three and a gap. Row 0 stands at 0, row 7 at 12. The frame takes two pixels at the edge.
+    assert px[205] == NIGHT.lane && px[209] == NIGHT.lane && px[210] != NIGHT.lane && px[229] != NIGHT.lane && px[230] == NIGHT.lane
+    assert px[1320] == NIGHT.lane && px[1359] == NIGHT.lane && px[1360] != NIGHT.lane && px[1397] != NIGHT.lane
+    // The rows between them and below are empty.
+    for y in [4u64, 5, 6, 8, 9, 10, 16, 17] { for x in 2..98u64 { assert px[y*100 + x] == NIGHT.lane } }
+}
+
+test "a song leaves nothing of the old picture behind: not between rows, not below the last one" {
+    for scale in [1.0f64, 1.5, 2.0] {
+        for first in [0.0f64, 0.4] {
+            let w = (200.0*scale).to_u32()
+            let n = w.to_u64()*w.to_u64()
+            let f = orng.field.field(orng.field.axis(0.0, 200.0, 32.0, 12.0, 0.0), orng.field.axis(0.0, 200.0, 5.0, 27.3, first))
+            let one = Vec.filled(n, 0x000000u32)
+            let two = Vec.filled(n, 0xffffffu32)
+            { let q = orng.draw.canvas(mut one[..], w, w, scale, 0, 0, w, w); ground(mut q, POSTER, f, .None, 4.0) }
+            { let q = orng.draw.canvas(mut two[..], w, w, scale, 0, 0, w, w); ground(mut q, POSTER, f, .None, 4.0) }
+            for i in 0..n { assert one[i] == two[i] }
+        }
+    }
+}
+
+test "a clip under others shows its name where it can be read, and nowhere under them" {
+    let clips: Vec<orng.field.Clip> = [orng.field.Clip { id: 1, row: 0, start: 0.0, long: 40.0 }, orng.field.Clip { id: 2, row: 0, start: 3.0, long: 7.0 }, orng.field.Clip { id: 3, row: 0, start: 26.0, long: 4.0 }]
+    let f = orng.field.field(orng.field.axis(0.0, 400.0, 40.0, 10.0, 0.0), orng.field.axis(0.0, 40.0, 1.0, 40.0, 0.0))
+    // From the end of clip 2 to the start of clip 3.
+    let a = free(f, clips[..], [0u32, 1, 2], 0, .None, .None)
+    assert a.x == 100.0 && a.w == 160.0
+    // Clip 2 lies on clip 1 and keeps all of its own room. The chosen clip lies on top of both.
+    let b = free(f, clips[..], [0u32, 1, 2], 1, .None, .None)
+    assert b.x == 30.0 && b.w == 70.0
+    let c = free(f, clips[..], [0u32, 1, 2], 1, .Some(1), .Some(0))
+    assert c.w < 8.0
+    assert free(f, clips[..], [0u32, 1, 2], 0, .Some(1), .Some(0)).w == 400.0
+}
+
+// The slow way: every other clip of the row in the order of their starts.
+fn slowly(f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], k: u64, chosen: Option<u32>) -> (f64, f64) {
+    let view = f.area()
+    let c = clips[seen[k].to_u64()]
+    let end = f.x.pos(c.start + c.long).min(view.x + view.w)
+    let at = f.x.pos(c.start).max(view.x)
+    if end - at < 8.0 || is(chosen, c.id) { return (view.x, view.w) }
+    let best = (at, 0.0f64)
+    for i in 0..seen.len() {
+        let o = clips[seen[i].to_u64()]
+        if o.row != c.row || i == k || (i < k && !is(chosen, o.id)) { continue }
+        if o.start >= c.start + c.long || best.1 >= CLEAR { break }
+        let x = f.x.pos(o.start).min(end)
+        if x - at > best.1 { best = (at, x - at) }
+        at = at.max(f.x.pos(o.start + o.long))
+    }
+    if best.1 < CLEAR && end - at > best.1 { best = (at, end - at) }
+    best
+}
+
+test "the quick way to a free place finds the same as the slow one" {
+    let f = orng.field.field(orng.field.axis(50.0, 600.0, 256.0, 9.0, 20.0), orng.field.axis(0.0, 120.0, 3.0, 40.0, 0.0))
+    let s = 5u64
+    for round in 0..40u64 {
+        let clips: Vec<orng.field.Clip> = []
+        for i in 0..60u32 {
+            s = (s*1103515245 + 12345) % 2147483648
+            let a = s/65536
+            clips.push(orng.field.Clip { id: i, row: i % 3, start: (a % 100).to_f64(), long: 1.0 + (a/100 % (if round % 2 == 0 { 40 } else { 9 })).to_f64() })
+        }
+        let seen = orng.field.index(clips[..], 3).seen(clips[..], f)
+        let chosen: Option<u32> = if round % 3 == 0 { .None } else { .Some((round % 60).to_u32()) }
+        let top = lies(clips[..], seen[..], chosen)
+        for k in 0..seen.len() {
+            let a = free(f, clips[..], seen[..], k, chosen, top)
+            let b = slowly(f, clips[..], seen[..], k, chosen)
+            assert a.x == b.0 && a.w == b.1
+        }
+    }
+}
+
+test "a sounding clip has the playhead's color on its edge, a silent one has not" {
+    for l in [NIGHT, PAPER, POSTER, PRINT, ENAMEL, CREAM] {
+        let clips: Vec<orng.field.Clip> = [orng.field.Clip { id: 1, row: 0, start: 1.0, long: 6.0 }, orng.field.Clip { id: 2, row: 0, start: 10.0, long: 6.0 }]
+        let f = orng.field.field(orng.field.axis(0.0, 200.0, 20.0, 10.0, 0.0), orng.field.axis(0.0, 40.0, 1.0, 40.0, 0.0))
+        let px = Vec.filled(8000, 0u32)
+        { let c = orng.draw.canvas(mut px[..], 200, 40, 1.0, 0, 0, 200, 40); song(mut c, l, f, clips[..], [0u32, 1], .None, .None, 2.0, 4.0, { (_r: u32) -> u32 => l.hue(1) }, { (_c: orng.field.Clip) -> Words => Words { names: ["Clip"], more: "" } }) }
+        assert px[200 + 50] == l.head && px[200 + 130] != l.head
+    }
+}
+
+test "the value under a finger is the value the slider shows" {
+    let a = zoom_area(orng.hands.area(0.0, 0.0, 1200.0, 60.0))
+    assert at_slider(a, a.x) == 0.0 && at_slider(a, a.x + a.w) == 1.0 && at_slider(a, a.x + a.w*0.5) == 0.5
+}
+
+test "overlapping clips painted one column at a time equal the whole picture" {
+    let clips: Vec<orng.field.Clip> = [orng.field.Clip { id: 1, row: 0, start: 0.0, long: 19.0 }, orng.field.Clip { id: 2, row: 0, start: 3.3, long: 7.0 }, orng.field.Clip { id: 3, row: 0, start: 12.0, long: 4.0 }]
+    let f = orng.field.field(orng.field.axis(0.0, 200.0, 20.0, 10.0, 0.0), orng.field.axis(0.0, 30.0, 1.0, 30.0, 0.0))
+    let one = Vec.filled(6000, 0u32)
+    let two = Vec.filled(6000, 0u32)
+    let paint = 0u32
+    { let c = orng.draw.canvas(mut one[..], 200, 30, 1.0, 0, 0, 200, 30); song(mut c, PAPER, f, clips[..], [0u32, 1, 2], .None, .None, 13.0, 4.0, { (_r: u32) -> u32 => hue(1) }, { (c: orng.field.Clip) -> Words => Words { names: ["Clip ${c.id}"], more: "8 bars" } }) }
+    while paint < 200 {
+        { let c = orng.draw.canvas(mut two[..], 200, 30, 1.0, paint, 0, paint + 1, 30); song(mut c, PAPER, f, clips[..], [0u32, 1, 2], .None, .None, 13.0, 4.0, { (_r: u32) -> u32 => hue(1) }, { (c: orng.field.Clip) -> Words => Words { names: ["Clip ${c.id}"], more: "8 bars" } }) }
+        paint = paint + 1
+    }
+    for i in 0..6000u64 { assert one[i] == two[i] }
+}
+
+test "a header covers all of its area and nothing else, and the knob of its slider stands under the finger" {
+    let a = orng.hands.area(20.0, 10.0, 760.0, 60.0)
+    let z = zoom_area(a)
+    for v in [0.0f64, 0.1, 0.5, 0.9, 1.0] {
+        let px = Vec.filled(64000, 0x123456u32)
+        { let q = orng.draw.canvas(mut px[..], 800, 80, 1.0, 0, 0, 800, 80); header(mut q, POSTER, a, 150.0, Head { name: "Song", place: "34", under: ("beat 3", "of 64"), title: "Clip 1", about: ["Track 1"], color: .None }) }
+        for i in 0..64000u64 {
+            let x = i % 800
+            let y = i/800
+            assert (px[i] == 0x123456) != (x >= 20 && x < 780 && y >= 10 && y < 70)
+        }
+        { let q = orng.draw.canvas(mut px[..], 800, 80, 1.0, 0, 0, 800, 80); slider(mut q, POSTER, z, "Zoom", "8 bars", v, false, false) }
+        // The knob is ink: its first and last pixel five rows above the middle.
+        let from = 800u64
+        let to = 0u64
+        for x in z.x.to_u64()..(z.x + z.w).ceil().to_u64() { if px[35*800 + x] == POSTER.ink { from = std.num.min(from, x); to = std.num.max(to, x + 1) } }
+        assert (at_slider(z, (from + to).to_f64()*0.5) - v).abs() < 0.01
+    }
+}

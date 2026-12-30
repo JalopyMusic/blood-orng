@@ -1,0 +1,133 @@
+namespace orng.panel
+
+// A small bright display behind glass. It has its own pixels: the caller
+// draws cols by rows 0xRRGGBB values and the panel shows them at any size,
+// with the grid between pixels when you are close enough to see it.
+// x, y, w, h are the lit area in millimetres.
+@derive(Copy)
+pub struct Display { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub cols: u64, pub rows: u64 }
+
+pub fn Display.bounds(d: Display) -> (f64, f64, f64, f64) { (d.x, d.y, d.x + d.w, d.y + d.h) }
+
+// brightness 0 is switched off, 1 is full.
+pub fn Display.paint(d: Display, mut px: [u32], v: View, clip: Rect, light: Light, frame: [u32], brightness: f64) {
+    if px.len() != v.w*v.h || frame.len() != d.cols*d.rows || d.cols == 0 || d.rows == 0 { return }
+    let area = v.cover(d.x, d.y, d.x + d.w, d.y + d.h, clip)
+    let pixel = 1.0 / v.scale
+    let per_x = d.cols.to_f64()/d.w
+    let per_y = d.rows.to_f64()/d.h
+    // Screen pixels per display pixel.
+    let zoom = v.scale/per_x
+    let grid = ramp(2.2, 4.0, zoom)
+    let line = 0.10*zoom + 0.35
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            let glow = orng.draw.Ink { r: 0.0, g: 0.0, b: 0.0 }
+            if grid > 0.0 {
+                let u = (x - d.x)*per_x
+                let w = (y - d.y)*per_y
+                let lamp = d.at(frame, u, w)
+                let ex = (0.5 - (u.fract() - 0.5).abs())*zoom
+                let ey = (0.5 - (w.fract() - 0.5).abs())*zoom
+                let open = (ex.min(ey)/line).min(1.0)
+                glow = lamp.scaled(1.0 - grid*0.55*(1.0 - open))
+            } else {
+                // Smaller than life: each screen pixel shows the fair average
+                // of every display pixel under it, so thin letters stay whole.
+                let u0 = ((x - d.x)*per_x - 0.5/zoom).max(0.0)
+                let u1 = ((x - d.x)*per_x + 0.5/zoom).min(d.cols.to_f64())
+                let w0 = ((y - d.y)*per_y - 0.5/zoom).max(0.0)
+                let w1 = ((y - d.y)*per_y + 0.5/zoom).min(d.rows.to_f64())
+                let total = 0.0
+                let r = w0.to_u64()
+                while r.to_f64() < w1 && r < d.rows {
+                    let tall = (r.to_f64() + 1.0).min(w1) - r.to_f64().max(w0)
+                    let c = u0.to_u64()
+                    while c.to_f64() < u1 && c < d.cols {
+                        let share = ((c.to_f64() + 1.0).min(u1) - c.to_f64().max(u0))*tall
+                        glow = glow.plus(orng.draw.ink(frame[r*d.cols + c]).scaled(share))
+                        total = total + share
+                        c = c + 1
+                    }
+                    r = r + 1
+                }
+                if total > 0.0 { glow = glow.scaled(1.0/total) }
+            }
+            // The glass: the frame shades the upper left edge, the lamp leaves a
+            // soft band across it, and black is never quite black.
+            let inset = (x - d.x).min(y - d.y)
+            let shade = 1.0 - 0.45*ramp(1.1, 0.0, inset)
+            let band = (x - d.x)/d.w*0.9 - (y - d.y)/d.h
+            let glare = 0.030*ramp(0.25, 0.45, band)*ramp(0.80, 0.55, band) + 0.012*ramp(0.0, 1.0, band)
+            let out = glow.scaled(brightness*shade).lifted(0.004 + glare)
+            px[row*v.w + col] = out.pack()
+        }
+    }
+}
+
+fn Display.at(d: Display, frame: [u32], u: f64, w: f64) -> orng.draw.Ink {
+    let c = std.num.min(u.max(0.0).to_u64(), d.cols - 1)
+    let r = std.num.min(w.max(0.0).to_u64(), d.rows - 1)
+    orng.draw.ink(frame[r*d.cols + c])
+}
+
+// Lettering made of the display's own pixels: the same strokes as the printed
+// legends, one display pixel wide times size. x, y is the top left corner.
+pub fn dots(mut frame: [u32], cols: u64, text: str, x: u64, y: u64, size: u64, colour: u32) {
+    if cols == 0 || size == 0 { return }
+    let rows = frame.len()/cols
+    let bytes: [u8] = text
+    let left = x
+    for i in 0..bytes.len() {
+        let ch = upper(bytes[i])
+        let marks: [u8] = strokes(ch)
+        let j = 0u64
+        while j + 3 < marks.len() {
+            if marks[j] == 32 {
+                j = j + 1
+                continue
+            }
+            let ax = (marks[j] - 48).to_i64()
+            let ay = (marks[j + 1] - 48).to_i64()
+            let bx = (marks[j + 2] - 48).to_i64()
+            let by = (marks[j + 3] - 48).to_i64()
+            let steps = std.num.max((bx - ax).abs(), (by - ay).abs())*size.to_i64()
+            for s in 0..=steps {
+                let px = left.to_i64() + ax*size.to_i64() + if steps == 0 { 0 } else { (bx - ax)*size.to_i64()*s/steps }
+                let py = y.to_i64() + ay*size.to_i64() + if steps == 0 { 0 } else { (by - ay)*size.to_i64()*s/steps }
+                for oy in 0..size {
+                    for ox in 0..size {
+                        let fx = px.to_u64() + ox
+                        let fy = py.to_u64() + oy
+                        if px >= 0 && py >= 0 && fx < cols && fy < rows { frame[fy*cols + fx] = colour }
+                    }
+                }
+            }
+            j = j + 4
+        }
+        left = left + if ch == 73 || ch == 49 || ch == 46 || ch == 58 { 4*size } else { 6*size }
+    }
+}
+
+// How many display pixels wide dots() makes a text, to centre it or to set
+// it from the right.
+pub fn dots_width(text: str, size: u64) -> u64 {
+    let bytes: [u8] = text
+    let wide = 0u64
+    for i in 0..bytes.len() {
+        let ch = upper(bytes[i])
+        wide = wide + if ch == 73 || ch == 49 || ch == 46 || ch == 58 { 4*size } else { 6*size }
+    }
+    if wide > size { wide - size } else { 0 }
+}
+
+// A filled box of display pixels.
+pub fn block(mut frame: [u32], cols: u64, x: u64, y: u64, w: u64, h: u64, colour: u32) {
+    if cols == 0 { return }
+    let rows = frame.len()/cols
+    for r in y..std.num.min(y + h, rows) {
+        for c in x..std.num.min(x + w, cols) { frame[r*cols + c] = colour }
+    }
+}

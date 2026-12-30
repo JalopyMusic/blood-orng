@@ -1,0 +1,6 @@
+Package {
+    name: "orng.song"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.draw" }, Dep { name: "orng.hands" }, Dep { name: "orng.field" }]
+}

@@ -1,0 +1,33 @@
+namespace orng.song
+
+/// A wave from a recording of any length. `first` is the frame at the left edge of `a`, `per` frames go into a point.
+/// `read` gives the peak of a stretch, see orng.field.Peaks. It is asked once for every column of pixels painted now.
+/// Closer than one frame to a pixel the wave becomes a line through its samples.
+pub fn wave(mut p: orng.draw.Canvas, a: orng.hands.Area, view: orng.hands.Area, first: f64, per: f64, frames: u64, color: u32, alpha: f64, read: (u64, u64) -> orng.field.Peak) {
+    let q = p.only(orng.field.cut(a, view))
+    if a.h <= 0.0 || !(per > 0.0) { return }
+    let mid = a.y + a.h*0.5
+    let half = a.h*0.5
+    let was: Option<(f64, f64)> = .None
+    // Start one column early to know what the first one joins.
+    let (left, _top, right, _bottom) = q.damage()
+    let col = left.to_i64() - 1
+    while col < right.to_i64() {
+        let from = first + (col.to_f64()/q.scale - a.x)*per
+        let to = from + per/q.scale
+        col = col + 1
+        if to <= 0.0 || (col.to_f64() - 0.5)/q.scale < a.x { continue }
+        if from >= frames.to_f64() { break }
+        let i = from.max(0.0).floor().to_u64()
+        let k = read(i, std.num.max(to.ceil().to_u64(), i + 1))
+        // Join what the last column showed, so that steep parts have no holes.
+        let low = k.low.to_f64()
+        let high = k.high.to_f64()
+        if was is .Some(w) { low = low.min(w.1); high = high.max(w.0) }
+        was = .Some((k.low.to_f64(), k.high.to_f64()))
+        let top = mid - high.min(1.0)*half
+        let end = (mid - low.max(-1.0)*half).max(top + q.hair())
+        if col - 1 < left.to_i64() { continue }
+        q.fill(orng.hands.area((col - 1).to_f64()/q.scale, top, q.hair(), end - top), 0.0, color, alpha)
+    }
+}

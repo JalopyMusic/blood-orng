@@ -1,0 +1,48 @@
+namespace device.compressor
+
+// Holdfast, a compressor: five values, one meter. A lit dial in a deep frame beside the name, five knobs on a painted field.
+
+const NAMES: [str; 5] = ["Threshold", "Ratio", "Attack", "Release", "Makeup"]
+const METER: u32 = 1000 // a reading, not a value: any ID that no value has
+
+/// Name, meter and the field of the knobs. The list and the painter both use it.
+/// The name stands beside the dial, so the case is full from edge to edge.
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let all = orng.hands.area(0.0, 0.0, w, h).inset(22.0)
+    let (top, field) = all.top((all.h*0.46).min(all.w*0.36), 14.0)
+    let (name, meter) = top.left((top.w*0.30).max(150.0), 16.0)
+    (name, meter, field)
+}
+
+/// Every value the way a person reads it.
+fn words(i: u64, v: f64) -> str {
+    let x = real(i, v)
+    match i { 1 => "${device.fixed(x, 1)}:1", 2 => "${device.fixed(x, 1)} ms", 3 => "${device.fixed(x, 0)} ms", _ => "${device.fixed(x, 1)} dB" }
+}
+
+/// What a value from 0 to 1 means: dB, ratio or milliseconds. Let the sound ask here too, then words and sound cannot differ.
+pub fn real(i: u64, v: f64) -> f64 {
+    match i { 0 => v*60.0 - 60.0, 1 => 20.0f64.pow(v), 2 => 0.1*1000.0f64.pow(v), 3 => 10.0*100.0f64.pow(v), _ => v*24.0 }
+}
+
+fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (_name, meter, knobs) = split(w, h)
+    let all: Vec<orng.hands.Control> = [orng.hands.dial(i.to_u32(), NAMES[i], words(i, values[i]), knobs.inset(10.0).cell(NAMES.len(), 1, 8.0, i, 0), values[i]) for i in 0..NAMES.len()]
+    all.push(orng.hands.control(METER, .Meter, "Gain reduction", "0 to 24 dB", meter, 0.0))
+    all
+}
+
+fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = device.THEME
+    device.case(mut c, t)
+    let all = c.area()
+    let (name, meter, field) = split(all.w, all.h)
+    let (title, under) = name.inset(6.0).top(name.h*0.34, 4.0)
+    c.text("Holdfast", title, title.h*0.78, .Bold, .Left, t.ink)
+    c.text("COMPRESSOR", under.top(t.normal*1.6, 0.0).0, t.normal, .Bold, .Left, t.quiet)
+    device.plate(mut c, field, t)
+    device.reduction(mut c, meter, live[0], 24.0, t)
+    for i in 0..at.len() { if at[i].role == .Dial { device.knob(mut c, at[i], h, t.field()) } }
+}
+
+pub fn window() -> orng.window.Window { orng.window.Window { width: 760.0, height: 460.0, values: [0.7f64, 0.463, 0.667, 0.54, 0.0], items, paint, local: true } }

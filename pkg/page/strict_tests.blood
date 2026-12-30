@@ -1,0 +1,272 @@
+namespace orng.page
+
+// What a strict caller asks of a page. Each number in `faults` is one thing that once went wrong.
+
+test "strict: a removed thing, a second finger, a menu and a shrinking window lose no end and join nothing" {
+    let faults = 0u64
+    let d = a_room()
+    let (x,y) = d.mid(100)
+    d.pull(x,y,96.0,0.0,true)
+    d.send(ev(.Release,0,x+96.0,y))
+    if d.v[60] != 1.0 || d.v[61] != 1.0 || d.v[11] != 2.0 { faults += 1 }
+    d.letter(127)
+    if d.v[10] != 0.0 || d.on().0 == 100 { faults += 2 }
+    d.key(.Right)
+    if d.v[3] == 0.0 || d.on().0 != d.v[3].to_u32()+99 { faults += 4 }
+    let g = a_room()
+    let (ax,ay) = g.mid(socket_id(1,false))
+    let (bx,by) = g.mid(socket_id(2,true))
+    g.pull(ax,ay,bx-ax,by-ay,false)
+    g.v[10] = 0.0
+    g.send(ev(.Release,0,bx,by))
+    if g.v[42] != 0.0 { faults += 8 }
+    let t = a_room()
+    t.send(ev(.Press,1,300.0,450.0))
+    t.send(ev(.Press,2,400.0,450.0))
+    t.send(ev(.Move,2,520.0,450.0))
+    if t.v[2] <= 0.34 { faults += 16 }
+    t.send(ev(.Cancel,2,520.0,450.0))
+    let zoom = t.v[2]
+    t.send(ev(.Move,1,490.0,450.0))
+    if t.v[2] != zoom { faults += 32 }
+    let m = a_room()
+    m.send(ev(.Press,1,x,y)); m.send(ev(.Move,1,x+96.0,y))
+    let (mx,my) = m.mid(4)
+    m.send(ev(.Press,2,mx,my))
+    m.send(ev(.Release,1,x+96.0,y))
+    m.key(.Escape)
+    if m.v[60] != m.v[61] { faults += 64 }
+    let z = a_room()
+    z.pull(x,y,96.0,0.0,false)
+    z.v[10] = 0.0
+    z.send(ev(.Release,0,x+96.0,y))
+    if z.v[60] != z.v[61] || z.v[11] != 1.0 { faults += 128 }
+    let b = a_room()
+    b.pull(x,y,96.0,0.0,false)
+    b.h = 100.0
+    b.send(ev(.Release,0,x+96.0,y))
+    b.h = 600.0
+    if b.v[60] != b.v[61] { faults += 256 }
+    assert faults == 0
+}
+fn reroute(mut p: Page) {
+    let mode = p.live[1]
+    let new = p.live[0] > 0.0
+    let t = [Thing { id:1,x:1.0,y:1.0,name:"Source",outs:["Out"],color:if new && mode == 1.0 { .Some(0xff0000) } else { .Some(0x00a0ff) } },
+             Thing { id:2,x:5.0,y:1.0,name:"First",ins:["In"] },
+             Thing { id:3,x:5.0,y:3.0,name:"Last",ins:["In"] }]
+    let z = if new && mode == 0.0 { 3u32 } else { 2u32 }
+    let b = Board { sound:true,cell:60.0,chosen:if new && mode == 2.0 { .Some(2) } else { .Some(1) },..board(20.0,10.0) }
+    p.head(Head { name:"Route" })
+    let _ = p.board(b,t,[Wire {from:1,to:z}])
+}
+
+test "strict: a rerouted cable, another color and another choice are painted again from live alone" {
+    let failures = 0u64
+    let ui = Vec.filled(MEMORY,0.0f64)
+    let v = [0.0f64]
+    for mode in 0..4u64 {
+        let was = [0.0f64,mode.to_f64()]
+        let now = [1.0f64,mode.to_f64()]
+        let px = Vec.filled(700*400,0u32)
+        let fresh = px.clone()
+        paint(mut px[..],700,400,1.0,v,was,ui[..],{ (mut p: Page) -> () => reroute(mut p) })
+        paint(mut fresh[..],700,400,1.0,v,now,ui[..],{ (mut p: Page) -> () => reroute(mut p) })
+        if mode < 3 { assert px[..] != fresh[..] }
+        for a in changed(700.0,400.0,v,was,now,ui[..],{ (mut p: Page) -> () => reroute(mut p) }) {
+            paint_part(mut px[..],700,400,1.0,a,v,now,ui[..],{ (mut p: Page) -> () => reroute(mut p) })
+        }
+        if px[..] != fresh[..] { failures += 1u64 << mode }
+    }
+    assert failures == 0
+}
+
+test "strict: numbers that are none, cables to nothing, focus after Delete" {
+    let faults = 0u64
+    let d = a_room()
+    let live = [0.0f64]
+    assert focus(mut d.ui[..],mut d.v[..],live,d.w,d.h,100,-1,{ (mut p: Page) -> () => room(mut p) })
+    assert d.on().0 == 100 && d.letter(127)
+    if d.on().0 == 100 { faults += 1 }
+    if !d.key(.Right) || d.v[3] != 2.0 { faults += 2 }
+    if d.on().0 != 101 { faults += 4 }
+    let g = a_room()
+    g.v[40] = 1.0; g.v[41] = 2.0; g.v[42] = 1.0
+    g.v[10] = 0.0
+    for c in g.list() { if c.id == socket_id(2,true) && c.words == "Connected" { faults += 8 } }
+    let px = Vec.filled(900*600,0u32)
+    paint(mut px[..],900,600,1.0,g.v[..],live,g.ui[..],{ (mut p: Page) -> () => room(mut p) })
+    let m = a_room()
+    let (mx,my) = m.mid(4)
+    m.click(mx,my)
+    assert m.list().len() == 4
+    m.w = 240.0; m.h = 100.0
+    let over = false
+    for c in m.list() { if c.area.x + c.area.w > m.w || c.area.y + c.area.h > m.h { over = true } }
+    if over { faults += 16 }
+    paint(mut px[..],240,100,1.0,m.v[..],live,m.ui[..],{ (mut p: Page) -> () => room(mut p) })
+    if !m.key(.Escape) { faults += 32 }
+    let a = a_room()
+    let (x,y) = a.mid(100)
+    a.send(ev(.Press,0,x,y))
+    a.send(ev(.Move,0,std.f64.NAN,y))
+    a.send(ev(.Move,0,x,std.f64.INFINITY))
+    a.send(ev(.CancelAll,0,0.0,0.0))
+    if a.v[60] != a.v[61] || a.v[11] != 1.0 || a.v[12] != 1.0 { faults += 64 }
+    for n in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY] {
+        if adjust(mut a.ui[..],mut a.v[..],live,a.w,a.h,2,n,{ (mut p: Page) -> () => room(mut p) }) { faults += 128; break }
+        a.wheel(x,y,n,n,0)
+    }
+    for n in a.v { if !n.is_finite() { faults += 256; break } }
+    for n in a.ui { if !n.is_finite() { faults += 512; break } }
+    let t = a_room()
+    let (tx,ty) = t.mid(100)
+    t.click(tx,ty); t.letter(127); t.key(.Right)
+    if t.v[3] != 2.0 { faults += 1024 }
+    if t.on().0 == 9999 { faults += 2048 }
+    assert faults == 0
+}
+
+test "strict: what was taken away stays away, a button clicks once, a cable comes back on Cancel" {
+    let faults = 0u64
+    let d = desk()
+    let a = d.at(8,-1)
+    let (x,y) = (a.x+a.w*0.5,a.y+a.h*0.5)
+    d.send(ev(.Press,0,x,y))
+    d.send(ev(.Move,0,x+50.0,y))
+    assert d.v[42] == 1.0
+    d.v[10] = 0.0; d.v[3] = -1.0
+    d.send(ev(.Move,0,x+90.0,y))
+    d.send(ev(.Release,0,x+90.0,y))
+    if d.v[10] != 0.0 { faults += 1 }
+    if d.v[43] != 1.0 { faults += 2 }
+    let b = desk()
+    b.v[3] = 0.0
+    let c = b.at(40,-1)
+    let (u,z) = (c.x+c.w*0.5,c.y+c.h*0.5)
+    b.send(ev(.Press,0,u,z)); b.send(ev(.Release,0,u,z)); b.send(ev(.Release,0,u,z))
+    if b.v[41] != 1.0 { faults += 4 }
+    b.send(ev(.Press,0,u,z)); b.send(ev(.CancelAll,0,u,z)); b.send(ev(.Release,0,u,z))
+    if b.v[41] != 1.0 { faults += 8 }
+    let m = a_room()
+    let (mx,my) = m.mid(4)
+    m.click(mx,my)
+    m.w = 200.0; m.h = 70.0
+    let over = false
+    for option in m.list() { if option.area.x >= m.w || option.area.y >= m.h { over = true } }
+    if over { faults += 16 }
+    if !m.key(.Escape) { faults += 32 }
+    let t = a_room()
+    let (tx,ty) = t.mid(100)
+    t.pull(tx,ty,96.0,0.0,false)
+    t.send(ev(.Release,0,std.f64.NAN,ty))
+    if t.v[11] != 1.0 || t.v[12] != 1.0 { faults += 64 }
+    if t.v[60] != t.v[61] { faults += 128 }
+    let g = a_room()
+    let (ax,ay) = g.mid(socket_id(1,false))
+    let (bx,by) = g.mid(socket_id(2,true))
+    g.pull(ax,ay,bx-ax,by-ay,true)
+    g.pull(bx,by,42.0,32.0,false)
+    g.send(ev(.Cancel,0,bx+42.0,by+32.0))
+    if g.v[42] != 1.0 { faults += 256 }
+    assert faults == 0
+}
+
+test "strict: a release at no place ends the edit where it began, and nothing joins from a thing that is gone" {
+    let t = a_room()
+    let (x, y) = t.mid(100)
+    t.pull(x, y, 96.0, 0.0, false)
+    t.send(ev(.Release, 0, std.f64.NAN, y))
+    assert t.v[11] == 1.0 && t.v[60] == 1.0 && t.v[61] == 1.0
+    let m = a_room()
+    m.send(ev(.Press, 1, x, y))
+    m.send(ev(.Move, 1, x + 96.0, y))
+    let (mx, my) = m.mid(4)
+    assert m.send(ev(.Press, 2, mx, my)) && m.list().len() > 4
+    m.send(ev(.Release, 1, x + 96.0, y))
+    assert m.v[60] == 1.0 && m.v[61] == 1.0 && m.v[11] == 2.0
+    let d = desk()
+    let a = d.at(8, -1)
+    d.send(ev(.Press, 0, a.x + a.w*0.5, a.y + 8.0))
+    d.send(ev(.Move, 0, a.x + a.w*0.5 + 60.0, a.y + 8.0))
+    d.h = 90.0
+    d.send(ev(.Release, 0, a.x + a.w*0.5 + 60.0, a.y + 8.0))
+    assert d.v[42] == 1.0 && d.v[43] == 1.0 && d.v[9] == 2.0
+}
+
+test "board: a cable pulled off and put back where it was changes nothing, let go in the air it is cut" {
+    let d = a_room()
+    let (ax, ay) = d.mid(socket_id(1, false))
+    let (bx, by) = d.mid(socket_id(2, true))
+    d.pull(ax, ay, bx - ax, by - ay, true)
+    d.send(ev(.Press, 0, bx, by))
+    d.send(ev(.Move, 0, bx + 40.0, by + 60.0))
+    assert d.v[42] == 1.0
+    for c in d.list() { if c.id == socket_id(2, true) { assert c.words == "Free" } }
+    d.send(ev(.Move, 0, bx, by))
+    d.send(ev(.Release, 0, bx, by))
+    assert d.v[42] == 1.0 && d.v[45] == 0.0
+    d.pull(bx, by, 20.0, 200.0, true)
+    assert d.v[42] == 0.0 && d.v[45] == 0.0
+}
+
+test "board: put back on its input a cable is not even told, and one that somebody else took away meanwhile stays away" {
+    let d = a_room()
+    let (bx, by) = d.mid(socket_id(2, true))
+    // In the second place, the first one is free: cut and joined again it would lie in the first.
+    d.v[43] = 1.0
+    d.v[44] = 2.0
+    d.v[45] = 1.0
+    d.pull(bx, by, 40.0, 60.0, false)
+    d.send(ev(.Move, 0, bx, by))
+    d.send(ev(.Release, 0, bx, by))
+    assert d.v[45] == 1.0 && d.v[42] == 0.0
+    d.pull(bx, by, 40.0, 60.0, false)
+    d.v[45] = 0.0
+    let (cx, cy) = d.mid(socket_id(3, true))
+    d.send(ev(.Move, 0, cx, cy))
+    d.send(ev(.Release, 0, cx, cy))
+    assert d.v[42] == 0.0 && d.v[45] == 0.0
+}
+
+test "strict: a menu does not open while a scroll handle is held, and a pointer at no place moves no block" {
+    let d = a_room()
+    let side = BW - 8.0
+    d.send(ev(.Press, 1, side, 300.0))
+    let was = d.v[1]
+    let (mx, my) = d.mid(4)
+    assert d.send(ev(.Press, 2, mx, my)) && d.list().len() > 4
+    d.send(ev(.Release, 2, mx, my))
+    d.send(ev(.Move, 1, side, 400.0))
+    assert d.v[1] > was
+    d.send(ev(.Release, 1, side, 400.0))
+    let now = d.v[1]
+    d.send(ev(.Move, 1, side, 200.0))
+    assert d.v[1] == now
+    let s = desk()
+    let a = s.at(12, -1)
+    let (x, y) = (a.x + a.w*0.5, a.y + 8.0)
+    assert !s.send(ev(.Press, 0, std.f64.NAN, y))
+    s.send(ev(.Press, 0, x, y))
+    s.send(ev(.Move, 0, x + 60.0, y))
+    let start = s.v[13]
+    assert start > 12.0 && !s.send(ev(.Move, 0, std.f64.NAN, y)) && s.v[13] == start
+    s.send(ev(.Release, 0, x, std.f64.INFINITY))
+    assert s.v[42] == 1.0 && s.v[43] == 1.0 && s.v[13] == 12.0
+}
+
+test "strict: a release, a cancel and a cancel of all end the edit also when a number they do not need is none" {
+    let failures = 0u64
+    for phase in [orng.hands.Phase.Release,.Cancel,.CancelAll] {
+        let d = a_room()
+        let (x,y) = d.mid(100)
+        d.pull(x,y,96.0,0.0,false)
+        assert d.v[60] == 1.0 && d.v[61] == 0.0
+        let _ = d.send(orng.hands.Event { phase,x,y,dx:std.f64.NAN })
+        if d.v[61] == 0.0 { failures += 1 }
+        d.send(ev(.Move,0,x+96.0,y))
+        d.send(ev(.Release,0,x+96.0,y))
+        if d.v[11] != 1.0 { failures += 8 }
+    }
+    assert failures == 0
+}

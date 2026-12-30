@@ -1,0 +1,409 @@
+namespace orng.panel
+
+// The parts a hardware panel is made of. All sizes are millimetres, all of
+// them take the same lamp, and each one is a plain value: change a field and
+// paint again. bounds() is everything a part can change, shadow and spilled
+// light included: that is the rectangle to repaint when it changes.
+
+// A rubber pad. Say how big, what colour the rubber is, and how it is lit:
+//   Pad.square(10.0, 10.0, 14.0).lit(orng.draw.ink(0xff7a1a), 1.0)
+// The light runs round the edge and fills the face as it gets stronger.
+// press is 0 untouched to 1 fully down: the pad sinks and its shadow shrinks.
+@derive(Copy)
+pub struct Pad {
+    pub x: f64, pub y: f64, pub w: f64, pub h: f64,
+    pub corner: f64,
+    pub rise: f64,
+    // Width of the rounded shoulder and reach of the spilled light. square()
+    // sets both from the size, so a small step pad is not all edge.
+    pub edge: f64,
+    pub spill: f64,
+    pub rubber: Material,
+    pub glow: orng.draw.Ink,
+    pub level: f64,
+    pub press: f64,
+}
+
+pub fn Pad.square(x: f64, y: f64, size: f64) -> Pad {
+    Pad {
+        x, y, w: size, h: size, corner: size*0.09,
+        rise: (size*0.075).min(1.5), edge: (size*0.085).min(1.7).max(0.2), spill: (size*0.095).min(1.9).max(0.5),
+        rubber: rubber(0xa3a5a4), glow: orng.draw.ink(0), level: 0.0, press: 0.0,
+    }
+}
+
+pub fn Pad.lit(p: Pad, glow: orng.draw.Ink, level: f64) -> Pad { Pad { glow, level, ..p } }
+
+pub fn Pad.pressed(p: Pad, press: f64) -> Pad { Pad { press: press.max(0.0).min(1.0), ..p } }
+
+pub fn Pad.shape(p: Pad) -> Shape { boxed(p.x, p.y, p.w, p.h, p.corner) }
+
+pub fn Pad.bounds(p: Pad) -> (f64, f64, f64, f64) {
+    let m = p.spill.max(p.rise*0.43*1.6 + 0.8)
+    (p.x - m, p.y - m, p.x + p.w + m, p.y + p.h + m)
+}
+
+pub fn Pad.paint(p: Pad, mut px: [u32], v: View, clip: Rect, light: Light) {
+    p.body(mut px, v, clip, light)
+    p.shine(mut px, v, clip)
+}
+
+// The rubber alone, unlit. A panel can keep resting pads in its still layer
+// and call only shine when the light changes.
+pub fn Pad.body(p: Pad, mut px: [u32], v: View, clip: Rect, light: Light) {
+    if v.touch(p.bounds(), clip).empty() { return }
+    let down = p.press
+    let rise = p.rise*(1.0 - 0.72*down)
+    let body = Relief {
+        shape: p.shape(), rise, edge: p.edge, crown: 0.10 - 0.18*down, cast: rise*0.43,
+        material: Material { tint: p.rubber.tint.scaled(1.0 - 0.12*down), ..p.rubber },
+    }
+    body.paint(mut px, v, clip, light)
+}
+
+// The light alone, over a body that is already painted.
+// A pad's rubber with its lamp on: the lamp's colour comes through, and the
+// grey of the rubber gives way a little. A stronger colour looks like
+// coloured glass and flattens the bevels.
+fn shone(under: orng.draw.Ink, glow: orng.draw.Ink, amount: f64) -> orng.draw.Ink {
+    under.scaled(1.0 - 0.45*amount).plus(glow.scaled(amount))
+}
+
+pub fn Pad.shine(p: Pad, mut px: [u32], v: View, clip: Rect) {
+    if p.level <= 0.0 || px.len() != v.w*v.h { return }
+    let area = v.touch(p.bounds(), clip)
+    if area.empty() { return }
+    let pixel = 1.0 / v.scale
+    let shape = p.shape()
+    let mid = shape.centre()
+    let reach = (p.w.min(p.h)/2.0).max(0.001)
+    // Away from the shoulder the light depends on the place alone: no
+    // distance to the edge, no rim, no spill.
+    let deep = p.edge*1.7 + 0.75*pixel
+    let far = 1.0/(2.0*reach*reach)
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        let top = shape.inner(y, deep)
+        let from = if top.0 > top.1 { area.x1 } else { std.num.max(pos((top.0 - v.left)*v.scale + 0.5).ceil().to_u64(), area.x0) }
+        let to = if top.0 > top.1 { area.x1 } else { std.num.min(pos((top.1 - v.left)*v.scale - 0.5).floor().to_u64(), area.x1) }
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            let i = row*v.w + col
+            if col >= from && col < to {
+                let out = ((x - mid.0)*(x - mid.0) + (y - mid.1)*(y - mid.1))*far
+                let amount = p.level*0.72*(1.0 - 0.38*unit(out))
+                // shone(), written out on the stored pixel: its channels are roots of light.
+                let keep = (1.0 - 0.45*amount)/65025.0
+                let add = amount
+                let t = spread(col, row)
+                let was = px[i]
+                let r = ((was >> 16) & 255).to_f64()
+                let g = ((was >> 8) & 255).to_f64()
+                let b = (was & 255).to_f64()
+                px[i] = ((unit(r*r*keep + p.glow.r*add).sqrt()*255.0 + t).to_u32() << 16) | ((unit(g*g*keep + p.glow.g*add).sqrt()*255.0 + t).to_u32() << 8) | (unit(b*b*keep + p.glow.b*add).sqrt()*255.0 + t).to_u32()
+                continue
+            }
+            let d = shape.distance(x, y)
+            if d > p.spill { continue }
+            let inside = unit(0.5 - d*v.scale)
+            let under = unpack(px[i])
+            if inside > 0.0 {
+                // The lamp sits under the middle of the pad and shines through
+                // the rubber: brightest there, a little less toward the
+                // corners, and the thin shoulder lets some more through.
+                let rim = ramp(-p.edge*1.7, -p.edge*0.1, d)
+                let out = ((x - mid.0)*(x - mid.0) + (y - mid.1)*(y - mid.1))/(2.0*reach*reach)
+                let amount = p.level*(0.72*(1.0 - 0.38*unit(out)) + 0.28*rim*rim)
+                under = under.over(shone(under, p.glow, amount), inside)
+            }
+            if inside < 1.0 {
+                let away = pos(d)/(p.spill*0.4)
+                under = under.plus(p.glow.scaled(p.level*0.55*(1.0 - inside)*ramp(p.spill*0.97, p.spill*0.47, d)/(1.0 + away*away*away)))
+            }
+            px[i] = put(under, col, row)
+        }
+    }
+}
+
+// A hard key in its socket, with lettering that is lit from behind.
+// level 0 leaves the letters dark, about 0.3 reads as "available", 1 as "on".
+// Write two lines as "REC|HITS". bar adds a lamp across the lower edge.
+@derive(Copy)
+pub struct Key {
+    pub x: f64, pub y: f64, pub w: f64, pub h: f64,
+    pub cap: Material,
+    pub glow: orng.draw.Ink,
+    pub level: f64,
+    pub press: f64,
+    pub bar: bool,
+    // The bar's colour when it is not the lettering's: 0 takes glow.
+    pub bar_glow: u32 = 0,
+    // true for a bright cap: the word is printed dark on it, and the lamp
+    // behind brightens the whole cap instead of the letters.
+    pub printed: bool = false,
+    // The tallest a capital may be, so that a row of keys is lettered in one
+    // size; 0 lets each key take what its cap has room for.
+    pub letter: f64 = 0.0,
+    // The paint of a printed word: dark by default, white on a strong colour.
+    pub print: u32 = 0x140f0a,
+}
+
+pub fn Key.shape(k: Key) -> Shape { boxed(k.x, k.y, k.w, k.h, 1.1*(k.w.min(k.h)/7.9).min(1.0)) }
+
+pub fn Key.bounds(k: Key) -> (f64, f64, f64, f64) { (k.x - 1.8, k.y - 1.8, k.x + k.w + 1.8, k.y + k.h + 1.8) }
+
+pub fn Key.paint(k: Key, mut px: [u32], v: View, clip: Rect, light: Light, word: str) {
+    k.seat(mut px, v, clip, light)
+    k.letters(mut px, v, clip, word)
+}
+
+// Socket and cap without lettering: what a panel can keep in its still layer
+// for keys at rest.
+pub fn Key.seat(k: Key, mut px: [u32], v: View, clip: Rect, light: Light) {
+    if v.touch(k.bounds(), clip).empty() { return }
+    // Socket, corner and travel follow the key's size up to a full-size key.
+    let u = (k.w.min(k.h)/7.9).min(1.0)
+    let socket = Relief { shape: boxed(k.x - 0.7*u, k.y - 0.7*u, k.w + 1.4*u, k.h + 1.4*u, 1.6*u), rise: -0.8*u, edge: 0.4*u, crown: 0.0, cast: 0.5*u, material: satin(0x101113) }
+    socket.paint(mut px, v, clip, light)
+    let down = k.press.max(0.0).min(1.0)
+    let rise = 1.3*u*(1.0 - 0.75*down)
+    let cap = Relief {
+        shape: boxed(k.x, k.y, k.w, k.h, 1.1*u), rise, edge: 0.6*u, crown: 0.03, cast: rise*0.4,
+        material: Material { tint: k.cap.tint.scaled(1.0 - 0.14*down), ..k.cap },
+    }
+    cap.paint(mut px, v, clip, light)
+}
+
+// The lettering and the lamp bar, as lit as level says.
+pub fn Key.letters(k: Key, mut px: [u32], v: View, clip: Rect, word: str) {
+    if v.touch(k.bounds(), clip).empty() { return }
+    let room = if k.bar { k.h - 2.6 } else { k.h }
+    let bytes: [u8] = word
+    let cut = bytes.len()
+    for i in 0..bytes.len() { if bytes[i] == 124 { cut = i } }
+    let two = cut < bytes.len()
+    // A cut at the bar leaves two whole words; should it ever not, the word is printed as it came.
+    let first = if two { std.text.from_utf8_slice(bytes[..cut]) catch { std.Malformed { .. } => word.clone() } } else { word.clone() }
+    let second = if two { std.text.from_utf8_slice(bytes[cut + 1..]) catch { std.Malformed { .. } => word.clone() } } else { "" }
+    let lines = if two { 2.0 } else { 1.0 }
+    let widest = measure(first, 1.0).max(measure(second, 1.0)).max(0.001)
+    let tall = if k.letter > 0.0 { k.letter } else { room*0.30 }
+    let size = tall.min(room*0.70/(lines*1.5 - 0.5)).min(k.w*0.88/widest)
+    let level = k.level.max(0.0).min(1.0)
+    let dark = orng.draw.ink(0x1b1d20)
+    // Printed lettering is dark paint on the cap, thin until the key is lit.
+    // Lit lettering is the lamp behind the cap shining through the letters.
+    let paint = orng.draw.ink(k.print)
+    // Pale paint covers fully; dark paint is thin until the lamp behind the cap is on.
+    let covers = if paint.r + paint.g + paint.b > k.cap.tint.r + k.cap.tint.g + k.cap.tint.b { 0.94 + 0.06*level } else { 0.62 + 0.38*level }
+    let colour = if k.printed { k.cap.tint.over(paint, covers) } else { dark.over(k.glow, 0.40 + 0.60*level.sqrt()) }
+    if k.printed && level > 0.5 { fill(mut px, v, clip, boxed(k.x + 0.5, k.y + 0.5, k.w - 1.0, k.h - 1.0, 0.8), k.glow, 0.20*level) }
+    let mid = k.x + k.w/2.0
+    let top = k.y + room/2.0 - (lines*size + (lines - 1.0)*size*0.5)/2.0 + if k.bar { 0.25 } else { 0.0 }
+    if !k.printed && level > 0.5 && px.len() == v.w*v.h && !clip.empty() {
+        // The light spills a little round the letters, never past the cap.
+        let c = pen(mut px, v, clip)
+        let cap = c.only(orng.hands.area(k.x + 0.4 - v.left, k.y + 0.4 - v.top, k.w - 0.8, k.h - 0.8))
+        let wide = widest*size
+        let high = lines*size + (lines - 1.0)*size*0.5
+        cap.glow(orng.hands.area(mid - wide/2.0 - v.left, top + size*0.1 - v.top, wide, high - size*0.2), size*0.4, size*0.8, k.glow.pack(), 0.20*level)
+    }
+    print(mut px, v, clip, first, mid, top + size, size, .Middle, colour, 0.12)
+    if two { print(mut px, v, clip, second, mid, top + size*2.5, size, .Middle, colour, 0.12) }
+    if k.bar {
+        let glow = if k.bar_glow == 0 { k.glow } else { orng.draw.ink(k.bar_glow) }
+        let lamp = Lamp { x: k.x + 2.4, y: k.y + k.h - 1.95, w: k.w - 4.8, h: 0.8, glow, level: k.level }
+        lamp.paint(mut px, v, clip)
+    }
+}
+
+// A knob seen from above: a cone that widens to its foot, small ribs round
+// the foot, a coloured cap and a raised bar that shows where it points.
+// turn 0 is fully left, 1 fully right, 270 degrees between them.
+@derive(Copy)
+pub struct Knob {
+    pub x: f64, pub y: f64,
+    pub r: f64,          // radius at the foot
+    pub top: f64,        // radius of the top, as a share of r
+    pub height: f64,
+    pub body: Material,
+    pub cap: orng.draw.Ink,
+    pub bar: orng.draw.Ink,
+    pub ribs: u64,
+    // false for a wheel that turns without end: no bar, the ribs show the turn.
+    pub pointer: bool,
+    pub turn: f64,
+    // A finger dent in the top, as a share of the radius: it goes round with
+    // the turn, so a wheel without a bar still shows that it turns. 0 for none.
+    pub dent: f64 = 0.0,
+}
+
+pub fn Knob.shape(k: Knob) -> Shape { disc(k.x, k.y, k.r) }
+
+pub fn Knob.bounds(k: Knob) -> (f64, f64, f64, f64) {
+    let m = k.cast()*1.45 + 0.8
+    (k.x - k.r - 2.6, k.y - k.r - 2.6, k.x + k.r + m, k.y + k.r + m)
+}
+
+// How far the shadow lies from the knob: half its height under a soft lamp,
+// never more than its own size.
+fn Knob.cast(k: Knob) -> f64 { (k.height*0.5).min(k.r*0.8) }
+
+pub fn Knob.paint(k: Knob, mut px: [u32], v: View, clip: Rect, light: Light) {
+    if px.len() != v.w*v.h { return }
+    let area = v.touch(k.bounds(), clip)
+    if area.empty() { return }
+    let pixel = 1.0 / v.scale
+    let m = k.body
+    let rest = m.rest(light)
+    let rt = k.r*k.top
+    let wall = (k.height/(k.r - rt)).min(1.5)
+    let flatten = 1.0 / (light.x*light.x + light.y*light.y).sqrt().max(0.001)
+    let cast = k.cast()
+    let sx = -light.x*flatten*cast
+    let sy = -light.y*flatten*cast
+    let soft = cast*0.45 + pixel
+    // A wheel without a bar counts whole turns and never stops.
+    let angle = if k.pointer { (k.turn.max(0.0).min(1.0)*270.0 - 135.0)*std.f64.PI/180.0 } else { k.turn.fract()*std.f64.TAU }
+    let ax = angle.sin()
+    let ay = -angle.cos()
+    let bar_half = k.r*0.115
+    let bar_from = -rt*0.28
+    let bar_to = rt*1.12
+    let ribs = k.ribs.to_f64()
+    let rib_fade = if k.ribs == 0 { 0.0 } else { ramp(1.6, 3.2, std.f64.TAU*k.r/ribs*v.scale) }
+    let gain = light.gain(k.x, k.y)
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            let dx = x - k.x
+            let dy = y - k.y
+            let len = (dx*dx + dy*dy).sqrt()
+            let d = len - k.r
+            let i = row*v.w + col
+            let cover = unit(0.5 - d*v.scale)
+            let under = unpack(px[i])
+            if cover < 1.0 {
+                let sd = ((dx - sx)*(dx - sx) + (dy - sy)*(dy - sy)).sqrt() - k.r
+                let shade = 0.56*ramp(soft, -soft, sd)
+                let near = pos(d)/0.5
+                under = under.scaled((1.0 - shade)*(1.0 - 0.45/(1.0 + near*near)*ramp(2.5, 1.0, d)))
+            }
+            if cover > 0.0 {
+                let gx = if len > 0.0001 { dx/len } else { 0.0 }
+                let gy = if len > 0.0001 { dy/len } else { 0.0 }
+                let tx = 0.0
+                let ty = 0.0
+                let tint = m.tint
+                // Along the bar and across it, in the knob's own turn.
+                let along = dx*ax + dy*ay
+                let across = dy*ax - dx*ay
+                let reach = along.max(bar_from).min(bar_to)
+                let bd = ((along - reach)*(along - reach) + across*across).sqrt() - bar_half
+                if len > rt {
+                    // The cone, rolled over at the top and at the foot.
+                    let s = (len - rt)/(k.r - rt)
+                    let roll = ramp(0.0, 0.12, s)*ramp(1.0, 0.86, s)
+                    let slope = wall*roll
+                    let rib = if s > 0.5 { (ribs*(std.f64.atan2(dx, -dy) - angle)).cos()*0.55*rib_fade*ramp(0.5, 0.62, s)*ramp(1.0, 0.9, s) } else { 0.0 }
+                    tx = gx*slope - gy*rib
+                    ty = gy*slope + gx*rib
+                } else {
+                    // The top: a pale rim, then the cap set a little into it.
+                    let inset = rt*0.80
+                    let step = ramp(inset + 0.25, inset - 0.05, len)
+                    tint = m.tint.over(k.cap, step)
+                    let lip = ramp(0.3, 0.0, (len - inset).abs())*0.5
+                    tx = -gx*lip
+                    ty = -gy*lip
+                }
+                let top = Material { tint, ..m }.lit(light, tx, ty, rest).scaled(gain)
+                // The bar stands up: light on its lamp side, shade behind it.
+                if k.pointer && bd < 0.6 {
+                    let bsd = (((along - reach) - (sx*ax + sy*ay)*0.25)*((along - reach) - (sx*ax + sy*ay)*0.25) + (across - (sy*ax - sx*ay)*0.25)*(across - (sy*ax - sx*ay)*0.25)).sqrt() - bar_half
+                    top = top.scaled(1.0 - 0.35*ramp(0.35, -0.2, bsd))
+                    let bcover = unit(0.5 - bd*v.scale)
+                    if bcover > 0.0 {
+                        let edge = ramp(-0.35, 0.0, bd)
+                        let nx = if bd > -bar_half + 0.001 { (across*(-ay) + (along - reach)*ax) } else { 0.0 }
+                        let ny = if bd > -bar_half + 0.001 { (across*ax + (along - reach)*ay) } else { 0.0 }
+                        let nl = (nx*nx + ny*ny).sqrt().max(0.0001)
+                        let face = Material { tint: k.bar, ..m }.lit(light, nx/nl*edge*0.9, ny/nl*edge*0.9, rest).scaled(gain)
+                        top = top.over(face, bcover)
+                    }
+                }
+                under = under.over(top, cover)
+            }
+            px[i] = put(under, col, row)
+        }
+    }
+    if k.dent > 0.0 {
+        let a = k.turn.fract()*std.f64.TAU
+        let out = k.r*k.top*0.56
+        let size = k.r*k.dent
+        let dent = Relief { shape: disc(k.x + out*a.sin(), k.y - out*a.cos(), size), rise: -0.55, edge: size*0.9, crown: 0.0, cast: size*0.35, material: Material { tint: k.cap, ..k.body } }
+        dent.paint(mut px, v, clip, light)
+    }
+}
+
+// A fader: a slot with a cap that slides. value 0 is the bottom, 1 the top.
+@derive(Copy)
+pub struct Fader {
+    pub x: f64, pub y: f64, pub travel: f64,
+    pub cap_w: f64, pub cap_h: f64,
+    pub cap: Material,
+    pub value: f64,
+}
+
+pub fn Fader.bounds(f: Fader) -> (f64, f64, f64, f64) {
+    // The cap stands 5 mm high: its shadow reaches 6.9 mm, wherever it is.
+    let m = 6.9
+    (f.x - f.cap_w/2.0 - m, f.y - f.cap_h/2.0 - m, f.x + f.cap_w/2.0 + m, f.y + f.travel + f.cap_h/2.0 + m)
+}
+
+pub fn Fader.paint(f: Fader, mut px: [u32], v: View, clip: Rect, light: Light) {
+    if v.touch(f.bounds(), clip).empty() { return }
+    let slot = Relief { shape: boxed(f.x - 1.3, f.y - f.cap_h/2.0 + 1.0, 2.6, f.travel + f.cap_h - 2.0, 1.0), rise: -2.5, edge: 0.5, crown: 0.0, cast: 1.2, material: satin(0x0a0a0b) }
+    slot.paint(mut px, v, clip, light)
+    let cy = f.y + f.travel*(1.0 - f.value.max(0.0).min(1.0))
+    // Two halves that slope up to a ridge across the middle, where the finger sits.
+    let cap = Relief { shape: boxed(f.x - f.cap_w/2.0, cy - f.cap_h/2.0, f.cap_w, f.cap_h, 0.9), rise: 5.0, edge: 1.3, crown: 0.0, cast: 3.8, material: f.cap }
+    cap.paint(mut px, v, clip, light)
+    let ridge = Relief { shape: boxed(f.x - f.cap_w/2.0 + 0.5, cy - 0.9, f.cap_w - 1.0, 1.8, 0.5), rise: 1.0, edge: 0.8, crown: 0.0, cast: 0.5, material: f.cap }
+    ridge.paint(mut px, v, clip, light)
+}
+
+// A small lamp behind the panel: a meter segment, a status light.
+@derive(Copy)
+pub struct Lamp { pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub glow: orng.draw.Ink, pub level: f64 }
+
+pub fn Lamp.bounds(l: Lamp) -> (f64, f64, f64, f64) { (l.x - 1.4, l.y - 1.4, l.x + l.w + 1.4, l.y + l.h + 1.4) }
+
+// True when two millimetre boxes share any area.
+pub fn overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool { a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 }
+
+pub fn Lamp.paint(l: Lamp, mut px: [u32], v: View, clip: Rect) {
+    if px.len() != v.w*v.h { return }
+    let area = v.touch(l.bounds(), clip)
+    if area.empty() { return }
+    let pixel = 1.0 / v.scale
+    let shape = boxed(l.x, l.y, l.w, l.h, l.h.min(l.w)*0.3)
+    let dark = l.glow.scaled(0.035).lifted(0.006)
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            let d = shape.distance(x, y)
+            let i = row*v.w + col
+            let inside = unit(0.5 - d*v.scale)
+            let under = unpack(px[i])
+            if inside > 0.0 { under = under.over(dark.plus(l.glow.scaled(l.level)), inside) }
+            if inside < 1.0 && l.level > 0.0 {
+                let away = pos(d)/0.55
+                under = under.plus(l.glow.scaled(l.level*0.32*(1.0 - inside)*ramp(1.35, 0.5, d)/(1.0 + away*away*away)))
+            }
+            px[i] = under.pack()
+        }
+    }
+}

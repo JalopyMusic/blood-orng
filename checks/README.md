@@ -43,6 +43,7 @@ blood build firstbounce.main --release --offline --frozen -o build/firstbounce &
 | Program | What must be true |
 | --- | --- |
 | fmcarry | 32 FM voices drawn together match seven drawn one by one. `late` plants a wrong note end and must fail |
+| patch | A hand pulls four cables and moves a box. The cables are there, the box lies in its new place and not on top of another. From `orng.page` |
 | padandknob | A knob is dragged and a pad struck. Each is painted, and nothing beside it changes. From `orng.draw` and `orng.hands` |
 | host | Prints the last block of a render with latency, from `orng.hosting` |
 | midicable | A clock byte in the middle of a note, then a question from a device |

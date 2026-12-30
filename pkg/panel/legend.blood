@@ -1,0 +1,95 @@
+namespace orng.panel
+
+// Printed lettering. Every letter is a few straight strokes on a grid four
+// wide and six high, drawn as distances, so it is sharp at any size.
+// cap is the height of a capital in millimetres. x is the left edge, the
+// middle or the right edge of the text for Left, Middle and Right.
+@derive(Copy)
+pub enum Align { Left, Middle, Right }
+
+pub fn legend(mut px: [u32], v: View, clip: Rect, text: str, x: f64, baseline: f64, cap: f64, align: Align, colour: orng.draw.Ink) {
+    print(mut px, v, clip, text, x, baseline, cap, align, colour, 0.12)
+}
+
+// Inter's capital letter is this share of its size.
+const CAP: f64 = 0.7275
+
+// The same with the weight chosen: 0.09 and more prints bold, as the names on
+// a device are, less prints regular. The letters are Inter from orng.draw:
+// capitals, small letters, digits. Below 16 pixels they stand on whole rows.
+pub fn print(mut px: [u32], v: View, clip: Rect, text: str, x: f64, baseline: f64, cap: f64, align: Align, colour: orng.draw.Ink, weight: f64) {
+    if px.len() != v.w*v.h || clip.empty() || text.len() == 0 { return }
+    let size = cap/CAP
+    let face = if weight >= 0.09 { orng.draw.Weight.Bold } else { orng.draw.Weight.Regular }
+    let wide = orng.draw.width(text, size, face)
+    let left = match align {
+        Align.Left => x,
+        Align.Middle => x - wide/2.0,
+        Align.Right => x - wide,
+    }
+    if v.cover(left - cap, baseline - cap*1.5, left + wide + cap, baseline + cap*0.5, clip).empty() { return }
+    let c = pen(mut px, v, clip)
+    c.write(text, left - v.left, baseline - v.top, size, face, colour.pack())
+}
+
+// How wide print sets these words in bold, in millimetres.
+pub fn measure(text: str, cap: f64) -> f64 { orng.draw.width(text, cap/CAP, orng.draw.Weight.Bold) }
+
+// The stroke letters below are what a small display shows in its own pixels
+// (dots in glass.blood): capitals, digits and a few marks on a grid of 6.
+fn upper(c: u8) -> u8 { if c >= 97 && c <= 122 { c - 32 } else { c } }
+
+fn advance(c: u8) -> f64 {
+    if c == 73 || c == 49 || c == 46 || c == 58 { return 3.3 }
+    if c == 32 { return 3.0 }
+    5.5
+}
+
+fn strokes(c: u8) -> str {
+    match c {
+        65 => "0602 0220 2042 4246 0444",
+        66 => "0006 0030 3041 4142 4233 3303 3344 4445 4536 3606",
+        67 => "4130 3010 1001 0105 0516 1636 3645",
+        68 => "0006 0030 3041 4145 4536 3606",
+        69 => "0006 0040 0333 0646",
+        70 => "0006 0040 0333",
+        71 => "4130 3010 1001 0105 0516 1636 3645 4543 4323",
+        72 => "0006 4046 0343",
+        73 => "1016",
+        74 => "4045 4536 3616 1605",
+        75 => "0006 4003 0346",
+        76 => "0006 0646",
+        77 => "0600 0023 2340 4046",
+        78 => "0600 0046 4640",
+        79 => "1030 3041 4145 4536 3616 1605 0501 0110",
+        80 => "0600 0030 3041 4142 4233 3303",
+        81 => "1030 3041 4145 4536 3616 1605 0501 0110 2446",
+        82 => "0600 0030 3041 4142 4233 3303 2346",
+        83 => "4130 3010 1001 0102 0213 1333 3344 4445 4536 3616 1605",
+        84 => "0040 2026",
+        85 => "0005 0516 1636 3645 4540",
+        86 => "0026 2640",
+        87 => "0016 1623 2336 3640",
+        88 => "0046 4006",
+        89 => "0023 4023 2326",
+        90 => "0040 4006 0646",
+        48 => "1030 3041 4145 4536 3616 1605 0501 0110",
+        49 => "0110 1016",
+        50 => "0110 1030 3041 4142 4206 0646",
+        51 => "0110 1030 3041 4142 4233 3313 3344 4445 4536 3616 1605",
+        52 => "3036 3004 0444",
+        53 => "4000 0003 0333 3344 4445 4536 3616 1605",
+        54 => "4130 3010 1001 0105 0516 1636 3645 4544 4433 3303",
+        55 => "0040 4016",
+        56 => "1030 3041 4142 4233 3313 1302 0201 0110 3344 4445 4536 3616 1605 0504 0413",
+        57 => "0516 1636 3645 4541 4130 3010 1001 0102 0213 1343",
+        45 => "0343",
+        43 => "0343 2125",
+        47 => "0640",
+        46 => "1616",
+        58 => "1212 1515",
+        60 => "4003 0346",
+        62 => "0043 4306",
+        _ => "",
+    }
+}

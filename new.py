@@ -13,7 +13,7 @@ parser.add_argument("--maker", help="four letters or digits with a capital: your
                     "Made from the vendor name if left out")
 parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell"), default="starter",
                     help="what to copy: the gain effect (default), an effect with one Mix knob, or the echo in examples/stairwell")
-parser.add_argument("--look", choices=("cream", "enamel", "poster", "print"),
+parser.add_argument("--look", choices=("cream", "device", "enamel", "poster", "print"),
                     help="a compressor with a finished window in this look, instead of --from. pkg/looks/README.md shows them")
 args = parser.parse_args()
 if args.look and args.base != "starter":
@@ -25,7 +25,7 @@ if source in target.parents or target == source:
     parser.error("Choose a directory outside this workspace.")
 if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
-if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "pictures", "cream", "enamel", "poster", "print"):
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "pictures", "cream", "device", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
 if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+){2,}", args.identifier):
     parser.error("Use a reverse-domain identifier such as com.example.myfx.")
@@ -59,7 +59,8 @@ old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "exampl
 moved = {}
 if args.look:
     look = f"pkg/looks/{args.look}"
-    for folder in ("pkg/draw", "pkg/hands", "pkg/window", "pkg/referee"):
+    parts = ["pkg/draw", "pkg/hands", "pkg/window", "pkg/referee"] + (["pkg/panel"] if args.look == "device" else [])
+    for folder in parts:
         files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                         if p.suffix == ".blood" and p.name[0] != "." and not p.name.endswith("_tests.blood"))
     files.append("pkg/draw/OFL-Inter.txt")
@@ -91,7 +92,7 @@ def transform(path, text):
             parser.error("Expected one vendor name.")
         return text.replace('b"Jalopy Music"', f'b"{args.vendor}"')
     if path == "workspace.blood":
-        more = ', "pkg/draw", "pkg/hands", "pkg/window", "pkg/referee", "look", "pictures"' if args.look else ""
+        more = "".join(f', "{p}"' for p in [*parts, "look", "pictures"]) if args.look else ""
         return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "starter", "check", "hear"' + more + "]", text)
     if path == "look.sh":
         return once(text, "pkg=dualgain", "pkg=" + name)

@@ -1,0 +1,367 @@
+namespace orng.page
+
+/// The name of a row, and its color: rows with the same `group` look alike.
+pub struct Row { pub name: str, pub group: u64 = 0 }
+
+/// One thing that lies in a row from `start`, `long` units of yours. A note, a clip, a cue, a scene, a word.
+pub struct Block {
+    pub id: u32                 // your number for it
+    pub row: u32
+    pub start: f64
+    pub long: f64
+    pub name: str               // stands on it when there is room, and in the head
+    pub words: str              // the rest, as you would say it: "bar 12, half a bar". In the head, and for screen readers
+    pub short: str = ""         // the name on a narrow block
+    pub color: Option<u32> = .None // 0xRRGGBB, else the color of its row
+    pub level: f64 = 0.0        // 0 to 1, its bar below when `Sheet.level` has a name
+    pub said: str = ""          // the level in words, else percent
+    pub control: Option<u32> = .None // ID in the list of controls, else `id`
+    pub lever: Option<u32> = .None   // ID of its bar in that list, else `id` + 1000000
+}
+
+/// Rows and time, with everything around them: row names or piano keys, ruler, scroll handle, overview, playhead, and a
+/// strip of bars below. Scrolls with wheel, trackpad and fingers, zooms, chooses and drags blocks and both their ends.
+pub struct Sheet {
+    pub rows: Vec<Row> = []
+    pub keys: u64 = 0           // so many piano keys instead of rows, the highest is `top`
+    pub top: u32 = 127
+    pub hue: u64 = 3            // the color of what lies on the keys, a place in the look's `hues`
+    pub total: f64              // how long it is, in your units
+    pub unit: f64 = 1.0         // so many of your units get one number in the ruler: 16 sixteenths a bar, 60 seconds a minute
+    pub parts: f64 = 4.0        // and a number is divided into so many parts by fine lines
+    pub first: u64 = 1          // the first number
+    pub clock: bool = false     // your unit is a second: the ruler says 1:05 instead of a number
+    pub step: f64 = 1.0         // blocks go in steps of this many units, 0 for free
+    pub keep: f64 = 1.0         // the shortest block
+    pub trim: bool = true       // the ends can be pulled
+    pub high: f64 = 26.0        // least height of a row in points. Few rows share all the height
+    pub near: f64 = 1.0         // at the closest zoom so many numbers fill the width
+    pub across: Option<u32> = .None // where in `p.v` the scroll stands, 0 at the beginning, 1 at the end
+    pub down: Option<u32> = .None
+    pub zoom: Option<u32> = .None   // where the zoom stands, 0 for everything, 1 for the closest. Give a slider the same ID
+    pub open: f64 = 0.4         // the zoom at first, when it has no place in `p.v`
+    pub add: bool = false       // a click on an empty place asks for a new block: `.Add`
+    pub level: str = ""         // the name of the bars below: "Velocity", "Loudness". Without a name there are none
+    pub now: f64 = -1.0         // the playhead in your units, below 0 for none
+    pub chosen: Option<u32> = .None // the `id` of the chosen block
+    pub hint: str = "Click one to choose it" // in the head while nothing is chosen
+}
+
+/// What the hand did. You change your numbers: the sheet never does. The first and the last of a drag are `.Begin` and
+/// `.End`, for one step of undo.
+@derive(Copy, Eq)
+pub enum Do {
+    Choose // `id` is chosen now
+    Clear  // nothing is
+    Begin
+    Place  // put `id` at `row` and `start`, `long`
+    Level  // give `id` this `level`
+    End
+    Add    // put a new block at `row` and `start`, and choose it
+    Remove // take `id` away: Delete was pressed
+}
+@derive(Copy)
+pub struct Deed { pub what: Do, pub id: u32 = 0, pub row: u32 = 0, pub start: f64 = 0.0, pub long: f64 = 0.0, pub level: f64 = 0.0 }
+
+// The two entries that stand for all blocks and all bars while the keys walk through the window.
+const BLOCKS: u32 = 0xfffffff0
+const BARS: u32 = 0xfffffff1
+
+const RULER: f64 = 28.0
+const RAIL: f64 = 16.0
+const ALL: f64 = 40.0 // the overview with its air
+
+priv struct Plan { f: orng.field.Field, corner: orng.hands.Area, names: orng.hands.Area, ruler: orng.hands.Area, rail: orng.hands.Area, lane: orng.hands.Area, tag: orng.hands.Area, all: orng.hands.Area, foot: orng.hands.Area, used: (f64, f64) }
+
+// The overview shows only the rows in use: on 128 keys most are empty.
+fn small(f: orng.field.Field, used: (f64, f64)) -> orng.field.Field {
+    let many = used.1 - used.0
+    if many >= f.y.total { return f }
+    let from = (f.y.first - used.0).max(0.0).min(many - 1.0)
+    let to = (f.y.first + f.y.fits() - used.0).max(from + 1.0).min(many)
+    // As long as what is seen of them.
+    orng.field.Field { x: f.x, y: orng.field.axis(f.y.at, f.y.long, many, f.y.long/(to - from), from) }
+}
+fn rows_used(s: Sheet, blocks: [Block]) -> (f64, f64) {
+    let all = s.many().to_f64()
+    if s.keys == 0 || blocks.len() == 0 { return (0.0, all) }
+    let low = all
+    let high = 0.0f64
+    for b in blocks { low = low.min(b.row.to_f64()); high = high.max(b.row.to_f64() + 1.0) }
+    ((low - 3.0).max(0.0), (high + 3.0).min(all))
+}
+
+fn Sheet.many(s: Sheet) -> u64 { if s.keys > 0 { s.keys } else { s.rows.len() } }
+fn Sheet.name(s: Sheet, row: u64) -> str {
+    if s.keys > 0 { if row <= s.top.to_u64() { orng.song.pitch(s.top - row.to_u32()) } else { "" } } else if row < s.rows.len() { s.rows[row].name.clone() } else { "" }
+}
+fn Sheet.color(s: Sheet, l: orng.song.Look, row: u32) -> u32 { l.hue(if row.to_u64() < s.rows.len() { s.rows[row.to_u64()].group } else { s.hue }) }
+
+// Everything's place. The field counts in the ruler's numbers, whatever your unit is.
+fn Page.plan(p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block]) -> Plan {
+    let side = 64.0f64
+    if s.keys == 0 {
+        for r in s.rows { side = side.max(orng.draw.width(r.name, p.look.text + 0.5, .Bold) + 46.0) }
+        side = side.max(96.0).min((a.w*0.25).max(96.0))
+        if s.level.len() > 0 { side = side.max(orng.draw.width(s.level, p.look.text, .Bold) + 24.0) }
+    } else if s.level.len() > 0 { side = side.max(orng.draw.width(s.level, p.look.text, .Bold) + 20.0) }
+    let low = if a.h >= 240.0 { ALL } else { 0.0 }
+    let lane = if s.level.len() > 0 { (a.h*0.18).max(60.0).min(130.0) } else { 0.0 }
+    let high = (a.h - RULER - low - lane).max(1.0)
+    let many = s.many().to_f64().max(1.0)
+    let per = if many*s.high <= high { high/many } else { orng.field.even(high, s.high) }
+    let rail = if many*per > high + 0.5 { RAIL } else { 0.0 }
+    let wide = (a.w - side - rail).max(1.0)
+    let total = (s.total/s.unit).max(0.001)
+    let x = orng.field.axis(a.x + side, wide, total, 1.0, 0.0)
+    let y = orng.field.axis(a.y + RULER, high, many, per, 0.0)
+    let zoom = match s.zoom { .Some(id) => p.number(id), .None => if p.s.zoom > 0.0 { p.s.zoom - 1.0 } else { s.open } }
+    x = orng.field.axis(x.at, x.long, total, x.per_zoom(zoom, s.near), 0.0)
+    x = x.at_part(match s.across { .Some(id) => p.number(id), .None => p.s.across })
+    y = y.at_part(match s.down { .Some(id) => p.number(id), .None => p.s.down })
+    let below = a.y + RULER + high
+    Plan {
+        f: orng.field.field(x, y), corner: orng.hands.area(a.x, a.y, side, RULER), names: orng.hands.area(a.x, a.y + RULER, side - 1.0, high),
+        ruler: orng.hands.area(a.x + side, a.y, wide + rail, RULER), rail: orng.hands.area(a.x + a.w - rail, a.y + RULER, rail, high),
+        lane: orng.hands.area(a.x + side, below, wide, lane), tag: orng.hands.area(a.x, below, side - 1.0, lane),
+        all: orng.hands.area(a.x + side, below + lane + 8.0, wide, (low - 14.0).max(0.0)), foot: orng.hands.area(a.x, below + lane, a.w, low), used: rows_used(s, blocks)
+    }
+}
+
+fn Page.show(mut p: Page, s: Sheet, f: orng.field.Field, x: orng.field.Axis, y: orng.field.Axis) {
+    if x.per != f.x.per { let z = x.zoom_of(s.near); if s.zoom is .Some(id) { p.put(id, z) } else { p.s.zoom = z + 1.0 } }
+    if x.first != f.x.first || x.per != f.x.per { if s.across is .Some(id) { p.put(id, x.part()) } else { p.s.across = x.part() } }
+    if y.first != f.y.first { if s.down is .Some(id) { p.put(id, y.part()) } else { p.s.down = y.part() } }
+}
+
+fn lever(b: Block) -> u32 { b.lever ?? (b.id + 1000000) }
+fn said(b: Block) -> str { if b.said.len() > 0 { b.said.clone() } else { "${(b.level*100.0).round().to_i64()}%" } }
+
+/// Paints, lists and works the sheet in all that is left of the window. Returns what the hand did, in order.
+pub fn Page.sheet(mut p: Page, s: Sheet, blocks: [Block]) -> Vec<Deed> {
+    let a = p.rest
+    let deeds: Vec<Deed> = []
+    let small = a.w < 120.0 || a.h < 80.0
+    if !(s.unit > 0.0) || s.many() == 0 { return move deeds }
+    if small {
+        // No room for it now. What was in the hand goes back, so that every edit begun also ends.
+        if p.job != .Act || !(p.s.hold.what != .Nothing || p.s.touch.busy()) { return move deeds }
+        p.e = orng.hands.Event { phase: .CancelAll }
+        p.ask = .Nothing
+        p.turned = .None
+    }
+    let all = p.cut(a.h)
+    p.moving = true
+    let clips: Vec<orng.field.Clip> = []
+    for b in blocks { clips.push(orng.field.Clip { id: b.id, row: b.row, start: b.start/s.unit, long: b.long/s.unit }) }
+    let n = orng.field.index(clips[..], s.many())
+    match p.job {
+        .Paint => { p.draw(s, all, blocks, clips[..], n) }
+        .List => { p.tell(s, all, blocks, clips[..], n) }
+        .Act => { p.act(s, all, blocks, clips[..], n, mut deeds) }
+    }
+    move deeds
+}
+
+fn Page.tell(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: [orng.field.Clip], n: orng.field.Index) {
+    let g = p.plan(s, a, blocks)
+    p.trace_sheet(s, g, a, blocks, clips, n)
+    let some = orng.hands.control(BLOCKS, .Custom, "", "", g.f.area(), 0.0)
+    some.enabled = blocks.len() > 0
+    p.stops.push(some)
+    let bars = orng.hands.control(BARS, .Custom, "", "", g.lane, 0.0)
+    bars.enabled = s.chosen is .Some(_) && s.level.len() > 0
+    p.stops.push(bars)
+    for b in blocks { if s.chosen is .Some(id) && id == b.id { p.here = .Some((b.control ?? b.id, lever(b))) } }
+    for i in n.seen(clips, g.f) {
+        let b = i.to_u64()
+        let at = g.f.visible(clips[b], orng.song.GAP)
+        let row = s.name(blocks[b].row.to_u64())
+        if at.w > 0.0 && at.h > 0.0 { p.list.push(orng.hands.control(blocks[b].control ?? blocks[b].id, .Custom, blocks[b].name, "${blocks[b].words}, $row", at, 0.0)) }
+        if s.level.len() == 0 { continue }
+        let bar = orng.field.cut(orng.song.bar_area(g.lane, g.f.x.pos(clips[b].start), clips[b].long*g.f.x.per), g.lane)
+        if bar.w > 0.0 { p.list.push(orng.hands.control(lever(blocks[b]), .Upright, "${s.level} ${blocks[b].name}", said(blocks[b]), bar, blocks[b].level)) }
+    }
+}
+
+// The bar under a point: the chosen one first, then the nearest across, then the one whose top is nearest.
+fn bar_at(g: Plan, s: Sheet, blocks: [Block], clips: [orng.field.Clip], x: f64, y: f64, target: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let far = 1.0e9f64
+    for i in 0..clips.len() {
+        let b = orng.song.bar_area(g.lane, g.f.x.pos(clips[i].start), clips[i].long*g.f.x.per)
+        let off = (x - b.x - b.w*0.5).abs()
+        if off > (b.w*0.5 + 3.0).max(target*0.5) { continue }
+        let mine = if s.chosen is .Some(id) { id == blocks[i].id } else { false }
+        let d = if mine { -1.0 } else { off.round()*1000.0 + (b.y + b.h*(1.0 - blocks[i].level) - y).abs() }
+        if d < far { far = d; best = .Some(i) }
+    }
+    best
+}
+
+fn Page.act(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: [orng.field.Clip], n: orng.field.Index, mut out: Vec<Deed>) {
+    let e = p.e
+    let g = p.plan(s, a, blocks)
+    let f = g.f
+    // The zoom's own control was moved: what is chosen stays where it is, else the middle does.
+    if p.turned is .Some(t) && s.zoom is .Some(z) && t.0 == z {
+        let old = orng.field.axis(f.x.at, f.x.long, f.x.total, f.x.per_zoom(t.1, s.near), 0.0).at_part(match s.across { .Some(id) => p.number(id), .None => p.s.across })
+        let keep = f.x.at + f.x.long*0.5
+        for c in clips { if s.chosen is .Some(id) && id == c.id { let at = old.pos(c.start); if at >= f.x.at && at <= f.x.at + f.x.long { keep = at } } }
+        let x = old.zoomed(f.x.per, keep)
+        if s.across is .Some(id) { p.put(id, x.part()) } else { p.s.across = x.part() }
+        return
+    }
+    let rules = orng.field.Rules { rows: s.many(), step: s.step/s.unit, keep: s.keep/s.unit, trim: s.trim, least: s.near }
+    if p.asked(s, f, blocks, clips, n, rules, mut out) { return }
+    let h = p.s.hold
+    let ours = h.what != .Nothing && (h.pointer == e.pointer || e.phase == .CancelAll || e.phase == .KeyDown)
+    match e.phase {
+        .Press => {
+            // One edit at a time: while a bar or a scroll handle is held another finger takes nothing.
+            if h.what != .Nothing { p.used = true; return }
+            if e.button > 1 || p.s.touch.busy() { p.touch(s, f, clips, n, rules, mut out); return }
+            if within(g.rail, e.x, e.y) || within(g.foot, e.x, e.y) {
+                p.used = true
+                let t = f.y.thumb(orng.song.HANDLE)
+                let on = e.y >= t.0 && e.y < t.0 + t.1
+                p.s.hold = Hold { what: if within(g.rail, e.x, e.y) { .Rail } else { .Overview }, pointer: e.pointer, from: if on { e.y - t.0 } else { t.1*0.5 } }
+                p.pull(s, g)
+            } else if within(g.lane, e.x, e.y) {
+                if bar_at(g, s, blocks, clips, e.x, e.y, e.target) is .Some(i) {
+                    let b = blocks[i].id
+                    p.used = true
+                    p.s.hold = Hold { what: .Bar, pointer: e.pointer, id: b, from: blocks[i].level, y: e.y }
+                    out.push(Deed { what: .Choose, id: b })
+                    out.push(Deed { what: .Begin, id: b })
+                }
+            } else { p.touch(s, f, clips, n, rules, mut out) }
+        }
+        .Move | .Release | .Cancel | .CancelAll => {
+            if !ours { p.touch(s, f, clips, n, rules, mut out); return }
+            p.used = true
+            if h.what == .Bar {
+                let there = false
+                for b in blocks { if b.id == h.id { there = true } }
+                if e.phase == .Move && there { out.push(Deed { what: .Level, id: h.id, level: (h.from + (h.y - e.y)/(g.lane.h - orng.song.BAR_AIR)).max(0.0).min(1.0) }) }
+                if (e.phase == .Cancel || e.phase == .CancelAll) && there { out.push(Deed { what: .Level, id: h.id, level: h.from }) }
+                if e.phase != .Move { out.push(Deed { what: .End, id: h.id }) }
+            } else if e.phase == .Move { p.pull(s, g) }
+            if e.phase != .Move { p.s.hold = Hold {} }
+        }
+        .KeyDown => {
+            let focus = match orng.hands.focus(p.s.hands) { .Some(m) => m.0, .None => BLOCKS }
+            if e.key is .Tab | .BackTab {
+                if focus < BLOCKS || !p.used { return }
+                // The keys came to the blocks: one of them is chosen from now on, and in view.
+                let to: Option<u64> = .None
+                for i in 0..clips.len() { if s.chosen is .Some(id) && id == clips[i].id { to = .Some(i) } }
+                if to is .None { for i in n.seen(clips, f) { let v = f.visible(clips[i.to_u64()], 0.0); if v.w > 0.0 && v.h > 0.0 { to = .Some(i.to_u64()); break } } }
+                let i = to ?? n.beside(clips, .None, true) ?? return
+                out.push(Deed { what: .Choose, id: clips[i].id })
+                let next = f.reveal(clips[i])
+                p.show(s, f, next.x, next.y)
+            } else if e.key == .Escape && ours {
+                p.used = true
+                if h.what == .Bar { out.push(Deed { what: .Level, id: h.id, level: h.from }); out.push(Deed { what: .End, id: h.id }) }
+                p.s.hold = Hold {}
+            } else if is_delete(e) {
+                if s.chosen is .Some(id) && !p.s.touch.busy() && !ours { p.used = true; out.push(Deed { what: .Remove, id }) }
+            } else if focus == BARS && e.key != .Escape {
+                let by: f64 = if e.key is .Up | .Right { 0.05 } else if e.key is .Down | .Left { -0.05 } else { 0.0 }
+                if by == 0.0 { return }
+                for b in blocks {
+                    if !(s.chosen is .Some(id) && id == b.id) { continue }
+                    p.used = true
+                    let level = (b.level + by).max(0.0).min(1.0)
+                    if level != b.level { out.push(Deed { what: .Begin, id: b.id }); out.push(Deed { what: .Level, id: b.id, level }); out.push(Deed { what: .End, id: b.id }) }
+                }
+            } else if focus == BLOCKS || (e.key == .Escape && !p.used) { p.touch(s, f, clips, n, rules, mut out) }
+        }
+        .Wheel => {
+            if !within(a, e.x, e.y) { return }
+            // Also beside the field: names, ruler and bars move with it.
+            p.e.x = e.x.max(f.x.at).min(f.x.at + f.x.long - 1.0)
+            p.e.y = e.y.max(f.y.at).min(f.y.at + f.y.long - 1.0)
+            p.touch(s, f, clips, n, rules, mut out)
+        }
+        .KeyUp => {}
+    }
+}
+
+// A screen reader goes to a block or a bar, or sets one, or time goes by with a block in the hand. False for an event.
+fn Page.asked(mut p: Page, s: Sheet, f: orng.field.Field, blocks: [Block], clips: [orng.field.Clip], n: orng.field.Index, rules: orng.field.Rules, mut out: Vec<Deed>) -> bool {
+    match p.ask {
+        .Nothing => { return false }
+        .Go { id } => {
+            for i in 0..blocks.len() {
+                let bar = s.level.len() > 0 && lever(blocks[i]) == id
+                if !bar && (blocks[i].control ?? blocks[i].id) != id { continue }
+                out.push(Deed { what: .Choose, id: blocks[i].id })
+                let next = f.reveal(clips[i])
+                p.show(s, f, next.x, next.y)
+                let stop = [orng.hands.control(if bar { BARS } else { BLOCKS }, .Custom, "", "", f.area(), 0.0)]
+                p.used = orng.hands.aim(mut p.s.hands, stop, 0)
+                break
+            }
+        }
+        .Set { id, value } => {
+            for b in blocks {
+                if s.level.len() == 0 || lever(b) != id { continue }
+                p.used = true
+                if value == b.level { break }
+                out.push(Deed { what: .Begin, id: b.id })
+                out.push(Deed { what: .Level, id: b.id, level: value })
+                out.push(Deed { what: .End, id: b.id })
+                break
+            }
+        }
+        .Tick { seconds } => {
+            let deeds: Vec<orng.field.Deed> = []
+            let next = p.s.touch.tick(f, rules, p.e.x, p.e.y, seconds, mut deeds)
+            p.used = next.x.first != f.x.first || next.y.first != f.y.first
+            p.bring(s, f, clips, next, deeds[..], mut out)
+        }
+    }
+    true
+}
+
+// The overview or the scroll handle is in the hand.
+fn Page.pull(mut p: Page, s: Sheet, g: Plan) {
+    let f = g.f
+    if p.s.hold.what == .Rail { p.show(s, f, f.x, f.y.at_thumb(p.e.y - p.s.hold.from, orng.song.HANDLE)); return }
+    let from = g.used.0
+    let to = orng.song.at_window(g.all, small(f, g.used), p.e.x, p.e.y)
+    p.show(s, f, to.x, if g.used.1 - from < f.y.total { f.y.to(from + to.y.first) } else { to.y })
+}
+
+// Everything on the field goes to orng.field. Its answers come back in your units.
+fn Page.touch(mut p: Page, s: Sheet, f: orng.field.Field, clips: [orng.field.Clip], n: orng.field.Index, rules: orng.field.Rules, mut out: Vec<Deed>) {
+    let deeds: Vec<orng.field.Deed> = []
+    let next = p.s.touch.handle(f, clips, n, s.chosen, rules, p.e, mut deeds)
+    if p.s.touch.used { p.used = true }
+    p.bring(s, f, clips, next, deeds[..], mut out)
+}
+fn Page.bring(mut p: Page, s: Sheet, f: orng.field.Field, clips: [orng.field.Clip], next: orng.field.Field, deeds: [orng.field.Deed], mut out: Vec<Deed>) {
+    for d in deeds {
+        let c = d.clip
+        let what = match d.what { .Choose => Do.Choose, .Clear => Do.Clear, .Begin => Do.Begin, .Place => Do.Place, .End => Do.End }
+        if what == .Clear && s.add && p.e.phase == .Release {
+            let grid = if s.step > 0.0 { s.step } else { s.unit/s.parts.max(1.0) }
+            let row = f.y.unit(p.e.y).floor()
+            let at = (f.x.unit(p.e.x)*s.unit/grid + 0.000001).floor()*grid
+            if row >= 0.0 && row < s.many().to_f64() && at >= 0.0 && at < s.total { out.push(Deed { what: .Add, row: row.to_u32(), start: at }) }
+            continue
+        }
+        // Somebody else may have taken it away while it was in the hand. Its edit ends, but nothing puts it back.
+        if what == .Place {
+            let there = false
+            for k in clips { if k.id == c.id { there = true } }
+            if !there { continue }
+        }
+        out.push(Deed { what, id: c.id, row: c.row, start: even_out(c.start*s.unit, s.step), long: even_out(c.long*s.unit, s.step) })
+    }
+    p.show(s, f, next.x, next.y)
+}
+// From the ruler's numbers back to yours, without the last digits a division leaves behind.
+fn even_out(v: f64, step: f64) -> f64 { let n = if step > 0.0 { v/step } else { v }; if (n - n.round()).abs() < 0.000001 { n.round()*(if step > 0.0 { step } else { 1.0 }) } else { v } }

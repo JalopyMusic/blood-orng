@@ -1,0 +1,318 @@
+namespace orng.panel
+
+// What a surface is made of. tint is its colour when it lies flat. gloss is
+// how strong the lamp's reflection is, tight how small (each step halves it),
+// grain how rough the moulding is, mirror how much of the room a polished
+// surface shows as a soft band of light.
+@derive(Copy)
+pub struct Material { pub tint: orng.draw.Ink, pub gloss: f64, pub tight: u32, pub grain: f64, pub mirror: f64 }
+
+// Moulded plastic: a wide soft reflection and a fine texture.
+pub fn plastic(hex: u32) -> Material { Material { tint: orng.draw.ink(hex), gloss: 0.16, tight: 4, grain: 0.035, mirror: 0.0 } }
+
+// Rubber: almost no reflection, it only gets lighter toward the lamp.
+pub fn rubber(hex: u32) -> Material { Material { tint: orng.draw.ink(hex), gloss: 0.05, tight: 2, grain: 0.05, mirror: 0.0 } }
+
+// Metal: a small bright reflection.
+pub fn metal(hex: u32) -> Material { Material { tint: orng.draw.ink(hex), gloss: 0.75, tight: 5, grain: 0.0, mirror: 0.0 } }
+
+// Paint or anodising: smooth, a little shine.
+pub fn satin(hex: u32) -> Material { Material { tint: orng.draw.ink(hex), gloss: 0.22, tight: 4, grain: 0.0, mirror: 0.0 } }
+
+// Glass or polished acrylic: it shows the room.
+pub fn glass(hex: u32) -> Material { Material { tint: orng.draw.ink(hex), gloss: 0.9, tight: 6, grain: 0.0, mirror: 0.035 } }
+
+// The colour of a surface whose normal leans by (tx, ty) from straight up.
+// rest is the reflection a flat surface already has, see Material.rest.
+pub fn Material.lit(m: Material, light: Light, tx: f64, ty: f64, rest: f64) -> orng.draw.Ink {
+    let inv = 1.0 / (tx*tx + ty*ty + 1.0).sqrt()
+    let facing = pos((tx*light.x + ty*light.y + light.z)*inv)
+    let k = (light.ambient + (1.0 - light.ambient)*facing) / (light.ambient + (1.0 - light.ambient)*light.z)
+    let s = pos((tx*light.hx + ty*light.hy + light.hz)*inv)
+    for _ in 0..m.tight { s = s*s }
+    m.tint.scaled(k).lifted(m.gloss*(s - rest))
+}
+
+pub fn Material.rest(m: Material, light: Light) -> f64 {
+    let s = light.hz
+    for _ in 0..m.tight { s = s*s }
+    s
+}
+
+// The band of room light on a polished surface. u and v run 0..1 across it.
+pub fn sweep(u: f64, v: f64) -> f64 {
+    let band = u*0.9 - v
+    // A wide soft window and a thin second one beside it.
+    ramp(0.05, 0.50, band)*ramp(0.95, 0.55, band) + 0.30*ramp(-0.45, -0.25, band)*ramp(-0.05, -0.22, band)
+}
+
+// A shape that stands up from the panel (rise above zero) or is sunk into it
+// (rise below zero). All sizes in millimetres.
+//   edge   width of the rounded shoulder
+//   crown  how much the top bulges (0 flat, 0.2 a soft cushion)
+//   cast   length of the shadow it throws
+@derive(Copy)
+pub struct Relief {
+    pub shape: Shape,
+    pub rise: f64,
+    pub edge: f64,
+    pub crown: f64,
+    pub cast: f64,
+    pub material: Material,
+}
+
+pub fn Relief.raised(shape: Shape, rise: f64, material: Material) -> Relief {
+    Relief { shape, rise, edge: rise.abs().max(0.3), crown: 0.0, cast: rise.abs()*0.9, material }
+}
+
+// The millimetre box this relief can change, shadow included.
+pub fn Relief.bounds(r: Relief) -> (f64, f64, f64, f64) {
+    let b = r.shape.bounds()
+    let m = if r.rise > 0.0 { r.cast*1.6 + 0.8 } else { 0.3 }
+    (b.0 - m, b.1 - m, b.2 + m, b.3 + m)
+}
+
+pub fn Relief.paint(r: Relief, mut px: [u32], v: View, clip: Rect, light: Light) {
+    if px.len() != v.w*v.h { return }
+    let b = r.bounds()
+    let area = v.cover(b.0, b.1, b.2, b.3, clip)
+    if area.empty() { return }
+    let pixel = 1.0 / v.scale
+    let m = r.material
+    let rest = m.rest(light)
+    let c = r.shape.centre()
+    let sb = r.shape.bounds()
+    let half_w = (sb.2 - sb.0)/2.0
+    let half_h = (sb.3 - sb.1)/2.0
+    // The shadow lies away from the lamp.
+    let flatten = 1.0 / (light.x*light.x + light.y*light.y).sqrt().max(0.001)
+    let sx = -light.x*flatten*r.cast
+    let sy = -light.y*flatten*r.cast
+    let soft = r.cast*0.55 + pixel
+    let raised = r.rise > 0.0
+    let lift = if r.rise < 1.5 { r.rise } else { 1.5 }
+    let steep = r.rise.abs()/r.edge * std.f64.HALF_PI
+    let reach = b.2 - sb.2
+    // Texture finer than two pixels would only flicker: let it fade.
+    let grain = m.grain*ramp(0.15, 0.6, 0.14*v.scale)
+    // The flat top is most of every part and needs none of the shoulder's
+    // work: no distance, no shadow, nothing of what lies under it. Which
+    // pixels these are depends on the shape alone, never on the rectangle
+    // being repainted, so a part painted again equals the whole.
+    let deep = (if raised { r.edge } else { r.edge.max(soft + r.cast) }).max(0.75*pixel)
+    let kx = r.crown/half_w
+    let ky = r.crown/half_h
+    let norm = 1.0/(light.ambient + (1.0 - light.ambient)*light.z)
+    // A top without a crown has only as many colours as the grain has
+    // leanings: worked out here, once. The slow fall of the lamp's light is
+    // then one factor, taken every 32 pixels and joined by straight lines.
+    let plain = r.crown == 0.0 && m.mirror == 0.0
+    let roots: [f64; 768] = [0.0; 768]
+    if plain {
+        for i in 0..(if grain == 0.0 { 1u64 } else { 256u64 }) {
+            let n = lean(i, grain)
+            let ink = if grain == 0.0 { m.lit(light, 0.0, 0.0, rest) } else { m.lit(light, n.0, n.1, rest) }
+            roots[i*3] = ink.r.max(0.0).min(1.0).sqrt()*255.0
+            roots[i*3 + 1] = ink.g.max(0.0).min(1.0).sqrt()*255.0
+            roots[i*3 + 2] = ink.b.max(0.0).min(1.0).sqrt()*255.0
+        }
+    }
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        let at = row*v.w
+        let top = r.shape.inner(y, deep)
+        let from = if top.0 > top.1 { area.x1 } else { std.num.max(((top.0 - v.left)*v.scale + 0.5).ceil().max(0.0).to_u64(), area.x0) }
+        let to = if top.0 > top.1 { area.x1 } else { std.num.min(((top.1 - v.left)*v.scale - 0.5).floor().max(0.0).to_u64(), area.x1) }
+        let piece = area.x1
+        let fall = 1.0
+        let step = 0.0
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            if col >= from && col < to {
+                let t = spread(col, row)
+                if plain {
+                    let first = col - (col & 31)
+                    if first != piece && light.fall != 0.0 {
+                        piece = first
+                        let xa = v.left + (first.to_f64() + 0.5)*pixel
+                        let ga = 1.0 + ((xa - light.cx)*light.x + (y - light.cy)*light.y)*light.fall
+                        fall = ga.max(0.0).sqrt()
+                        step = ((ga + 32.0*pixel*light.x*light.fall).max(0.0).sqrt() - fall)/32.0
+                    }
+                    let f = fall + step*(col & 31).to_f64()
+                    let i = if grain == 0.0 { 0 } else { grit(x, y)*3 }
+                    px[at + col] = (most(roots[i]*f + t).to_u32() << 16) | (most(roots[i + 1]*f + t).to_u32() << 8) | most(roots[i + 2]*f + t).to_u32()
+                    continue
+                }
+                let n = lean(grit(x, y), grain)
+                let tx = (x - c.0)*kx + n.0
+                let ty = (y - c.1)*ky + n.1
+                let inv = 1.0/(tx*tx + ty*ty + 1.0).sqrt()
+                let k = (light.ambient + (1.0 - light.ambient)*pos((tx*light.x + ty*light.y + light.z)*inv))*norm
+                let s = pos((tx*light.hx + ty*light.hy + light.hz)*inv)
+                for _ in 0..m.tight { s = s*s }
+                let white = m.gloss*(s - rest)
+                let g = 1.0 + ((x - light.cx)*light.x + (y - light.cy)*light.y)*light.fall
+                let add = white*g + if m.mirror > 0.0 { m.mirror*sweep((x - sb.0)/(2.0*half_w), (y - sb.1)/(2.0*half_h)) } else { 0.0 }
+                k = k*g
+                px[at + col] = ((unit(m.tint.r*k + add).sqrt()*255.0 + t).to_u32() << 16) | ((unit(m.tint.g*k + add).sqrt()*255.0 + t).to_u32() << 8) | (unit(m.tint.b*k + add).sqrt()*255.0 + t).to_u32()
+                continue
+            }
+            let hit = r.shape.reach(x, y)
+            if raised {
+                if hit.d > reach { continue }
+                let cover = unit(0.5 - hit.d*v.scale)
+                let keep = 1.0
+                if cover < 1.0 {
+                    let sd = r.shape.distance(x - sx, y - sy)
+                    let shade = 0.50*ramp(soft, -soft, sd)
+                    let near = pos(hit.d)/(0.25 + 0.2*lift)
+                    // Fades to nothing at the edge of bounds, so a repaint leaves no seam.
+                    let contact = 0.42/(1.0 + near*near)*ramp(reach, reach*0.55, hit.d)
+                    keep = (1.0 - shade)*(1.0 - contact)
+                }
+                if cover <= 0.0 {
+                    // Beside the part there is only its shadow: what lies
+                    // there gets darker. A stored pixel is the root of its
+                    // light, so one root does for all three colours.
+                    if keep < 0.9995 {
+                        let f = keep.sqrt()
+                        let t = spread(col, row)
+                        let was = px[at + col]
+                        px[at + col] = ((((was >> 16) & 255).to_f64()*f + t).to_u32() << 16) | ((((was >> 8) & 255).to_f64()*f + t).to_u32() << 8) | ((was & 255).to_f64()*f + t).to_u32()
+                    }
+                    continue
+                }
+                let n = lean(grit(x, y), grain)
+                let under = unpack(px[at + col]).scaled(keep)
+                if cover > 0.0 {
+                    let u = pos(-hit.d/r.edge)
+                    let slope = if u < 1.0 { steep*(u*std.f64.HALF_PI).cos() } else { 0.0 }
+                    let tx = hit.gx*slope + (x - c.0)/half_w*r.crown + n.0
+                    let ty = hit.gy*slope + (y - c.1)/half_h*r.crown + n.1
+                    let top = m.lit(light, tx, ty, rest).scaled(light.gain(x, y))
+                    if m.mirror > 0.0 { top = top.lifted(m.mirror*sweep((x - sb.0)/(2.0*half_w), (y - sb.1)/(2.0*half_h))) }
+                    under = under.over(top, cover)
+                }
+                px[at + col] = put(under, col, row)
+            } else {
+                let cover = unit(0.5 - hit.d*v.scale)
+                if cover <= 0.0 { continue }
+                let n = lean(grit(x, y), grain)
+                let u = pos(-hit.d/r.edge)
+                let slope = if u < 1.0 { steep*(u*std.f64.HALF_PI).cos() } else { 0.0 }
+                let tx = -hit.gx*slope + n.0
+                let ty = -hit.gy*slope + n.1
+                // The wall on the lamp's side keeps the floor beside it dark.
+                let sd = r.shape.distance(x + sx, y + sy)
+                let shade = 0.55*ramp(-soft, soft, sd)
+                let floor = m.lit(light, tx, ty, rest).scaled((1.0 - shade)*light.gain(x, y))
+                if m.mirror > 0.0 { floor = floor.lifted(m.mirror*sweep((x - sb.0)/(2.0*half_w), (y - sb.1)/(2.0*half_h))) }
+                px[at + col] = put(unpack(px[at + col]).over(floor, cover), col, row)
+            }
+        }
+    }
+}
+
+pub fn unpack(p: u32) -> orng.draw.Ink { orng.draw.ink(p) }
+
+// Between 0 and 1, by two comparisons. The library's min and max take care
+// of numbers that are none, and that care was a fifth of every paint.
+pub fn unit(v: f64) -> f64 { if v > 1.0 { 1.0 } else if v > 0.0 { v } else { 0.0 } }
+
+pub fn pos(v: f64) -> f64 { if v > 0.0 { v } else { 0.0 } }
+
+const ORDER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+// How the rounding at this place is spread, as orng.draw's pack_at spreads it.
+pub fn spread(col: u64, row: u64) -> f64 { 0.04 + ORDER[(row & 3)*4 + (col & 3)].to_f64()*0.0575 }
+
+// What Ink.pack_at gives, pixel for pixel.
+pub fn put(c: orng.draw.Ink, col: u64, row: u64) -> u32 {
+    let t = spread(col, row)
+    ((unit(c.r).sqrt()*255.0 + t).to_u32() << 16) | ((unit(c.g).sqrt()*255.0 + t).to_u32() << 8) | (unit(c.b).sqrt()*255.0 + t).to_u32()
+}
+
+fn most(v: f64) -> f64 { if v > 255.9 { 255.9 } else { v } }
+
+// 0 at from, 1 at to, smooth between. from may be above to.
+pub fn ramp(from: f64, to: f64, x: f64) -> f64 {
+    let t = unit((x - from)/(to - from))
+    t*t*(3.0 - 2.0*t)
+}
+
+// Moulding texture: one small random lean per 0.14 mm cell, the same at every
+// zoom because it is tied to millimetres.
+pub fn rough(x: f64, y: f64, amount: f64) -> f64 {
+    if amount == 0.0 { return 0.0 }
+    let a = (x*7.0).floor().to_i64().to_u64()
+    let b = (y*7.0).floor().to_i64().to_u64()
+    let h = scramble(a, b)
+    ((h & 1023).to_f64()/511.5 - 1.0)*amount
+}
+
+// One of 256 leanings of the grain at this place, sixteen steps each way:
+// few enough to work them all out once for a surface, more than an eye tells apart.
+pub fn grit(x: f64, y: f64) -> u64 { scramble((x*7.0).floor().to_i64().to_u64(), (y*7.0).floor().to_i64().to_u64()) & 255 }
+
+pub fn lean(i: u64, amount: f64) -> (f64, f64) { (((i & 15).to_f64()/7.5 - 1.0)*amount, ((i >> 4).to_f64()/7.5 - 1.0)*amount) }
+
+@overflow(wrap)
+fn scramble(a: u64, b: u64) -> u64 {
+    let h = a*0x9E3779B97F4A7C15 + b*0xC2B2AE3D27D4EB4F
+    h = (h ^ (h >> 29))*0xBF58476D1CE4E5B9
+    h ^ (h >> 32)
+}
+
+// The shared canvas of orng.draw over a view: one of its units is a
+// millimetre and its corner is the buffer's corner, so v.left and v.top come
+// off every place. Flat ink and lettering go through it.
+pub fn pen(mut px: [u32], v: View, clip: Rect) -> orng.draw.Canvas {
+    orng.draw.canvas(mut px, v.w.to_u32(), v.h.to_u32(), v.scale, clip.x0.to_u32(), clip.y0.to_u32(), clip.x1.to_u32(), clip.y1.to_u32())
+}
+
+// A straight line with round ends, printed or cut into a surface.
+pub fn stroke(mut px: [u32], v: View, clip: Rect, x0: f64, y0: f64, x1: f64, y1: f64, half: f64, colour: orng.draw.Ink, strength: f64) {
+    if px.len() != v.w*v.h || clip.empty() { return }
+    let c = pen(mut px, v, clip)
+    c.line(x0 - v.left, y0 - v.top, x1 - v.left, y1 - v.top, half*2.0, colour.pack(), strength)
+}
+
+// Flat ink in the outline of a shape: a printed patch, a painted field.
+pub fn fill(mut px: [u32], v: View, clip: Rect, shape: Shape, colour: orng.draw.Ink, strength: f64) {
+    if px.len() != v.w*v.h || clip.empty() { return }
+    let c = pen(mut px, v, clip)
+    match shape {
+        Shape.Round { cx, cy, hw, hh, r } => c.fill(orng.hands.area(cx - hw - v.left, cy - hh - v.top, hw*2.0, hh*2.0), r, colour.pack(), strength),
+        Shape.Disc { cx, cy, r } => c.circle(cx - v.left, cy - v.top, r, colour.pack(), strength),
+    }
+}
+
+// A printed arc round (cx, cy), from and to in degrees clockwise from noon,
+// with a dot of radius dot at each end: the scale round a knob.
+pub fn arc(mut px: [u32], v: View, clip: Rect, cx: f64, cy: f64, r: f64, from: f64, to: f64, half: f64, dot: f64, colour: orng.draw.Ink) {
+    if px.len() != v.w*v.h || clip.empty() { return }
+    let c = pen(mut px, v, clip)
+    let x = cx - v.left
+    let y = cy - v.top
+    c.arc(x, y, r, half*2.0, from/360.0, to/360.0, colour.pack(), 1.0)
+    if dot > 0.0 {
+        let a0 = from*std.f64.PI/180.0
+        let a1 = to*std.f64.PI/180.0
+        c.circle(x + a0.sin()*r, y - a0.cos()*r, dot, colour.pack(), 1.0)
+        c.circle(x + a1.sin()*r, y - a1.cos()*r, dot, colour.pack(), 1.0)
+    }
+}
+
+// A line that follows a shape's outline, grow millimetres outside it (or
+// inside, below zero): a focus ring, a hover mark, a printed frame. Keep
+// grow plus half inside the part's bounds, or repaint that much more.
+pub fn outline(mut px: [u32], v: View, clip: Rect, shape: Shape, grow: f64, half: f64, colour: orng.draw.Ink, strength: f64) {
+    if px.len() != v.w*v.h || clip.empty() { return }
+    let c = pen(mut px, v, clip)
+    let out = grow + half
+    match shape {
+        Shape.Round { cx, cy, hw, hh, r } => c.border(orng.hands.area(cx - hw - out - v.left, cy - hh - out - v.top, (hw + out)*2.0, (hh + out)*2.0), pos(r + out), half*2.0, colour.pack(), strength),
+        Shape.Disc { cx, cy, r } => c.border(orng.hands.area(cx - r - out - v.left, cy - r - out - v.top, (r + out)*2.0, (r + out)*2.0), r + out, half*2.0, colour.pack(), strength),
+    }
+}

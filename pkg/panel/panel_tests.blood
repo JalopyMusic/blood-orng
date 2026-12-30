@@ -1,0 +1,340 @@
+namespace orng.panel
+
+fn sheet(w: u64, h: u64, hex: u32) -> Vec<u32> { [hex for _ in 0..w*h] }
+
+fn view(w: u64, h: u64, scale: f64) -> View { View { w, h, scale, left: 0.0, top: 0.0 } }
+
+fn red(p: u32) -> u64 { ((p >> 16) & 255).to_u64() }
+
+fn green(p: u32) -> u64 { ((p >> 8) & 255).to_u64() }
+
+fn bright(p: u32) -> u64 { ((p >> 16) & 255).to_u64() + ((p >> 8) & 255).to_u64() + (p & 255).to_u64() }
+
+// A lamp straight on the upper left, no falloff: what the kit promises by default.
+fn lamp() -> Light { Light.studio() }
+
+test "a flat surface comes back as exactly the colour given" {
+    let v = view(80, 80, 4.0)
+    let px = sheet(80, 80, 0x202020)
+    let r = Relief { shape: boxed(2.0, 2.0, 16.0, 16.0, 2.0), rise: 2.0, edge: 1.0, crown: 0.0, cast: 1.0, material: satin(0x3a7fd5) }
+    r.paint(mut px[..], v, v.whole(), lamp())
+    assert px[40*80 + 40] == 0x3a7fd5
+    assert orng.draw.ink(0x3a7fd5).pack() == 0x3a7fd5 && orng.draw.ink(0xffffff).pack() == 0xffffff && orng.draw.ink(0).pack() == 0
+}
+
+test "the lamp is upper left: a raised edge is light there and dark opposite, a sunk one the other way" {
+    let v = view(80, 80, 4.0)
+    let up = sheet(80, 80, 0x808080)
+    let raised = Relief { shape: boxed(4.0, 4.0, 12.0, 12.0, 1.0), rise: 2.0, edge: 1.5, crown: 0.0, cast: 1.0, material: satin(0x808080) }
+    raised.paint(mut up[..], v, v.whole(), lamp())
+    // Half a millimetre inside the left and the right edge, at mid height:
+    // the lamp's side is lighter, and somewhere on it the lamp itself shows.
+    assert bright(up[40*80 + 18]) > bright(up[40*80 + 61]) + 20
+    assert bright(up[40*80 + 61]) + 20 < bright(up[40*80 + 40])
+    let best = 0u64
+    for col in 16..23u64 { if bright(up[40*80 + col]) > best { best = bright(up[40*80 + col]) } }
+    assert best > bright(up[40*80 + 40]) + 20
+    let down = sheet(80, 80, 0x808080)
+    let sunk = Relief { shape: boxed(4.0, 4.0, 12.0, 12.0, 1.0), rise: -2.0, edge: 1.5, crown: 0.0, cast: 1.0, material: satin(0x808080) }
+    sunk.paint(mut down[..], v, v.whole(), lamp())
+    assert bright(down[40*80 + 18]) < bright(down[40*80 + 61])
+}
+
+test "a raised part throws its shadow away from the lamp" {
+    let v = view(120, 120, 4.0)
+    let px = sheet(120, 120, 0xc0c0c0)
+    let r = Relief { shape: boxed(10.0, 10.0, 10.0, 10.0, 1.0), rise: 3.0, edge: 1.0, crown: 0.0, cast: 2.0, material: satin(0xc0c0c0) }
+    r.paint(mut px[..], v, v.whole(), lamp())
+    // One millimetre outside the lower right corner against the upper left one.
+    let lower = px[84*120 + 84]
+    let upper = px[36*120 + 36]
+    assert bright(lower) + 40 < bright(upper)
+    // Outside its bounds nothing changed.
+    let b = r.bounds()
+    let beyond = ((b.3 + 0.5)*4.0).to_u64()*120 + 60
+    assert px[beyond] == 0xc0c0c0
+}
+
+test "a part touches nothing outside the rectangle it is given" {
+    let v = view(100, 100, 5.0)
+    let px = sheet(100, 100, 0x123456)
+    let clip = Rect { x0: 30, y0: 40, x1: 60, y1: 70 }
+    let pad = Pad.square(2.0, 2.0, 14.0).lit(orng.draw.ink(0xff7a1a), 1.0)
+    pad.paint(mut px[..], v, clip, lamp())
+    let changed = 0u64
+    for row in 0..100u64 {
+        for col in 0..100u64 {
+            let inside = col >= 30 && col < 60 && row >= 40 && row < 70
+            if px[row*100 + col] != 0x123456 {
+                assert inside
+                changed = changed + 1
+            }
+        }
+    }
+    assert changed > 800
+}
+
+test "painting piece by piece gives the same picture as painting once" {
+    let v = view(140, 120, 6.0)
+    let whole = sheet(140, 120, 0x1a2030)
+    let pieces = sheet(140, 120, 0x1a2030)
+    let pad = Pad.square(2.5, 2.5, 14.0).lit(orng.draw.ink(0xff7a1a), 0.7).pressed(0.4)
+    let knob = Knob { x: 12.0, y: 10.0, r: 5.0, top: 0.6, height: 8.0, body: plastic(0xe4e6e5), cap: orng.draw.ink(0x8fa3b5), bar: orng.draw.ink(0xffffff), ribs: 24, pointer: true, turn: 0.3 }
+    pad.paint(mut whole[..], v, v.whole(), lamp())
+    knob.paint(mut whole[..], v, v.whole(), lamp())
+    legend(mut whole[..], v, v.whole(), "KEEP 7", 3.0, 18.5, 1.6, .Left, orng.draw.ink(0xffffff))
+    for part in 0..12u64 {
+        let clip = Rect { x0: (part % 4)*35, y0: (part / 4)*40, x1: (part % 4)*35 + 35, y1: (part / 4)*40 + 40 }
+        pad.paint(mut pieces[..], v, clip, lamp())
+        knob.paint(mut pieces[..], v, clip, lamp())
+        legend(mut pieces[..], v, clip, "KEEP 7", 3.0, 18.5, 1.6, .Left, orng.draw.ink(0xffffff))
+    }
+    assert whole == pieces
+}
+
+test "bounds hold everything a part changes, in every state" {
+    let v = view(160, 160, 5.0)
+    for step in 0..6u64 {
+        let px = sheet(160, 160, 0x445566)
+        let pad = Pad.square(8.0, 8.0, 14.0).lit(orng.draw.ink(0x30ff80), step.to_f64()/5.0).pressed(1.0 - step.to_f64()/5.0)
+        pad.paint(mut px[..], v, v.whole(), lamp())
+        let knob = Knob { x: 24.0, y: 26.0, r: 4.0, top: 0.6, height: 8.0, body: plastic(0xe4e6e5), cap: orng.draw.ink(0x8fa3b5), bar: orng.draw.ink(0xffffff), ribs: 24, pointer: true, turn: step.to_f64()/5.0 }
+        knob.paint(mut px[..], v, v.whole(), lamp())
+        let a = v.touch(pad.bounds(), v.whole())
+        let b = v.touch(knob.bounds(), v.whole())
+        for row in 0..160u64 {
+            for col in 0..160u64 {
+                let held = (col >= a.x0 && col < a.x1 && row >= a.y0 && row < a.y1) || (col >= b.x0 && col < b.x1 && row >= b.y0 && row < b.y1)
+                assert held || px[row*160 + col] == 0x445566
+            }
+        }
+    }
+}
+
+test "the same pad is sharp at one, two and three pixels per point" {
+    // Its area in pixels grows with the square of the scale, and only a thin
+    // line of pixels round it is a mixture.
+    let counts = [0u64; 3]
+    for n in 0..3u64 {
+        let scale = 4.0*(n + 1).to_f64()
+        let w = (24.0*scale).to_u64()
+        let v = view(w, w, scale)
+        let px = sheet(w, w, 0x000000)
+        fill(mut px[..], v, v.whole(), boxed(5.0, 5.0, 14.0, 14.0, 1.0), orng.draw.ink(0xffffff), 1.0)
+        let full = 0u64
+        let mixed = 0u64
+        for i in 0..w*w {
+            if px[i] == 0xffffff { full = full + 1 } else if px[i] != 0 { mixed = mixed + 1 }
+        }
+        counts[n] = full
+        assert mixed < 4*14*scale.to_u64() + 64
+    }
+    assert counts[1] > counts[0]*39/10 && counts[1] < counts[0]*41/10
+    assert counts[2] > counts[0]*88/10 && counts[2] < counts[0]*92/10
+}
+
+test "a pad glows from its middle through the rubber, spills a little, and a pressed pad sits lower" {
+    let v = view(120, 120, 5.0)
+    let dark = sheet(120, 120, 0x101520)
+    let lit = sheet(120, 120, 0x101520)
+    let pad = Pad.square(5.0, 5.0, 14.0)
+    pad.paint(mut dark[..], v, v.whole(), lamp())
+    pad.lit(orng.draw.ink(0xff7a1a), 0.5).paint(mut lit[..], v, v.whole(), lamp())
+    let rim = 60*120 + 26
+    let middle = 60*120 + 60
+    let outside = 60*120 + 22
+    let corner = 34*120 + 34
+    assert red(lit[middle]) > red(dark[middle]) + 40
+    assert red(lit[rim]) > red(dark[rim]) + 25
+    // The middle is over the lamp: the face near a corner gets less.
+    assert red(lit[middle]) - red(dark[middle]) > red(lit[corner]) - red(dark[corner]) + 6
+    assert red(lit[outside]) > red(dark[outside]) + 15
+    // Pressed: the shadow below the lower edge is lighter because it is shorter.
+    let held = sheet(120, 120, 0x808890)
+    let free = sheet(120, 120, 0x808890)
+    pad.paint(mut free[..], v, v.whole(), lamp())
+    pad.pressed(1.0).paint(mut held[..], v, v.whole(), lamp())
+    let below = 99*120 + 70
+    assert bright(held[below]) > bright(free[below]) + 6
+}
+
+test "a knob's bar follows its turn and its body stays where the lamp put it" {
+    let v = view(120, 120, 6.0)
+    let k = Knob { x: 10.0, y: 10.0, r: 6.0, top: 0.6, height: 8.0, body: plastic(0x404448), cap: orng.draw.ink(0x202428), bar: orng.draw.ink(0xffffff), ribs: 0, pointer: true, turn: 0.5 }
+    let noon = sheet(120, 120, 0x909090)
+    let left = sheet(120, 120, 0x909090)
+    k.paint(mut noon[..], v, v.whole(), lamp())
+    Knob { turn: 0.0, ..k }.paint(mut left[..], v, v.whole(), lamp())
+    // Two millimetres above the centre: on the bar at noon only.
+    let above = 48*120 + 60
+    assert bright(noon[above]) > 600 && bright(left[above]) < 300
+    // The cone at three o'clock carries no bar either time: same pixel.
+    let east = 60*120 + 92
+    assert noon[east] == left[east]
+}
+
+test "the display shows its own pixels where they belong, with the grid when close" {
+    let d = Display { x: 2.0, y: 2.0, w: 16.0, h: 12.0, cols: 8, rows: 6 }
+    let frame = sheet(8, 6, 0x000000)
+    frame[2*8 + 5] = 0x00ff00
+    frame[2*8 + 6] = 0x00ff00
+    let v = view(200, 160, 10.0)
+    let px = sheet(200, 160, 0x333333)
+    d.paint(mut px[..], v, v.whole(), lamp(), frame[..], 1.0)
+    // Display pixel (5, 2) covers 12..14 mm across and 6..8 mm down.
+    assert green(px[70*200 + 130]) > 200
+    assert green(px[70*200 + 110]) < 40
+    // Between two lit pixels there is a darker line.
+    assert green(px[70*200 + 140]) + 40 < green(px[70*200 + 130])
+    // A frame of the wrong size paints nothing.
+    let other = sheet(200, 160, 0x333333)
+    d.paint(mut other[..], v, v.whole(), lamp(), frame[..40], 1.0)
+    assert other[70*200 + 130] == 0x333333
+}
+
+test "lettering stays inside its measure and lines up as asked" {
+    let v = view(240, 60, 8.0)
+    let px = sheet(240, 60, 0x000000)
+    let width = measure("PATTERNS", 2.0)
+    assert width > 11.0 && width < 16.0
+    assert measure("I", 2.0) < measure("M", 2.0)
+    legend(mut px[..], v, v.whole(), "PATTERNS", 15.0, 5.0, 2.0, .Middle, orng.draw.ink(0xffffff))
+    let first = 240u64
+    let last = 0u64
+    let top = 60u64
+    let bottom = 0u64
+    for row in 0..60u64 {
+        for col in 0..240u64 {
+            if px[row*240 + col] == 0 { continue }
+            if col < first { first = col }
+            if col > last { last = col }
+            if row < top { top = row }
+            if row > bottom { bottom = row }
+        }
+    }
+    let half = width/2.0*8.0
+    assert first.to_f64() >= 120.0 - half - 3.0 && last.to_f64() <= 120.0 + half + 3.0
+    assert (first + last).to_f64()/2.0 > 117.0 && (first + last).to_f64()/2.0 < 123.0
+    assert top.to_f64() >= 3.0*8.0 - 3.0 && bottom.to_f64() <= 5.0*8.0 + 3.0
+}
+
+test "the display's own lettering lands on whole display pixels" {
+    let frame = sheet(40, 12, 0)
+    dots(mut frame[..], 40, "L1", 2, 2, 1, 0xabcdef)
+    // L: a column down the left and a foot along the bottom.
+    assert frame[2*40 + 2] == 0xabcdef && frame[8*40 + 2] == 0xabcdef && frame[8*40 + 6] == 0xabcdef
+    assert frame[2*40 + 4] == 0
+    block(mut frame[..], 40, 38, 10, 9, 9, 0x111111)
+    assert frame[11*40 + 39] == 0x111111
+}
+
+test "a buffer of the wrong size is left alone" {
+    let v = view(20, 20, 2.0)
+    let px = sheet(19, 20, 0x777777)
+    Pad.square(1.0, 1.0, 6.0).lit(orng.draw.ink(0xffffff), 1.0).paint(mut px[..], v, v.whole(), lamp())
+    legend(mut px[..], v, v.whole(), "A", 1.0, 5.0, 3.0, .Left, orng.draw.ink(0xffffff))
+    Lamp { x: 1.0, y: 1.0, w: 2.0, h: 2.0, glow: orng.draw.ink(0xff0000), level: 1.0 }.paint(mut px[..], v, v.whole())
+    assert px == sheet(19, 20, 0x777777)
+}
+
+test "a small pad keeps its proportions and a focus ring stays inside its bounds" {
+    let small = Pad.square(3.0, 3.0, 5.0)
+    let large = Pad.square(3.0, 3.0, 20.0)
+    assert small.edge < 0.5 && large.edge > 1.69 && large.edge <= 1.7 && small.rise < large.rise
+    let v = view(120, 120, 10.0)
+    let px = sheet(120, 120, 0x202020)
+    small.paint(mut px[..], v, v.whole(), lamp())
+    // The middle three fifths of a 5 mm pad are flat rubber, not shoulder.
+    assert bright(px[55*120 + 45]) > 430 && bright(px[55*120 + 65]) > 430
+    let before = px.clone()
+    outline(mut px[..], v, v.whole(), small.shape(), 0.45, 0.15, orng.draw.ink(0xffffff), 1.0)
+    let a = v.touch(small.bounds(), v.whole())
+    let ringed = 0u64
+    for row in 0..120u64 {
+        for col in 0..120u64 {
+            if px[row*120 + col] == before[row*120 + col] { continue }
+            assert col >= a.x0 && col < a.x1 && row >= a.y0 && row < a.y1
+            ringed = ringed + 1
+        }
+    }
+    assert ringed > 500
+}
+
+test "a window in points and a fitted panel put millimetres where they should" {
+    let w = View.window(960, 600, 2.0, 4.0)
+    assert w.scale == 8.0 && w.place(80.0, 40.0) == (10.0, 5.0)
+    let f = View.fit(800, 400, 100.0, 80.0, 10.0)
+    assert f.scale == 4.0
+    let c = f.place(400.0, 200.0)
+    assert c.0 == 50.0 && c.1 == 40.0
+}
+
+fn greys(px: [u32]) -> (u64, u64) {
+    let black = 0u64
+    let grey = 0u64
+    for i in 0..px.len() {
+        if px[i] == 0 { black = black + 1 } else if px[i] != 0xffffff { grey = grey + 1 }
+    }
+    (black, grey)
+}
+
+fn ink_in(px: [u32]) -> u64 {
+    let total = 0u64
+    for p in px { total = total + 255 - red(p) }
+    total
+}
+
+test "small lettering stands on a whole row, bold is heavier, and small letters are their own" {
+    let v = view(60, 30, 4.0)
+    for base in [4.61f64, 5.02, 5.33] {
+        let a = sheet(60, 30, 0xffffff)
+        print(mut a[..], v, v.whole(), "HELT", 2.4, base, 1.45, .Left, orng.draw.ink(0), 0.12)
+        let low = 0u64
+        for row in 0..30u64 {
+            for col in 0..60u64 { if a[row*60 + col] != 0xffffff { low = row } }
+        }
+        // The foot of the letters is one dark row, not a grey smear over two.
+        let darkest = 255u64
+        for col in 0..60u64 { darkest = std.num.min(darkest, red(a[low*60 + col])) }
+        assert low > 10 && darkest < 70
+    }
+    let bold = sheet(60, 30, 0xffffff)
+    print(mut bold[..], v, v.whole(), "HELT", 2.4, 5.0, 1.45, .Left, orng.draw.ink(0), 0.12)
+    let thin = sheet(60, 30, 0xffffff)
+    print(mut thin[..], v, v.whole(), "HELT", 2.4, 5.0, 1.45, .Left, orng.draw.ink(0), 0.07)
+    assert ink_in(bold[..]) > ink_in(thin[..])*12/10
+    let small = sheet(60, 30, 0xffffff)
+    print(mut small[..], v, v.whole(), "Helt", 2.4, 5.0, 1.45, .Left, orng.draw.ink(0), 0.12)
+    assert ink_in(small[..]) < ink_in(bold[..])
+}
+
+fn row_light(d: Display, column: u64) -> f64 {
+    let v = view(48, 36, 2.4)
+    let frame = sheet(d.cols, d.rows, 0)
+    for r in 0..d.rows { frame[r*d.cols + column] = 0xffffff }
+    let px = sheet(48, 36, 0)
+    d.paint(mut px[..], v, v.whole(), lamp(), frame[..], 1.0)
+    let dark = sheet(48, 36, 0)
+    let off = sheet(d.cols, d.rows, 0)
+    d.paint(mut dark[..], v, v.whole(), lamp(), off[..], 1.0)
+    let total = 0.0
+    for col in 0..48u64 {
+        let lit = red(px[18*48 + col]).to_f64()/255.0
+        let rest = red(dark[18*48 + col]).to_f64()/255.0
+        total = total + lit*lit - rest*rest
+    }
+    total
+}
+
+test "a display shown smaller than life keeps the light of every thin line" {
+    // 64 display pixels across 38 screen pixels: 0.6 of a screen pixel each.
+    let d = Display { x: 2.0, y: 2.0, w: 16.0, h: 12.0, cols: 64, rows: 48 }
+    let least: f64 = 9.0
+    let most: f64 = 0.0
+    for column in 20u64..30u64 {
+        let light = row_light(d, column)
+        least = least.min(light)
+        most = most.max(light)
+    }
+    assert least > 0.45 && most < 0.75 && least > most*0.9
+}

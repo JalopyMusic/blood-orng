@@ -1,6 +1,6 @@
 # Finished windows to start from
 
-Four complete sets of controls. Each has a compressor, a drum machine and a
+Five complete sets of controls. Each has a compressor, a drum machine and a
 window with every part in it. The copy belongs to you.
 
 | Look | What it is |
@@ -9,6 +9,7 @@ window with every part in it. The copy belongs to you.
 | `cream` | soft keycaps and white knobs on warm plastic |
 | `print` | type and hairlines only, the numbers are the picture |
 | `poster` | three inks, large type, no shadows |
+| `device` | a hardware box: moulded case, rubber pads, turned knobs, lamps and a display behind glass, under one lamp. Made of [orng.panel](../panel/README.md) |
 
 ## From nothing to your own plug-in with a window
 

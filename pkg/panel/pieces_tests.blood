@@ -1,0 +1,79 @@
+namespace orng.panel
+@overflow(wrap)
+fn roll(mut s: u64) -> f64 { s = s*6364136223846793005 + 1442695040888963407; ((s >> 33) & 1048575).to_f64()/1048576.0 }
+fn draw_all(mut px: [u32], v: View, clip: Rect, l: Light, n: [f64; 10], frame: [u32]) {
+    let ink = orng.draw.ink(0xff7a1a)
+    Relief { shape: boxed(n[0], n[1], n[2], n[3], n[4]), rise: n[5], edge: n[6], crown: n[7], cast: n[8], material: plastic(0x808890) }.paint(mut px, v, clip, l)
+    Relief { shape: disc(n[0], n[1], n[2]), rise: -n[5], edge: n[6], crown: 0.0, cast: n[8], material: glass(0x202224) }.paint(mut px, v, clip, l)
+    Pad.square(n[0], n[1], n[2]).lit(ink, n[9]).pressed(n[7]).paint(mut px, v, clip, l)
+    Key { x: n[0], y: n[1], w: n[2], h: n[3], cap: plastic(0x303234), glow: ink, level: n[9], press: n[7], bar: true }.paint(mut px, v, clip, l, "REC|HITS")
+    Key { x: n[0], y: n[1], w: n[2], h: n[3], cap: plastic(0xf03234), glow: ink, level: n[9], press: n[7], bar: false, printed: true }.paint(mut px, v, clip, l, "|")
+    Knob { x: n[0], y: n[1], r: n[2], top: 0.64, height: n[3], body: plastic(0xe0e0e0), cap: ink, bar: ink, ribs: 40, pointer: n[4] > 1.0, turn: n[9], dent: n[7] }.paint(mut px, v, clip, l)
+    Fader { x: n[0], y: n[1], travel: n[2], cap_w: n[3], cap_h: n[4], cap: plastic(0x505254), value: n[9] }.paint(mut px, v, clip, l)
+    Lamp { x: n[0], y: n[1], w: n[2], h: n[3], glow: ink, level: n[9] }.paint(mut px, v, clip)
+    Display { x: n[0], y: n[1], w: n[2], h: n[3], cols: 8, rows: 4 }.paint(mut px, v, clip, l, frame, n[9])
+    legend(mut px, v, clip, "Gain −3", n[0], n[1], n[2], .Middle, ink)
+    stroke(mut px, v, clip, n[0], n[1], n[2], n[3], n[4], ink, 1.0)
+    arc(mut px, v, clip, n[0], n[1], n[2], n[3], n[4], 0.3, 0.5, ink)
+    outline(mut px, v, clip, boxed(n[0], n[1], n[2], n[3], n[4]), n[7], 0.2, ink, 1.0)
+}
+test "strange sizes, places and levels do no harm" {
+    let strange = [0.0f64, -1.0, 0.0000001, 1000000.0, -1000000.0, std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    let frame = [0xffffffu32; 32]
+    let usual = [10.0f64, 8.0, 12.0, 9.0, 1.0, 1.2, 0.6, 0.1, 0.8, 0.7]
+    let v = View { w: 90, h: 70, scale: 3.0, left: -2.0, top: -1.0 }
+    let px = [0x404448u32; 6300]
+    for i in 0..10u64 { for s in strange {
+        let n = usual
+        n[i] = s
+        draw_all(mut px[..], v, v.whole(), Light.studio().around(15.0, 12.0), n, frame)
+    } }
+    for p in px { assert p <= 0xffffff }
+}
+test "strange views do no harm" {
+    let frame = [0xffffffu32; 32]
+    let usual = [10.0f64, 8.0, 12.0, 9.0, 1.0, 1.2, 0.6, 0.1, 0.8, 0.7]
+    let px = [0x404448u32; 6300]
+    for s in [0.0f64, 0.001, 0.05, 400.0, 100000.0] { for at in [0.0f64, -50.0, 12.0] {
+        let v = View { w: 90, h: 70, scale: s, left: at, top: at }
+        draw_all(mut px[..], v, v.whole(), Light.studio(), usual, frame)
+    } }
+    let none: [u32; 0] = []
+    let v = View { w: 0, h: 0, scale: 3.0, left: 0.0, top: 0.0 }
+    draw_all(mut none[..], v, v.whole(), Light.studio(), usual, frame)
+    for p in px { assert p <= 0xffffff }
+}
+test "random parts: in pieces the same as at once, and nothing outside the bounds" {
+    let seed = 20261230u64
+    let frame = [0xffffffu32; 32]
+    let wrong = 0u64
+    let knob_out = 0u64
+    let out = 0u64
+    for round in 0..250u64 {
+        let v = View { w: 90, h: 70, scale: 1.0 + 5.0*roll(mut seed), left: -3.0, top: -2.0 }
+        let n = [8.0*roll(mut seed), 6.0*roll(mut seed), 1.0 + 12.0*roll(mut seed), 1.0 + 10.0*roll(mut seed), 2.0*roll(mut seed), 0.2 + 2.5*roll(mut seed), 0.2 + 1.5*roll(mut seed), 0.2*roll(mut seed), 3.0*roll(mut seed), roll(mut seed)]
+        let l = Light.studio().around(10.0, 8.0)
+        let whole = [0x707478u32; 6300]
+        draw_all(mut whole[..], v, v.whole(), l, n, frame)
+        let parts = [0x707478u32; 6300]
+        let x = (roll(mut seed)*90.0).to_u64()
+        let y = (roll(mut seed)*70.0).to_u64()
+        for c in [Rect { x0: 0, y0: 0, x1: x, y1: y }, Rect { x0: x, y0: 0, x1: 90, y1: y }, Rect { x0: 0, y0: y, x1: x, y1: 70 }, Rect { x0: x, y0: y, x1: 90, y1: 70 }] { draw_all(mut parts[..], v, c, l, n, frame) }
+        if whole != parts { wrong += 1 }
+        let one = [0x707478u32; 6300]
+        let r = Relief { shape: boxed(n[0], n[1], n[2], n[3], n[4]), rise: n[5], edge: n[6], crown: n[7], cast: n[8], material: plastic(0x808890) }
+        r.paint(mut one[..], v, v.whole(), l)
+        let k = Knob { x: n[0], y: n[1], r: n[2]*0.5, top: 0.64, height: n[3], body: plastic(0xe0e0e0), cap: orng.draw.ink(0), bar: orng.draw.ink(0xffffff), ribs: 40, pointer: true, turn: n[9] }
+        let two = [0x707478u32; 6300]
+        k.paint(mut two[..], v, v.whole(), l)
+        let (a, b) = (v.touch(r.bounds(), v.whole()), v.touch(k.bounds(), v.whole()))
+        for i in 0..6300u64 {
+            let (cx, cy) = (i % 90, i/90)
+            if one[i] != 0x707478 && !(cx >= a.x0 && cx < a.x1 && cy >= a.y0 && cy < a.y1) { out += 1 }
+            if two[i] != 0x707478 && !(cx >= b.x0 && cx < b.x1 && cy >= b.y0 && cy < b.y1) { knob_out += 1 }
+        }
+    }
+    assert wrong == 0
+    assert out == 0
+    assert knob_out == 0
+}

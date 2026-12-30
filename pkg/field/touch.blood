@@ -1,0 +1,365 @@
+namespace orng.field
+
+/// Mouse, fingers, wheel and keys on a Field. It never touches your song: it answers with what to do, you do it.
+///
+///   mouse   press chooses, drag moves the clip, drag on empty ground scrolls
+///   finger  tap chooses, drag on a chosen clip moves it, any other drag scrolls, two fingers zoom
+///   wheel   scrolls both ways; a trackpad pinch, or the wheel with Control or Command, zooms where the pointer is
+///   keys    arrows move the chosen clip, End and Home choose the next and the one before, Escape puts back
+@derive(Copy, Eq)
+pub enum Do {
+    Choose // `clip` is chosen now
+    Clear  // nothing is chosen now
+    Begin  // an edit of `clip` begins: open one undo step
+    Place  // put it here: same id, new row, start or length
+    End    // the edit is done, also after Escape, when the last Place has put it back
+}
+
+@derive(Copy)
+pub struct Deed { pub what: Do, pub clip: Clip }
+
+/// How your clips may move. `step` is the smallest move in units, `keep` the shortest clip when an end is dragged; one that is shorter already keeps its length.
+/// `trim` lets the ends of a clip be dragged; turn it off where the length is fixed.
+@derive(Copy)
+pub struct Rules { pub rows: u64, pub step: f64 = 1.0, pub keep: f64 = 1.0, pub trim: bool = true, pub least: f64 = 8.0 }
+
+@derive(Copy, Eq)
+priv enum Has { Nothing, Ground, Body, Left, Right }
+
+@derive(Copy)
+priv struct Grip { pointer: u64, has: Has, x: f64, y: f64, going: bool, clip: Clip, unit: f64, row: f64, held: Clip }
+
+@derive(Copy)
+priv struct Pinch { wide: f64 = 1.0, per: f64 = 1.0, unit: f64 = 0.0 }
+
+/// The memory between events. Make one per view. `view` is what to show now: read it after every call.
+pub struct Touch {
+    priv grip: Option<Grip> = .None
+    priv other: Option<(u64, f64, f64)> = .None // second finger: pointer, x, y
+    priv base: Pinch = Pinch {}
+    pub hover: Option<u32> = .None
+    pub used: bool = false
+}
+
+pub fn touch() -> Touch { Touch {} }
+
+// A finger covers at least this many points. A mouse may ask for a few points of `target` too and is still a mouse.
+const FINGER: f64 = 16.0
+fn finger(e: orng.hands.Event) -> bool { e.target >= FINGER }
+
+/// The clip being moved now, and where it came from.
+pub fn Touch.moving(t: Touch) -> Option<Clip> {
+    if t.grip is .Some(g) { if g.going && g.has != .Ground { return .Some(g.clip) } }
+    .None
+}
+
+/// True while this pointer holds something in the field: the first one, or the second finger. Give `handle` its moves and its end.
+pub fn Touch.holds(t: Touch, pointer: u64) -> bool {
+    if t.grip is .Some(g) { if g.pointer == pointer { return true } }
+    if t.other is .Some(o) { o.0 == pointer } else { false }
+}
+
+/// True while any pointer holds something in the field.
+pub fn Touch.busy(t: Touch) -> bool { t.grip is .Some(_) }
+
+fn chosen_clip(clips: [Clip], chosen: Option<u32>) -> Option<Clip> {
+    let id = chosen ?? return .None
+    for c in clips { if c.id == id && c.long > 0.0 { return .Some(c) } }
+    .None
+}
+
+/// One call per input event. Give the field as it is shown, get back the field to show next.
+pub fn Touch.handle(mut t: Touch, f: Field, clips: [Clip], n: Index, chosen: Option<u32>, rules: Rules,
+                    e: orng.hands.Event, mut out: Vec<Deed>) -> Field {
+    t.used = false
+    match e.phase {
+        .Press => t.press(f, clips, n, chosen, rules, e, mut out)
+        .Move => {
+            if t.other is .Some(_) { return t.pinch(f, rules, e) }
+            let g = t.grip ?? { t.hover = under(f, clips, n, chosen, e); return f }
+            if g.pointer != e.pointer { return f }
+            t.used = true
+            t.drag(f, rules, e.x, e.y, if finger(e) { 8.0 } else { 4.0 }, mut out)
+        }
+        .Release | .Cancel => t.release(f, e, mut out)
+        .CancelAll => { t.back(f, mut out); t.hover = .None; f }
+        .KeyDown => t.key(f, clips, n, chosen, rules, e, mut out)
+        .Wheel => t.wheel(f, rules, e, mut out)
+        .KeyUp => f
+    }
+}
+
+fn under(f: Field, clips: [Clip], n: Index, chosen: Option<u32>, e: orng.hands.Event) -> Option<u32> {
+    let i = f.hit(clips, n, e.x, e.y, chosen, e.target.max(12.0)) ?? return .None
+    .Some(clips[i].id)
+}
+
+fn Touch.press(mut t: Touch, f: Field, clips: [Clip], n: Index, chosen: Option<u32>, rules: Rules, e: orng.hands.Event, mut out: Vec<Deed>) -> Field {
+    // The right and the middle button are yours or the host's.
+    if e.button > 1 { return f }
+    if t.grip is .Some(g) {
+        // A second finger beside one that scrolls: zoom from here on.
+        if g.has == .Ground && t.other is .None && finger(e) && f.has(e.x, e.y) {
+            t.other = .Some((e.pointer, e.x, e.y))
+            t.base = Pinch { wide: (g.x - e.x).abs().max(24.0), per: f.x.per, unit: f.x.unit((g.x + e.x)*0.5) }
+            t.used = true
+        }
+        return f
+    }
+    if !f.has(e.x, e.y) { return f }
+    t.used = true
+    t.hover = .None
+    let by_finger = finger(e)
+    let i = f.hit(clips, n, e.x, e.y, chosen, e.target.max(12.0))
+    let none = Clip { id: 0, row: 0, start: 0.0, long: 0.0 }
+    let c = match i { .Some(k) => clips[k], .None => none }
+    let has = if i is .None || (by_finger && !same(chosen, c.id)) { Has.Ground } else { part(f, c, rules, e) }
+    if i is .Some(_) { if !by_finger && !same(chosen, c.id) { out.push(Deed { what: .Choose, clip: c }) } }
+    t.grip = .Some(Grip { pointer: e.pointer, has, x: e.x, y: e.y, going: false, clip: c, unit: f.x.unit(e.x), row: f.y.unit(e.y), held: c })
+    f
+}
+
+fn part(f: Field, c: Clip, rules: Rules, e: orng.hands.Event) -> Has {
+    let a = f.place(c, 0.0)
+    let edge = if finger(e) { 14.0 } else { 6.0 }
+    if !rules.trim || a.w < edge*4.0 { return .Body }
+    if e.x < a.x + edge { .Left } else if e.x > a.x + a.w - edge { .Right } else { .Body }
+}
+
+fn Touch.drag(mut t: Touch, f: Field, rules: Rules, x: f64, y: f64, slack: f64, mut out: Vec<Deed>) -> Field {
+    let g = t.grip ?? return f
+    if !g.going && (x - g.x).abs().max((y - g.y).abs()) < slack { return f }
+    let next = f
+    if g.has == .Ground {
+        // The ground stays under the finger.
+        next.x = f.x.to(f.x.first + g.unit - f.x.unit(x))
+        next.y = f.y.to(f.y.first + g.row - f.y.unit(y))
+        g.going = true
+        t.grip = .Some(g)
+        return next
+    }
+    if !g.going { out.push(Deed { what: .Begin, clip: g.clip }) }
+    g.going = true
+    let c = carried(f, g, rules, x, y)
+    if c != g.held { out.push(Deed { what: .Place, clip: c }); g.held = c }
+    t.grip = .Some(g)
+    next
+}
+
+fn carried(f: Field, g: Grip, rules: Rules, x: f64, y: f64) -> Clip {
+    // Outside the window the clip waits at the edge, and `tick` brings the song along.
+    let by = snap(f.x.unit(x.max(f.x.at).min(f.x.at + f.x.long)) - g.unit, rules.step)
+    let c = g.clip
+    let end = c.start + c.long
+    let keep = rules.keep.min(c.long) // a clip that is shorter already may stay so, it never grows by being pulled shorter
+    match g.has {
+        .Left => {
+            let from = (c.start + by).min(end - keep).max(0.0)
+            c.start = from
+            c.long = end - from
+        }
+        .Right => { c.long = (c.long + by).min(f.x.total - c.start).max(keep) }
+        _ => {
+            c.start = (c.start + by).min(f.x.total - c.long).max(0.0)
+            let row = f.y.unit(y.max(f.y.at).min(f.y.at + f.y.long)) - g.row + c.row.to_f64()
+            c.row = row.round().max(0.0).min(rules.rows.to_f64() - 1.0).max(0.0).to_u32()
+        }
+    }
+    c
+}
+
+fn snap(v: f64, step: f64) -> f64 { if step > 0.0 { (v/step).round()*step } else { v } }
+
+/// While a clip is held at or past an edge the song moves along. Call it on every frame with the seconds since the
+/// last one and where the pointer is. Returns the field to show next.
+pub fn Touch.tick(mut t: Touch, f: Field, rules: Rules, x: f64, y: f64, seconds: f64, mut out: Vec<Deed>) -> Field {
+    let g = t.grip ?? return f
+    if !g.going || g.has == .Ground { return f }
+    let next = f
+    next.x = f.x.scrolled(push(x, f.x)*seconds)
+    if g.has == .Body { next.y = f.y.scrolled(push(y, f.y)*seconds) }
+    if next.x.first == f.x.first && next.y.first == f.y.first { return f }
+    t.drag(next, rules, x, y, 0.0, mut out)
+}
+
+// Points per second, faster the farther outside, up to 1400.
+fn push(p: f64, a: Axis) -> f64 {
+    let out = (p - a.at - a.long + 16.0).max(0.0) - (a.at + 16.0 - p).max(0.0)
+    (out*18.0).max(-1400.0).min(1400.0)
+}
+
+fn Touch.release(mut t: Touch, f: Field, e: orng.hands.Event, mut out: Vec<Deed>) -> Field {
+    let who = e.pointer
+    let g = t.grip ?? return f
+    if t.other is .Some(o) {
+        if o.0 != who && g.pointer != who { return f }
+        // The finger that stays goes on scrolling from where it is.
+        let stays = if o.0 == who { (g.pointer, g.x, g.y) } else { o }
+        t.other = .None
+        t.used = true
+        t.grip = .Some(Grip { pointer: stays.0, x: stays.1, y: stays.2, unit: f.x.unit(stays.1), row: f.y.unit(stays.2), going: true, ..g })
+        return f
+    }
+    if g.pointer != who { return f }
+    t.used = true
+    if e.phase == .Cancel { t.back(f, mut out); return f }
+    if g.has != .Ground { if g.going { out.push(Deed { what: .End, clip: g.held }) } }
+    else if !g.going { out.push(Deed { what: if g.clip.long > 0.0 { Do.Choose } else { Do.Clear }, clip: g.clip }) }
+    t.grip = .None
+    f
+}
+
+fn Touch.back(mut t: Touch, f: Field, mut out: Vec<Deed>) {
+    if t.grip is .Some(g) {
+        if g.going && g.has != .Ground {
+            if g.held != g.clip { out.push(Deed { what: .Place, clip: g.clip }) }
+            out.push(Deed { what: .End, clip: g.clip })
+        }
+        t.used = true
+    }
+    t.grip = .None
+    t.other = .None
+}
+
+/// Your clips were replaced in the middle of something, by an undo or by another hand. If the clip in the hand is still
+/// where it was taken, it goes into the new list at the place the hand has it, and the drag goes on. False when that clip
+/// is gone or was changed: begin with a new `touch()`.
+pub fn Touch.carry(t: Touch, mut clips: [Clip]) -> bool {
+    let g = t.grip ?? return true
+    if g.has == .Ground { return true }
+    for i in 0..clips.len() {
+        if clips[i].id != g.clip.id { continue }
+        if clips[i] != g.clip { return false }
+        clips[i] = g.held
+        return true
+    }
+    false
+}
+
+fn Touch.wheel(mut t: Touch, f: Field, rules: Rules, e: orng.hands.Event, mut out: Vec<Deed>) -> Field {
+    if !f.has(e.x, e.y) || !e.dx.is_finite() || !e.dy.is_finite() || !e.steps.is_finite() || !(e.zoom > 0.0) { return f }
+    // Used also at the end of the song: the host must not begin to scroll something behind this window.
+    t.used = true
+    let down = if e.dx == 0.0 && e.dy == 0.0 { -40.0*e.steps } else { e.dy }
+    let closer = e.zoom
+    if closer == 1.0 && (e.modifiers & (orng.hands.CONTROL | orng.hands.COMMAND)) != 0 { closer = std.f64.exp(-down/300.0) }
+    let next = f
+    if closer != 1.0 {
+        next.x = f.x.zoomed((f.x.per*closer).max(f.x.all()).min((f.x.long/rules.least).max(f.x.all())), e.x)
+    } else {
+        next.x = f.x.scrolled(e.dx)
+        next.y = f.y.scrolled(down)
+    }
+    let g = t.grip ?? return next
+    // A clip in the hand stays under the hand. Ground in the hand is taken hold of anew.
+    if g.has != .Ground { if g.going { return t.drag(next, rules, e.x, e.y, 0.0, mut out) } else { return f } }
+    if t.other is .Some(_) { return f }
+    g.unit = next.x.unit(e.x)
+    g.row = next.y.unit(e.y)
+    t.grip = .Some(g)
+    next
+}
+
+fn Touch.pinch(mut t: Touch, f: Field, rules: Rules, e: orng.hands.Event) -> Field {
+    let g = t.grip ?? return f
+    let o = t.other ?? return f
+    let was = g.y + o.2
+    if e.pointer == g.pointer { g.x = e.x; g.y = e.y } else if e.pointer == o.0 { o = (o.0, e.x, e.y) } else { return f }
+    t.grip = .Some(g)
+    t.other = .Some(o)
+    t.used = true
+    let next = f
+    let per = (t.base.per*(g.x - o.1).abs().max(24.0)/t.base.wide).max(f.x.all()).min((f.x.long/rules.least).max(f.x.all()))
+    let middle = (g.x + o.1)*0.5
+    next.x = Axis { per, ..f.x }.to(t.base.unit - (middle - f.x.at)/per)
+    next.y = f.y.scrolled((was - g.y - o.2)*0.5)
+    next
+}
+
+fn Touch.key(mut t: Touch, f: Field, clips: [Clip], n: Index, chosen: Option<u32>, rules: Rules, e: orng.hands.Event, mut out: Vec<Deed>) -> Field {
+    if e.key == .Escape {
+        if t.grip is .Some(_) { t.back(f, mut out) }
+        else if chosen is .Some(_) { out.push(Deed { what: .Clear, clip: Clip { id: 0, row: 0, start: 0.0, long: 0.0 } }); t.used = true }
+        return f
+    }
+    if e.key == .Home || e.key == .End {
+        let i = n.beside(clips, chosen, e.key == .End) ?? return f
+        t.used = true
+        out.push(Deed { what: .Choose, clip: clips[i] })
+        return f.reveal(clips[i])
+    }
+    let c = chosen_clip(clips, chosen) ?? return f
+    let by: f64 = if e.key == .Left { -1.0 } else if e.key == .Right { 1.0 } else { 0.0 }
+    let down: f64 = if e.key == .Up { -1.0 } else if e.key == .Down { 1.0 } else { 0.0 }
+    if by == 0.0 && down == 0.0 { return f }
+    t.used = true
+    // A clip in the hand belongs to the hand.
+    if t.moving() is .Some(_) { return f }
+    let now = c
+    now.start = (c.start + by*(if rules.step > 0.0 { rules.step } else { 1.0 })).min(f.x.total - c.long).max(0.0)
+    now.row = (c.row.to_f64() + down).max(0.0).min(rules.rows.to_f64() - 1.0).max(0.0).to_u32()
+    if now != c {
+        out.push(Deed { what: .Begin, clip: c })
+        out.push(Deed { what: .Place, clip: now })
+        out.push(Deed { what: .End, clip: now })
+    }
+    f.reveal(now)
+}
+
+/// The next clip in reading order, or the one before. With none chosen, the first or the last of the song.
+pub fn Index.beside(n: Index, clips: [Clip], chosen: Option<u32>, forward: bool) -> Option<u64> {
+    let many = n.order.len()
+    if many == 0 { return .None }
+    for k in 0..many {
+        if !same(chosen, clips[n.order[k].to_u64()].id) { continue }
+        if forward { return if k + 1 < many { .Some(n.order[k + 1].to_u64()) } else { .None } }
+        return if k > 0 { .Some(n.order[k - 1].to_u64()) } else { .None }
+    }
+    .Some(n.order[if forward { 0 } else { many - 1 }].to_u64())
+}
+
+/// Scroll just enough to see a clip.
+pub fn Field.reveal(f: Field, c: Clip) -> Field {
+    Field { x: f.x.reveal(c.start, c.start + c.long, 12.0), y: f.y.reveal(c.row.to_f64(), c.row.to_f64() + 1.0, 0.0) }
+}
+
+/// Keep the memory in plain numbers where a host gives you only those. All zero is a fresh one.
+pub const MEMORY: u64 = 28
+pub fn Touch.save(t: Touch, mut to: [f64]) {
+    if to.len() < MEMORY { return }
+    for i in 0..MEMORY { to[i] = 0.0 }
+    if t.hover is .Some(id) { to[0] = id.to_f64() + 1.0 }
+    if t.other is .Some(o) { to[1] = 1.0; to[2] = low(o.0); to[23] = high(o.0); to[3] = o.1; to[4] = o.2 }
+    to[5] = t.base.wide
+    to[6] = t.base.per
+    to[7] = t.base.unit
+    let g = t.grip ?? return
+    to[8] = match g.has { .Nothing => 0.0, .Ground => 1.0, .Body => 2.0, .Left => 3.0, .Right => 4.0 }
+    to[9] = low(g.pointer)
+    to[24] = high(g.pointer)
+    to[10] = g.x
+    to[11] = g.y
+    to[12] = if g.going { 1.0 } else { 0.0 }
+    to[13] = g.unit
+    to[14] = g.row
+    put(mut to, 15, g.clip)
+    put(mut to, 19, g.held)
+}
+pub fn load(from: [f64]) -> Touch {
+    let t = touch()
+    if from.len() < MEMORY { return move t }
+    if from[0] > 0.0 { t.hover = .Some((from[0] - 1.0).to_u32()) }
+    if from[1] > 0.0 { t.other = .Some((whole(from[2], from[23]), from[3], from[4])) }
+    t.base = Pinch { wide: from[5], per: from[6], unit: from[7] }
+    let has = if from[8] == 1.0 { Has.Ground } else if from[8] == 2.0 { Has.Body } else if from[8] == 3.0 { Has.Left } else { Has.Right }
+    if from[8] > 0.0 {
+        t.grip = .Some(Grip { pointer: whole(from[9], from[24]), has, x: from[10], y: from[11], going: from[12] > 0.0, clip: take(from, 15), unit: from[13], row: from[14], held: take(from, 19) })
+    }
+    move t
+}
+// A pointer has 64 bits, a plain number keeps 53 of them: it goes in two halves.
+fn low(p: u64) -> f64 { (p & 0xffffffff).to_f64() }
+fn high(p: u64) -> f64 { (p >> 32).to_f64() }
+fn whole(low: f64, high: f64) -> u64 { low.to_u64() | (high.to_u64() << 32) }
+fn put(mut to: [f64], i: u64, c: Clip) { to[i] = c.id.to_f64(); to[i + 1] = c.row.to_f64(); to[i + 2] = c.start; to[i + 3] = c.long }
+fn take(from: [f64], i: u64) -> Clip { Clip { id: from[i].to_u32(), row: from[i + 1].to_u32(), start: from[i + 2], long: from[i + 3] } }

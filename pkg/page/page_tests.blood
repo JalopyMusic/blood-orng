@@ -1,0 +1,481 @@
+namespace orng.page
+
+// A window with one of everything. 0 across, 1 down, 2 zoom, 3 chosen, 4 choice, 5 dial, 6 switch, then six blocks:
+// row, start, long, level. 40 is the button, 41 counts clicks, 42 counts edits begun and 43 those that ended.
+const W: f64 = 1000.0
+const H: f64 = 620.0
+const MANY: u64 = 6
+
+fn window(mut p: Page) {
+    let blocks: Vec<Block> = []
+    for i in 0..MANY {
+        let at = 8 + i*4
+        if p.v[at + 2] <= 0.0 { continue }
+        blocks.push(Block { id: i.to_u32(), row: p.v[at].to_u32(), start: p.v[at + 1], long: p.v[at + 2], level: p.v[at + 3], name: "Block $i", words: "at ${p.v[at + 1]}", control: .Some(at.to_u32()), lever: .Some((at + 3).to_u32()) })
+    }
+    let chosen: Option<u32> = if p.v[3] >= 0.0 { .Some(p.v[3].to_u32()) } else { .None }
+    p.head(Head { name: "Test", place: "12", tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", chosen is .Some(_))] })
+    if p.clicked(40) { p.v[41] = p.v[41] + 1.0 }
+    let rows: Vec<Row> = []
+    for i in 0..30u64 { rows.push(Row { name: "Row $i", group: i/8 }) }
+    let deeds = p.sheet(Sheet { rows, total: 240.0, unit: 12.0, parts: 12.0, step: 1.0, across: .Some(0), down: .Some(1), zoom: .Some(2), add: true, level: "Level", now: p.live[0], chosen }, blocks[..])
+    for d in deeds {
+        let at = 8 + d.id.to_u64()*4
+        match d.what {
+            .Choose => { p.v[3] = d.id.to_f64() }
+            .Clear => { p.v[3] = -1.0 }
+            .Place => { p.v[at] = d.row.to_f64(); p.v[at + 1] = d.start; p.v[at + 2] = d.long }
+            .Level => { p.v[at + 3] = d.level }
+            .Begin => { p.v[42] = p.v[42] + 1.0 }
+            .End => { p.v[43] = p.v[43] + 1.0 }
+            .Add => { p.v[8 + 5*4] = d.row.to_f64(); p.v[9 + 5*4] = d.start; p.v[10 + 5*4] = 6.0; p.v[3] = 5.0 }
+            .Remove => { p.v[8 + d.id.to_u64()*4 + 2] = 0.0; p.v[3] = -1.0 }
+        }
+    }
+}
+
+struct Desk { v: Vec<f64>, ui: Vec<f64>, w: f64 = W, h: f64 = H }
+fn desk() -> Desk {
+    let v: Vec<f64> = Vec.filled(50, 0.0f64)
+    v[2] = 0.5
+    v[3] = -1.0
+    for i in 0..5u64 { let at = 8 + i*4; v[at] = (i*2).to_f64(); v[at + 1] = (i*10 + 2).to_f64(); v[at + 2] = 7.0; v[at + 3] = 0.5 }
+    Desk { v, ui: Vec.filled(MEMORY, 0.0f64) }
+}
+fn Desk.send(mut d: Desk, e: orng.hands.Event) -> bool {
+    let live: [f64; 0] = []
+    input(mut d.ui[..], mut d.v[..], live, d.w, d.h, e, { (mut p: Page) -> () => window(mut p) })
+}
+fn Desk.list(d: Desk) -> Vec<orng.hands.Control> { let live: [f64; 0] = []; controls(d.w, d.h, d.v[..], live, d.ui[..], { (mut p: Page) -> () => window(mut p) }) }
+fn Desk.at(d: Desk, id: u32, option: i32) -> orng.hands.Area {
+    for c in d.list() { if c.id == id && c.option == option { return c.area } }
+    assert false
+    orng.hands.area(0.0, 0.0, 0.0, 0.0)
+}
+fn ev(phase: orng.hands.Phase, pointer: u64, x: f64, y: f64) -> orng.hands.Event { orng.hands.Event { phase, pointer, x, y, target: if pointer > 0 { 40.0 } else { 0.0 } } }
+fn Desk.key(mut d: Desk, key: orng.hands.Key) -> bool { d.send(orng.hands.Event { phase: .KeyDown, key }) }
+fn Desk.drag(mut d: Desk, x: f64, y: f64, dx: f64, dy: f64) {
+    d.send(ev(.Press, 0, x, y))
+    for i in 1..9u64 { d.send(ev(.Move, 0, x + dx*i.to_f64()/8.0, y + dy*i.to_f64()/8.0)) }
+    let _ = d.send(ev(.Release, 0, x + dx, y + dy))
+}
+fn Desk.click(mut d: Desk, a: orng.hands.Area) { d.drag(a.x + a.w*0.5, a.y + a.h*0.5, 0.0, 0.0) }
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.0001 }
+
+test "tools: a slider follows the hand, a choice, a switch and a dial take it, a button clicks only when let go on it" {
+    let d = desk()
+    let a = d.at(2, -1)
+    d.send(ev(.Press, 0, a.x + a.w*0.25, a.y + 10.0))
+    assert near(d.v[2], 0.25)
+    d.send(ev(.Move, 0, a.x + a.w*0.75, a.y + 200.0))
+    assert near(d.v[2], 0.75)
+    d.send(ev(.Release, 0, a.x + a.w*0.75, a.y + 200.0))
+    d.send(ev(.Move, 0, a.x, a.y))
+    assert near(d.v[2], 0.75)
+    let c = d.at(4, 2)
+    d.click(c)
+    assert d.v[4] == 2.0
+    let s = d.at(6, -1)
+    d.click(s)
+    assert d.v[6] == 1.0
+    let s = d.at(6, -1)
+    d.click(s)
+    assert d.v[6] == 0.0
+    let g = d.at(5, -1)
+    d.drag(g.x + 10.0, g.y + 10.0, 0.0, -100.0)
+    assert near(d.v[5], 0.5)
+    // Nothing is chosen, so the button is off.
+    let b = d.at(40, -1)
+    d.click(b)
+    assert d.v[41] == 0.0
+    d.v[3] = 1.0
+    d.click(b)
+    assert d.v[41] == 1.0
+    d.drag(b.x + 5.0, b.y + 5.0, 0.0, 120.0)
+    assert d.v[41] == 1.0
+}
+
+test "blocks: choose, drag, pull both ends, add on an empty place, put back with Escape" {
+    let d = desk()
+    let a = d.at(12, -1)
+    let per = a.w/7.0
+    d.drag(a.x + a.w*0.5, a.y + a.h*0.5, per*5.0, a.h*2.0 + 4.0)
+    assert d.v[3] == 1.0 && d.v[13] == 17.0 && d.v[12] == 4.0 && d.v[14] == 7.0
+    assert d.v[42] == 1.0 && d.v[43] == 1.0
+    let a = d.at(12, -1)
+    d.drag(a.x + a.w - 1.0, a.y + a.h*0.5, per*3.0, 0.0)
+    assert d.v[13] == 17.0 && d.v[14] == 10.0
+    let a = d.at(12, -1)
+    d.drag(a.x + 2.0, a.y + a.h*0.5, per*4.0, 0.0)
+    assert d.v[13] == 21.0 && d.v[14] == 6.0
+    let a = d.at(8, -1)
+    d.send(ev(.Press, 0, a.x + a.w*0.5, a.y + 5.0))
+    d.send(ev(.Move, 0, a.x + a.w*0.5 + per*20.0, a.y + 5.0))
+    assert d.v[9] == 22.0
+    assert d.key(.Escape)
+    assert d.v[9] == 2.0 && d.v[42] == d.v[43]
+    let a = d.at(8, -1)
+    d.drag(a.x + per*20.0 + 1.0, a.y + a.h*0.5, 0.0, 0.0)
+    assert d.v[3] == 5.0 && d.v[28] == 0.0 && d.v[29] == 22.0
+}
+
+test "every step comes back exactly in your unit, also when twelve of them make a number" {
+    let d = desk()
+    d.v[2] = 0.0
+    let a = d.at(8, -1)
+    let per = a.w/6.8 // two points of air are cut
+    for k in 1..220u64 {
+        let e = desk()
+        e.v[2] = 0.0
+        let x = a.x + a.w*0.5
+        e.send(ev(.Press, 0, x, a.y + 5.0))
+        e.send(ev(.Move, 0, x + k.to_f64()*3.6, a.y + 5.0))
+        assert e.v[9] == e.v[9].round() && e.v[10] == 7.0 && e.v[9] >= 2.0 && e.v[9] <= 233.0
+    }
+    assert per > 0.0
+}
+
+test "bars: a drag moves the level with the hand, keys change it, Escape puts it back" {
+    let d = desk()
+    let a = d.at(15, -1)
+    d.send(ev(.Press, 0, a.x + 2.0, a.y + a.h*0.5))
+    assert d.v[3] == 1.0 && d.v[15] == 0.5
+    d.send(ev(.Move, 0, a.x + 2.0, a.y + a.h*0.5 - (a.h - orng.song.BAR_AIR)*0.25))
+    assert near(d.v[15], 0.75)
+    assert d.key(.Escape) && near(d.v[15], 0.5)
+    d.send(ev(.Release, 0, a.x + 2.0, a.y))
+    // From a level that is not the middle, too.
+    d.v[15] = 0.2
+    d.drag(a.x + 2.0, a.y + a.h*0.5, 0.0, -(a.h - orng.song.BAR_AIR)*0.25)
+    assert near(d.v[15], 0.45)
+    d.drag(a.x + 2.0, a.y + a.h*0.5, 0.0, 500.0)
+    assert d.v[15] == 0.0 && d.v[42] == d.v[43]
+}
+
+test "Tab walks through every tool, the blocks and the bars, out of the window and back in" {
+    let d = desk()
+    let ids: Vec<u32> = []
+    for _i in 0..20u64 {
+        if !d.key(.Tab) { break }
+        let f = orng.hands.focus(load(d.ui[..]).hands) ?? (0, 0)
+        ids.push(f.0)
+    }
+    // The button is off until a block is chosen, and Tab chooses one.
+    assert ids[..] == [4u32, 2, 5, 6, BLOCKS, BARS][..]
+    assert d.v[3] == 0.0
+    assert d.key(.BackTab)
+    assert d.key(.Up) && near(d.v[11], 0.55)
+    assert d.key(.BackTab)
+    assert d.key(.Right) && d.v[9] == 3.0
+    assert d.key(.End) && d.v[3] == 1.0
+    assert d.key(.BackTab)
+    assert d.key(.Space) && d.v[41] == 1.0
+    assert d.key(.Space) && d.v[41] == 2.0
+    assert d.key(.BackTab) && d.key(.Enter) && d.v[6] == 1.0
+    assert d.key(.BackTab) && d.key(.Right) && near(d.v[5], 0.01)
+}
+
+test "wheel, overview and scroll handle move the sheet, the zoom keeps the chosen block where it is" {
+    let d = desk()
+    assert d.send(orng.hands.Event { phase: .Wheel, x: 500.0, y: 300.0, dx: 60.0, dy: 45.0 })
+    assert d.v[0] > 0.0 && d.v[1] > 0.0
+    // Also beside the field, over the names.
+    let was = d.v[1]
+    assert d.send(orng.hands.Event { phase: .Wheel, x: 20.0, y: 300.0, dx: 0.0, dy: 45.0 }) && d.v[1] > was
+    d.drag(W - 6.0, 200.0, 0.0, 900.0)
+    assert d.v[1] == 1.0
+    d.drag(600.0, H - 20.0, 390.0, 0.0)
+    assert d.v[0] == 1.0
+    let d = desk()
+    d.v[3] = 1.0
+    d.v[0] = 0.02
+    let a = d.at(12, -1)
+    let z = d.at(2, -1)
+    d.send(ev(.Press, 0, z.x + z.w*0.5, z.y + 9.0))
+    for k in 0..20u64 {
+        d.send(ev(.Move, 0, z.x + z.w*(0.5 + k.to_f64()*0.02), z.y + 9.0))
+        assert (d.at(12, -1).x - a.x).abs() < 0.01
+    }
+}
+
+test "one finger on a slider and another on a block work together" {
+    let d = desk()
+    let s = d.at(5, -1)
+    let a = d.at(8, -1)
+    d.send(ev(.Press, 1, a.x + 40.0, a.y + 8.0))
+    d.send(ev(.Release, 1, a.x + 40.0, a.y + 8.0))
+    assert d.v[3] == 0.0
+    d.send(ev(.Press, 1, s.x + 16.0, s.y + 16.0))
+    d.send(ev(.Press, 2, a.x + 40.0, a.y + 8.0))
+    d.send(ev(.Move, 1, s.x + 16.0, s.y - 24.0))
+    d.send(ev(.Move, 2, a.x + 40.0 + a.w, a.y + 8.0))
+    assert near(d.v[5], 0.2) && d.v[9] >= 8.0
+    d.send(ev(.Release, 1, s.x + 16.0, s.y - 24.0))
+    d.send(ev(.Move, 2, a.x + 40.0, a.y + 8.0))
+    assert near(d.v[5], 0.2) && d.v[9] == 2.0
+    assert d.send(orng.hands.Event { phase: .CancelAll })
+    assert d.v[42] == d.v[43]
+}
+
+test "what is listed is painted there, inside the window at every size, each once" {
+    for size in [(1000.0f64, 620.0f64), (560.0, 400.0), (1800.0, 1100.0), (420.0, 300.0)] {
+        let d = desk()
+        d.w = size.0
+        d.h = size.1
+        d.v[3] = 1.0
+        let list = d.list()
+        assert list.len() >= 8 && orng.hands.valid(list[..])
+        for c in list {
+            assert c.area.x >= 0.0 && c.area.y >= 0.0 && c.area.x + c.area.w <= d.w + 0.01 && c.area.y + c.area.h <= d.h + 0.01
+            assert c.name.len() > 0 || c.words.len() > 0
+        }
+        let n = (d.w*d.h).to_u64()
+        let empty = [7.0f64]
+        let a: Vec<u32> = Vec.filled(n, 0u32)
+        paint(mut a[..], d.w.to_u32(), d.h.to_u32(), 1.0, d.v[..], empty, d.ui[..], { (mut p: Page) -> () => window(mut p) })
+        // Another level changes the picture only where its bar and its words are.
+        let b: Vec<u32> = Vec.filled(n, 0u32)
+        d.v[4] = 2.0
+        paint(mut b[..], d.w.to_u32(), d.h.to_u32(), 1.0, d.v[..], empty, d.ui[..], { (mut p: Page) -> () => window(mut p) })
+        let one = d.at(4, 0)
+        let three = d.at(4, 2)
+        let changed = 0u64
+        for i in 0..n { if a[i] != b[i] {
+            changed += 1
+            let x = (i%d.w.to_u64()).to_f64()
+            let y = (i/d.w.to_u64()).to_f64()
+            assert x >= one.x - 1.0 && x < three.x + three.w + 1.0 && y >= one.y - 1.0 && y < one.y + one.h + 1.0
+        } }
+        assert changed > 100
+    }
+}
+
+test "a wild hand never leaves the numbers in disorder" {
+    let seed = 7u64
+    for run in 0..12u64 {
+        let d = desk()
+        d.w = 420.0 + run.to_f64()*110.0
+        d.h = 260.0 + run.to_f64()*60.0
+        for _k in 0..260u64 {
+            let r: Vec<u64> = []
+            for _i in 0..6u64 { seed = (seed*48271)%2147483647; r.push(seed) }
+            let pointer = r[1]%3
+            let x = (r[2]%2400).to_f64() - 300.0
+            let y = (r[3]%1500).to_f64() - 200.0
+            let keys = [orng.hands.Key.Tab, .BackTab, .Left, .Right, .Up, .Down, .Space, .Enter, .Escape, .Home, .End]
+            match r[0]%8 {
+                0 | 1 => { d.send(ev(.Press, pointer, x, y)) }
+                2 | 3 | 4 => { d.send(ev(.Move, pointer, x, y)) }
+                5 => { d.send(ev(.Release, pointer, x, y)) }
+                6 => { d.key(keys[r[4]%11]) }
+                _ => { d.send(orng.hands.Event { phase: if r[4]%9 == 0 { .CancelAll } else { .Wheel }, x, y, dx: x*0.2, dy: y*0.3 }) }
+            }
+            for i in 0..MANY {
+                let at = 8 + i*4
+                assert d.v[at] >= 0.0 && d.v[at] < 30.0 && d.v[at + 1] >= 0.0 && d.v[at + 1] + d.v[at + 2] <= 240.0 && d.v[at + 3] >= 0.0 && d.v[at + 3] <= 1.0
+                assert d.v[at + 1] == d.v[at + 1].round() && d.v[at + 2] == d.v[at + 2].round()
+            }
+            for i in 0..3u64 { assert d.v[i] >= 0.0 && d.v[i] <= 1.0 }
+        }
+        d.send(orng.hands.Event { phase: .CancelAll })
+        assert d.v[42] == d.v[43]
+    }
+}
+
+test "Escape lets go of the chosen block and adds none" {
+    let d = desk()
+    d.v[3] = 1.0
+    d.send(ev(.Move, 0, 700.0, 300.0))
+    assert d.key(.Escape) && d.v[3] == -1.0 && d.v[30] == 0.0
+    assert !d.key(.Escape)
+}
+
+test "what is chosen is said beside the tools, never under them" {
+    for w in [560.0f64, 900.0, 1100.0, 1500.0] {
+        let d = desk()
+        let none: [u32; 0] = []
+        let p = page(mut none[..], 0, 0, 1.0, w, 620.0, d.v[..], [0.0f64], d.ui[..], .List, NO_EVENT)
+        window(mut p)
+        assert p.reading.w >= 170.0 && p.reading.x + p.reading.w <= w
+        for c in p.stops { if c.id < BLOCKS && c.area.y < p.reading.y + p.reading.h { assert c.area.x >= p.reading.x + p.reading.w } }
+    }
+}
+
+test "pulled lengths are whole, whatever the length" {
+    for k in 2..60u64 {
+        let d = desk()
+        d.v[2] = 0.0
+        let a = d.at(8, -1)
+        // Points for one unit. One alone is less than a hand trembles.
+        let per = (d.at(12, -1).x - a.x)/10.0
+        d.drag(a.x + a.w - 1.0, a.y + a.h*0.5, per*k.to_f64(), 0.0)
+        assert d.v[10] == 7.0 + k.to_f64() && d.v[9] == 2.0
+    }
+}
+
+test "the scroll handle does not jump when it is taken near its end" {
+    let d = desk()
+    d.v[1] = 0.5
+    let g = plan_of(d)
+    let t = g.f.y.thumb(orng.song.HANDLE)
+    d.send(ev(.Press, 0, W - 6.0, t.0 + t.1 - 3.0))
+    assert near(d.v[1], 0.5)
+    d.send(ev(.Move, 0, W - 6.0, t.0 + t.1 + 7.0))
+    assert d.v[1] > 0.5 && (plan_of(d).f.y.thumb(orng.song.HANDLE).0 - t.0 - 10.0).abs() < 0.01
+}
+fn plan_of(d: Desk) -> Plan {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, d.w, d.h, d.v[..], [0.0f64], d.ui[..], .List, NO_EVENT)
+    p.head(Head { name: "Test", place: "12", tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", true)] })
+    let rows: Vec<Row> = []
+    for i in 0..30u64 { rows.push(Row { name: "Row $i", group: i/8 }) }
+    let blocks: [Block; 0] = []
+    p.plan(Sheet { rows, total: 240.0, unit: 12.0, across: .Some(0), down: .Some(1), zoom: .Some(2), level: "Level" }, p.rest, blocks)
+}
+
+test "of bars that stand on each other the chosen one is taken" {
+    for id in 0..3u64 {
+        let d = desk()
+        for i in 0..3u64 { d.v[9 + i*4] = 20.0; d.v[11 + i*4] = 0.3 + i.to_f64()*0.2 }
+        d.v[3] = id.to_f64()
+        let a = d.at(11, -1)
+        d.drag(a.x + 3.0, a.y + a.h*0.5, 0.0, -20.0)
+        assert d.v[3] == id.to_f64()
+        for i in 0..3u64 { assert near(d.v[11 + i*4], 0.3 + i.to_f64()*0.2) == (i != id) }
+    }
+}
+
+fn Desk.go(mut d: Desk, id: u32, option: i32) -> bool { let live: [f64; 0] = []; focus(mut d.ui[..], mut d.v[..], live, d.w, d.h, id, option, { (mut p: Page) -> () => window(mut p) }) }
+fn Desk.set(mut d: Desk, id: u32, value: f64) -> bool { let live: [f64; 0] = []; adjust(mut d.ui[..], mut d.v[..], live, d.w, d.h, id, value, { (mut p: Page) -> () => window(mut p) }) }
+fn Desk.on(d: Desk) -> (u32, i32) { let live: [f64; 0] = []; focused(d.w, d.h, d.v[..], live, d.ui[..], { (mut p: Page) -> () => window(mut p) }) ?? (9999, 0) }
+
+test "a screen reader goes to everything that is listed, sets what has a value, and the next key means that" {
+    let d = desk()
+    for c in d.list() {
+        if c.id == 40 { assert !d.go(40, -1); continue }
+        assert d.go(c.id, c.option)
+        let on = d.on()
+        assert on.0 == c.id && on.1 == c.option
+    }
+    // The button is off until something is chosen, now something is.
+    assert d.go(40, -1) && !d.go(777, -1)
+    // A block out of view comes back.
+    d.v[1] = 1.0
+    d.v[0] = 1.0
+    assert d.go(8, -1) && d.at(8, -1).w > 30.0 && d.v[3] == 0.0
+    assert d.key(.Right) && d.v[9] == 3.0
+    assert d.go(15, -1) && d.v[3] == 1.0 && d.key(.Up) && near(d.v[15], 0.55)
+    assert d.set(15, 0.9) && d.v[15] == 0.9 && d.set(5, 0.25) && d.v[5] == 0.25
+    assert !d.set(15, 1.5) && !d.set(8, 0.5) && !d.set(4, 0.5) && !d.set(777, 0.5)
+    let a = d.at(12, -1)
+    assert d.set(2, 0.7) && d.v[2] == 0.7 && (d.at(12, -1).x - a.x).abs() < 0.01
+    assert d.v[42] == d.v[43]
+}
+
+test "a block held at the edge brings the sheet along until it is let go" {
+    let d = desk()
+    let a = d.at(8, -1)
+    assert !d.frame()
+    d.send(ev(.Press, 0, a.x + 20.0, a.y + 8.0))
+    d.send(ev(.Move, 0, W - 20.0, 200.0))
+    let was = d.v[9]
+    for _k in 0..30u64 { assert d.frame() }
+    assert d.v[0] > 0.0 && d.v[9] > was + 5.0
+    d.send(ev(.Release, 0, W - 20.0, 200.0))
+    assert !d.frame() && d.v[42] == 1.0 && d.v[43] == 1.0
+}
+
+fn Desk.frame(mut d: Desk) -> bool { tick(mut d.ui[..], mut d.v[..], [0.0f64], d.w, d.h, W - 20.0, 200.0, 0.016, { (mut p: Page) -> () => window(mut p) }) }
+
+test "while the engine runs, the areas named are enough and few" {
+    for run in 0..6u64 {
+        let d = desk()
+        d.w = 700.0 + run.to_f64()*60.0
+        d.v[2] = run.to_f64()*0.2
+        d.v[3] = run.to_f64() - 1.0
+        if run == 4 { d.v[1] = 0.3 }
+        let scale: f64 = if run%2 == 0 { 1.0 } else { 1.5 }
+        let w = (d.w*scale).to_u32()
+        let h = (d.h*scale).to_u32()
+        let all = w.to_u64()*h.to_u64()
+        let px: Vec<u32> = Vec.filled(all, 0u32)
+        let was = [0.0f64]
+        paint(mut px[..], w, h, scale, d.v[..], was, d.ui[..], { (mut p: Page) -> () => window(mut p) })
+        let painted = 0.0f64
+        for k in 1..60u64 {
+            // Mostly a little on, now and then a leap.
+            let now = [if k%20 == 0 { (k*37%240).to_f64() } else { was[0] + 0.23 }]
+            for a in changed(d.w, d.h, d.v[..], was, now, d.ui[..], { (mut p: Page) -> () => window(mut p) }) {
+                painted = painted + a.w*a.h
+                paint_part(mut px[..], w, h, scale, a, d.v[..], now, d.ui[..], { (mut p: Page) -> () => window(mut p) })
+            }
+            let whole: Vec<u32> = Vec.filled(all, 0u32)
+            paint(mut whole[..], w, h, scale, d.v[..], now, d.ui[..], { (mut p: Page) -> () => window(mut p) })
+            assert px[..] == whole[..]
+            was = now
+        }
+        assert painted/59.0 < d.w*d.h*0.12
+        assert changed(d.w, d.h, d.v[..], was, was, d.ui[..], { (mut p: Page) -> () => window(mut p) }).len() == 0
+    }
+}
+
+test "what a screen reader is refused changes nothing: the keys still mean the block they were on" {
+    let d = desk()
+    assert d.go(8, -1) && d.on().0 == 8
+    let v = d.v.clone()
+    let ui = d.ui.clone()
+    // Another block, the same one, a choice, a button, an unknown ID, and values no slider has.
+    for no in [(12u32, 0.5f64), (8, 0.5), (4, 0.5), (40, 0.5), (777, 0.5), (2, 1.5), (2, -0.1), (2, std.f64.NAN), (15, 1.5)] {
+        assert !d.set(no.0, no.1) && !d.go(777, -1)
+        assert d.on().0 == 8 && d.v[..] == v[..] && d.ui[..] == ui[..]
+    }
+    let at = d.v[9]
+    let other = d.v[13]
+    assert d.key(.Right) && d.v[9] != at && d.v[13] == other
+}
+
+fn painted(mut p: Page) {
+    let a = p.cut(p.rest.h)
+    let all = [orng.hands.dial(0, "Rate", "${p.v[0]}", a.cell(5, 1, 10.0, 0, 0), p.v[0]), orng.hands.toggle(1, 1, "Sync", a.cell(5, 1, 10.0, 1, 0), p.v[1]),
+        orng.hands.choice(2, 0, "Shape", "Sine", a.cell(5, 2, 10.0, 2, 0), p.v[2]), orng.hands.choice(2, 1, "Shape", "Ramp", a.cell(5, 2, 10.0, 2, 1), p.v[2]),
+        orng.hands.control(9, .Pad, "Kick", "Kick", a.cell(5, 1, 10.0, 3, 0), 0.0)]
+    let h = p.hands()
+    for i in 0..all.len() { p.part(all[i]); p.q.fill(all[i].area, 0.0, if orng.hands.held(h, all[i].id, all[i].option) { 0xffffff } else { 0x336699 }, 1.0) }
+    let _ = p.menu_on(3, "Note", ["1/4", "1/8", "1/16"], a.cell(5, 1, 10.0, 4, 0))
+    if p.struck(9) { p.v[4] = p.v[4] + 1.0 }
+    if p.clicked(9) { p.v[5] = p.v[5] + 1.0 }
+}
+
+fn amid(all: [orng.hands.Control], i: u64) -> (f64, f64) { let a = all[i].area; (a.x + a.w*0.5, a.y + a.h*0.5) }
+
+test "controls painted by somebody else work with mouse, wheel, keys and a menu, and a pad answers when it goes down" {
+    let v = [0.5f64, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let live: [f64; 0] = []
+    let list = controls(500.0, 100.0, v[..], live, ui[..], { (mut p: Page) -> () => painted(mut p) })
+    assert list.len() == 6
+    let (kx, ky) = amid(list[..], 0)
+    assert input(mut ui[..], mut v[..], live, 500.0, 100.0, orng.hands.Event { phase: .Wheel, x: kx, y: ky, dy: -80.0 }, { (mut p: Page) -> () => painted(mut p) })
+    assert near(v[0], 0.52)
+    for key in [orng.hands.Key.Tab, orng.hands.Key.Right] { let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, orng.hands.Event { phase: .KeyDown, key }, { (mut p: Page) -> () => painted(mut p) }) }
+    assert near(v[0], 0.53)
+    let (rx, ry) = amid(list[..], 3)
+    for (i, slot) in [(1u64, 1u64), (3, 2)] {
+        let (x, y) = amid(list[..], i)
+        let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, ev(.Press, 0, x, y), { (mut p: Page) -> () => painted(mut p) })
+        let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, ev(.Release, 0, x, y), { (mut p: Page) -> () => painted(mut p) })
+        assert v[slot] == 1.0
+    }
+    assert rx > kx && ry > ky
+    let (px, py) = amid(list[..], 4)
+    let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, ev(.Press, 0, px, py), { (mut p: Page) -> () => painted(mut p) })
+    assert v[4] == 1.0 && v[5] == 0.0
+    let rgb = Vec.filled(500*100, 0u32)
+    paint(mut rgb[..], 500, 100, 1.0, v, live, ui[..], { (mut p: Page) -> () => painted(mut p) })
+    assert (rgb[py.to_u64()*500 + px.to_u64()] & 0xffffff) == 0xffffff
+    let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, ev(.Release, 0, px, py), { (mut p: Page) -> () => painted(mut p) })
+    assert v[4] == 1.0 && v[5] == 1.0
+    let (mx, my) = amid(list[..], 5)
+    let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, ev(.Press, 0, mx, my), { (mut p: Page) -> () => painted(mut p) })
+    assert controls(500.0, 100.0, v[..], live, ui[..], { (mut p: Page) -> () => painted(mut p) }).len() == 3
+}

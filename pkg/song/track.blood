@@ -1,0 +1,102 @@
+namespace orng.song
+
+/// The name of a row beside the field. `sounds` lights a mark while the row
+/// plays. When you have a real reading give it as `level`, 0 to 1, and the mark becomes a meter; else give -1. `view` is the strip of
+/// all names: the text stays readable while a row is partly out of it.
+pub fn track(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, view: orng.hands.Area, color: u32, name: str, sounds: bool, level: f64, chosen: bool) {
+    let q = p.only(view)
+    if !q.touches(a) { return }
+    let r = q.snapped(a)
+    let ground = if chosen { orng.draw.mix(l.panel, l.ink, 0.16) } else { l.panel }
+    q.fill(r, 0.0, l.back, 1.0)
+    q.fill(orng.hands.area(r.x, r.y, r.w, r.h - 1.0), 0.0, ground, 1.0)
+    q.fill(orng.hands.area(r.x, r.y, if chosen { 6.0 } else { 4.0 }, r.h - 1.0), 0.0, color, 1.0)
+    let seen = orng.field.cut(r, view)
+    if seen.h < l.text + 3.0 { return }
+    let mid = orng.hands.area(r.x + 15.0, seen.y, r.w - 44.0, seen.h - 1.0)
+    q.words(name, mid, l.text + 0.5, if chosen { .Bold } else { .Regular }, .Left, if chosen || sounds { l.ink } else { orng.draw.mix(l.ink, ground, 0.22) })
+    if level >= 0.0 {
+        let h = (seen.h - 9.0).max(0.0)
+        let at = orng.hands.area(r.x + r.w - 14.0, seen.y + 4.0, 5.0, h)
+        let up = q.snap(h*level.min(1.0))
+        q.fill(at, 0.0, l.back, 1.0)
+        q.fill(orng.hands.area(at.x, at.y + h - up, at.w, up), 0.0, color, 1.0)
+    } else if sounds && seen.h >= 12.0 {
+        let y = q.snap(seen.y + seen.h*0.5)
+        for i in 0..(9.0*q.scale).to_u64() {
+            let d = (i.to_f64() + 0.5)/q.scale
+            q.fill(orng.hands.area(r.x + r.w - 20.0, y - 5.0 + d, 8.0*(1.0 - (d - 4.5).abs()/4.5), q.hair()), 0.0, color, 1.0)
+        }
+    }
+}
+
+/// The whole song in one strip. Every row has its own line when there are three pixels for it. Else neighbours share one,
+/// `group` at most, brighter where more of them play. The frame is what the field shows now.
+pub fn overview(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, f: orng.field.Field, clips: [orng.field.Clip], group: u64, chosen: Option<u32>, head: f64, hot: bool, color: u32 -> u32) {
+    if !p.touches(orng.hands.area(a.x - 3.0, a.y - 3.0, a.w + 6.0, a.h + 6.0)) { return }
+    let q = p.only(a)
+    let rows = f.y.total.to_u64()
+    let each = std.num.max(std.num.min((3.0*rows.to_f64()/(a.h*q.scale).max(1.0)).ceil().to_u64(), group), 1)
+    let bands = (rows + each - 1)/each
+    q.fill(a, 0.0, l.back, 1.0)
+    if bands == 0 || f.x.total <= 0.0 { return }
+    let per = a.w/f.x.total
+    let tall = a.h/bands.to_f64()
+    let cols = (a.w*q.scale).ceil().to_u64()
+    // How many clips begin less how many end at every pixel of every band.
+    let many: Vec<i32> = Vec.filled(bands*(cols + 1), 0i32)
+    for c in clips {
+        if c.long <= 0.0 || c.row.to_u64() >= rows { continue }
+        let from = std.num.min((c.start*per*q.scale).round().max(0.0).to_u64(), cols)
+        let to = std.num.min(((c.start + c.long)*per*q.scale).round().max(0.0).to_u64(), cols)
+        let b = c.row.to_u64()/each*(cols + 1)
+        many[b + from] = many[b + from] + 1
+        many[b + to] = many[b + to] - 1
+    }
+    for b in 0..bands {
+        let y = q.snap(a.y + b.to_f64()*tall)
+        let end = q.snap(a.y + (b + 1).to_f64()*tall) - q.hair()
+        let ink = color((b*each).to_u32())
+        let sum = 0i32
+        let from = 0u64
+        for col in 0..cols {
+            let was = sum
+            sum = sum + many[b*(cols + 1) + col]
+            if sum != was && col > from { band(mut q, l, a.x, from, col, y, end, ink, was, each); from = col }
+        }
+        band(mut q, l, a.x, from, cols, y, end, ink, sum, each)
+    }
+    // Outside the frame the song steps back.
+    let w = window(a, f)
+    let shade = if orng.draw.light(l.lane) < 0.3 { 0.36 } else { 0.35 }
+    q.fill(orng.hands.area(a.x, a.y, w.x - a.x, a.h), 0.0, l.back, shade)
+    q.fill(orng.hands.area(w.x + w.w, a.y, a.x + a.w - w.x - w.w, a.h), 0.0, l.back, shade)
+    q.fill(orng.hands.area(w.x, a.y, w.w, w.y - a.y), 0.0, l.back, shade)
+    q.fill(orng.hands.area(w.x, w.y + w.h, w.w, a.y + a.h - w.y - w.h), 0.0, l.back, shade)
+    for c in clips {
+        if !is(chosen, c.id) || c.long <= 0.0 { continue }
+        let y = a.y + c.row.to_f64()/rows.to_f64()*a.h
+        q.fill(orng.hands.area(q.snap(a.x + c.start*per) - 1.5, q.snap(y) - 2.5, (c.long*per).max(5.0) + 3.0, 7.0), 1.0, l.back, 1.0)
+        q.fill(orng.hands.area(q.snap(a.x + c.start*per), q.snap(y) - 1.0, (c.long*per).max(5.0), 4.0), 0.0, l.chosen, 1.0)
+    }
+    if head >= 0.0 { q.fill(orng.hands.area(q.snap(a.x + head*per) - 1.0, a.y, 2.0, a.h), 0.0, l.head, 1.0) }
+    q.border(q.snapped(w), 2.0, if hot { 3.0 } else { 2.0 }, l.chosen, 1.0)
+}
+
+fn band(mut q: orng.draw.Canvas, l: Look, x: f64, from: u64, to: u64, y: f64, end: f64, ink: u32, many: i32, of: u64) {
+    if many <= 0 { q.fill(orng.hands.area(x + from.to_f64()/q.scale, y, (to - from).to_f64()/q.scale, end - y), 0.0, l.lane, 1.0); return }
+    let amount = (0.5 + 0.5*many.to_f64()/of.to_f64()).min(1.0)
+    q.fill(orng.hands.area(x + from.to_f64()/q.scale, y, (to - from).to_f64()/q.scale, end - y), 0.0, orng.draw.mix(l.lane, ink, amount), 1.0)
+}
+
+/// The frame in an overview: what the field shows. Give a pointer's place to `at_window` to scroll there.
+pub fn window(a: orng.hands.Area, f: orng.field.Field) -> orng.hands.Area {
+    let w = (f.x.fits()/f.x.total).min(1.0)*a.w
+    let h = (f.y.fits()/f.y.total).min(1.0)*a.h
+    orng.hands.area(a.x + f.x.first/f.x.total*a.w, a.y + f.y.first/f.y.total*a.h, w.max(8.0), h.max(6.0))
+}
+
+/// The field scrolled so that its middle is where the pointer is in the overview.
+pub fn at_window(a: orng.hands.Area, f: orng.field.Field, x: f64, y: f64) -> orng.field.Field {
+    orng.field.field(f.x.to((x - a.x)/a.w*f.x.total - f.x.fits()*0.5), f.y.to((y - a.y)/a.h*f.y.total - f.y.fits()*0.5))
+}

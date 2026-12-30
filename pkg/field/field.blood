@@ -1,0 +1,164 @@
+namespace orng.field
+
+/// A block of time on a row: a clip, a note, a region. `id` is yours and never changes. `row` counts from the top.
+@derive(Copy, Eq)
+pub struct Clip { pub id: u32, pub row: u32, pub start: f64, pub long: f64 }
+
+/// A window onto rows and time. `x` is time, `y` is rows. Make a new one from your scroll and zoom whenever you need it.
+@derive(Copy)
+pub struct Field { pub x: Axis, pub y: Axis }
+
+pub fn field(x: Axis, y: Axis) -> Field { Field { x, y } }
+
+pub fn Field.area(f: Field) -> orng.hands.Area { orng.hands.area(f.x.at, f.y.at, f.x.long, f.y.long) }
+
+pub fn Field.has(f: Field, x: f64, y: f64) -> bool { x >= f.x.at && y >= f.y.at && x < f.x.at + f.x.long && y < f.y.at + f.y.long }
+
+/// Where a clip is, also the part outside the window. `gap` points stay free below it.
+pub fn Field.place(f: Field, c: Clip, gap: f64) -> orng.hands.Area {
+    orng.hands.area(f.x.pos(c.start), f.y.pos(c.row.to_f64()), c.long*f.x.per, f.y.per - gap)
+}
+
+/// A whole row across the window.
+pub fn Field.row(f: Field, row: u64, gap: f64) -> orng.hands.Area {
+    orng.hands.area(f.x.at, f.y.pos(row.to_f64()), f.x.long, f.y.per - gap)
+}
+
+pub fn cut(a: orng.hands.Area, to: orng.hands.Area) -> orng.hands.Area {
+    let x = a.x.max(to.x)
+    let y = a.y.max(to.y)
+    orng.hands.area(x, y, ((a.x + a.w).min(to.x + to.w) - x).max(0.0), ((a.y + a.h).min(to.y + to.h) - y).max(0.0))
+}
+
+/// The part of a clip that can be seen. No width or height when it is out of view.
+pub fn Field.visible(f: Field, c: Clip, gap: f64) -> orng.hands.Area { cut(f.place(c, gap), f.area()) }
+
+/// Finds the clips in view without looking at the others. Build it again after an edit.
+pub struct Index { priv order: Vec<u32>, priv rows: Vec<u32>, priv reach: Vec<f64> }
+
+/// `rows` is how many rows there are. Clips with no length, and rows past the end, are left out.
+pub fn index(clips: [Clip], rows: u64) -> Index {
+    let order: Vec<u32> = []
+    for i in 0..clips.len() {
+        if clips[i].long > 0.0 && clips[i].row.to_u64() < rows { order.push(i.to_u32()) }
+    }
+    order.sort_by() { (a: u32, b: u32) -> Ordering =>
+        let p = clips[a.to_u64()]
+        let q = clips[b.to_u64()]
+        if p.row != q.row { return p.row.cmp(q.row) }
+        if p.start < q.start { return .Less }
+        if p.start > q.start { return .Greater }
+        a.cmp(b)
+    }
+    let from: Vec<u32> = Vec.with_capacity(rows + 1)
+    let reach: Vec<f64> = Vec.with_capacity(order.len())
+    let k = 0u64
+    for r in 0..rows {
+        from.push(k.to_u32())
+        let far: f64 = 0.0
+        while k < order.len() && clips[order[k].to_u64()].row.to_u64() == r {
+            let c = clips[order[k].to_u64()]
+            far = far.max(c.start + c.long)
+            reach.push(far)
+            k = k + 1
+        }
+    }
+    from.push(k.to_u32())
+    Index { order: move order, rows: move from, reach: move reach }
+}
+
+/// Places in `clips` of all that can be seen, row by row from the left. Overlaps are fine: later ones lie on top.
+pub fn Index.seen(n: Index, clips: [Clip], f: Field) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let rows = f.y.seen()
+    let from = f.x.first
+    let to = f.x.first + f.x.fits()
+    for r in rows.first..rows.end {
+        if r + 1 >= n.rows.len() { break }
+        let k = after(n, n.rows[r].to_u64(), n.rows[r + 1].to_u64(), from)
+        while k < n.rows[r + 1].to_u64() {
+            let c = clips[n.order[k].to_u64()]
+            if c.start >= to { break }
+            if c.start + c.long > from { out.push(n.order[k]) }
+            k = k + 1
+        }
+    }
+    out
+}
+
+// The first place in a row whose running reach passes `unit`. Everything before it has ended.
+fn after(n: Index, first: u64, end: u64, unit: f64) -> u64 {
+    let lo = first
+    let hi = end
+    while lo < hi {
+        let mid = lo + (hi - lo)/2
+        if n.reach[mid] <= unit { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The clip at a point, the uppermost one. The chosen clip wins over what lies on it.
+/// `target` is the least width a pointer can hit: narrow clips answer a little beside, the nearest first.
+pub fn Field.hit(f: Field, clips: [Clip], n: Index, x: f64, y: f64, chosen: Option<u32>, target: f64) -> Option<u64> {
+    if !f.has(x, y) { return .None }
+    let row = f.y.unit(y).floor().to_u64()
+    if row + 1 >= n.rows.len() { return .None }
+    let unit = f.x.unit(x)
+    let half = target*0.5/f.x.per
+    let best: Option<u64> = .None
+    let far = std.f64.MAX
+    let k = after(n, n.rows[row].to_u64(), n.rows[row + 1].to_u64(), unit - half)
+    while k < n.rows[row + 1].to_u64() {
+        let i = n.order[k].to_u64()
+        let c = clips[i]
+        if c.start > unit + half { break }
+        if unit >= c.start && unit < c.start + c.long {
+            best = .Some(i)
+            far = -1.0
+            if chosen is .Some(id) { if id == c.id { return best } }
+        } else if far >= 0.0 {
+            let middle = (unit - c.start - c.long*0.5).abs()
+            if middle <= (c.long*0.5).max(half) && middle < far { best = .Some(i); far = middle }
+        }
+        k = k + 1
+    }
+    best
+}
+
+/// Entries for the one control list, so that tests, screen readers and the host find the clips in view and the chosen
+/// one, wherever it is. The id is `first_id` plus the clip's own. An entry far away has no size and cannot be hit.
+/// `most` limits how many are lent. The chosen one always is.
+pub fn Field.lend(f: Field, mut list: Vec<orng.hands.Control>, clips: [Clip], seen: [u32], chosen: Option<u32>, first_id: u32, most: u64, tell: Clip -> (str, str)) {
+    let given = 0u64
+    let there = false
+    for i in seen {
+        let c = clips[i.to_u64()]
+        let mine = same(chosen, c.id)
+        if given >= most && !mine { continue }
+        given = given + 1
+        there = there || mine
+        lent(mut list, f, c, first_id, mine, tell(c))
+    }
+    if there { return }
+    for c in clips { if same(chosen, c.id) && c.long > 0.0 { lent(mut list, f, c, first_id, true, tell(c)); return } }
+}
+
+fn same(a: Option<u32>, id: u32) -> bool { if a is .Some(v) { v == id } else { false } }
+
+fn lent(mut list: Vec<orng.hands.Control>, f: Field, c: Clip, first_id: u32, chosen: bool, text: (str, str)) {
+    let entry = orng.hands.control(first_id + c.id, .Custom, text.0, text.1, f.visible(c, 0.0), if chosen { 1.0 } else { 0.0 })
+    entry.group = first_id
+    list.push(move entry)
+}
+
+/// The strip to paint again when a playhead moves: where it was and where it is, `half` points to each side,
+/// from `top` to `bottom`. Far apart it comes as two. Empty ones have no width.
+pub fn Field.moved(f: Field, was: f64, now: f64, half: f64, top: f64, bottom: f64) -> (orng.hands.Area, orng.hands.Area) {
+    let all = orng.hands.area(f.x.at - half, top, f.x.long + half*2.0, bottom - top)
+    let a = cut(orng.hands.area(f.x.pos(was) - half, top, half*2.0, bottom - top), all)
+    let b = cut(orng.hands.area(f.x.pos(now) - half, top, half*2.0, bottom - top), all)
+    if a.w <= 0.0 { return (b, a) }
+    if b.w <= 0.0 || (a.x - b.x).abs() > half*2.0 { return (a, b) }
+    let x = a.x.min(b.x)
+    (orng.hands.area(x, top, (a.x + a.w).max(b.x + b.w) - x, bottom - top), orng.hands.area(0.0, 0.0, 0.0, 0.0))
+}

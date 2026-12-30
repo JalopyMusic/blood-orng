@@ -1,0 +1,59 @@
+namespace orng.field
+
+/// Lowest and highest sample of a stretch, -1 to 1.
+@derive(Copy)
+pub struct Peak { pub low: f32, pub high: f32 }
+
+/// Small pictures of a recording at 64, 512, 4096 … frames each, so that a wave of any length draws in the time its
+/// width takes. Build it once on a worker, away from the sound and the window.
+pub struct Peaks { priv levels: Vec<Vec<Peak>>, pub frames: u64 }
+
+const FINE: u64 = 64
+const WIDER: u64 = 8
+
+pub fn peaks(samples: [f32]) -> Peaks {
+    let levels: Vec<Vec<Peak>> = []
+    let first: Vec<Peak> = Vec.with_capacity(samples.len()/FINE + 1)
+    let i = 0u64
+    while i < samples.len() {
+        first.push(raw(samples, i, std.num.min(i + FINE, samples.len())))
+        i = i + FINE
+    }
+    levels.push(move first)
+    while levels[levels.len() - 1].len() > WIDER {
+        let next: Vec<Peak> = []
+        let from = levels[levels.len() - 1].view_of()
+        let k = 0u64
+        while k < from.len() {
+            next.push(join(from, k, std.num.min(k + WIDER, from.len())))
+            k = k + WIDER
+        }
+        levels.push(move next)
+    }
+    Peaks { levels: move levels, frames: samples.len() }
+}
+
+fn raw(s: [f32], from: u64, to: u64) -> Peak {
+    let p = Peak { low: s[from], high: s[from] }
+    for i in from..to { p = Peak { low: p.low.min(s[i]), high: p.high.max(s[i]) } }
+    p
+}
+
+fn join(s: [Peak], from: u64, to: u64) -> Peak {
+    let p = s[from]
+    for i in from..to { p = Peak { low: p.low.min(s[i].low), high: p.high.max(s[i].high) } }
+    p
+}
+
+/// The peak of frames from..to. Closer than 64 frames it reads the samples themselves. Never misses a loud frame,
+/// and may take in up to one cell more at each end.
+pub fn Peaks.over(p: Peaks, samples: [f32], from: u64, to: u64) -> Peak {
+    let end = std.num.min(to, std.num.min(p.frames, samples.len()))
+    if from >= end { return Peak { low: 0.0, high: 0.0 } }
+    if end - from <= FINE*2 { return raw(samples, from, end) }
+    let cell = FINE
+    let k = 0u64
+    while k + 1 < p.levels.len() && end - from >= cell*WIDER*2 { cell = cell*WIDER; k = k + 1 }
+    let row = p.levels[k].view_of()
+    join(row, from/cell, std.num.min((end + cell - 1)/cell, row.len()))
+}

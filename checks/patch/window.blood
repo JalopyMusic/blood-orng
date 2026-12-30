@@ -1,0 +1,37 @@
+namespace patch
+
+// A patch page: boxes you move, and cables you pull from one to the other. This is all of it. Copy it and change NAMES, each box its own.
+
+const NAMES: [str; 4] = ["Voice", "Filter", "Echo", "Out"]
+const COLORS: [u32; 4] = [0xd9803a, 0x3f9f8f, 0x5b82c9, 0x8a8f98]
+const CABLES: u64 = 8  // `p.v`: 0 to 3 across, 4 to 7 down, then a cable from every box to every other, 0 or 1
+const CHOSEN: u64 = 24 // 0: no box is chosen, 1: the first one, 2: the second
+const VALUES: u64 = 25
+
+fn cable(w: orng.page.Wire) -> u64 { CABLES + (w.from*4 + w.to).to_u64() }
+
+fn window(mut p: orng.page.Page) {
+    let boxes: Vec<orng.page.Thing> = []
+    for i in 0..4u64 {
+        boxes.push(orng.page.Thing { id: i.to_u32(), x: p.v[i], y: p.v[i + 4], w: 2.0, name: NAMES[i], color: .Some(COLORS[i])
+            ins: if i == 0 { [] } else { ["In"] }, outs: if i == 3 { [] } else { ["Out"] } })
+    }
+    let cables: Vec<orng.page.Wire> = []
+    for i in 0..16u32 {
+        let w = orng.page.Wire { from: i/4, to: i%4 }
+        if p.v[cable(w)] > 0.0 { cables.push(w) }
+    }
+    let chosen: Option<u32> = if p.v[CHOSEN] > 0.0 { .Some(p.v[CHOSEN].to_u32() - 1) } else { .None }
+
+    p.head(orng.page.Head { name: "Patch" })
+    for d in p.board(orng.page.Board { chosen, cell: 60.0, ..orng.page.board(12.0, 6.0) }, boxes[..], cables[..]) {
+        match d.what {
+            .Choose => { p.v[CHOSEN] = d.id.to_f64() + 1.0 }
+            .Clear => { p.v[CHOSEN] = 0.0 }
+            .Place => { p.v[d.id.to_u64()] = d.x; p.v[d.id.to_u64() + 4] = d.y }
+            .Join => { p.v[cable(d.wire)] = 1.0 }
+            .Cut => { p.v[cable(d.wire)] = 0.0 }
+            _ => {}
+        }
+    }
+}

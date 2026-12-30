@@ -1,0 +1,305 @@
+namespace orng.page
+
+// Things that lie freely on a surface larger than the window: on a grid or anywhere, with cables between them or without.
+
+/// One thing. Place and size in your units, from the top left corner. A pedal, a module, a pad, a loudspeaker in a room.
+pub struct Thing {
+    pub id: u32                 // your number for it
+    pub x: f64
+    pub y: f64
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+    pub name: str               // stands on it, and in the head
+    pub words: str = ""         // the rest, as you would say it: "column 3, row 2". In the head, and for screen readers
+    pub color: Option<u32> = .None // 0xRRGGBB
+    pub ins: Vec<str> = []      // sockets on its left side, by name
+    pub outs: Vec<str> = []     // and on its right side
+    pub control: Option<u32> = .None // ID in the list of controls, else `id`
+}
+
+/// A cable from socket `out` of the thing `from` to socket `into` of the thing `to`, counted from 0.
+@derive(Copy, Eq)
+pub struct Wire { pub from: u32, pub out: u32 = 0, pub to: u32, pub into: u32 = 0 }
+
+/// The surface. It scrolls both ways, zooms, chooses, drags, adds, removes and connects.
+pub struct Board {
+    pub wide: f64               // its size in your units
+    pub high: f64
+    pub cell: f64 = 96.0        // points for one unit at 100 %
+    pub step: f64 = 1.0         // things stand in steps of this many units, 0 for anywhere
+    pub apart: bool = true      // two may not lie on each other: what is dropped on another goes back
+    pub least: f64 = 0.5        // the zoom goes from here
+    pub most: f64 = 2.0         // to here
+    pub zoom_step: f64 = 0.25   // in steps of this, 0 for smooth
+    pub across: Option<u32> = .None // where in `p.v` the scroll stands, 0 at the left, 1 at the right
+    pub down: Option<u32> = .None
+    pub zoom: Option<u32> = .None   // where the zoom stands, 0 for `least`, 1 for `most`. Give a slider the same ID
+    pub open: f64 = 1.0         // the zoom at first, when it has no place in `p.v`
+    pub lines: bool = true      // paint the grid
+    pub live: bool = false      // `.Place` at every move of the hand, not only when it lets go
+    pub sound: bool = false     // your faces show what the engine says: `p.live`
+    pub add: bool = false       // a click on an empty place asks for a new thing: `.Add`
+    pub size: (f64, f64)        // how large a new one is
+    pub chosen: Option<u32> = .None
+    pub hint: str = "Click one to choose it" // in the head while nothing is chosen
+}
+/// A board of `wide` by `high` units. Change what you need: `orng.page.Board { add: true, ..orng.page.board(40.0, 24.0) }`.
+pub fn board(wide: f64, high: f64) -> Board { Board { wide, high, size: (1.0, 1.0) } }
+
+/// What the hand did. You change your numbers: the board never does. If you leave a `.Place` undone, the thing goes back.
+@derive(Copy, Eq)
+pub enum Did {
+    Choose // `id` is chosen now
+    Clear  // nothing is
+    Begin
+    Place  // put `id` at `x`, `y`
+    End
+    Add    // put a new thing at `x`, `y`, and choose it
+    Remove // take `id` away, and its cables
+    Join   // lay the cable `wire`. Decide yourself whether another one at that socket has to go
+    Cut    // take the cable `wire` away
+}
+@derive(Copy)
+pub struct Act { pub what: Did, pub id: u32 = 0, pub x: f64 = 0.0, pub y: f64 = 0.0, pub wire: Wire }
+const NO_WIRE: Wire = Wire { from: 0, to: 0 }
+
+const THINGS: u32 = 0xfffffff2
+const SOCKETS: u32 = 0x40000000 // the IDs of sockets in the list: this + thing*64 + 32 for an input + number
+const SOCKET: f64 = 6.0
+
+@derive(Copy, Eq)
+enum Has { Nothing, Ground, Thing, Cable, Below, Beside }
+
+// What the hand holds, and what outlives an event.
+struct Reach {
+    has: Has = .Nothing, pointer: u64 = 0, id: u32 = 0, gx: f64 = 0.0, gy: f64 = 0.0, px: f64 = 0.0, py: f64 = 0.0, going: bool = false, x: f64 = 0.0, y: f64 = 0.0
+    socket: u32 = 0, other: Option<u64> = .None, ox: f64 = 0.0, oy: f64 = 0.0, turn: f64 = 0.0, hot: u32 = 0, wire: Option<Wire> = .None, from: Option<(u32, u32)> = .None
+}
+const REACH: u64 = 24
+fn load_reach(m: [f64]) -> Reach {
+    Reach {
+        has: match m[0].to_u64() { 1 => .Ground, 2 => .Thing, 3 => .Cable, 4 => .Below, 5 => .Beside, _ => .Nothing }
+        pointer: m[1].to_u64() | (m[2].to_u64() << 32), id: m[3].to_u32(), gx: m[4], gy: m[5], px: m[6], py: m[7], going: m[8] > 0.0, x: m[9], y: m[10]
+        socket: m[11].to_u32(), other: if m[12] > 0.0 { .Some((m[12] - 1.0).to_u64() | (m[13].to_u64() << 32)) } else { .None }, ox: m[14], oy: m[15], turn: m[16], hot: m[17].to_u32()
+        wire: if m[18] > 0.0 { .Some(Wire { from: (m[18] - 1.0).to_u32(), out: m[19].to_u32(), to: m[20].to_u32(), into: m[21].to_u32() }) } else { .None }
+        from: if m[22] > 0.0 { .Some(((m[22] - 1.0).to_u32(), m[23].to_u32())) } else { .None }
+    }
+}
+fn save_reach(r: Reach, mut m: [f64]) {
+    for i in 0..REACH { m[i] = 0.0 }
+    m[0] = match r.has { .Nothing => 0.0, .Ground => 1.0, .Thing => 2.0, .Cable => 3.0, .Below => 4.0, .Beside => 5.0 }
+    m[1] = (r.pointer & 0xffffffff).to_f64()
+    m[2] = (r.pointer >> 32).to_f64()
+    m[3] = r.id.to_f64()
+    m[4] = r.gx
+    m[5] = r.gy
+    m[6] = r.px
+    m[7] = r.py
+    m[8] = if r.going { 1.0 } else { 0.0 }
+    m[9] = r.x
+    m[10] = r.y
+    m[11] = r.socket.to_f64()
+    if r.other is .Some(o) { m[12] = (o & 0xffffffff).to_f64() + 1.0; m[13] = (o >> 32).to_f64() }
+    m[14] = r.ox
+    m[15] = r.oy
+    m[16] = r.turn
+    m[17] = r.hot.to_f64()
+    if r.wire is .Some(w) { m[18] = w.from.to_f64() + 1.0; m[19] = w.out.to_f64(); m[20] = w.to.to_f64(); m[21] = w.into.to_f64() }
+    if r.from is .Some(f) { m[22] = f.0.to_f64() + 1.0; m[23] = f.1.to_f64() }
+}
+
+/// A zoom from 0 to 1 as people say it: "125%". For the words of its slider.
+pub fn Board.percent(b: Board, zoom: f64) -> str { "${(b.scale(zoom)*100.0).round().to_i64()}%" }
+/// The place of a zoom on that slider: `b.zoom_at(1.0)` for 100 %.
+pub fn Board.zoom_at(b: Board, scale: f64) -> f64 { if b.most > b.least { ((scale - b.least)/(b.most - b.least)).max(0.0).min(1.0) } else { 0.0 } }
+fn Board.scale(b: Board, zoom: f64) -> f64 {
+    let z = b.least + (b.most - b.least)*(if zoom > 0.0 { zoom.min(1.0) } else { 0.0 })
+    (if b.zoom_step > 0.0 { b.least + ((z - b.least)/b.zoom_step).round()*b.zoom_step } else { z }).min(b.most).max(0.01)
+}
+
+struct Ground { f: orng.field.Field, view: orng.hands.Area, below: orng.hands.Area, beside: orng.hands.Area, scale: f64 }
+
+fn Page.ground(p: Page, b: Board, a: orng.hands.Area) -> Ground { p.ground_at(b, a, b.scale(match b.zoom { .Some(id) => p.number(id), .None => if p.s.zoom > 0.0 { p.s.zoom - 1.0 } else { b.zoom_at(b.open) } })) }
+fn Page.ground_at(p: Page, b: Board, a: orng.hands.Area, scale: f64) -> Ground {
+    let per = b.cell*scale
+    let beside = if b.high*per > a.h + 0.5 { RAIL } else { 0.0 }
+    let below = if b.wide*per > a.w - beside + 0.5 { RAIL } else { 0.0 }
+    if below > 0.0 && b.high*per > a.h - below + 0.5 { beside = RAIL }
+    let view = orng.hands.area(a.x, a.y, a.w - beside, a.h - below)
+    // A board smaller than its window stands in the middle.
+    let (w, h) = (view.w.min(b.wide*per), view.h.min(b.high*per))
+    let x = orng.field.axis(view.x + ((view.w - w)*0.5).floor(), w, b.wide, per, 0.0)
+    let y = orng.field.axis(view.y + ((view.h - h)*0.5).floor(), h, b.high, per, 0.0)
+    x = x.at_part(match b.across { .Some(id) => p.number(id), .None => p.s.across })
+    y = y.at_part(match b.down { .Some(id) => p.number(id), .None => p.s.down })
+    Ground { f: orng.field.field(x, y), view, below: orng.hands.area(a.x, a.y + a.h - below, view.w, below), beside: orng.hands.area(a.x + a.w - beside, a.y, beside, view.h), scale }
+}
+fn Page.look_at(mut p: Page, b: Board, x: orng.field.Axis, y: orng.field.Axis) {
+    if b.across is .Some(id) { p.put(id, x.part()) } else { p.s.across = x.part() }
+    if b.down is .Some(id) { p.put(id, y.part()) } else { p.s.down = y.part() }
+}
+// Another zoom, and the point under (x, y) stays there.
+fn Page.closer(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, scale: f64, x: f64, y: f64) {
+    let to = b.scale(b.zoom_at(scale))
+    if to == g.scale { return }
+    let z = b.zoom_at(to)
+    if b.zoom is .Some(id) { p.put(id, z) } else { p.s.zoom = z + 1.0 }
+    p.keep(b, a, g, to, x, y)
+}
+fn Page.keep(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, to: f64, x: f64, y: f64) {
+    let n = p.ground_at(b, a, to).f
+    p.look_at(b, n.x.to(g.f.x.unit(x) - (x - n.x.at)/n.x.per), n.y.to(g.f.y.unit(y) - (y - n.y.at)/n.y.per))
+}
+
+fn lie(a: (f64, f64, f64, f64), t: Thing) -> bool { a.0 < t.x + t.w - 0.000001 && t.x < a.0 + a.2 - 0.000001 && a.1 < t.y + t.h - 0.000001 && t.y < a.1 + a.3 - 0.000001 }
+// Nothing else stands there, and it is on the board.
+fn Board.free(b: Board, things: [Thing], id: Option<u32>, x: f64, y: f64, w: f64, h: f64) -> bool {
+    if x < -0.000001 || y < -0.000001 || x + w > b.wide + 0.000001 || y + h > b.high + 0.000001 { return false }
+    if !b.apart { return true }
+    for t in things { if !(id is .Some(i) && i == t.id) && lie((x, y, w, h), t) { return false } }
+    true
+}
+fn Board.near(b: Board, v: f64) -> f64 { if b.step > 0.0 { (v/b.step).round()*b.step } else { v } }
+
+// Where the hand has the thing now, else where it lies. In units.
+fn Page.stands(p: Page, b: Board, f: orng.field.Field, t: Thing) -> (f64, f64) {
+    let r = p.s.reach
+    if r.has != .Thing || r.id != t.id || !r.going { return (t.x, t.y) }
+    (f.x.unit(r.x) - r.gx, f.y.unit(r.y) - r.gy)
+}
+// Where it would come to stand if the hand let go: a step, and the edge of the board holds it unless the hand is far outside.
+fn Page.target(p: Page, b: Board, g: Ground, t: Thing) -> (f64, f64) {
+    let (x, y) = p.stands(b, g.f, t)
+    if b.step > 0.0 { return (b.near(x), b.near(y)) }
+    if within(g.view, p.s.reach.x, p.s.reach.y) { (x.min(b.wide - t.w).max(0.0), y.min(b.high - t.h).max(0.0)) } else { (x, y) }
+}
+fn Page.card(p: Page, b: Board, f: orng.field.Field, t: Thing) -> orng.hands.Area {
+    let (x, y) = p.stands(b, f, t)
+    let air = if b.lines && b.step > 0.0 { (f.x.per*0.06).min(6.0) } else { 0.0 }
+    orng.hands.area(f.x.pos(x) + air, f.y.pos(y) + air, t.w*f.x.per - air*2.0, t.h*f.y.per - air*2.0)
+}
+fn socket(a: orng.hands.Area, many: u64, i: u64, input: bool) -> (f64, f64) { (if input { a.x } else { a.x + a.w }, a.y + a.h*(i.to_f64() + 1.0)/(many.to_f64() + 1.0)) }
+
+@derive(Copy)
+struct Plug { thing: u32, input: bool, i: u32, x: f64, y: f64 }
+fn Plug.code(s: Plug) -> u32 { (if s.input { 32 } else { 0 }) + s.i }
+
+// The sockets on the board, those of the thing on top last.
+fn Page.plugs(p: Page, b: Board, f: orng.field.Field, things: [Thing]) -> Vec<Plug> {
+    let out: Vec<Plug> = []
+    for k in p.order(things, b.chosen) {
+        let t = k
+        let a = p.card(b, f, things[t])
+        for i in 0..std.num.min(things[t].ins.len(), 32) { let (x, y) = socket(a, things[t].ins.len(), i, true); out.push(Plug { thing: things[t].id, input: true, i: i.to_u32(), x, y }) }
+        for i in 0..std.num.min(things[t].outs.len(), 32) { let (x, y) = socket(a, things[t].outs.len(), i, false); out.push(Plug { thing: things[t].id, input: false, i: i.to_u32(), x, y }) }
+    }
+    move out
+}
+// Painted in this order: the chosen one last, the one in the hand after it.
+fn Page.order(p: Page, things: [Thing], chosen: Option<u32>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let top: Option<u32> = if p.s.reach.has == .Thing { .Some(p.s.reach.id) } else { chosen }
+    for i in 0..things.len() { if !(top is .Some(id) && id == things[i].id) { out.push(i) } }
+    for i in 0..things.len() { if top is .Some(id) && id == things[i].id { out.push(i) } }
+    move out
+}
+fn plug_at(plugs: [Plug], x: f64, y: f64, reach: f64) -> Option<Plug> {
+    let best: Option<Plug> = .None
+    let far = reach
+    for s in plugs { let d = std.f64.hypot(s.x - x, s.y - y); if d <= far { far = d; best = .Some(s) } }
+    best
+}
+fn plug(plugs: [Plug], thing: u32, input: bool, i: u32) -> Option<Plug> { for s in plugs { if s.thing == thing && s.input == input && s.i == i { return .Some(s) } }; .None }
+fn Page.thing_at(p: Page, b: Board, f: orng.field.Field, things: [Thing], x: f64, y: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in p.order(things, b.chosen) { if within(p.card(b, f, things[i]), x, y) { best = .Some(i) } }
+    best
+}
+
+// A cable as a soft curve: `n` points of it, from an output to an input.
+const BEND: u64 = 24
+fn curve(a: (f64, f64), z: (f64, f64), k: u64) -> (f64, f64) {
+    let t = k.to_f64()/BEND.to_f64()
+    let s = 1.0 - t
+    let pull = ((z.0 - a.0).abs()*0.5).max(30.0).min(160.0)
+    (s*s*s*a.0 + 3.0*s*s*t*(a.0 + pull) + 3.0*s*t*t*(z.0 - pull) + t*t*t*z.0, s*s*s*a.1 + 3.0*s*s*t*a.1 + 3.0*s*t*t*z.1 + t*t*t*z.1)
+}
+fn wire_at(plugs: [Plug], wires: [Wire], x: f64, y: f64, reach: f64) -> Option<Wire> {
+    let best: Option<Wire> = .None
+    let far = reach
+    for w in wires {
+        let a = plug(plugs, w.from, false, w.out) ?? continue
+        let z = plug(plugs, w.to, true, w.into) ?? continue
+        for k in 0..BEND {
+            let (ax, ay) = curve((a.x, a.y), (z.x, z.y), k)
+            let (bx, by) = curve((a.x, a.y), (z.x, z.y), k + 1)
+            let long = ((bx - ax)*(bx - ax) + (by - ay)*(by - ay)).max(0.000001)
+            let t = (((x - ax)*(bx - ax) + (y - ay)*(by - ay))/long).max(0.0).min(1.0)
+            let d = std.f64.hypot(ax + (bx - ax)*t - x, ay + (by - ay)*t - y)
+            if d <= far { far = d; best = .Some(w) }
+        }
+    }
+    best
+}
+
+/// Paints, lists and works the board in all that is left of the window. Returns what the hand did, in order.
+pub fn Page.board(mut p: Page, b: Board, things: [Thing], wires: [Wire]) -> Vec<Act> {
+    p.board_by(b, things, wires, { (mut q: orng.draw.Canvas, l: orng.song.Look, t: Thing, a: orng.hands.Area) -> () => face(mut q, l, t, a) })
+}
+
+/// The same with a face of your own for every thing. You get its card, painted in its color, and draw on it. Nothing you
+/// draw comes outside of the card. Sockets, cables and the outline of the chosen one are painted for you.
+pub fn Page.board_by(mut p: Page, b: Board, things: [Thing], cables: [Wire], face: (mut orng.draw.Canvas, orng.song.Look, Thing, orng.hands.Area) -> ()) -> Vec<Act> {
+    let a = p.rest
+    let out: Vec<Act> = []
+    if a.w < 80.0 || a.h < 60.0 || !(b.wide > 0.0) || !(b.high > 0.0) || !(b.cell > 0.0) {
+        // No room for it now. What was in the hand goes back, so that every edit begun also ends.
+        if p.job == .Act && p.s.reach.has != .Nothing { p.used = true; p.back_board(b, things, mut out) }
+        return move out
+    }
+    let all = p.cut(a.h)
+    p.moving = true
+    // A cable to something that is gone is no cable.
+    let wires: Vec<Wire> = []
+    // One that was pulled off its input is in the hand and not on the board. It is cut only when the hand lets go elsewhere.
+    let off: Option<Wire> = if p.s.reach.has == .Cable && p.s.reach.going { p.s.reach.wire } else { .None }
+    let found = off is .None
+    for w in cables {
+        if off is .Some(o) && o == w { found = true; continue }
+        if there(things, w.from, w.out, false) && there(things, w.to, w.into, true) { wires.push(w) }
+    }
+    if p.job == .Act && !found { p.s.reach.wire = .None; p.let_go() }
+    match p.job {
+        .Paint => { p.draw_board(b, all, things, wires[..], face) }
+        .List => { p.tell_board(b, all, things, wires[..]) }
+        .Act => { p.act_board(b, all, things, wires[..], mut out) }
+    }
+    move out
+}
+
+fn Page.tell_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wires: [Wire]) {
+    let g = p.ground(b, a)
+    let f = g.f
+    let some = orng.hands.control(THINGS, .Custom, "", "", g.view, 0.0)
+    some.enabled = things.len() > 0 || b.add
+    p.stops.push(some)
+    p.trace_board(b, g, a, things, wires)
+    for t in things {
+        if b.chosen is .Some(id) && id == t.id { let c = t.control ?? t.id; p.here = .Some((c, c)) }
+        let at = orng.field.cut(p.card(b, f, t), g.view)
+        if at.w > 0.0 && at.h > 0.0 { p.list.push(orng.hands.control(t.control ?? t.id, .Custom, t.name, t.words, at, 0.0)) }
+    }
+    for s in p.plugs(b, f, things) {
+        if !within(g.view, s.x, s.y) || s.thing >= 0x1000000 { continue }
+        for t in things {
+            if t.id != s.thing { continue }
+            let name = if s.input { t.ins[s.i.to_u64()].clone() } else { t.outs[s.i.to_u64()].clone() }
+            p.list.push(orng.hands.control(SOCKETS + t.id*64 + s.code(), .Button, "${t.name}, $name", if joined(wires, s) { "Connected" } else { "Free" }, orng.field.cut(orng.hands.area(s.x - 9.0, s.y - 9.0, 18.0, 18.0), g.view), 0.0))
+        }
+    }
+}
+fn there(things: [Thing], id: u32, i: u32, input: bool) -> bool { for t in things { if t.id == id { return i.to_u64() < if input { t.ins.len() } else { t.outs.len() } } }; false }
+fn joined(wires: [Wire], s: Plug) -> bool {
+    for w in wires { if if s.input { w.to == s.thing && w.into == s.i } else { w.from == s.thing && w.out == s.i } { return true } }
+    false
+}

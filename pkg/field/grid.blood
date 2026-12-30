@@ -1,0 +1,29 @@
+namespace orng.field
+
+/// Adds a toggle to the window's one list for every step in view. One unit across is one step, one down is one sound.
+/// The ID is first_id + row*columns + column, so it stays the same after scrolling and zooming. All steps are one group:
+/// a stroke gives every step it crosses the same state, and arrows go from step to step.
+/// Leave rows*columns IDs free after first_id. `level` answers above 0 for a step that is on, `tell` its name and words.
+pub fn Field.lend_steps(f: Field, mut list: Vec<orng.hands.Control>, first_id: u32, level: (u64, u64) -> f64, tell: (u64, u64) -> (str, str)) {
+    let columns = f.x.total.ceil().to_u64()
+    let rows = f.y.seen()
+    let cols = f.x.seen()
+    for r in rows.first..rows.end {
+        for c in cols.first..cols.end {
+            let text = tell(r, c)
+            let at = f.visible(Clip { id: 0, row: r.to_u32(), start: c.to_f64(), long: 1.0 }, 0.0)
+            let entry = orng.hands.control(first_id + (r*columns + c).to_u32(), .Toggle, text.0, text.1, at, if level(r, c) > 0.0 { 1.0 } else { 0.0 })
+            entry.group = first_id
+            list.push(move entry)
+        }
+    }
+}
+
+/// The row and column of an ID that lend_steps gave out, none for any other ID.
+pub fn Field.step_of(f: Field, first_id: u32, id: u32) -> Option<(u64, u64)> {
+    let columns = f.x.total.ceil().to_u64()
+    if id < first_id || columns == 0 { return .None }
+    let n = (id - first_id).to_u64()
+    if n/columns >= f.y.total.ceil().to_u64() { return .None }
+    .Some((n/columns, n % columns))
+}

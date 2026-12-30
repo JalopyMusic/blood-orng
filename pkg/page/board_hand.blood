@@ -1,0 +1,394 @@
+namespace orng.page
+
+fn Page.act_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wires: [Wire], mut out: Vec<Act>) {
+    let e = p.e
+    let g = p.ground(b, a)
+    let f = g.f
+    // The zoom's own control was moved: what is chosen stays where it is, else the middle does.
+    if p.turned is .Some(t) && b.zoom is .Some(z) && t.0 == z {
+        let old = p.ground_at(b, a, b.scale(t.1))
+        let (x, y) = (old.view.x + old.view.w*0.5, old.view.y + old.view.h*0.5)
+        for t in things {
+            let (mx, my) = (old.f.x.pos(t.x + t.w*0.5), old.f.y.pos(t.y + t.h*0.5))
+            if b.chosen is .Some(id) && id == t.id && within(old.view, mx, my) { x = mx; y = my }
+        }
+        p.keep(b, a, old, g.scale, x, y)
+        return
+    }
+    if p.asked_board(b, g, things, mut out) { return }
+    let plugs = p.plugs(b, f, things)
+    match e.phase {
+        .Press => { if within(a, e.x, e.y) { p.press_board(b, g, things, plugs[..], mut out) } }
+        .Move => { p.move_board(b, a, g, things, wires, plugs[..], mut out) }
+        .Release => {
+            if p.s.reach.other is .Some(o) && o == e.pointer { p.used = true; p.s.reach.other = .None; return }
+            if p.s.reach.has == .Nothing || p.s.reach.pointer != e.pointer { return }
+            p.used = true
+            p.s.reach.x = e.x
+            p.s.reach.y = e.y
+            p.drop_board(b, g, things, wires, plugs[..], mut out)
+            p.let_go()
+        }
+        .Cancel | .CancelAll => {
+            if e.phase == .CancelAll { p.s.reach.hot = 0; p.s.reach.other = .None }
+            if p.s.reach.other is .Some(o) && o == e.pointer { p.used = true; p.s.reach.other = .None; return }
+            if p.s.reach.has == .Nothing || (e.phase == .Cancel && p.s.reach.pointer != e.pointer) { return }
+            p.used = true
+            p.back_board(b, things, mut out)
+        }
+        .KeyDown => { p.key_board(b, g, things, wires, plugs[..], mut out) }
+        .Wheel => { if within(a, e.x, e.y) { p.wheel_board(b, a, g) } }
+        .KeyUp => {}
+    }
+}
+
+fn deed(what: Did, id: u32) -> Act { Act { what, id, wire: NO_WIRE } }
+fn put_at(id: u32, x: f64, y: f64) -> Act { Act { what: .Place, id, x, y, wire: NO_WIRE } }
+
+fn Page.let_go(mut p: Page) {
+    let r = p.s.reach
+    p.s.reach = Reach { wire: r.wire, from: r.from, hot: r.hot, x: r.x, y: r.y }
+}
+
+// Escape, or the window lost the pointer: everything is as before the press.
+fn Page.back_board(mut p: Page, b: Board, things: [Thing], mut out: Vec<Act>) {
+    let r = p.s.reach
+    if r.has == .Thing && r.going {
+        // Somebody else may have taken it away meanwhile.
+        for t in things { if b.live && t.id == r.id { out.push(put_at(r.id, r.ox, r.oy)) } }
+        out.push(deed(.End, r.id))
+    }
+    if r.has == .Cable && r.going { p.s.reach.wire = .None }
+    p.let_go()
+}
+
+fn Page.press_board(mut p: Page, b: Board, g: Ground, things: [Thing], plugs: [Plug], mut out: Vec<Act>) {
+    let e = p.e
+    let r = p.s.reach
+    if e.button == 2 { return }
+    p.used = true
+    if r.has != .Nothing {
+        // A second finger beside one that scrolls: zoom from here on.
+        if r.has == .Ground && r.other is .None && e.pointer != r.pointer { p.s.reach.other = .Some(e.pointer); p.s.reach.ox = e.x; p.s.reach.oy = e.y; p.s.reach.going = true; p.s.reach.turn = 0.0 }
+        return
+    }
+    let now = Reach { pointer: e.pointer, px: e.x, py: e.y, x: e.x, y: e.y, wire: r.wire, from: r.from }
+    let bar: Option<(orng.field.Axis, f64, Has)> = if within(g.below, e.x, e.y) { .Some((g.f.x, e.x, Has.Below)) } else if within(g.beside, e.x, e.y) { .Some((g.f.y, e.y, Has.Beside)) } else { .None }
+    if bar is .Some(m) {
+        let t = m.0.thumb(orng.song.HANDLE)
+        now.has = m.2
+        now.gx = if m.1 >= t.0 && m.1 < t.0 + t.1 { m.1 - t.0 } else { t.1*0.5 }
+        p.s.reach = now
+        p.pull_board(b, g)
+        return
+    }
+    now.has = .Ground
+    if e.button > 2 { now.going = true; p.s.reach = now; return }
+    if plug_at(plugs, e.x, e.y, (SOCKET + 4.0).max(e.target*0.5)) is .Some(s) {
+        now.has = .Cable
+        now.id = s.thing
+        now.socket = s.code()
+    } else if p.thing_at(b, g.f, things, e.x, e.y) is .Some(i) {
+        let t = things[i]
+        now.has = .Thing
+        now.id = t.id
+        now.gx = g.f.x.unit(e.x) - t.x
+        now.gy = g.f.y.unit(e.y) - t.y
+        now.ox = t.x
+        now.oy = t.y
+        now.wire = .None
+        if !(b.chosen is .Some(id) && id == t.id) { out.push(deed(.Choose, t.id)) }
+    }
+    p.s.reach = now
+}
+
+fn Page.pull_board(mut p: Page, b: Board, g: Ground) {
+    let r = p.s.reach
+    if r.has == .Below { p.look_at(b, g.f.x.at_thumb(r.x - r.gx, orng.song.HANDLE), g.f.y) } else { p.look_at(b, g.f.x, g.f.y.at_thumb(r.y - r.gx, orng.song.HANDLE)) }
+}
+
+fn Page.move_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, things: [Thing], wires: [Wire], plugs: [Plug], mut out: Vec<Act>) {
+    let e = p.e
+    let r = p.s.reach
+    if r.has == .Nothing {
+        let over = within(g.view, e.x, e.y)
+        p.s.reach.x = e.x
+        p.s.reach.y = e.y
+        p.s.reach.hot = if !over { 0 } else if p.thing_at(b, g.f, things, e.x, e.y) is .Some(i) { things[i].id + 1 } else { 0 }
+        return
+    }
+    if r.other is .Some(o) && (o == e.pointer || r.pointer == e.pointer) { p.pinch_board(b, a, g, o == e.pointer); return }
+    if r.pointer != e.pointer { return }
+    p.used = true
+    if r.has == .Below || r.has == .Beside { p.s.reach.x = e.x; p.s.reach.y = e.y; p.pull_board(b, g); return }
+    if !r.going {
+        if std.f64.hypot(e.x - r.px, e.y - r.py) < (if e.target >= 16.0 { 8.0 } else { 4.0 }) { return }
+        p.s.reach.going = true
+        if r.has == .Thing { out.push(deed(.Begin, r.id)) }
+        if r.has == .Cable { p.s.reach.wire = .None }
+        if r.has == .Cable && r.socket >= 32 {
+            // An input that has a cable gives it into the hand, and the hand holds its other end's output.
+            for w in wires { if w.to == r.id && w.into == r.socket - 32 { p.s.reach.wire = .Some(w); p.s.reach.id = w.from; p.s.reach.socket = w.out; break } }
+        }
+    }
+    p.s.reach.x = e.x
+    p.s.reach.y = e.y
+    if r.has == .Ground { p.look_at(b, g.f.x.scrolled(r.x - e.x), g.f.y.scrolled(r.y - e.y)) }
+    if r.has == .Thing && b.live { p.carry_board(b, g, things, mut out) }
+}
+
+// `live`: the numbers follow the hand wherever the thing may stand.
+fn Page.carry_board(mut p: Page, b: Board, g: Ground, things: [Thing], mut out: Vec<Act>) {
+    for t in things {
+        if t.id != p.s.reach.id { continue }
+        let (x, y) = p.target(b, g, t)
+        if (x != t.x || y != t.y) && b.free(things, .Some(t.id), x, y, t.w, t.h) { out.push(put_at(t.id, x, y)) }
+    }
+}
+
+fn Page.pinch_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, second: bool) {
+    let e = p.e
+    let r = p.s.reach
+    p.used = true
+    let was = std.f64.hypot(r.x - r.ox, r.y - r.oy).max(24.0)
+    let (mx, my) = ((r.x + r.ox)*0.5, (r.y + r.oy)*0.5)
+    if second { p.s.reach.ox = e.x; p.s.reach.oy = e.y } else { p.s.reach.x = e.x; p.s.reach.y = e.y }
+    let n = p.s.reach
+    let by = std.f64.hypot(n.x - n.ox, n.y - n.oy).max(24.0)/was
+    // Both fingers together also carry the board along.
+    p.look_at(b, g.f.x.scrolled(mx - (n.x + n.ox)*0.5), g.f.y.scrolled(my - (n.y + n.oy)*0.5))
+    p.turn_board(b, a, p.ground(b, a), by, (n.x + n.ox)*0.5, (n.y + n.oy)*0.5)
+}
+
+// Closer by a factor. With steps, factors add up until they make one.
+fn Page.turn_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground, by: f64, x: f64, y: f64) {
+    if !(by > 0.0) || !by.is_finite() { return }
+    if b.zoom_step <= 0.0 { p.closer(b, a, g, g.scale*by, x, y); return }
+    let sum = p.s.reach.turn + std.f64.log2(by)*3.0
+    let whole = if sum >= 0.0 { sum.floor() } else { sum.ceil() }
+    p.s.reach.turn = sum - whole
+    if whole != 0.0 { p.closer(b, a, g, g.scale + whole*b.zoom_step, x, y) }
+}
+
+fn Page.wheel_board(mut p: Page, b: Board, a: orng.hands.Area, g: Ground) {
+    let e = p.e
+    if !e.dx.is_finite() || !e.dy.is_finite() || !e.steps.is_finite() { return }
+    // Used also at the end: the host must not begin to scroll something behind this window.
+    p.used = true
+    let down = if e.dx == 0.0 && e.dy == 0.0 { -40.0*e.steps } else { e.dy }
+    if e.zoom != 1.0 { p.turn_board(b, a, g, e.zoom, e.x, e.y); return }
+    if (e.modifiers & (orng.hands.CONTROL | orng.hands.COMMAND)) != 0 {
+        if down == 0.0 { return }
+        if b.zoom_step > 0.0 && (e.flags & orng.hands.PRECISE) == 0 { p.closer(b, a, g, g.scale + (if down < 0.0 { b.zoom_step } else { -b.zoom_step }), e.x, e.y) }
+        else { p.turn_board(b, a, g, std.f64.exp(-down/300.0), e.x, e.y) }
+        return
+    }
+    let side = (e.modifiers & orng.hands.SHIFT) != 0 && e.dx == 0.0
+    p.look_at(b, g.f.x.scrolled(if side { down } else { e.dx }), g.f.y.scrolled(if side { 0.0 } else { down }))
+}
+
+// The first socket of that side that has no cable, else the first.
+fn open_socket(t: Thing, wires: [Wire], input: bool) -> Option<u32> {
+    let many = if input { t.ins.len() } else { t.outs.len() }
+    for i in 0..std.num.min(many, 32) { if !joined(wires, Plug { thing: t.id, input, i: i.to_u32(), x: 0.0, y: 0.0 }) { return .Some(i.to_u32()) } }
+    if many > 0 { .Some(0) } else { .None }
+}
+fn join(id: u32, code: u32, to: u32, other: u32) -> Act {
+    let wire = if code < 32 { Wire { from: id, out: code, to, into: other } } else { Wire { from: to, out: other, to: id, into: code - 32 } }
+    Act { what: .Join, wire }
+}
+// Where the end in the hand would go in: a socket nearby, or any on the thing below.
+fn Page.landing(p: Page, b: Board, f: orng.field.Field, things: [Thing], wires: [Wire], plugs: [Plug], id: u32, code: u32) -> Option<Plug> {
+    let r = p.s.reach
+    let fits: Vec<Plug> = []
+    for s in plugs { if s.input == (code < 32) && s.thing != id { fits.push(s) } }
+    if plug_at(fits[..], r.x, r.y, 20.0) is .Some(s) { return .Some(s) }
+    let i = p.thing_at(b, f, things, r.x, r.y) ?? return .None
+    if things[i].id == id { return .None }
+    let n = open_socket(things[i], wires, code < 32) ?? return .None
+    plug(plugs, things[i].id, code < 32, n)
+}
+
+fn Page.drop_board(mut p: Page, b: Board, g: Ground, things: [Thing], wires: [Wire], plugs: [Plug], mut out: Vec<Act>) {
+    let r = p.s.reach
+    let f = g.f
+    match r.has {
+        .Thing => {
+            if !r.going { return }
+            for t in things {
+                if t.id != r.id { continue }
+                let (x, y) = p.target(b, g, t)
+                if !b.free(things, .Some(t.id), x, y, t.w, t.h) { if b.live { out.push(put_at(t.id, r.ox, r.oy)) } }
+                else if x != t.x || y != t.y { out.push(put_at(t.id, x, y)) }
+            }
+            out.push(deed(.End, r.id))
+        }
+        .Cable => {
+            if r.going {
+                let to = p.landing(b, f, things, wires, plugs, r.id, r.socket)
+                p.s.reach.wire = .None
+                if r.wire is .Some(w) {
+                    if to is .Some(s) && join(r.id, r.socket, s.thing, s.i).wire == w { return }
+                    out.push(Act { what: .Cut, wire: w })
+                }
+                if to is .Some(s) { p.lay(join(r.id, r.socket, s.thing, s.i), plugs, wires, mut out) }
+            } else if p.s.reach.from is .Some(m) && m.0 != r.id && (m.1 < 32) != (r.socket < 32) {
+                // One socket clicked, then the other.
+                p.lay(join(m.0, m.1, r.id, r.socket & 31), plugs, wires, mut out)
+            } else { p.s.reach.from = if p.s.reach.from == .Some((r.id, r.socket)) { .None } else { .Some((r.id, r.socket)) } }
+        }
+        .Ground => {
+            if r.going { return }
+            let on = wire_at(plugs, wires, r.x, r.y, 6.0)
+            let idle = r.from is .None && r.wire is .None
+            p.s.reach.from = .None
+            p.s.reach.wire = on
+            if on is .None && b.add && idle && within(orng.hands.area(f.x.at, f.y.at, f.x.long, f.y.long), r.x, r.y) {
+                let (x, y) = (f.x.unit(r.x), f.y.unit(r.y))
+                if b.step > 0.0 { x = (x/b.step + 0.000001).floor()*b.step; y = (y/b.step + 0.000001).floor()*b.step }
+                else { x = (x - b.size.0*0.5).min(b.wide - b.size.0).max(0.0); y = (y - b.size.1*0.5).min(b.high - b.size.1).max(0.0) }
+                if b.free(things, .None, x, y, b.size.0, b.size.1) { out.push(Act { what: .Add, x, y, wire: NO_WIRE }); return }
+            }
+            if b.chosen is .Some(id) { out.push(deed(.Clear, id)) }
+        }
+        .Nothing | .Below | .Beside => {}
+    }
+}
+// Both ends must still be there: somebody else may have taken a thing away meanwhile.
+fn Page.lay(mut p: Page, j: Act, plugs: [Plug], wires: [Wire], mut out: Vec<Act>) {
+    p.s.reach.from = .None
+    if plug(plugs, j.wire.from, false, j.wire.out) is .None || plug(plugs, j.wire.to, true, j.wire.into) is .None { return }
+    for w in wires { if w == j.wire { return } }
+    out.push(j)
+}
+
+// Left to right, and from top to bottom where they stand below each other: the next one, or the one before.
+fn beside(things: [Thing], chosen: Option<u32>, forward: bool) -> Option<u64> {
+    let here: Option<u64> = .None
+    for i in 0..things.len() { if chosen is .Some(id) && id == things[i].id { here = .Some(i) } }
+    let best: Option<u64> = .None
+    for i in 0..things.len() {
+        if here is .Some(k) && (i == k || before(things, i, k) == forward) { continue }
+        if best is .Some(m) && before(things, i, m) != forward { continue }
+        best = .Some(i)
+    }
+    best
+}
+fn before(things: [Thing], i: u64, k: u64) -> bool {
+    if things[i].x != things[k].x { things[i].x < things[k].x } else if things[i].y != things[k].y { things[i].y < things[k].y } else { i < k }
+}
+
+/// Delete or Backspace, as the hosts name them.
+pub fn is_delete(e: orng.hands.Event) -> bool { e.phase == .KeyDown && (e.letter == 127 || e.letter == 8 || e.letter == 0xf728) }
+
+fn Page.show_thing(mut p: Page, b: Board, g: Ground, x: f64, y: f64, w: f64, h: f64) { p.look_at(b, g.f.x.reveal(x, x + w, 12.0), g.f.y.reveal(y, y + h, 12.0)) }
+
+fn Page.key_board(mut p: Page, b: Board, g: Ground, things: [Thing], wires: [Wire], plugs: [Plug], mut out: Vec<Act>) {
+    let e = p.e
+    let r = p.s.reach
+    let focus = match orng.hands.focus(p.s.hands) { .Some(m) => m.0, .None => THINGS }
+    let now: Option<u64> = .None
+    for i in 0..things.len() { if b.chosen is .Some(id) && id == things[i].id { now = .Some(i) } }
+    if e.key is .Tab | .BackTab {
+        if focus != THINGS || !p.used || now is .Some(_) { return }
+        // The keys came to the board: one is chosen from now on, and in view.
+        let i = beside(things, .None, true) ?? return
+        out.push(deed(.Choose, things[i].id))
+        p.show_thing(b, g, things[i].x, things[i].y, things[i].w, things[i].h)
+        return
+    }
+    if e.key == .Escape {
+        if r.has != .Nothing { p.used = true; p.back_board(b, things, mut out) }
+        else if p.used { return }
+        else if r.from is .Some(_) || r.wire is .Some(_) { p.used = true; p.s.reach.from = .None; p.s.reach.wire = .None }
+        else if b.chosen is .Some(id) { p.used = true; out.push(deed(.Clear, id)) }
+        return
+    }
+    // What is in the hand belongs to the hand.
+    if r.has != .Nothing { if focus == THINGS && e.key != .None { p.used = true }; return }
+    if is_delete(e) {
+        if r.wire is .Some(w) { p.used = true; p.s.reach.wire = .None; out.push(Act { what: .Cut, wire: w }) }
+        else if now is .Some(i) { p.used = true; p.s.reach.from = .None; out.push(deed(.Remove, things[i].id)) }
+        return
+    }
+    if focus != THINGS { return }
+    let by: f64 = if e.key == .Left { -1.0 } else if e.key == .Right { 1.0 } else { 0.0 }
+    let down: f64 = if e.key == .Up { -1.0 } else if e.key == .Down { 1.0 } else { 0.0 }
+    let turn = by != 0.0 || down != 0.0
+    if e.key is .Home | .End || (turn && now is .None) {
+        let i = beside(things, b.chosen, e.key != .Home) ?? return
+        p.used = true
+        p.s.reach.wire = .None
+        out.push(deed(.Choose, things[i].id))
+        p.show_thing(b, g, things[i].x, things[i].y, things[i].w, things[i].h)
+    } else if turn && now is .Some(i) {
+        let t = things[i]
+        p.used = true
+        let size = if b.step > 0.0 { b.step } else { 8.0/b.cell }
+        let x = t.x + by*size
+        let y = t.y + down*size
+        if b.step <= 0.0 { x = x.min(b.wide - t.w).max(0.0); y = y.min(b.high - t.h).max(0.0) }
+        if (x == t.x && y == t.y) || !b.free(things, .Some(t.id), x, y, t.w, t.h) { return }
+        out.push(deed(.Begin, t.id))
+        out.push(put_at(t.id, x, y))
+        out.push(deed(.End, t.id))
+        p.show_thing(b, g, x, y, t.w, t.h)
+    } else if e.key is .Enter | .Space {
+        if r.from is .Some(m) {
+            // One end is taken: the other goes into the chosen one.
+            let t = things[now ?? return]
+            if t.id == m.0 { return }
+            p.used = true
+            if open_socket(t, wires, m.1 < 32) is .Some(k) { p.lay(join(m.0, m.1, t.id, k), plugs, wires, mut out) }
+        } else if now is .Some(i) {
+            if things[i].outs.len() == 0 { return }
+            p.used = true
+            p.s.reach.from = .Some((things[i].id, 0))
+        } else if b.add {
+            // The first free place in view.
+            let size = if b.step > 0.0 { b.step } else { b.size.0.min(b.size.1)*0.5 }
+            if !(size > 0.0) { return }
+            let y = (g.f.y.first/size).ceil()*size
+            while y + b.size.1 <= g.f.y.first + g.f.y.fits() + 0.000001 {
+                let x = (g.f.x.first/size).ceil()*size
+                while x + b.size.0 <= g.f.x.first + g.f.x.fits() + 0.000001 {
+                    if b.free(things, .None, x, y, b.size.0, b.size.1) { p.used = true; out.push(Act { what: .Add, x, y, wire: NO_WIRE }); return }
+                    x = x + size
+                }
+                y = y + size
+            }
+        }
+    }
+}
+
+// A screen reader goes to a thing, or time goes by with something held at an edge. False for an event.
+fn Page.asked_board(mut p: Page, b: Board, g: Ground, things: [Thing], mut out: Vec<Act>) -> bool {
+    match p.ask {
+        .Nothing => { return false }
+        .Set { id, value } => { let _ = (id, value) }
+        .Go { id } => {
+            for t in things {
+                if (t.control ?? t.id) != id && !(id >= SOCKETS && id < THINGS && (id - SOCKETS)/64 == t.id) { continue }
+                out.push(deed(.Choose, t.id))
+                p.show_thing(b, g, t.x, t.y, t.w, t.h)
+                p.used = orng.hands.aim(mut p.s.hands, [orng.hands.control(THINGS, .Custom, "", "", g.view, 0.0)], 0)
+                break
+            }
+        }
+        .Tick { seconds } => {
+            let r = p.s.reach
+            if !r.going || !(r.has is .Thing | .Cable) { return true }
+            let (x, y) = (push(r.x, g.view.x, g.view.w)*seconds, push(r.y, g.view.y, g.view.h)*seconds)
+            let (nx, ny) = (g.f.x.scrolled(x), g.f.y.scrolled(y))
+            p.used = nx.first != g.f.x.first || ny.first != g.f.y.first
+            p.look_at(b, nx, ny)
+            if r.has == .Thing && b.live { let moved = Ground { f: orng.field.field(nx, ny), ..g }; p.carry_board(b, moved, things, mut out) }
+        }
+    }
+    true
+}
+// Points per second near an edge and beyond it.
+fn push(v: f64, at: f64, long: f64) -> f64 {
+    let air = 28.0f64.min(long*0.25)
+    if v < at + air { -(at + air - v).min(120.0)*10.0 } else if v > at + long - air { (v - at - long + air).min(120.0)*10.0 } else { 0.0 }
+}

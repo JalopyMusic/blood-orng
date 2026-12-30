@@ -1,0 +1,98 @@
+namespace orng.song
+
+/// Every color and size of the painters. Copy one, change it, hand it over: nothing else needs to change.
+@derive(Copy)
+pub struct Look {
+    pub back: u32     // behind everything, also the gaps between clips
+    pub lane: u32     // ground of a row
+    pub other: u32    // ground of every second row
+    pub line: u32     // fine grid lines
+    pub strong: u32   // grid lines with a number
+    pub panel: u32    // ruler, track names, overview
+    pub ink: u32      // text on back, lane and panel
+    pub quiet: u32    // text that may wait
+    pub head: u32     // the playhead, and nothing else
+    pub chosen: u32   // the outline of what is chosen
+    pub dark: u32     // dark text on bright clips
+    pub bright: u32   // bright text on dark clips
+    pub rest: f64     // how much of its color a clip shows while it is silent, 0 to 1
+    pub sound: f64    // how much darker a sounding clip gets, for light looks. 0 leaves its full color
+    pub pick: f64     // how far the chosen clip goes to white
+    pub depth: f64    // 1 for raised clips with light and shadow, 0 for flat ones
+    pub edge: f64     // outline of every clip in points, 0 for none
+    pub radius: f64
+    pub text: f64     // sizes in points
+    pub small: f64
+    pub hues: [u32; 8] // colors for groups of tracks
+}
+
+const EIGHT: [u32; 8] = [0xe0a63f, 0x8dbb55, 0x3fb39a, 0x4fa3dc, 0x7f8cf0, 0xb97be0, 0xe0709f, 0xe57a57]
+
+/// For long evenings. Silent clips are dim, sounding ones light up.
+pub const NIGHT: Look = Look {
+    back: 0x0b0d10, lane: 0x14171b, other: 0x181c21, line: 0x20252b, strong: 0x333b45, panel: 0x1b2026,
+    ink: 0xf3f0e8, quiet: 0xa3adb9, head: 0xff6a3d, chosen: 0xffffff, dark: 0x0f1114, bright: 0xf6f3ec,
+    rest: 0.44, sound: 0.0, pick: 0.74, depth: 1.0, edge: 0.0, radius: 3.0, text: 12.5, small: 11.5, hues: EIGHT
+}
+
+/// For daylight: ink on paper. Sounding clips turn dark there.
+pub const PAPER: Look = Look {
+    back: 0xd9d4c7, lane: 0xf4f0e6, other: 0xeeeadf, line: 0xe2ddd0, strong: 0xc3bcaa, panel: 0xe8e3d6,
+    ink: 0x1f2226, quiet: 0x595d60, head: 0xc8321a, chosen: 0x14171b, dark: 0x16181b, bright: 0xffffff,
+    rest: 0.58, sound: 0.55, pick: 0.45, depth: 1.0, edge: 0.0, radius: 3.0, text: 12.5, small: 11.5, hues: EIGHT
+}
+
+/// Flat inks on yellow, no corner round, nothing raised.
+pub const POSTER: Look = Look {
+    back: 0xffc91f, lane: 0xffe07a, other: 0xffdb66, line: 0xf7cd45, strong: 0xd9a914, panel: 0xffc91f,
+    ink: 0x16130e, quiet: 0x5c4a12, head: 0x1c46d6, chosen: 0x16130e, dark: 0x16130e, bright: 0xffffff,
+    rest: 0.36, sound: 0.0, pick: 1.0, depth: 0.0, edge: 0.0, radius: 0.0, text: 12.5, small: 11.5,
+    hues: [0xbd2114, 0x16130e, 0xbd2114, 0x16130e, 0xbd2114, 0x16130e, 0xbd2114, 0x16130e]
+}
+
+/// Hairlines and words on white, one red. Sounding clips are printed solid.
+pub const PRINT: Look = Look {
+    back: 0xf7f5ef, lane: 0xf7f5ef, other: 0xf7f5ef, line: 0xe9e6dc, strong: 0xc9c5ba, panel: 0xf7f5ef,
+    ink: 0x121212, quiet: 0x6d6960, head: 0xd3121f, chosen: 0x121212, dark: 0x121212, bright: 0xf7f5ef,
+    rest: 0.0, sound: 0.0, pick: 1.0, depth: 0.0, edge: 1.0, radius: 0.0, text: 12.5, small: 11.5,
+    hues: [0x121212, 0x121212, 0x121212, 0x121212, 0x121212, 0x121212, 0x121212, 0x121212]
+}
+
+/// Deep green lacquer. Sounding clips light up like amber lamps.
+pub const ENAMEL: Look = Look {
+    back: 0x0b120f, lane: 0x121d18, other: 0x15221c, line: 0x1c2c25, strong: 0x33493f, panel: 0x243830,
+    ink: 0xf4ecd8, quiet: 0xbac7bb, head: 0xff5a36, chosen: 0xf4ecd8, dark: 0x17130b, bright: 0xf4ecd8,
+    rest: 0.36, sound: 0.0, pick: 0.72, depth: 1.0, edge: 0.0, radius: 3.0, text: 12.5, small: 11.5,
+    hues: [0xe8b550, 0x9fb39f, 0xe8b550, 0x9fb39f, 0xe8b550, 0x9fb39f, 0xe8b550, 0x9fb39f]
+}
+
+/// A dark field in a pale case, clips like soft keycaps in coral, amber and sea green.
+pub const CREAM: Look = Look {
+    back: 0x17120f, lane: 0x231d1a, other: 0x2a2320, line: 0x322a26, strong: 0x4c423c, panel: 0xe6ddcc,
+    ink: 0x2a2320, quiet: 0x665c4e, head: 0xffffff, chosen: 0xfffaf0, dark: 0x1c1613, bright: 0xf8f1e4,
+    rest: 0.37, sound: 0.0, pick: 0.7, depth: 1.0, edge: 0.0, radius: 5.0, text: 12.5, small: 11.5,
+    hues: [0xf07a63, 0xf5bd4b, 0x67bfae, 0xf07a63, 0xf5bd4b, 0x67bfae, 0xf07a63, 0xf5bd4b]
+}
+
+/// The color of a group of tracks.
+pub fn Look.hue(l: Look, group: u64) -> u32 { l.hues[group % 8] }
+
+/// Eight colors that stay apart from each other, on dark and on light ground: those of NIGHT and PAPER.
+pub fn hue(group: u64) -> u32 { EIGHT[group % 8] }
+
+@derive(Copy, Eq)
+pub enum State {
+    Rest     // silent
+    Sounding // the playhead is in it
+    Chosen
+    Held     // being moved now
+}
+
+/// The ground color of a clip. Its words use `readable` on it.
+pub fn Look.clip(l: Look, color: u32, s: State) -> u32 {
+    match s {
+        .Rest => orng.draw.mix(l.lane, color, l.rest)
+        .Sounding => orng.draw.mix(color, l.dark, l.sound)
+        .Chosen | .Held => orng.draw.mix(color, 0xffffff, l.pick)
+    }
+}

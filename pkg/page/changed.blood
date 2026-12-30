@@ -1,0 +1,155 @@
+namespace orng.page
+
+// What has to be painted again when the engine says something new. Every part leaves a trace: where it stands and a
+// number made of everything it shows. Two rounds of traces are compared.
+
+@derive(Copy)
+priv struct Trace { area: orng.hands.Area, mark: u64 }
+
+/// More areas than this and it is the whole window.
+pub const PARTS: u64 = 32
+
+/// The areas to paint again after `live` went from `was` to `now` and nothing else happened. Hand each to `paint_part`.
+/// After an event paint everything. What you draw yourself on `p.q` is only known when you call `p.moves` for it.
+pub fn changed(w: f64, h: f64, v: [f64], was: [f64], now: [f64], ui: [f64], window: (mut Page) -> ()) -> Vec<orng.hands.Area> {
+    let none: [u32; 0] = []
+    let a = page(mut none[..], 0, 0, 1.0, w, h, v, was, ui, .List, NO_EVENT)
+    window(mut a)
+    let b = page(mut none[..], 0, 0, 1.0, w, h, v, now, ui, .List, NO_EVENT)
+    window(mut b)
+    let whole = orng.hands.area(0.0, 0.0, w, h)
+    if a.traces.len() != b.traces.len() || colors(a.look) != colors(b.look) { return [whole] }
+    let out: Vec<orng.hands.Area> = []
+    for i in 0..a.traces.len() {
+        let x = a.traces[i]
+        let y = b.traces[i]
+        let moved = x.area.x != y.area.x || x.area.y != y.area.y || x.area.w != y.area.w || x.area.h != y.area.h
+        if x.mark == y.mark && !moved { continue }
+        add(mut out, x.area)
+        if moved { add(mut out, y.area) }
+        if out.len() > PARTS { return [whole] }
+    }
+    move out
+}
+
+// Two that lie on each other for the most part become one: a playhead moves a point at a time.
+fn add(mut out: Vec<orng.hands.Area>, a: orng.hands.Area) {
+    if a.w <= 0.0 || a.h <= 0.0 { return }
+    if out.len() > 0 {
+        let b = out[out.len() - 1]
+        let x = a.x.min(b.x)
+        let y = a.y.min(b.y)
+        let both = orng.hands.area(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
+        if both.w*both.h <= a.w*a.h + b.w*b.h { out[out.len() - 1] = both; return }
+    }
+    out.push(a)
+}
+
+/// Paint one area again, in points. The rest of the picture stays as it is.
+pub fn paint_part(mut rgb: [u32], width: u32, height: u32, scale: f64, a: orng.hands.Area, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) {
+    if !(scale > 0.0) { return }
+    // Whole pixels, one more on each side.
+    let part = (((a.x*scale).floor() - 1.0).max(0.0).to_u32(), ((a.y*scale).floor() - 1.0).max(0.0).to_u32(), (((a.x + a.w)*scale).ceil() + 1.0).to_u32(), (((a.y + a.h)*scale).ceil() + 1.0).to_u32())
+    let p = page_part(mut rgb, width, height, scale, part, width.to_f64()/scale, height.to_f64()/scale, v, live, ui, .Paint, NO_EVENT)
+    p.q.fill(p.rest, 0.0, p.look.panel, 1.0)
+    window(mut p)
+    if p.opened() is .Some(o) { let q = orng.draw.canvas(mut rgb, width, height, scale, part.0, part.1, part.2, part.3); o.paint(mut q) }
+}
+
+/// Say that what you draw in this area goes with `p.live`, so that it is painted again whenever something else is said.
+pub fn Page.moves(mut p: Page, a: orng.hands.Area) {
+    let m = 1u64
+    for x in p.live { m = number(m, x) }
+    p.trace(a, m)
+}
+
+fn Page.trace(mut p: Page, area: orng.hands.Area, mark: u64) { if p.job == .List { p.traces.push(Trace { area, mark }) } }
+
+@overflow(wrap)
+fn stir(m: u64, v: u64) -> u64 {
+    let x = (m ^ v)*0x9e3779b97f4a7c15
+    x ^ (x >> 29)
+}
+fn number(m: u64, v: f64) -> u64 { stir(m, v.to_bits()) }
+fn text(m: u64, s: str) -> u64 { let x = stir(m, s.len()); for c in s.chars() { x = letter(x, c) }; x }
+fn letter(m: u64, c: u32) -> u64 { stir(m, c.to_u64()) }
+fn yes(m: u64, v: bool) -> u64 { stir(m, if v { 1 } else { 2 }) }
+
+fn colors(l: orng.song.Look) -> u64 {
+    let m = 1u64
+    for c in [l.back, l.lane, l.other, l.line, l.strong, l.panel, l.ink, l.quiet, l.head, l.chosen, l.dark, l.bright] { m = letter(m, c) }
+    for c in l.hues { m = letter(m, c) }
+    for x in [l.rest, l.sound, l.pick, l.depth, l.edge, l.radius, l.text, l.small] { m = number(m, x) }
+    m
+}
+
+fn Page.trace_board(mut p: Page, b: Board, g: Ground, a: orng.hands.Area, things: [Thing], wires: [Wire]) {
+    if p.job != .List { return }
+    let f = g.f
+    let m = number(number(number(number(text(1, b.hint), f.x.first), f.y.first), f.x.per), f.x.total + f.y.total*0.001)
+    m = stir(yes(m, b.lines), match b.chosen { .Some(id) => id.to_u64() + 1, .None => 0 })
+    for t in things {
+        m = stir(number(number(number(number(text(text(m, t.name), t.words), t.x), t.y), t.w), t.h), t.id.to_u64())
+        m = stir(m, match t.color { .Some(c) => c.to_u64() + 1, .None => 0 })
+        for s in t.ins { m = text(m, s) }
+        m = letter(m, 1)
+        for s in t.outs { m = text(m, s) }
+    }
+    for w in wires { m = letter(letter(letter(letter(m, w.from), w.out), w.to), w.into) }
+    p.trace(a, m)
+    p.trace(p.reading, m)
+    if !b.sound { return }
+    let now = 1u64
+    for x in p.live { now = number(now, x) }
+    for t in things { p.trace(orng.field.cut(p.card(b, f, t), g.view), now) }
+}
+
+fn Page.trace_sheet(mut p: Page, s: Sheet, g: Plan, a: orng.hands.Area, blocks: [Block], clips: [orng.field.Clip], n: orng.field.Index) {
+    if p.job != .List { return }
+    let f = g.f
+    // Whatever moves or scrolls something concerns all of it.
+    let m = number(number(number(number(1, f.x.first), f.x.per), f.y.first), f.y.per)
+    m = stir(m, match s.chosen { .Some(id) => id.to_u64() + 1, .None => 0 })
+    for c in clips { m = number(number(stir(stir(m, c.id.to_u64()), c.row.to_u64()), c.start), c.long) }
+    for r in s.rows { m = stir(text(m, r.name), r.group) }
+    m = yes(stir(stir(stir(stir(number(number(number(m, s.total), s.unit), s.parts), s.first), s.keys), s.top.to_u64()), s.hue), s.clock)
+    p.trace(a, text(text(m, s.level), s.hint))
+
+    let now = if s.now >= 0.0 { s.now/s.unit } else { -1.0 }
+    if now >= 0.0 {
+        let x = f.x.pos(now)
+        let all = orng.hands.area(f.x.at, g.ruler.y, f.x.long, g.lane.y + g.lane.h - g.ruler.y)
+        p.trace(orng.field.cut(orng.hands.area(x - 6.0, all.y, 12.0, all.h), all), number(1, now))
+        let x = g.all.x + now/f.x.total*g.all.w
+        p.trace(orng.field.cut(orng.hands.area(x - 3.0, g.all.y, 6.0, g.all.h), g.all), number(1, now))
+    } else { p.trace(a, 7); p.trace(a, 7) }
+    // The overview shows every block, also those out of view.
+    let small = 1u64
+    for b in blocks { small = number(letter(small, b.color ?? 0xffffffff), b.level) }
+    p.trace(g.foot, small)
+    let on: Vec<bool> = Vec.filled(s.many(), false)
+    for c in clips { if now >= c.start && now < c.start + c.long && c.row.to_u64() < on.len() { on[c.row.to_u64()] = true } }
+    let rows = f.y.seen()
+    for r in rows.first..rows.end {
+        let at = orng.field.cut(f.row(r, 0.0), orng.hands.area(f.x.at, f.y.at, f.x.long, f.y.long))
+        p.trace(orng.hands.area(g.names.x, at.y - 1.0, g.names.w + 1.0, at.h + 2.0), yes(1, on[r]))
+    }
+    for k in n.seen(clips, f) {
+        let i = k.to_u64()
+        let c = clips[i]
+        let lit = now >= c.start && now < c.start + c.long
+        let mark = yes(stir(number(text(text(text(1, blocks[i].name), blocks[i].short), said(blocks[i])), blocks[i].level), (blocks[i].color ?? 0xffffffff).to_u64()), lit)
+        let chosen = s.chosen is .Some(id) && id == blocks[i].id
+        let air = if chosen { 26.0 } else { 1.0 }
+        let at = f.place(c, 0.0)
+        p.trace(orng.field.cut(orng.hands.area(at.x - air, at.y - air, at.w + air*2.0, at.h + air*2.0), f.area()), mark)
+        if g.lane.h <= 0.0 { continue }
+        let b = orng.song.bar_area(g.lane, f.x.pos(c.start), c.long*f.x.per)
+        let side = if chosen { 90.0 } else { 1.0 }
+        p.trace(orng.field.cut(orng.hands.area(b.x - side, b.y, b.w + side*2.0, b.h), g.lane), mark)
+        if chosen {
+            p.trace(p.reading, text(mark, blocks[i].words))
+            p.trace(g.tag, mark)
+        }
+    }
+}

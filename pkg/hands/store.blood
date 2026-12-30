@@ -1,0 +1,61 @@
+namespace orng.hands
+
+// Hands as plain numbers, for a window that only keeps numbers between two events.
+
+const KEPT: u64 = 8 // fingers and keys that may be down at once and survive; more are let go
+const EACH: u64 = 11
+/// How many numbers `save` needs.
+pub const MEMORY: u64 = 95
+
+/// Where the keys go now, with or without a ring around it: ID and option.
+pub fn focus(h: Hands) -> Option<(u32, i32)> { if h.focus is .Some(m) { .Some((m.id, m.option)) } else { .None } }
+
+pub fn save(h: Hands, mut to: [f64]) {
+    if to.len() < MEMORY { return }
+    for i in 0..MEMORY { to[i] = 0.0 }
+    keep(h.focus, mut to, 0)
+    keep(h.hover, mut to, 3)
+    to[6] = if h.ring { 1.0 } else { 0.0 }
+    let n = 7u64
+    for slot in h.slots {
+        if slot is .Some(s) && n + EACH <= MEMORY {
+            keep(.Some(s.mark), mut to, n)
+            to[n + 3] = role_number(s.role)
+            to[n + 4] = (s.pointer & 0xffffffff).to_f64()
+            to[n + 5] = (s.pointer >> 32).to_f64()
+            to[n + 6] = key_number(s.key)
+            to[n + 7] = s.start
+            to[n + 8] = s.value
+            to[n + 9] = s.last_x
+            to[n + 10] = s.anchor
+            n = n + EACH
+        }
+    }
+}
+
+/// What `save` kept. Numbers that are all 0 are a new `hands()`.
+pub fn load(from: [f64]) -> Hands {
+    let h = hands()
+    if from.len() < MEMORY { return move h }
+    h.focus = kept(from, 0)
+    h.hover = kept(from, 3)
+    h.ring = from[6] > 0.0
+    for i in 0..KEPT {
+        let n = 7 + i*EACH
+        if kept(from, n) is .Some(m) {
+            h.slots[i] = .Some(Capture { mark: m, role: role_of(from[n + 3]), pointer: from[n + 4].to_u64() | (from[n + 5].to_u64() << 32),
+                key: key_of(from[n + 6]), start: from[n + 7], value: from[n + 8], last_x: from[n + 9], anchor: from[n + 10] })
+        }
+    }
+    move h
+}
+
+fn keep(m: Option<Mark>, mut to: [f64], at: u64) { if m is .Some(v) { to[at] = 1.0; to[at + 1] = v.id.to_f64(); to[at + 2] = v.option.to_f64() } }
+fn kept(from: [f64], at: u64) -> Option<Mark> { if from[at] > 0.0 { .Some(Mark { id: from[at + 1].to_u32(), option: from[at + 2].to_i32() }) } else { .None } }
+
+const ROLES: [Role; 9] = [.Dial, .Across, .Upright, .Toggle, .Choice, .Button, .Pad, .Meter, .Custom]
+const KEYS: [Key; 12] = [.None, .Tab, .BackTab, .Up, .Down, .Left, .Right, .Home, .End, .Space, .Enter, .Escape]
+fn role_number(r: Role) -> f64 { for i in 0..ROLES.len() { if ROLES[i] == r { return i.to_f64() } }; 0.0 }
+fn role_of(v: f64) -> Role { ROLES[std.num.min(v.to_u64(), ROLES.len() - 1)] }
+fn key_number(k: Key) -> f64 { for i in 0..KEYS.len() { if KEYS[i] == k { return i.to_f64() } }; 0.0 }
+fn key_of(v: f64) -> Key { KEYS[std.num.min(v.to_u64(), KEYS.len() - 1)] }

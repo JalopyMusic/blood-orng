@@ -1,0 +1,248 @@
+namespace orng.song
+
+/// What a clip says. `names` are wordings of the same name, longest first: "Clip 230", then "230" for a narrow clip.
+/// The first that fits is shown, whole. `more` stands at the far end when there is
+/// room and the clip does not sound: the playhead would run through it.
+pub struct Words { pub names: Vec<str>, pub more: str }
+
+/// How much of a clip its name takes when something is drawn below it.
+pub const TITLE: f64 = 17.0
+
+/// One clip. `whole` may reach out of `view`: the name then slides along and stays in sight.
+/// `full` leaves the lower part free for a wave or notes, see `below`.
+pub fn clip(mut p: orng.draw.Canvas, l: Look, whole: orng.hands.Area, view: orng.hands.Area, color: u32, state: State, words: Words, full: bool) { face(mut p, l, whole, view, view, color, state, words, full) }
+
+// `room` is where the name may stand: less than `view` when other clips lie on this one.
+fn face(mut p: orng.draw.Canvas, l: Look, whole: orng.hands.Area, view: orng.hands.Area, room: orng.hands.Area, color: u32, state: State, words: Words, full: bool) {
+    let q = p.only(view)
+    let a = q.snapped(whole)
+    let ground = l.clip(color, state)
+    let up = state == .Chosen || state == .Held
+    if up {
+        if !q.touches(orng.hands.area(a.x - 14.0, a.y - 14.0, a.w + 28.0, a.h + 28.0)) { return }
+        q.glow(a, l.radius, if state == .Held { 14.0 } else { 8.0 }, 0x000000, l.depth*(if orng.draw.light(l.lane) < 0.3 { 0.75 } else { 0.3 }))
+    } else if !q.touches(orng.hands.area(a.x - q.hair(), a.y, a.w + q.hair(), a.h)) { return }
+    // A pixel of ground stays between neighbours.
+    let body = orng.hands.area(a.x, a.y, (a.w - q.hair()).max(q.hair()), a.h)
+    // Two clips may lie on each other: a line at both ends keeps them apart.
+    if !up {
+        q.fill(orng.hands.area(a.x - q.hair(), a.y, q.hair(), a.h), 0.0, l.lane, 1.0)
+        q.fill(orng.hands.area(body.x + body.w, a.y, q.hair(), a.h), 0.0, l.lane, 1.0)
+    }
+    q.fade(body, l.radius, orng.draw.mix(ground, 0xffffff, 0.05*l.depth), orng.draw.mix(ground, 0x000000, 0.05*l.depth), 1.0)
+    if l.edge > 0.0 && !up { q.border(body, l.radius, l.edge, l.ink, 1.0) }
+    if l.depth > 0.0 && body.w > 6.0 && !up { q.fill(orng.hands.area(body.x + 2.0, body.y, body.w - 4.0, q.hair()), 0.0, 0xffffff, 0.22*l.depth) }
+    if up {
+        let out = orng.hands.area(body.x - 2.0, body.y - 2.0, body.w + 4.0, body.h + 4.0)
+        q.border(orng.hands.area(out.x, out.y, out.w, out.h), l.radius + 2.0, 2.0, l.chosen, 1.0)
+    }
+    // The playhead is on this clip: an edge in its color says so, however long and bright the clip is.
+    if state == .Sounding && body.h > 8.0 { q.fill(orng.hands.area(body.x, body.y, body.w, 2.0), l.radius.min(1.0), l.head, 1.0) }
+    let _at = title(mut q, l, body, room, ground, words, full, state != .Sounding)
+}
+
+// The place of the chosen clip in `seen`.
+fn lies(clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>) -> Option<u64> {
+    for k in 0..seen.len() { if is(chosen, clips[seen[k].to_u64()].id) { return .Some(k) } }
+    .None
+}
+
+// Where the name of the clip at place k of `seen` can be read: the first good stretch no other clip lies on, or the widest.
+fn free(f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], k: u64, chosen: Option<u32>, top: Option<u64>) -> orng.hands.Area {
+    let view = f.area()
+    let c = clips[seen[k].to_u64()]
+    let end = f.x.pos(c.start + c.long).min(view.x + view.w)
+    let from = f.x.pos(c.start).max(view.x)
+    if end - from < 8.0 || is(chosen, c.id) { return view }
+    let at = from
+    let best = (from, 0.0f64)
+    // Clips of a row stand together, sorted by start. Later ones and the chosen one, at `top` in seen, lie on top.
+    if top is .Some(j) && j < k { let o = clips[seen[j].to_u64()]; if o.row == c.row { at = at.max(f.x.pos(o.start + o.long)) } }
+    for i in k + 1..seen.len() {
+        let o = clips[seen[i].to_u64()]
+        if o.row != c.row || o.start >= c.start + c.long || best.1 >= CLEAR || at >= end { break }
+        let x = f.x.pos(o.start)
+        if x - at > best.1 { best = (at, x - at) }
+        at = at.max(f.x.pos(o.start + o.long))
+    }
+    if best.1 < CLEAR && end - at > best.1 { best = (at, end - at) }
+    orng.hands.area(best.0, view.y, best.1, view.h)
+}
+// Points that hold a name.
+const CLEAR: f64 = 70.0
+
+// Returns where the name and the far words stand. No width when they are left out.
+fn title(mut q: orng.draw.Canvas, l: Look, body: orng.hands.Area, view: orng.hands.Area, ground: u32, words: Words, full: bool, far_too: bool) -> (orng.hands.Area, orng.hands.Area) {
+    let none = orng.hands.area(0.0, 0.0, 0.0, 0.0)
+    let seen = orng.field.cut(body, view)
+    // In a low row the name is a little smaller, down to 10 points.
+    let size = l.text.min(seen.h - 2.0)
+    if size < 10.0 || seen.w < 8.0 { return (none, none) }
+    let high = if full { TITLE } else { body.h }.min(seen.h)
+    // In a row that is cut the name goes to the middle of what is left.
+    let y = if full { (body.y + 1.0).max(view.y).min(body.y + body.h - high) } else { seen.y + (seen.h - high)*0.5 }
+    let ink = orng.draw.readable(ground, l.bright, l.dark)
+    let left = if seen.w > 40.0 { 7.0 } else { 4.0 }
+    for n in words.names {
+        let wide = orng.draw.width(n, size, .Bold)
+        if wide > seen.w - left - 3.0 { continue }
+        let at = orng.hands.area(seen.x + left, y, wide, high)
+        q.words(n, at, size, .Bold, .Left, ink)
+        let far = if far_too { orng.draw.width(words.more, l.small, .Regular) } else { 0.0 }
+        if far == 0.0 || seen.w <= left + wide + far + 26.0 { return (at, none) }
+        let end = orng.hands.area(seen.x + seen.w - far - 8.0, y, far + 1.0, high)
+        q.words(words.more, end, l.small, .Regular, .Left, orng.draw.mix(ink, ground, 0.12))
+        return (at, end)
+    }
+    (none, none)
+}
+
+/// The part of a clip under its name.
+pub fn below(whole: orng.hands.Area) -> orng.hands.Area { orng.hands.area(whole.x + 1.0, whole.y + TITLE, (whole.w - 2.0).max(0.0), (whole.h - TITLE - 2.0).max(0.0)) }
+
+/// Notes inside a clip. `start` counts from the clip's beginning, in the unit of the field, `row` is the pitch, 0 to 127.
+/// The range of pitches fills the height.
+pub fn notes(mut p: orng.draw.Canvas, a: orng.hands.Area, view: orng.hands.Area, per: f64, notes: [orng.field.Clip], color: u32) {
+    if notes.len() == 0 || a.h < 3.0 { return }
+    let low = 127u32
+    let high = 0u32
+    for n in notes { low = std.num.min(low, n.row); high = std.num.max(high, n.row) }
+    let rows = (high - low + 1).to_f64().max(8.0)
+    let q = p.only(orng.field.cut(a, view))
+    let tall = (a.h/rows).max(q.hair())
+    for n in notes {
+        let at = orng.hands.area(a.x + n.start*per, a.y + (a.h - tall)*(high - n.row).to_f64()/(rows - 1.0), (n.long*per - q.hair()).max(1.0), tall)
+        q.fill(at, 0.0, color, 0.9)
+    }
+}
+
+/// Room inside a clip for a wave or notes: `index` is the clip's place in your list, `area` all of it, `view` the part
+/// that can be seen. Hand both to `wave` or `notes`.
+@derive(Copy)
+pub struct Room { pub index: u64, pub area: orng.hands.Area, pub view: orng.hands.Area }
+
+/// A whole arrangement whose clips have nothing inside but their names: ground, clips, playhead.
+/// Hand it the clips in view (`Index.seen`). It paints silent, sounding, chosen and held ones. `head` is where the song
+/// is, below 0 for no playhead. `parts` as in `ground`. `color` gives a row its color, `words` a clip its names.
+pub fn song(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>, held: Option<orng.field.Clip>, head: f64, parts: f64,
+                color: u32 -> u32, words: orng.field.Clip -> Words) {
+    let _rooms = under(mut p, l, f, clips, seen, chosen, held, head, parts, false, color, words)
+    over(mut p, l, f, clips, seen, chosen, head, false, color, words)
+}
+
+/// With waves or notes: call `under` with `content` true, paint into the rooms it returns, then call `over`.
+/// Rooms are only given while rows are high enough.
+pub fn under(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>, held: Option<orng.field.Clip>, head: f64, parts: f64, content: bool,
+                 color: u32 -> u32, words: orng.field.Clip -> Words) -> Vec<Room> {
+    under_by(mut p, l, f, clips, seen, chosen, held, head, parts, content, { (c: orng.field.Clip) -> u32 => color(c.row) }, words)
+}
+
+/// The same with a color for each clip instead of each row.
+pub fn under_by(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>, held: Option<orng.field.Clip>, head: f64, parts: f64, content: bool,
+                    color: orng.field.Clip -> u32, words: orng.field.Clip -> Words) -> Vec<Room> {
+    let rooms: Vec<Room> = []
+    let view = f.area()
+    if !p.touches(view) { return move rooms }
+    let row: Option<u64> = .None
+    for i in seen { let c = clips[i.to_u64()]; if is(chosen, c.id) { row = .Some(c.row.to_u64()) } }
+    ground(mut p, l, f, row, parts)
+    let top = lies(clips, seen, chosen)
+    // The chosen clip lies on top.
+    for turn in 0..2u64 {
+        if turn == 1 {
+            if held is .Some(from) { let at = p.snapped(f.place(from, GAP)); let q = p.only(view); q.border(at, l.radius, 1.0, l.quiet, 0.9) }
+        }
+        for k in 0..seen.len() {
+            let i = seen[k]
+            let c = clips[i.to_u64()]
+            let mine = is(chosen, c.id)
+            if mine != (turn == 1) { continue }
+            let on = head >= c.start && head < c.start + c.long
+            let state = if mine { if held is .Some(_) { State.Held } else { State.Chosen } } else if on { State.Sounding } else { State.Rest }
+            let a = f.place(c, GAP)
+            if !p.touches(orng.hands.area(a.x - 16.0, a.y - 16.0, a.w + 32.0, a.h + 32.0)) { continue }
+            let full = content && a.h >= TITLE + 8.0
+            face(mut p, l, a, view, free(f, clips, seen, k, chosen, top), color(c), state, words(c), full)
+            if full { rooms.push(Room { index: i.to_u64(), area: below(a), view: orng.field.cut(below(a), view) }) }
+        }
+    }
+    move rooms
+}
+
+/// The playhead over clips, and the names it would cross out in front of it.
+pub fn over(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>, head: f64, content: bool,
+                color: u32 -> u32, words: orng.field.Clip -> Words) {
+    over_by(mut p, l, f, clips, seen, chosen, head, content, { (c: orng.field.Clip) -> u32 => color(c.row) }, words)
+}
+
+/// The same with a color for each clip instead of each row.
+pub fn over_by(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, clips: [orng.field.Clip], seen: [u32], chosen: Option<u32>, head: f64, content: bool,
+                   color: orng.field.Clip -> u32, words: orng.field.Clip -> Words) {
+    if head < 0.0 { return }
+    let view = f.area()
+    let x = f.x.pos(head)
+    playhead(mut p, l, view, x)
+    let top = lies(clips, seen, chosen)
+    for k in 0..seen.len() {
+        let c = clips[seen[k].to_u64()]
+        if head < c.start || head >= c.start + c.long { continue }
+        let a = p.snapped(f.place(c, GAP))
+        let state = if is(chosen, c.id) { State.Chosen } else { State.Sounding }
+        let body = orng.hands.area(a.x, a.y, (a.w - p.hair()).max(p.hair()), a.h)
+        let strip = orng.hands.area(p.snap(x) - 1.0, a.y, 2.0, a.h)
+        let room = free(f, clips, seen, k, chosen, top)
+        let q = p.only(view)
+        front(mut q, l, body, room, strip, x, l.clip(color(c), state), words(c), content && a.h >= TITLE + 8.0, state != .Sounding)
+    }
+}
+
+/// Points left free under every clip in `song`.
+pub const GAP: f64 = 2.0
+
+fn is(a: Option<u32>, id: u32) -> bool { if a is .Some(v) { v == id } else { false } }
+
+fn crossed(a: orng.hands.Area, x: f64) -> bool { a.w > 0.0 && x > a.x - 4.0 && x < a.x + a.w + 4.0 }
+
+fn front(mut p: orng.draw.Canvas, l: Look, body: orng.hands.Area, view: orng.hands.Area, strip: orng.hands.Area, x: f64, ground: u32, words: Words, full: bool, far_too: bool) {
+    if !p.touches(strip) { return }
+    // Where the words are, measured without painting them.
+    let blind = p.only(orng.hands.area(0.0, 0.0, 0.0, 0.0))
+    let at = title(mut blind, l, body, view, ground, words, full, far_too)
+    if !crossed(at.0, x) && !crossed(at.1, x) { return }
+    let q = p.only(strip)
+    q.fill(orng.hands.area(strip.x, at.0.y + (at.0.h - 16.0).max(0.0)*0.5, strip.w, at.0.h.min(16.0)), 0.0, ground, 1.0)
+    let _at = title(mut q, l, body, view, ground, words, full, far_too)
+}
+
+/// Rows and grid lines. `parts` is how many a unit divides into: 4 for bars of four beats.
+pub fn ground(mut p: orng.draw.Canvas, l: Look, f: orng.field.Field, chosen: Option<u64>, parts: f64) {
+    let view = f.area()
+    let q = p.only(view)
+    let rows = f.y.seen()
+    let end = view.y
+    for r in rows.first..rows.end {
+        let on = if chosen is .Some(v) { v == r } else { false }
+        let ground = if r % 2 == 0 { l.lane } else { l.other }
+        let a = q.snapped(f.row(r, 1.0))
+        let next = q.snap(f.y.pos((r + 1).to_f64()))
+        q.fill(a, 0.0, if on { orng.draw.mix(ground, l.ink, 0.09) } else { ground }, 1.0)
+        q.fill(orng.hands.area(view.x, a.y + a.h, view.w, next - a.y - a.h), 0.0, l.back, 1.0)
+        end = next
+    }
+    if end < view.y + view.h { q.fill(orng.hands.area(view.x, end, view.w, view.y + view.h - end), 0.0, l.back, 1.0) }
+    let big = f.x.step(NUMBER, parts)
+    let fine = (big/4.0).max(1.0/parts)
+    let marks = f.x.marks(fine)
+    for k in marks.first..marks.end {
+        let at = k.to_f64()*fine
+        let strong = (at/big).floor()*big == at
+        q.fill(orng.hands.area(q.snap(f.x.pos(at)), view.y, q.hair(), view.h), 0.0, if strong { l.strong } else { l.line }, 1.0)
+    }
+}
+
+/// The playhead inside an area.
+pub fn playhead(mut p: orng.draw.Canvas, l: Look, view: orng.hands.Area, x: f64) {
+    let q = p.only(view)
+    if x < view.x - 1.0 || x > view.x + view.w + 1.0 { return }
+    q.fill(orng.hands.area(q.snap(x) - 1.0, view.y, 2.0, view.h), 0.0, l.head, 1.0)
+}

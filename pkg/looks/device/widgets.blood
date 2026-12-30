@@ -1,0 +1,322 @@
+namespace device
+
+// Device: finished controls made of real materials under one lamp (orng.panel):
+// moulded plastic, rubber, metal, glass. Marks and names are printed on the
+// case, values glow in small displays. Each is a plain function that paints
+// into a canvas of orng.draw, inside the area you give it, in points. They
+// only draw: places, hits and values are yours, in the one list of orng.hands.
+
+const MM: f64 = 4.0 // points in a millimetre: the materials think in millimetres
+
+fn view(c: orng.draw.Canvas) -> orng.panel.View { orng.panel.View.on(c, MM) }
+
+/// The one lamp of the window, above its upper left corner.
+fn lamp(c: orng.draw.Canvas) -> orng.panel.Light {
+    let a = c.area()
+    orng.panel.Light.studio().around(a.w/MM*0.5, a.h/MM*0.5)
+}
+
+/// A body that stands out of the surface and throws a shadow (rise above 0, in millimetres) or is sunk into it (below 0).
+fn solid(mut c: orng.draw.Canvas, a: orng.hands.Area, radius: f64, rise: f64, m: orng.panel.Material) {
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let r = orng.panel.Relief { shape: orng.panel.boxed(a.x/MM, a.y/MM, a.w/MM, a.h/MM, radius.min(a.w*0.5).min(a.h*0.5)/MM), rise, edge: (rise.abs()*0.55).max(0.25).min(1.6), crown: 0.0, cast: (rise.abs()*0.55).max(0.25).min(2.0), material: m }
+    let light = lamp(c)
+    r.paint(mut c.px, v, clip, light)
+}
+
+fn round(mut c: orng.draw.Canvas, x: f64, y: f64, radius: f64, rise: f64, m: orng.panel.Material) {
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let r = orng.panel.Relief { shape: orng.panel.disc(x/MM, y/MM, radius/MM), rise, edge: (rise.abs()*0.6).max(0.2).min(1.2), crown: 0.0, cast: (rise.abs()*0.5).max(0.2).min(1.6), material: m }
+    let light = lamp(c)
+    r.paint(mut c.px, v, clip, light)
+}
+
+/// The ink for words printed on the ground the theme names: dark on the pale case, pale on a dark field.
+fn ink_on(t: Theme) -> u32 { orng.draw.readable(t.ground, t.ink, t.chalk) }
+
+/// Names on a device are printed in capitals.
+fn caps(words: str) -> str {
+    let bytes: [u8] = words
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if bytes[i] >= 97 && bytes[i] <= 122 { bytes[i] - 32 } else { bytes[i] }) }
+    std.text.from_utf8_slice(out[..]) catch { std.Malformed { .. } => words.clone() }
+}
+
+/// A small lit display: a value glowing behind dark glass.
+fn readout(mut c: orng.draw.Canvas, a: orng.hands.Area, words: str, size: f64, t: Theme) {
+    let high = (size*1.75).min(a.h)
+    let wide = (orng.draw.width(words, size, .Bold) + size*1.3).max(size*3.2).min(a.w)
+    let box = orng.hands.area(a.x + (a.w - wide)*0.5, a.y + (a.h - high)*0.5, wide, high)
+    solid(mut c, box, 3.0, -0.7, orng.panel.glass(0x090b0d))
+    c.glow(box.inset(high*0.3), 2.0, high*0.35, t.accent, 0.12)
+    c.text(words, box.inset(2.0), size, .Bold, .Center, t.accent)
+}
+
+fn lit(color: u32, l: Look) -> u32 { orng.draw.mix(color, 0xffffff, if l.held { 0.3 } else if l.hover { 0.14 } else { 0.0 }) }
+
+fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, radius: f64, l: Look, t: Theme) { if l.focus { c.border(a, radius, 2.0, t.focus, 1.0) } }
+
+/// The case: one moulded body on a dark desk, a screw in each corner.
+pub fn case(mut c: orng.draw.Canvas, t: Theme) {
+    let all = c.area()
+    // The desk first, all of it. The body's round corners and its shadow are
+    // laid over what is there: without the desk that would be the last
+    // picture, and the corners would grow rougher with every paint.
+    c.fill(all.inset(-2.0), 0.0, t.back, 1.0)
+    solid(mut c, all.inset(4.0), 13.0, 2.4, orng.panel.plastic(t.top))
+    let far = 15.0
+    for i in 0..4u64 {
+        let x = if i % 2 == 0 { far } else { all.w - far }
+        let y = if i < 2 { far } else { all.h - far }
+        round(mut c, x, y, 4.6, -0.5, orng.panel.satin(0x202224))
+        round(mut c, x, y, 3.6, 0.5, orng.panel.metal(0x8f9296))
+        c.line(x - 2.2, y - 1.2, x + 2.2, y + 1.2, 1.1, 0x26282a, 0.9)
+    }
+}
+
+/// A painted dark field, a little lower than the case: it groups what stands on it.
+pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) { solid(mut c, a, 8.0, -0.6, orng.panel.satin(t.well)) }
+
+/// A turned knob. Its name and eleven marks are printed on the plate, its value glows under it.
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let small = sized(a, 0.085, t.small, 20.0)
+    let big = sized(a, 0.075, t.small, 18.0)
+    let (head, s, foot) = stack(a, small, big*1.2)
+    c.text(caps(k.name), head, small, .Bold, .Center, ink_on(t))
+    let x = s.x + s.w*0.5
+    let y = s.y + s.h*0.5
+    let r = s.w*0.5
+    let print = ink_on(t)
+    for i in 0..11u64 {
+        let (dx, dy) = aim(i.to_f64()/10.0)
+        let from = if i % 5 == 0 { 0.80 } else { 0.87 }
+        c.line(x + dx*r*from, y + dy*r*from, x + dx*r*0.98, y + dy*r*0.98, (r*0.035).max(1.2), print, if i % 5 == 0 { 1.0 } else { 0.75 })
+    }
+    let body = r*0.66
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let part = orng.panel.Knob { x: x/MM, y: y/MM, r: body/MM, top: 0.64, height: (body/MM*0.8).min(8.0), body: orng.panel.plastic(lit(t.knob, l)), cap: orng.draw.ink(t.cap), bar: orng.draw.ink(t.mark), ribs: 36, pointer: true, turn: value }
+    let light = lamp(c)
+    part.paint(mut c.px, v, clip, light)
+    if l.focus { orng.panel.outline(mut c.px, v, clip, part.shape(), 0.5, 0.22, orng.draw.ink(t.focus), 1.0) }
+    readout(mut c, foot, k.words, big, t)
+}
+
+/// A cap on a slot: what slider and fader share. `along` is true for a slider that lies down.
+fn handle_cap(mut c: orng.draw.Canvas, a: orng.hands.Area, along: bool, l: Look, t: Theme) {
+    solid(mut c, a, 3.0, 2.8, orng.panel.plastic(lit(t.knob, l)))
+    let ridge = if along { orng.hands.area(a.x + a.w*0.5 - 1.6, a.y + 2.0, 3.2, a.h - 4.0) } else { orng.hands.area(a.x + 2.0, a.y + a.h*0.5 - 1.6, a.w - 4.0, 3.2) }
+    solid(mut c, ridge, 1.6, 0.8, orng.panel.plastic(lit(t.knob, l)))
+    c.fill(if along { orng.hands.area(ridge.x + 1.0, ridge.y + 1.0, 1.2, ridge.h - 2.0) } else { orng.hands.area(ridge.x + 1.0, ridge.y + 1.0, ridge.w - 2.0, 1.2) }, 0.6, t.accent, 1.0)
+}
+
+/// A slider that lies down. The area is what the hand can grab.
+pub fn slider(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let y = a.y + a.h*0.5
+    let high = a.h.min(30.0).max(14.0)
+    let wide = 20.0
+    let print = ink_on(t)
+    for i in 0..11u64 {
+        let x = a.x + wide*0.5 + (a.w - wide)*i.to_f64()/10.0
+        c.line(x, y - high*0.5, x, y - high*0.5 + (if i % 5 == 0 { high*0.3 } else { high*0.18 }), 1.2, print, 0.8)
+    }
+    solid(mut c, orng.hands.area(a.x + 2.0, y - 2.5, a.w - 4.0, 5.0), 2.5, -1.6, orng.panel.satin(0x0b0c0d))
+    handle_cap(mut c, orng.hands.area(a.x + (a.w - wide)*value, y - high*0.5, wide, high), true, l, t)
+    ring(mut c, a.inset(-3.0), 6.0, l, t)
+}
+
+/// A fader that stands up, its value in a small display above and its name printed below.
+pub fn fader(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let (foot, rest) = a.bottom(t.small*1.6, 4.0)
+    let (head, body) = rest.top(t.small*2.1, 6.0)
+    readout(mut c, head, k.words, t.small, t)
+    let x = body.x + body.w*0.5
+    let wide = body.w.min(34.0).max(18.0)
+    let high = 22.0
+    let print = ink_on(t)
+    for i in 0..11u64 {
+        let y = body.y + high*0.5 + (body.h - high)*i.to_f64()/10.0
+        let long = if i % 5 == 0 { 8.0 } else { 4.5 }
+        c.line(x - wide*0.5 - 3.0 - long, y, x - wide*0.5 - 3.0, y, 1.2, print, 0.85)
+        c.line(x + wide*0.5 + 3.0, y, x + wide*0.5 + 3.0 + long, y, 1.2, print, 0.85)
+    }
+    solid(mut c, orng.hands.area(x - 2.5, body.y + 2.0, 5.0, body.h - 4.0), 2.5, -1.8, orng.panel.satin(0x0b0c0d))
+    handle_cap(mut c, orng.hands.area(x - wide*0.5, body.y + (body.h - high)*(1.0 - value), wide, high), false, l, t)
+    c.text(caps(k.name), foot, t.small, .Bold, .Center, ink_on(t))
+    ring(mut c, a, 6.0, l, t)
+}
+
+/// A hard key in its socket. On, it is lit from inside.
+pub fn button(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let words = if k.role == .Choice { k.words } else { k.name }
+    let l = look(h, k)
+    let g = a.inset(3.0)
+    if on { c.glow(g, 5.0, 7.0, t.accent, 0.45) }
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let part = orng.panel.Key { x: g.x/MM, y: g.y/MM, w: g.w/MM, h: g.h/MM, cap: orng.panel.plastic(lit(if on { t.accent } else { t.key }, l)), glow: orng.draw.ink(0xffffff), level: 0.0, press: if l.held { 1.0 } else { 0.0 }, bar: false }
+    let light = lamp(c)
+    part.seat(mut c.px, v, clip, light)
+    c.text(caps(words), g.inset(4.0), sized(a, 0.34, t.small, 20.0), .Bold, .Center, if on { 0x1d1305 } else { t.chalk })
+    if l.focus { orng.panel.outline(mut c.px, v, clip, part.shape(), 0.5, 0.22, orng.draw.ink(t.focus), 1.0) }
+}
+
+/// A metal lever: up is on, and a lamp beside it says so. Its name is printed beside it.
+pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let l = look(h, k)
+    let high = a.h.min(46.0)
+    let (box, rest) = orng.hands.area(a.x, a.y + (a.h - high)*0.5, a.w, high).left(high*0.9, 6.0)
+    let x = box.x + box.w*0.5
+    let y = box.y + box.h*0.5
+    let r = high*0.27
+    round(mut c, x, y, r, 0.7, orng.panel.metal(0x9c9fa3))
+    round(mut c, x, y, r*0.56, -0.5, orng.panel.satin(0x151617))
+    let wide = r*0.74
+    solid(mut c, orng.hands.area(x - wide*0.5, if on { y - r*1.55 } else { y - r*0.2 }, wide, r*1.75), wide*0.5, 3.0, orng.panel.metal(lit(0xd2d5d8, l)))
+    let (dot, words) = rest.left(10.0, 6.0)
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let led = orng.panel.Lamp { x: (dot.x + 1.0)/MM, y: (y - 3.0)/MM, w: 6.0/MM, h: 6.0/MM, glow: orng.draw.ink(t.accent), level: if on { 1.0 } else { 0.0 } }
+    led.paint(mut c.px, v, clip)
+    c.text(caps(k.name), words, t.small, .Bold, .Left, ink_on(t))
+    ring(mut c, a.inset(-2.0), 6.0, l, t)
+}
+
+fn rubber_pad(mut c: orng.draw.Canvas, g: orng.hands.Area, tint: u32, glow: u32, level: f64, l: Look, t: Theme) {
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let base = orng.panel.Pad.square(g.x/MM, g.y/MM, g.w.min(g.h)/MM)
+    let p = orng.panel.Pad { w: g.w/MM, h: g.h/MM, rubber: orng.panel.rubber(lit(tint, Look { focus: false, hover: l.hover, held: false })), glow: orng.draw.ink(glow), level, press: if l.held { 1.0 } else { 0.0 }, ..base }
+    let light = lamp(c)
+    p.paint(mut c.px, v, clip, light)
+    if l.focus { orng.panel.outline(mut c.px, v, clip, p.shape(), 0.4, 0.2, orng.draw.ink(t.focus), 1.0) }
+}
+
+/// One step of a pattern: a small rubber pad, lit in its colour when on. `now` is the playhead, `strong` the first of four.
+pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let now = b.now
+    let strong = b.strong
+    let color = b.color
+    let l = look(h, k)
+    let g = a.inset((a.w.min(a.h)*0.1).max(1.5))
+    // A lit step is its colour, not a pale tint of it: the rubber under the light is dark.
+    let tint = if on { orng.draw.mix(color, 0x000000, 0.55) } else if strong { t.rubber } else { orng.draw.mix(t.rubber, 0x000000, 0.3) }
+    rubber_pad(mut c, g, tint, if on { if now { orng.draw.mix(color, 0xffffff, 0.45) } else { color } } else { 0xffffff }, if on { 0.8 } else if now { 0.45 } else { 0.0 }, l, t)
+}
+
+/// A drum pad of soft rubber, lit round its edge as hard as it was hit. Its name is printed on it.
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    let g = a.inset((a.w.min(a.h)*0.08).max(3.0))
+    rubber_pad(mut c, g, t.rubber, t.accent, level, l, t)
+    c.text(caps(k.name), g.inset(g.h*0.1).bottom(t.small*1.4, 0.0).0, t.small, .Bold, .Left, 0x17191b)
+}
+
+const SWEEP: f64 = 0.133 // how far the needle goes to each side, in turns
+
+/// Gain reduction in a deep black frame. Wide: a lit paper dial with a needle. Tall: a column of lamps behind glass.
+pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
+    let now = db.max(0.0).min(most)
+    solid(mut c, a, 9.0, 1.3, orng.panel.satin(0x18191b))
+    let p = a.inset(8.0)
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    if a.w < a.h*1.7 {
+        solid(mut c, p, 4.0, -2.4, orng.panel.glass(0x08090a))
+        let (scale, column) = p.inset(6.0).right((p.w*0.42).max(18.0), 4.0)
+        let count = 16u64
+        let one = column.h/count.to_f64()
+        for i in 0..count {
+            let on = now/most*count.to_f64() > i.to_f64() + 0.5
+            let one_lamp = orng.panel.Lamp { x: column.x/MM, y: (column.y + one*i.to_f64() + one*0.15)/MM, w: column.w/MM, h: one*0.7/MM, glow: orng.draw.ink(if i >= count - 4 { t.warn } else { t.accent }), level: if on { 1.0 } else { 0.0 } }
+            one_lamp.paint(mut c.px, v, clip)
+        }
+        for i in 0..5u64 {
+            let y = column.y + column.h*i.to_f64()/4.0
+            c.text(fixed(most*i.to_f64()/4.0, 0), orng.hands.area(scale.x, (y - 8.0).max(p.y + 2.0).min(p.y + p.h - 18.0), scale.w, 16.0), t.small, .Bold, .Right, t.chalk)
+        }
+        return
+    }
+    // The dial lies deep in its frame: the frame's shadow falls on the paper, a lamp under it warms it.
+    solid(mut c, p, 5.0, -3.2, orng.panel.satin(t.paper))
+    c.glow(orng.hands.area(p.x + p.w*0.3, p.y + p.h*0.62, p.w*0.4, p.h*0.2), p.h*0.1, p.h*0.16, 0xffd890, 0.34)
+    let print = 0x26211a
+    let k = (a.h/180.0).max(0.6)
+    let high = (p.h - 6.0).min(p.w/2.9)
+    let x = p.x + p.w*0.5
+    let floor = p.y + p.h
+    let y = floor + high*0.62 - (p.h - high)*0.5
+    let r = high*1.36
+    let small = (13.0*k).max(12.0)
+    c.arc(x, y, r, 1.3*k.max(0.8), -SWEEP, SWEEP, print, 1.0)
+    // The last third is printed red: too much.
+    c.arc(x, y, r - high*0.045, high*0.05, SWEEP/3.0, SWEEP, t.warn, 0.9)
+    for i in 0..25u64 {
+        let turn = (i.to_f64()/24.0*2.0 - 1.0)*SWEEP*2.0*std.f64.PI
+        let main = i % 3 == 0
+        let out = r + high*(if main { 0.075 } else { 0.04 })
+        c.line(x + turn.sin()*r, y - turn.cos()*r, x + turn.sin()*out, y - turn.cos()*out, (if main { 1.9 } else { 1.1 })*k.max(0.7), print, 1.0)
+        if main {
+            let far = r + high*0.085 + small*0.75
+            c.text(fixed(most*i.to_f64()/24.0, 0), orng.hands.area(x + turn.sin()*far - 20.0*k, y - turn.cos()*far - small*0.5, 40.0*k, small), small, .Bold, .Center, print)
+        }
+    }
+    c.write("GAIN REDUCTION", p.x + 12.0*k, floor - 10.0*k, small*0.85, .Bold, print)
+    let unit = orng.draw.width("dB", small, .Bold)
+    c.write("dB", p.x + p.w - 12.0*k - unit, floor - 10.0*k, small, .Bold, print)
+    // The needle stands above the paper: its shadow lies away from the lamp.
+    let turn = (now/most*2.0 - 1.0)*SWEEP*2.0*std.f64.PI
+    let low = (y - floor + 2.0*k)/turn.cos()
+    let tip = r + high*0.03
+    let thick = (2.2*k).max(1.8)
+    c.line(x + turn.sin()*low + 3.5*k, y - turn.cos()*low + 2.0*k, x + turn.sin()*tip + 3.5*k, y - turn.cos()*tip + 4.0*k, thick*1.3, 0x000000, 0.16)
+    c.line(x + turn.sin()*low, y - turn.cos()*low, x + turn.sin()*tip, y - turn.cos()*tip, thick, 0xc93a1c, 1.0)
+    solid(mut c, orng.hands.area(x - high*0.22, floor - high*0.12, high*0.44, high*0.12), 3.0, 1.2, orng.panel.satin(0x18191b))
+    // Glass over it: one soft band of the room's light.
+    c.line(p.x + p.w*0.18, p.y + p.h*0.62, p.x + p.w*0.42, p.y + p.h*0.2, p.h*0.16, 0xffffff, 0.07)
+}
+
+/// A wave on a small display with its own pixels: bright where it has played, a white line where it plays.
+pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
+    solid(mut c, a, 8.0, 1.2, orng.panel.satin(0x18191b))
+    let g = a.inset(7.0)
+    let cols = std.num.max(peaks.len()*3, 48)
+    let rows = std.num.max((cols.to_f64()*g.h/g.w.max(1.0)).to_u64(), 8)
+    let frame: Vec<u32> = [0x06080au32 for _ in 0..cols*rows]
+    let dim = orng.draw.mix(t.accent, 0x000000, 0.68)
+    for i in 0..peaks.len() {
+        let tall = std.num.max((rows.to_f64()*peaks[i].max(0.0).min(1.0)*0.9).to_u64(), 1)
+        orng.panel.block(mut frame[..], cols, i*3, (rows - tall)/2, 2, tall, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { dim })
+    }
+    orng.panel.block(mut frame[..], cols, std.num.min((now.max(0.0)*cols.to_f64()).to_u64(), cols - 1), 0, 1, rows, 0xffffff)
+    screen(mut c, g, frame[..], cols)
+}
+
+/// A display behind glass that shows `frame`, `cols` pixels wide, in the area.
+pub fn screen(mut c: orng.draw.Canvas, a: orng.hands.Area, frame: [u32], cols: u64) {
+    if cols == 0 || frame.len() < cols { return }
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let d = orng.panel.Display { x: a.x/MM, y: a.y/MM, w: a.w/MM, h: a.h/MM, cols, rows: frame.len()/cols }
+    let light = lamp(c)
+    d.paint(mut c.px, v, clip, light, frame, 1.0)
+}

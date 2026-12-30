@@ -1,0 +1,36 @@
+namespace device
+
+// Device: a moulded case under one lamp, a painted dark field, turned knobs,
+// rubber pads, lamps behind glass. Every colour and size in one place.
+@derive(Copy)
+pub struct Theme {
+    pub top: u32 // the case
+    pub back: u32 // the desk it stands on
+    pub well: u32 // the painted dark field that groups controls
+    pub ink: u32 // words printed on the case
+    pub quiet: u32 // small marks printed on the case
+    pub chalk: u32 // words printed on the dark field
+    pub accent: u32 // amber: lamps, readouts, on
+    pub second: u32 // green lamp
+    pub third: u32 // blue lamp
+    pub warn: u32 // red: too much
+    pub knob: u32 // plastic of knobs and fader caps
+    pub cap: u32 // the middle of a knob
+    pub mark: u32 // its pointer
+    pub key: u32 // plastic of buttons
+    pub rubber: u32 // pads at rest
+    pub paper: u32 // the dial of the meter
+    pub focus: u32 // keyboard focus
+    pub ground: u32 // what the controls stand on: the case, or a field
+    pub small: f64 // text sizes in points
+    pub normal: f64 // values
+    pub large: f64 // the name of the window
+}
+
+pub const THEME: Theme = Theme {
+    top: 0xd3d6d2, back: 0x0e0f10, well: 0x1c2531, ink: 0x1c2023, quiet: 0x4f565c, chalk: 0xe8edf1, accent: 0xffa230, second: 0x3fe08a, third: 0x45a8ff, warn: 0xff4636,
+    knob: 0xe7e9e6, cap: 0x8fa3b5, mark: 0xf6f7f5, key: 0x4c5258, rubber: 0x8b8f91, paper: 0xf3e9d0, focus: 0x49a6ff, ground: 0xd3d6d2, small: 12.0, normal: 14.0, large: 24.0
+}
+
+/// The same theme for controls that stand on a field (`plate`): their printed names turn pale.
+pub fn Theme.field(t: Theme) -> Theme { Theme { ground: t.well, ..t } }

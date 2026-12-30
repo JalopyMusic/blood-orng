@@ -1,0 +1,159 @@
+namespace orng.page
+
+fn Thing.tint(t: Thing, l: orng.song.Look) -> u32 { t.color ?? orng.draw.mix(l.panel, l.ink, 0.16) }
+
+// A card that shows only its name and what is said of it.
+fn face(mut q: orng.draw.Canvas, l: orng.song.Look, t: Thing, a: orng.hands.Area) {
+    let tint = t.tint(l)
+    let ink = orng.draw.readable(tint, l.dark, l.bright)
+    let size = (a.h*0.17).max(10.0).min(15.0)
+    let two = t.words.len() > 0 && a.h >= size*3.4
+    let top = if two { a.y + a.h*0.5 - size*1.35 } else { a.y + a.h*0.5 - size*0.7 }
+    let _ = q.words(t.name, orng.hands.area(a.x + 6.0, top, a.w - 12.0, size*1.4), size, .Bold, .Center, ink)
+    if two { let _ = q.words(t.words, orng.hands.area(a.x + 6.0, top + size*1.5, a.w - 12.0, size*1.3), (size - 1.5).max(10.0), .Regular, .Center, orng.draw.mix(tint, ink, 0.8)) }
+}
+
+fn cable(mut q: orng.draw.Canvas, l: orng.song.Look, a: (f64, f64), z: (f64, f64), color: u32, strong: bool) {
+    for turn in 0..2u64 {
+        let wide = if turn == 0 { if strong { 8.0 } else { 6.0 } } else { if strong { 4.5 } else { 3.0 } }
+        for k in 0..BEND {
+            let (ax, ay) = curve(a, z, k)
+            let (bx, by) = curve(a, z, k + 1)
+            q.line(ax, ay, bx, by, wide, if turn == 0 { l.back } else { color }, 1.0)
+        }
+    }
+}
+
+// Two lines in the head: a mark in a color, a name, and the rest in words.
+fn Page.say(mut p: Page, title: str, more: str, tint: Option<u32>) {
+    let l = p.look
+    let r = p.reading
+    if r.w < 60.0 { return }
+    let q = p.q.only(r)
+    let x = if tint is .Some(c) { q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, c, 1.0); 13.0 } else { 0.0 }
+    q.words(title, orng.hands.area(r.x + x, r.y, r.w - x, 17.0), 14.0, .Bold, .Left, l.ink)
+    let _ = q.words(more, orng.hands.area(r.x + x, r.y + 18.0, r.w - x, 17.0), l.text, .Regular, .Left, l.quiet)
+}
+
+fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wires: [Wire], face: (mut orng.draw.Canvas, orng.song.Look, Thing, orng.hands.Area) -> ()) {
+    let l = p.look
+    let g = p.ground(b, a)
+    let f = g.f
+    let r = p.s.reach
+    p.q.fill(a, 0.0, l.back, 1.0)
+    let bed = orng.hands.area(f.x.pos(0.0), f.y.pos(0.0), b.wide*f.x.per, b.high*f.y.per)
+    { let q = p.q.only(g.view); q.fill(bed, 0.0, l.lane, 1.0) }
+    if b.lines { p.lines(b, g) }
+
+    // Where a click would add one.
+    if b.add && r.has == .Nothing && r.hot == 0 && b.step > 0.0 && within(g.view, r.x, r.y) {
+        let (x, y) = ((f.x.unit(r.x)/b.step).floor()*b.step, (f.y.unit(r.y)/b.step).floor()*b.step)
+        if b.free(things, .None, x, y, b.size.0, b.size.1) {
+            let q = p.q.only(g.view)
+            let at = orng.hands.area(f.x.pos(x) + 4.0, f.y.pos(y) + 4.0, b.size.0*f.x.per - 8.0, b.size.1*f.y.per - 8.0)
+            q.fill(at, 7.0*l.depth, l.ink, 0.06)
+            let (mx, my) = (at.x + at.w*0.5, at.y + at.h*0.5)
+            q.line(mx - 7.0, my, mx + 7.0, my, 2.0, l.quiet, 1.0)
+            q.line(mx, my - 7.0, mx, my + 7.0, 2.0, l.quiet, 1.0)
+        }
+    }
+
+    let plugs = p.plugs(b, f, things)
+    for w in wires {
+        let s = plug(plugs[..], w.from, false, w.out) ?? continue
+        let z = plug(plugs[..], w.to, true, w.into) ?? continue
+        let mine = r.wire is .Some(k) && k == w
+        let tint = l.quiet
+        for t in things { if t.id == w.from { tint = orng.draw.mix(t.tint(l), l.ink, 0.25) } }
+        let q = p.q.only(g.view)
+        cable(mut q, l, (s.x, s.y), (z.x, z.y), if mine { l.chosen } else { tint }, mine)
+    }
+
+    // The place it would take, or that it may not.
+    let lands = true
+    if r.has == .Thing && r.going {
+        for t in things {
+            if t.id != r.id { continue }
+            let (x, y) = p.target(b, g, t)
+            lands = b.free(things, .Some(t.id), x, y, t.w, t.h)
+            let q = p.q.only(g.view)
+            let at = orng.hands.area(f.x.pos(x) + 2.0, f.y.pos(y) + 2.0, t.w*f.x.per - 4.0, t.h*f.y.per - 4.0)
+            q.fill(at, 8.0*l.depth, if lands { l.ink } else { l.head }, 0.14)
+            q.border(at, 8.0*l.depth, 1.5, if lands { l.ink } else { l.head }, 0.8)
+        }
+    }
+
+    let long = ""
+    let pick: Option<u64> = .None
+    let keys = orng.hands.focused(p.s.hands, THINGS, -1)
+    for i in p.order(things, b.chosen) {
+        let t = things[i]
+        let c = p.card(b, f, t)
+        let mine = b.chosen is .Some(id) && id == t.id
+        if mine { pick = .Some(i) }
+        let q = p.q.only(g.view)
+        if !q.touches(orng.hands.area(c.x - 20.0, c.y - 20.0, c.w + 40.0, c.h + 40.0)) { continue }
+        let held = r.has == .Thing && r.going && r.id == t.id
+        let round = (c.w.min(c.h)*0.09).max(3.0).min(9.0)*l.depth
+        let tint = t.tint(l)
+        if l.depth > 0.0 { q.glow(orng.hands.area(c.x, c.y + if held { 10.0 } else { 3.0 }, c.w, c.h), round, if held { 18.0 } else { 7.0 }, 0x000000, if held { 0.5 } else { 0.35 }) }
+        q.fade(c, round, orng.draw.mix(tint, 0xffffff, 0.10*l.depth + if r.hot == t.id + 1 { 0.05 } else { 0.0 }), orng.draw.mix(tint, 0x000000, 0.14*l.depth), 1.0)
+        { let on = q.only(c); face(mut on, l, t, c); if on.spilled != "" && long == "" { long = on.spilled.clone() } }
+        q.border(c, round, 1.0, orng.draw.mix(tint, l.ink, 0.35), if l.edge > 0.0 { 1.0 } else { 0.5 })
+        if mine { q.border(orng.hands.area(c.x - 2.0, c.y - 2.0, c.w + 4.0, c.h + 4.0), round + 2.0, 2.5, if lands || !held { l.chosen } else { l.head }, 1.0) }
+        if mine && keys { q.border(orng.hands.area(c.x - 6.0, c.y - 6.0, c.w + 12.0, c.h + 12.0), round + 6.0, 2.0, l.ink, 1.0) }
+        for s in plugs {
+            if s.thing != t.id { continue }
+            let on = joined(wires, s)
+            let open = r.from is .Some(m) && m.0 == s.thing && m.1 == s.code()
+            q.circle(s.x, s.y, SOCKET + 1.5, l.back, 1.0)
+            q.circle(s.x, s.y, SOCKET, if open { l.head } else { orng.draw.mix(l.panel, l.ink, 0.55) }, 1.0)
+            q.circle(s.x, s.y, SOCKET - 2.5, if on { orng.draw.mix(tint, l.ink, 0.5) } else { l.back }, 1.0)
+        }
+    }
+
+    if long != "" { p.spill(long) }
+
+    // The cable in the hand, and where it would go in.
+    if r.has == .Cable && r.going && plug(plugs[..], r.id, r.socket >= 32, r.socket & 31) is .Some(s) {
+        let to = (r.x, r.y)
+        let end = p.landing(b, f, things, wires, plugs[..], r.id, r.socket)
+        let q = p.q.only(g.view)
+        if end is .Some(z) { to = (z.x, z.y); q.border(orng.hands.area(z.x - 11.0, z.y - 11.0, 22.0, 22.0), 11.0, 2.0, l.head, 1.0) }
+        if r.socket < 32 { cable(mut q, l, (s.x, s.y), to, l.head, true) } else { cable(mut q, l, to, (s.x, s.y), l.head, true) }
+    }
+    if things.len() == 0 { let _ = p.q.words(if b.add { "Click anywhere to add one" } else { "Nothing here yet" }, g.view, 16.0, .Bold, .Center, l.quiet) }
+
+    if g.below.h > 0.0 { orng.song.thumb(mut p.q, l, g.below, f.x, true, r.has == .Below) }
+    if g.beside.w > 0.0 { orng.song.thumb(mut p.q, l, g.beside, f.y, false, r.has == .Beside) }
+    if g.below.h > 0.0 && g.beside.w > 0.0 { p.q.fill(orng.hands.area(g.beside.x, g.below.y, g.beside.w, g.below.h), 0.0, l.panel, 1.0) }
+
+    if r.from is .Some(m) {
+        for t in things { if t.id == m.0 { p.say("From ${t.name}", "Choose where the cable goes. Escape stops", .Some(l.head)) } }
+    } else if r.wire is .Some(w) {
+        let (one, two) = ("", "")
+        for t in things { if t.id == w.from { one = t.name.clone() }; if t.id == w.to { two = t.name.clone() } }
+        p.say("Cable", "$one to $two. Delete takes it away", .Some(l.chosen))
+    } else if pick is .Some(i) { p.say(things[i].name, things[i].words, .Some(things[i].tint(l))) }
+    else { p.say("Nothing chosen", b.hint, .None) }
+}
+
+fn Page.lines(mut p: Page, b: Board, g: Ground) {
+    let l = p.look
+    let f = g.f
+    let hair = p.q.hair()
+    let q = p.q.only(g.view)
+    // Never closer than 12 points.
+    let step = if b.step > 0.0 { b.step } else { 1.0 }
+    while step*f.x.per < 12.0 { step = step*2.0 }
+    let from = (f.x.first/step).floor()
+    for k in 0..((f.x.fits()/step).ceil().to_u64() + 2) {
+        let at = (from + k.to_f64())*step
+        if at <= b.wide + 0.000001 { q.fill(orng.hands.area(q.snap(f.x.pos(at)), f.y.at, hair, f.y.long), 0.0, l.strong, 0.7) }
+    }
+    let from = (f.y.first/step).floor()
+    for k in 0..((f.y.fits()/step).ceil().to_u64() + 2) {
+        let at = (from + k.to_f64())*step
+        if at <= b.high + 0.000001 { q.fill(orng.hands.area(f.x.at, q.snap(f.y.pos(at)), f.x.long, hair), 0.0, l.strong, 0.7) }
+    }
+}

@@ -1,0 +1,38 @@
+namespace orng.song
+
+/// Ground of a strip of bars that stands below a field: one bar for every clip, `level` 0 to 1.
+pub fn lane(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area) {
+    let q = p.only(a)
+    if !q.touches(a) { return }
+    q.fill(a, 0.0, l.lane, 1.0)
+    for k in 1..4u64 { q.fill(orng.hands.area(a.x, q.snap(a.y + BAR_AIR + (a.h - BAR_AIR)*k.to_f64()*0.25), a.w, q.hair()), 0.0, l.line, 1.0) }
+    q.fill(orng.hands.area(a.x, a.y, a.w, q.hair()), 0.0, l.strong, 1.0)
+}
+
+/// One bar in the strip `a`, beginning where its clip begins. `wide` is how long that clip is in points.
+/// The chosen one is outlined and says its value.
+pub fn bar(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: f64, wide: f64, color: u32, level: f64, state: State, words: str) {
+    let q = p.only(a)
+    let r = q.snapped(bar_area(a, x, wide))
+    if !q.touches(orng.hands.area(r.x - 4.0, a.y, r.w + 80.0, a.h)) { return }
+    let top = q.snap(a.y + BAR_AIR + (a.h - BAR_AIR)*(1.0 - level.max(0.0).min(1.0)))
+    let body = orng.hands.area(r.x, top, r.w, a.y + a.h - top)
+    let up = state == .Chosen || state == .Held
+    let c = l.clip(color, state)
+    if up { q.fill(orng.hands.area(body.x - 2.0, body.y - 2.0, body.w + 4.0, body.h + 4.0), l.radius, l.chosen, 1.0) }
+    q.fill(body, l.radius.min(2.0), c, 1.0)
+    q.fill(orng.hands.area(body.x, body.y, body.w, 3.0), l.radius.min(2.0), if up { l.chosen } else { color }, 1.0)
+    if !up || words.len() == 0 { return }
+    let w = orng.draw.width(words, l.small, .Bold) + 10.0
+    // The value stands beside the bar on its own ground, on the left when there is no room on the right.
+    let at = if r.x + r.w + 5.0 + w <= a.x + a.w { r.x + r.w + 5.0 } else { r.x - 5.0 - w }
+    let tag = orng.hands.area(at, (top - 2.0).min(a.y + a.h - 18.0).max(a.y + 1.0), w, 17.0)
+    q.fill(tag, l.radius, l.panel, 0.94)
+    let _ = q.words(words, tag, l.small, .Bold, .Center, l.ink)
+}
+
+/// Where a bar stands in its strip, over the whole height: this much is its own for a hand.
+pub fn bar_area(a: orng.hands.Area, x: f64, wide: f64) -> orng.hands.Area { orng.hands.area(x, a.y, wide.min(9.0).max(4.0), a.h) }
+
+/// Points left free above a full bar.
+pub const BAR_AIR: f64 = 6.0

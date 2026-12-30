@@ -1,0 +1,104 @@
+namespace orng.field
+
+/// Half open: first is in, end is not.
+@derive(Copy, Eq)
+pub struct Span { pub first: u64, pub end: u64 }
+
+/// One direction of a view that is smaller than what it shows. Units are yours: bars, beats, ticks,
+/// frames, tracks. The window shows `long` points from `at` on. `per` is points per unit.
+@derive(Copy)
+pub struct Axis { pub at: f64, pub long: f64, pub total: f64, pub per: f64, pub first: f64 }
+
+/// Never shows less than nothing nor scrolls past an end. Anything that is not a number becomes the beginning.
+pub fn axis(at: f64, long: f64, total: f64, per: f64, first: f64) -> Axis {
+    let a = Axis { at, long: over(long, 0.0), total: over(total, 0.0), per: if per > 0.0 { per } else { 1.0 }, first: 0.0 }
+    a.to(first)
+}
+
+fn over(v: f64, least: f64) -> f64 { if v > least { v } else { least } }
+
+/// How many units fit into the window.
+pub fn Axis.fits(a: Axis) -> f64 { a.long/a.per }
+
+/// The largest `first`: the end of the content stands at the end of the window.
+pub fn Axis.last(a: Axis) -> f64 { over(a.total - a.fits(), 0.0) }
+
+pub fn Axis.to(a: Axis, first: f64) -> Axis { Axis { first: over(first, 0.0).min(a.last()), ..a } }
+
+/// Where a unit is, in points.
+pub fn Axis.pos(a: Axis, unit: f64) -> f64 { a.at + (unit - a.first)*a.per }
+
+/// Which unit is at a point.
+pub fn Axis.unit(a: Axis, point: f64) -> f64 { a.first + (point - a.at)/a.per }
+
+pub fn Axis.scrolled(a: Axis, points: f64) -> Axis { a.to(a.first + points/a.per) }
+
+/// Another zoom. The unit under `keep`, in points, stays there as far as the ends allow.
+pub fn Axis.zoomed(a: Axis, per: f64, keep: f64) -> Axis {
+    if !(per > 0.0) { return a }
+    let unit = a.unit(keep)
+    Axis { per, ..a }.to(unit - (keep - a.at)/per)
+}
+
+/// Scroll as little as possible to show from..to, with some points of air. Too long for the window: show its beginning.
+pub fn Axis.reveal(a: Axis, from: f64, to: f64, air: f64) -> Axis {
+    let gap = air/a.per
+    a.to(a.first.max(to + gap - a.fits()).min(from - gap))
+}
+
+/// Whole units that can be seen, partly visible ones too. Ask your own data for these and no others.
+pub fn Axis.seen(a: Axis) -> Span {
+    if a.long <= 0.0 || a.total <= 0.0 { return Span { first: 0, end: 0 } }
+    Span { first: a.first.floor().to_u64(), end: (a.first + a.fits()).min(a.total).ceil().to_u64() }
+}
+
+/// Row height near `about` with which whole rows fill the window, so that the last one is not cut at rest.
+pub fn even(long: f64, about: f64) -> f64 {
+    if !(about > 0.0) || long <= about { return over(about, 1.0) }
+    long/(long/about).round()
+}
+
+/// Scroll position as 0 to 1, and back.
+pub fn Axis.part(a: Axis) -> f64 { if a.last() > 0.0 { a.first/a.last() } else { 0.0 } }
+pub fn Axis.at_part(a: Axis, part: f64) -> Axis { a.to(part*a.last()) }
+
+/// The zoom where everything fits.
+pub fn Axis.all(a: Axis) -> f64 { if a.total > 0.0 && a.long > 0.0 { a.long/a.total } else { 1.0 } }
+
+/// A zoom control from 0, everything, to 1, only `least` units. Every step of the control enlarges by the same factor.
+pub fn Axis.per_zoom(a: Axis, zoom: f64, least: f64) -> f64 {
+    let z = over(zoom, 0.0).min(1.0)
+    if least <= 0.0 || a.total <= least { return a.all() }
+    a.all()*std.f64.pow(a.total/least, z)
+}
+pub fn Axis.zoom_of(a: Axis, least: f64) -> f64 {
+    if least <= 0.0 || a.total <= least { return 0.0 }
+    over(std.f64.log2(a.per/a.all())/std.f64.log2(a.total/least), 0.0).min(1.0)
+}
+
+/// The scroll handle on a track as long as the window: start and length in points. And the scroll for a handle start.
+pub fn Axis.thumb(a: Axis, least: f64) -> (f64, f64) {
+    if a.total <= a.fits() { return (a.at, a.long) }
+    let size = (a.long*a.fits()/a.total).max(least).min(a.long)
+    (a.at + (a.long - size)*a.part(), size)
+}
+pub fn Axis.at_thumb(a: Axis, start: f64, least: f64) -> Axis {
+    let size = a.thumb(least).1
+    if a.long <= size { a } else { a.at_part((start - a.at)/(a.long - size)) }
+}
+
+/// The smallest step of 1, 2, 4, 8 … units that is at least `gap` points wide. Below one unit it halves,
+/// down to 1/`parts` of a unit: with bars as units and four beats, 4 or 16.
+pub fn Axis.step(a: Axis, gap: f64, parts: f64) -> f64 {
+    let step: f64 = 1.0
+    while step*a.per < gap && step < a.total { step = step*2.0 }
+    while step <= 1.0 && step*0.5*a.per >= gap && step*0.5*parts >= 1.0 { step = step*0.5 }
+    step
+}
+
+/// Numbers k for which k * step can be seen. Multiply, never add up, and long songs stay exact.
+pub fn Axis.marks(a: Axis, step: f64) -> Span {
+    if !(step > 0.0) || a.long <= 0.0 { return Span { first: 0, end: 0 } }
+    let end = (a.first + a.fits()).min(a.total)
+    Span { first: (a.first/step).ceil().to_u64(), end: (end/step).floor().to_u64() + 1 }
+}

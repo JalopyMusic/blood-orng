@@ -1,0 +1,180 @@
+namespace orng.page
+
+// A menu: closed it takes the room of one word, open it lies over everything and has all events until it closes.
+
+@derive(Copy)
+struct Popped { id: u32, area: orng.hands.Area, wide: f64, many: u64, on: bool }
+
+const LINE_HIGH: f64 = 30.0
+
+/// A menu whose closed form you paint yourself, in this area. The list that opens is painted for you.
+/// Returns whether the pointer is over it, whether the keys are on it, and whether it is open.
+pub fn Page.menu_on(mut p: Page, id: u32, name: str, options: [str], a: orng.hands.Area) -> (bool, bool, bool) {
+    let now = p.number(id).round().max(0.0).to_u64()
+    let c = orng.hands.control(id, .Button, name, if now < options.len() { options[now].clone() } else { "" }, a, 0.0)
+    p.trace(a, number(text(text(1, name), c.words), p.number(id)))
+    p.enter(c)
+    let wide = a.w
+    for o in options { wide = wide.max(orng.draw.width(o, p.look.text + 0.5, .Bold) + 50.0) }
+    p.pops.push(Popped { id, area: a, wide, many: options.len(), on: options.len() > 0 })
+    let open = p.s.open is .Some(o) && o == id
+    if open { p.open_names = options.to_vec(); p.open_name = name.clone() }
+    (orng.hands.hovered(p.s.hands, id, -1), orng.hands.focused(p.s.hands, id, -1), open)
+}
+
+// Where line `i` of the open list lies: below the menu when there is room, else above, in as many columns as it needs.
+fn Popped.line(m: Popped, w: f64, h: f64, i: u64) -> orng.hands.Area {
+    let b = m.bed(w, h)
+    let high = m.lines(h)
+    let wide = m.column(w, h)
+    orng.hands.area(b.x + 4.0 + (i/high).to_f64()*wide, b.y + 4.0 + (i%high).to_f64()*line_high(h), wide, line_high(h))
+}
+fn Popped.lines(m: Popped, h: f64) -> u64 { std.num.max(std.num.min(m.many, ((h - 16.0)/LINE_HIGH).floor().max(1.0).to_u64()), 1) }
+// In a window too small for it the columns and the line get narrower, so that nothing lies outside.
+fn Popped.column(m: Popped, w: f64, h: f64) -> f64 { let many = (m.many + m.lines(h) - 1)/m.lines(h); m.wide.min(((w - 16.0)/many.to_f64()).max(1.0)) }
+fn line_high(h: f64) -> f64 { LINE_HIGH.min((h - 16.0).max(1.0)) }
+fn Popped.bed(m: Popped, w: f64, h: f64) -> orng.hands.Area {
+    let high = m.lines(h)
+    let wide = m.column(w, h)*((m.many + high - 1)/high).to_f64() + 8.0
+    let long = high.to_f64()*line_high(h) + 8.0
+    let below = m.area.y + m.area.h + 4.0
+    let y = if below + long <= h - 4.0 { below } else if m.area.y - 4.0 - long >= 4.0 { m.area.y - 4.0 - long } else { (h - 4.0 - long).max(4.0) }
+    orng.hands.area(m.area.x.min(w - 4.0 - wide).max(4.0), y, wide, long)
+}
+fn Popped.at(m: Popped, w: f64, h: f64, x: f64, y: f64) -> Option<u64> { for i in 0..m.many { if within(m.line(w, h, i), x, y) { return .Some(i) } }; .None }
+
+fn popped(all: [Popped], id: u32) -> Option<Popped> { for m in all { if m.id == id && m.on { return .Some(m) } }; .None }
+
+// The open list as it is to be painted. It lies over everything, so it gets a canvas of its own when the page is done.
+struct Opened { m: Popped, names: Vec<str>, now: u64, line: u64, w: f64, h: f64, look: orng.song.Look }
+
+fn Page.opened(p: Page) -> Option<Opened> {
+    let id = p.s.open ?? return .None
+    let m = popped(p.pops[..], id) ?? return .None
+    .Some(Opened { m, names: p.open_names.clone(), now: p.number(id).round().max(0.0).to_u64(), line: p.s.line, w: p.w, h: p.h, look: p.look })
+}
+
+// Nothing else can be touched while a list is open.
+fn Page.only_list(mut p: Page) {
+    let id = p.s.open ?? return
+    let m = popped(p.pops[..], id) ?? return
+    p.list = []
+    p.stops = []
+    for i in 0..m.many {
+        let c = orng.hands.control(id, .Choice, p.open_name, p.open_names[i], m.line(p.w, p.h, i), p.number(id))
+        c.option = i.to_i32()
+        p.list.push(c.clone())
+        p.stops.push(c)
+    }
+}
+
+fn Opened.paint(o: Opened, mut q: orng.draw.Canvas) {
+    let l = o.look
+    let bed = o.m.bed(o.w, o.h)
+    let round = 8.0*l.depth
+    q.glow(orng.hands.area(bed.x, bed.y + 6.0, bed.w, bed.h), round, 16.0, 0x000000, 0.45)
+    q.fill(bed, round, orng.draw.mix(l.panel, l.ink, 0.07), 1.0)
+    q.border(bed, round, 1.0, orng.draw.mix(l.panel, l.ink, 0.35), 1.0)
+    for i in 0..o.m.many {
+        let a = o.m.line(o.w, o.h, i)
+        let hot = o.line == i
+        if hot { q.fill(a, 5.0*l.depth, l.ink, 1.0) }
+        let ink = if hot { l.panel } else { l.ink }
+        if i == o.now {
+            let y = a.y + a.h*0.5
+            q.line(a.x + 11.0, y + 0.5, a.x + 14.5, y + 4.0, 2.0, ink, 1.0)
+            q.line(a.x + 14.5, y + 4.0, a.x + 21.0, y - 4.5, 2.0, ink, 1.0)
+        }
+        let _ = q.words(o.names[i], orng.hands.area(a.x + 30.0, a.y, a.w - 38.0, a.h), l.text + 0.5, if i == o.now { .Bold } else { .Regular }, .Left, ink)
+    }
+}
+
+// An event while a list is open, or one that opens it. None when it is for the rest of the window, else whether it was used.
+fn menus(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control], w: f64, h: f64, e: orng.hands.Event) -> bool {
+    if s.open is .Some(id) {
+        let m = popped(all, id) ?? { s.open = .None; return false }
+        let over = m.at(w, h, e.x, e.y)
+        let take: Option<u64> = .None
+        match e.phase {
+            .Press => { if e.button > 1 || over is .None { s.open = .None } else if over is .Some(i) { s.line = i } }
+            .Move => { if over is .Some(i) { s.line = i } }
+            .Release => { take = over }
+            .Cancel => {}
+            .CancelAll => { s.open = .None; return false }
+            .KeyDown => {
+                let high = m.lines(h)
+                match e.key {
+                    .Down => { if s.line + 1 < m.many { s.line = s.line + 1 } }
+                    .Up => { if s.line > 0 { s.line = s.line - 1 } }
+                    .Right => { if s.line + high < m.many { s.line = s.line + high } }
+                    .Left => { if s.line >= high { s.line = s.line - high } }
+                    .Home => { s.line = 0 }
+                    .End => { s.line = m.many - 1 }
+                    .Enter | .Space => { take = .Some(s.line) }
+                    .Escape | .Tab | .BackTab => { s.open = .None }
+                    .None => {}
+                }
+            }
+            .KeyUp | .Wheel => {}
+        }
+        if take is .Some(i) {
+            if id.to_u64() < v.len() { v[id.to_u64()] = i.to_f64() }
+            s.open = .None
+        }
+        return true
+    }
+    let hit: Option<Popped> = .None
+    if e.phase == .Press && e.button < 2 { for m in all { if m.on && within(m.area, e.x, e.y) { hit = .Some(m) } } }
+    if e.phase == .KeyDown && e.key is .Enter | .Space {
+        if orng.hands.focus(s.hands) is .Some(f) && orng.hands.focused(s.hands, f.0, f.1) { hit = popped(all, f.0) }
+    }
+    let m = hit ?? return false
+    // Another finger holds something: its moves and its end must reach the window, and an open list takes them all.
+    if s.reach.has != .Nothing || s.hold.what != .Nothing || s.touch.busy() { return true }
+    for c in stops { if orng.hands.held(s.hands, c.id, c.option) { return true } }
+    s.open = .Some(m.id)
+    s.line = if m.id.to_u64() < v.len() { std.num.min(v[m.id.to_u64()].round().max(0.0).to_u64(), m.many - 1) } else { 0 }
+    if orng.hands.find(stops, m.id, -1) is .Some(i) { let _ = orng.hands.aim(mut s.hands, stops, i) }
+    true
+}
+
+// One notch of the wheel over a tool: a hundredth, with Shift a tenth of that. A choice, a menu or a switch goes one on.
+// Arrow keys do the same for a closed menu. True when it was used.
+fn notch(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control], e: orng.hands.Event) -> bool {
+    let steps = 0.0f64
+    let over: Option<u64> = .None
+    if e.phase == .Wheel {
+        if !e.dy.is_finite() || !e.steps.is_finite() || !e.x.is_finite() || !e.y.is_finite() { return false }
+        steps = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+        for i in 0..stops.len() { if stops[i].enabled && within(stops[i].area, e.x, e.y) { over = .Some(i) } }
+    } else if e.phase == .KeyDown && e.key is .Up | .Down | .Left | .Right {
+        let f = orng.hands.focus(s.hands) ?? return false
+        if popped(all, f.0) is .None { return false }
+        over = orng.hands.find(stops, f.0, f.1)
+        steps = if e.key is .Up | .Right { 1.0 } else { -1.0 }
+    } else { return false }
+    let i = over ?? return false
+    let c = stops[i]
+    let at = c.id.to_u64()
+    if at >= v.len() { return false }
+    let menu = popped(all, c.id)
+    if c.role is .Dial | .Across | .Upright {
+        if orng.hands.held(s.hands, c.id, c.option) { return true }
+        v[at] = (v[at] + steps*(if (e.modifiers & orng.hands.SHIFT) != 0 { 0.001 } else { 0.01 })).max(0.0).min(1.0)
+        return true
+    }
+    let last = if menu is .Some(m) { m.many.to_f64() - 1.0 } else if c.role == .Choice {
+        let n = 0.0f64
+        for o in stops { if o.id == c.id { n = n.max(o.option.to_f64()) } }
+        n
+    } else if c.role == .Toggle { 1.0 } else { return false }
+    // A trackpad sends many small pieces of one notch.
+    let whole = steps
+    if e.phase == .Wheel && (e.flags & orng.hands.PRECISE) != 0 {
+        s.notch = s.notch + steps
+        whole = if s.notch >= 0.0 { s.notch.floor() } else { s.notch.ceil() }
+        s.notch = s.notch - whole
+    }
+    if whole != 0.0 { v[at] = (v[at].round() + if whole > 0.0 { 1.0 } else { -1.0 }).max(0.0).min(last) }
+    true
+}

@@ -18,7 +18,7 @@ def named(project, name):
     return b"Example Audio" in program and b"Jalopy Music" not in program
 
 # The sound test in a new project belongs to the starter. The echo brings other sound.
-for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("face", ["--look", "cream"], [])):
+for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("box", ["--look", "device"], []), ("face", ["--look", "cream"], [])):
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
@@ -53,13 +53,13 @@ print("A new project becomes an instrument.")
 
 # A project with a finished window: its own tests, a hand in the window, and on a Mac the built plug-in as a host sees it.
 if sys.platform != "win32":
-    project = folder / "face"
-    done = subprocess.run(["sh", "look.sh"], cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    said = done.stdout + done.stderr
-    if done.returncode or "The hands find no fault" not in said: sys.exit(f"look.sh failed in a new project:\n{said[-1500:]}")
-    if sys.platform == "darwin" and (said.count("wheel, VoiceOver: begin change end, seen") != 5 or "the meter moves" not in said):
-        sys.exit(f"The built plug-in did not answer the hand:\n{said[-1500:]}")
-    if len(list((project / "build/pictures").glob("*.png"))) < 7: sys.exit("look.sh wrote no pictures.")
+    for project in (folder / "box", folder / "face"):
+        done = subprocess.run(["sh", "look.sh"], cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        said = done.stdout + done.stderr
+        if done.returncode or "The hands find no fault" not in said: sys.exit(f"look.sh failed in a new project:\n{said[-1500:]}")
+        if sys.platform == "darwin" and (said.count("wheel, VoiceOver: begin change end, seen") != 5 or "the meter moves" not in said):
+            sys.exit(f"The built plug-in did not answer the hand:\n{said[-1500:]}")
+        if len(list((project / "build/pictures").glob("*.png"))) < 7: sys.exit("look.sh wrote no pictures.")
     # And the hand has to notice a window that does not listen.
     editor = project / "starter/editor.blood"
     text = editor.read_text(encoding="utf-8")

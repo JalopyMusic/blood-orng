@@ -166,7 +166,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print` or `poster` to start from a compressor with a [finished window](pkg/looks).
+Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks).
 
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
@@ -264,17 +264,33 @@ builds a small program, runs it and leaves its WAV in `build/sounds`: a plucked 
 | --- | --- |
 | [`orng.draw`](pkg/draw) | Knobs, pads, lamps and letters into the pixels of a window, smooth at every scale |
 | [`orng.hands`](pkg/hands) | One list of controls for mouse, several fingers, wheel and keyboard, with begin, change and end for the DAW |
+| [`orng.page`](pkg/page) | A window as one function: things you move and join with cables, or rows along time, with tools, menus, zoom, wheel and keys |
+| [`orng.field`](pkg/field) | What is where in something larger than its window, and the hand on it: scroll, zoom, drag |
+| [`orng.song`](pkg/song) | Painters for songs, notes, waves and steps, for `orng.field` |
 | [`orng.window`](pkg/window) | A whole window of a plug-in from one list of controls: mouse, keys, wheel, VoiceOver, automation, and only what changed is painted |
 | [`orng.referee`](pkg/referee) | Uses your window like a hand and says in sentences what does not work |
-| [Four looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
+| [`orng.panel`](pkg/panel) | Moulded plastic, rubber, metal and glass under one lamp: pads, knobs, faders and displays like a hardware box |
+| [Five looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
 | [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
 | [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
 
-Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 71 short programs that use them, one line about each.
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 72 short programs that use them, one line about each.
 
-`orng.draw` needs `orng.hands`, so take both. The windows of the plug-ins in this repository do not use the two yet. The next chapter shows how those are drawn today.
+`orng.draw` needs `orng.hands`, so take both. `orng.page` needs those two, `orng.field` and `orng.song`. [Holdfast](examples/holdfast) is drawn with them. The next chapter shows how a window works that does everything itself.
+
+### A patch page with cables
+
+[`checks/patch/window.blood`](checks/patch/window.blood) is one, in under 40 lines: four boxes you move, and cables you pull from one to the other. In the folder of this repository, build it, let it pull its own cables, and look at the picture:
+
+```sh
+blood build patch.main --release --offline --frozen -o build/patch && build/patch build/patch.png
+```
+
+The page is one function. It says which boxes and cables there are, and the board answers with what the hand did: `Place`, `Join`, `Cut`. What you do not carry out does not happen. Mouse, two fingers, wheel, zoom and arrows come with it, and Delete takes away the cable you clicked. To make it yours, change `NAMES` and `COLORS`, run the line again and look at the new picture. Each box needs its own name.
+
+**Not there yet:** the kit does not connect a page to a plug-in's window by itself. That takes the `orng_window` functions below, and your plug-in has to save where the boxes lie and which cables there are. Tried so far with made-up events only, not with real fingers and not with a screen reader.
 
 ### Use one library in your own Blood program
 

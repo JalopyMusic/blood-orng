@@ -1,0 +1,21 @@
+namespace orng.hands
+
+test "hands kept as numbers go on in the middle of a drag, with their focus and a pointer of 64 bits" {
+    let items = [control(3, .Across, "Mix", "", area(0.0, 0.0, 100.0, 20.0), 0.2), control(4, .Dial, "Gain", "", area(0.0, 40.0, 40.0, 40.0), 0.5)]
+    let h = hands()
+    let big = 0xfedcba9876543210u64
+    let _ = handle(mut h, mut items, Event { phase: .Press, pointer: big, x: 30.0, y: 5.0 })
+    let _ = handle(mut h, mut items, Event { phase: .Press, pointer: big - 1, x: 20.0, y: 60.0 })
+    let kept: Vec<f64> = Vec.filled(MEMORY, 9.0f64)
+    save(h, mut kept[..])
+    let g = load(kept[..])
+    let again: Vec<f64> = Vec.filled(MEMORY, 0.0f64)
+    save(g, mut again[..])
+    assert again[..] == kept[..]
+    for e in [Event { phase: .Move, pointer: big, x: 80.0, y: 5.0 }, Event { phase: .Move, pointer: big - 1, x: 20.0, y: 40.0 }] {
+        let _ = handle(mut g, mut items, e)
+    }
+    assert items[0].value == 0.8 && (items[1].value - 0.6).abs() < 0.000001 && (focus(g) ?? (0, 0)).0 == 4
+    let none: Vec<f64> = Vec.filled(MEMORY, 0.0f64)
+    assert focus(load(none[..])) is .None && !held(load(none[..]), 3, -1)
+}

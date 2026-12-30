@@ -1,0 +1,49 @@
+namespace device
+
+// A shaded look costs about 15 ms a whole picture where flat ink costs 1 or 2,
+// and the referee still takes some hundreds of whole pictures of a window.
+// On a machine busy with other work (load 160 to 230) these took 34 to 60
+// seconds each, so the usual 30 do not hold there.
+@timeout(ms: 120000)
+test "the compressor holds up in a hand" { assert orng.referee.verdict(device.compressor.window()) == "" }
+@timeout(ms: 120000)
+test "the drum machine holds up in a hand" { assert orng.referee.verdict(device.drums.window()) == "" }
+@timeout(ms: 120000)
+test "every control of the look holds up in a hand" { assert orng.referee.verdict(device.everything.window()) == "" }
+
+// A plug-in keeps one picture and paints into it again and again. Whatever a
+// look leaves unpainted, or lays over what is already there, changes a little
+// with every paint: round corners turned rough that way. So: the same window,
+// the same values, painted `whole` times into the same pixels and its four
+// corners a hundred times, and not one pixel may differ from the first paint.
+fn again(win: orng.window.Window, whole: u64) -> u64 {
+    let (w, h) = (win.width.to_u32(), win.height.to_u32())
+    let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0x5a6b7cu32)
+    let hands = orng.hands.hands()
+    let list = (win.items)(win.width, win.height, win.values[..])
+    let live = [0.3f64, 0.6]
+    let first: Vec<u32> = []
+    for round in 0..whole {
+        let c = orng.draw.canvas(mut rgb[..], w, h, 1.0, 0, 0, w, h)
+        (win.paint)(mut c, list[..], hands, live[..])
+        if round == 0 { first = rgb.clone() }
+    }
+    for round in 0..100u64 {
+        for corner in 0..4u32 {
+            let left = if corner % 2 == 0 { 0 } else { w - 80 }
+            let top = if corner < 2 { 0 } else { h - 80 }
+            let c = orng.draw.canvas(mut rgb[..], w, h, 1.0, left, top, left + 80, top + 80)
+            (win.paint)(mut c, list[..], hands, live[..])
+        }
+    }
+    let differ = 0u64
+    for i in 0..rgb.len() { if rgb[i] != first[i] { differ = differ + 1 } }
+    differ
+}
+
+@timeout(ms: 240000)
+test "a hundred paints of the compressor into the same pixels change nothing" { assert again(device.compressor.window(), 100) == 0 }
+@timeout(ms: 120000)
+test "the drum machine painted again and its corners a hundred times change nothing" { assert again(device.drums.window(), 6) == 0 }
+@timeout(ms: 120000)
+test "every control painted again and the corners a hundred times change nothing" { assert again(device.everything.window(), 6) == 0 }

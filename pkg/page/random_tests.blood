@@ -1,0 +1,119 @@
+namespace orng.page
+
+// A hand that does anything at all, in any order, on a window of any size: the board must stay a board.
+
+// No `Copy`: a die that is copied throws the same twice.
+struct Dice { x: u64, thrown: Vec<u64> = [] }
+@overflow(wrap)
+fn Dice.next(mut d: Dice) -> u64 { d.x = d.x*6364136223846793005 + 1442695040888963407; d.x >> 33 }
+fn Dice.of(mut d: Dice, n: u64) -> u64 { d.next()%n }
+fn Dice.part(mut d: Dice) -> f64 { d.of(10001).to_f64()/10000.0 }
+
+const PHASES: [orng.hands.Phase; 8] = [.Press, .Move, .Release, .Cancel, .CancelAll, .KeyDown, .KeyUp, .Wheel]
+const KEYS: [orng.hands.Key; 12] = [.None, .Tab, .BackTab, .Up, .Down, .Left, .Right, .Home, .End, .Space, .Enter, .Escape]
+
+fn anything(mut r: Dice, w: f64, h: f64, list: [orng.hands.Control]) -> orng.hands.Event {
+    let phase = PHASES[[0u64, 0, 1, 1, 1, 1, 2, 2, 2, 5, 5, 5, 7, 7, 6, 3, 4][r.of(if r.of(6) == 0 { 17 } else { 14 })]]
+    let x = r.part()*w*1.2 - w*0.1
+    let y = r.part()*h*1.2 - h*0.1
+    if list.len() > 0 && r.of(3) > 0 { let a = list[r.of(list.len())].area; x = a.x + a.w*r.part(); y = a.y + a.h*r.part() }
+    if r.of(60) == 0 { x = [std.f64.NAN, std.f64.INFINITY, -1.0e300][r.of(3)] }
+    let e = orng.hands.Event { phase, pointer: [0u64, 0, 0, 1, 2, 0x700000001][r.of(6)], x, y, button: [1u32, 1, 1, 0, 2, 3][r.of(6)], modifiers: [0u32, 0, 0, 1, 2, 4, 8][r.of(7)] }
+    if phase == .Wheel { e.dx = r.part()*400.0 - 200.0; e.dy = r.part()*800.0 - 400.0; if r.of(20) == 0 { e.dy = std.f64.NAN }; if r.of(3) == 0 { e.flags = orng.hands.PRECISE } }
+    if phase == .KeyDown || phase == .KeyUp { e.key = KEYS[r.of(12)]; if e.key == .None { e.letter = [127u32, 8, 97, 0xf728][r.of(4)] } }
+    if r.of(2) == 0 { e.target = 40.0 }
+    // Numbers that this event does not need.
+    if phase != .Wheel && r.of(12) == 0 { let none = [std.f64.NAN, std.f64.INFINITY][r.of(2)]; match r.of(6) { 0 => { e.dx = none }, 1 => { e.dy = none }, 2 => { e.steps = none }, 3 => { e.zoom = none }, 4 => { e.pressure = none }, _ => { e.width = none } } }
+    e
+}
+
+fn wrong(d: Room, step: u64, seed: u64) -> str {
+    for x in d.ui { if !x.is_finite() { return "the memory is not finite, seed $seed step $step" } }
+    for i in 0..d.v.len() { if !d.v[i].is_finite() { return "number $i is not finite, seed $seed step $step" } }
+    for i in 0..3u64 { if d.v[i] < 0.0 || d.v[i] > 1.0 { return "scroll or zoom $i is ${d.v[i]}, seed $seed step $step" } }
+    if d.v[60] < d.v[61] || d.v[60] > d.v[61] + 1.0 { return "${d.v[60]} begun, ${d.v[61]} ended, seed $seed step $step" }
+    for i in 0..6u64 {
+        let a = 10 + i*3
+        if d.v[a] <= 0.0 { continue }
+        if d.v[a + 1] < -0.0001 || d.v[a + 2] < -0.0001 || d.v[a + 1] > 39.0001 || d.v[a + 2] > 23.0001 { return "thing $i is not on the board, seed $seed step $step" }
+        for k in 0..i {
+            let b = 10 + k*3
+            if d.v[b] > 0.0 && (d.v[a + 1] - d.v[b + 1]).abs() < 0.9999 && (d.v[a + 2] - d.v[b + 2]).abs() < 0.9999 { return "things $k and $i is not apart, seed $seed step $step" }
+        }
+    }
+    for i in 0..4u64 { if d.v[42 + i*3] > 0.0 { let a = d.v[40 + i*3]; let b = d.v[41 + i*3]; if a == b || d.v[10 + (a.to_u64() - 1)*3] <= 0.0 || d.v[10 + (b.to_u64() - 1)*3] <= 0.0 { return "cable $i is not between two things, seed $seed step $step" } } }
+    ""
+}
+fn what(e: orng.hands.Event) -> str { "phase ${phase_of(e)} pointer ${e.pointer} button ${e.button} at ${e.x} ${e.y} letter ${e.letter}" }
+fn phase_of(e: orng.hands.Event) -> u64 { for i in 0..PHASES.len() { if PHASES[i] == e.phase { return i } }; 99 }
+
+fn anyhow(seed: u64, steps: u64) -> str {
+    let r = Dice { x: seed*7919 + 13 }
+    let d = a_room()
+    if seed % 2 == 1 { d.v[7] = 1.0 }
+    for step in 0..steps {
+        if r.of(40) == 0 { d.w = 1.0 + r.part()*1500.0; d.h = 1.0 + r.part()*1000.0 }
+        // Somebody else, such as undo, takes a thing away while it may be in the hand.
+        if r.of(120) == 0 { let i = r.of(6); d.v[10 + i*3] = 0.0; for k in 0..4u64 { if d.v[40 + k*3] == i.to_f64() + 1.0 || d.v[41 + k*3] == i.to_f64() + 1.0 { d.v[42 + k*3] = 0.0 } } }
+        let list = d.list()
+        for c in list { if !(c.area.x.is_finite() && c.area.y.is_finite() && c.area.w >= 0.0 && c.area.h >= 0.0 && (d.w < 300.0 || d.h < 200.0 || (c.area.x > -0.6 && c.area.y > -0.6 && c.area.x + c.area.w < d.w + 0.6 && c.area.y + c.area.h < d.h + 0.6))) { return "${c.id}/${c.option} ${c.name} at ${c.area.x} ${c.area.y} ${c.area.w} ${c.area.h} in ${d.w} x ${d.h} is not inside, seed $seed step $step" } }
+        let e = anything(mut r, d.w, d.h, list[..])
+        d.send(e)
+        if r.of(5) == 0 { let live: [f64; 0] = []; let _ = tick(mut d.ui[..], mut d.v[..], live, d.w, d.h, e.x, e.y, 0.016, { (mut p: Page) -> () => room(mut p) }) }
+        let bad = wrong(d, step, seed)
+        if bad != "" { return "$bad after ${what(e)}" }
+        if step % 97 == 0 {
+            let (w, h) = (d.w.to_u32(), d.h.to_u32())
+            let px = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
+            let live: [f64; 0] = []
+            paint(mut px[..], w, h, 1.0, d.v[..], live, d.ui[..], { (mut p: Page) -> () => room(mut p) })
+        }
+    }
+    // Afterwards all is let go, and it still works.
+    d.w = BW
+    d.h = BH
+    d.send(orng.hands.Event { phase: .CancelAll })
+    d.key(.Escape)
+    if d.v[60] == d.v[61] { "" } else { "still held at the end, seed $seed" }
+}
+
+test "board: ten thousand strange events on a grid" { for s in [2u64, 4, 6, 8] { assert anyhow(s, 2500) == "" } }
+test "board: ten thousand strange events with things anywhere" { for s in [1u64, 3, 5, 7] { assert anyhow(s, 2500) == "" } }
+
+fn wrong_desk(d: Desk, gone: [bool]) -> str {
+    for x in d.ui { if !x.is_finite() { return "the memory is not finite" } }
+    for i in 0..d.v.len() { if !d.v[i].is_finite() { return "number $i is not finite" } }
+    for i in 0..3u64 { if d.v[i] < 0.0 || d.v[i] > 1.0 { return "scroll or zoom $i is ${d.v[i]}" } }
+    if d.v[42] < d.v[43] || d.v[42] > d.v[43] + 1.0 { return "${d.v[42]} begun, ${d.v[43]} ended" }
+    for i in 0..6u64 {
+        let a = 8 + i*4
+        if d.v[a + 2] <= 0.0 { continue }
+        if i < 5 && gone[i] { return "block $i came back" }
+        if d.v[a] < 0.0 || d.v[a] > 29.0 || d.v[a] != d.v[a].round() { return "block $i in row ${d.v[a]}" }
+        if d.v[a + 1] < 0.0 || d.v[a + 2] < 1.0 || d.v[a + 1] + d.v[a + 2] > 246.0 || d.v[a + 3] < 0.0 || d.v[a + 3] > 1.0 { return "block $i at ${d.v[a + 1]}, long ${d.v[a + 2]}, level ${d.v[a + 3]}" }
+    }
+    ""
+}
+fn anyhow_desk(seed: u64, steps: u64) -> str {
+    let r = Dice { x: seed*7919 + 13 }
+    let d = desk()
+    for step in 0..steps {
+        if r.of(40) == 0 { d.w = 1.0 + r.part()*1500.0; d.h = 1.0 + r.part()*1000.0 }
+        if r.of(150) == 0 { let i = r.of(5); d.v[10 + i*4] = 0.0; if r.of(2) == 0 { d.v[3] = -1.0 } }
+        if step % 600 == 599 { for i in 0..5u64 { if d.v[10 + i*4] <= 0.0 { d.v[9 + i*4] = 3.0; d.v[10 + i*4] = 5.0 } } }
+        let list = d.list()
+        for c in list { if !(c.area.x.is_finite() && c.area.y.is_finite() && c.area.w >= 0.0 && c.area.h >= 0.0) { return "${c.name} has no place, seed $seed step $step" } }
+        let gone = [d.v[10 + i*4] <= 0.0 for i in 0..6u64]
+        let e = anything(mut r, d.w, d.h, list[..])
+        d.send(e)
+        if r.of(5) == 0 { let live: [f64; 0] = []; let _ = tick(mut d.ui[..], mut d.v[..], live, d.w, d.h, e.x, e.y, 0.016, { (mut p: Page) -> () => window(mut p) }) }
+        let bad = wrong_desk(d, gone[..])
+        if bad != "" { return "$bad, seed $seed step $step after ${what(e)}" }
+    }
+    d.w = W
+    d.h = H
+    d.send(orng.hands.Event { phase: .CancelAll })
+    if d.v[42] == d.v[43] { "" } else { "still held at the end, seed $seed" }
+}
+
+test "sheet: ten thousand strange events" { for s in [1u64, 2, 3, 4] { assert anyhow_desk(s, 2500) == "" } }

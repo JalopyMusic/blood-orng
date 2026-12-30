@@ -1,0 +1,289 @@
+namespace orng.page
+
+// A window as one function. You write
+//
+//     fn window(mut p: orng.page.Page) { p.head(...); let deeds = p.sheet(...); ... }
+//
+// and the same function paints, lists every control and takes every event. What you do not call is not there, what you
+// call is painted, listed and works.
+
+/// A finger, a slider and a block go by numbers. `v` holds them, and a control's ID is the place of its number in `v`:
+/// the parts read it from there and write it there.
+pub struct Page {
+    pub v: Vec<f64>
+    pub live: Vec<f64>              // what the engine says now, 0 while it has said nothing
+    pub ui: Vec<f64>                // 96 numbers of your own that live as long as the window, 0 at first
+    pub look: orng.song.Look        // every color and size; set it before the first part
+    pub q: orng.draw.Canvas         // draw what is yours alone here, after the parts. Nothing is drawn while events come
+    pub w: f64
+    pub h: f64
+    pub rest: orng.hands.Area       // what no part has taken yet; every part takes its height from the top
+    pub used: bool
+    priv job: Job
+    priv e: orng.hands.Event
+    priv up: Option<u32>            // the button that was let go
+    priv down: Option<u32>          // the button or pad that was pressed
+    priv turned: Option<(u32, f64)> // the control that changed, and its number before
+    priv list: Vec<orng.hands.Control>
+    priv stops: Vec<orng.hands.Control> // what the hands work with: the tools, and one entry for all blocks, one for all bars
+    priv reading: orng.hands.Area   // where the head says what is chosen
+    priv s: State
+    priv traces: Vec<Trace>
+    priv ask: Ask                   // what a screen reader or the clock wants instead of an event
+    priv here: Option<(u32, u32)>   // the IDs of the chosen block and of its bar
+    priv pops: Vec<Popped>          // the menus
+    priv open_name: str
+    priv open_names: Vec<str>
+    priv moving: bool               // something here scrolls
+    priv spilled: str               // the first words of a part that do not fit their place
+}
+
+@derive(Copy, Eq)
+priv enum Job { Paint, List, Act }
+
+@derive(Copy)
+priv enum Ask { Nothing, Go { id: u32 }, Set { id: u32, value: f64 }, Tick { seconds: f64 } }
+
+@derive(Copy, Eq)
+priv enum What { Nothing, Bar, Overview, Rail }
+
+// What outlives an event besides hands and field. Scroll and zoom only when you give them no place in `v`.
+@derive(Copy)
+priv struct Hold { what: What = .Nothing, pointer: u64 = 0, id: u32 = 0, from: f64 = 0.0, y: f64 = 0.0 }
+
+priv struct State { hands: orng.hands.Hands, touch: orng.field.Touch, hold: Hold, across: f64, down: f64, zoom: f64, reach: Reach, open: Option<u32>, line: u64, notch: f64 }
+
+/// How many numbers the memory of a window has.
+pub const MEMORY: u64 = 256
+const OWN: u64 = 96
+const PAST: u64 = 123 // orng.hands.MEMORY and orng.field.MEMORY lie before it, and from 160 on it is yours
+
+fn load(ui: [f64]) -> State {
+    let s = State { hands: orng.hands.hands(), touch: orng.field.touch(), hold: Hold {}, across: 0.0, down: 0.0, zoom: 0.0, reach: Reach {}, open: .None, line: 0, notch: 0.0 }
+    if ui.len() < MEMORY { return move s }
+    s.hands = orng.hands.load(ui[0..orng.hands.MEMORY])
+    s.touch = orng.field.load(ui[orng.hands.MEMORY..PAST])
+    let m = ui[PAST..PAST + 10]
+    let what = if m[0] == 1.0 { What.Bar } else if m[0] == 2.0 { What.Overview } else if m[0] == 3.0 { What.Rail } else { What.Nothing }
+    s.hold = Hold { what, pointer: m[1].to_u64() | (m[2].to_u64() << 32), id: m[3].to_u32(), from: m[4], y: m[5] }
+    s.across = m[6]
+    s.down = m[7]
+    s.zoom = m[8]
+    s.reach = load_reach(ui[PAST + 9..PAST + 9 + REACH])
+    let n = ui[PAST + 9 + REACH..PAST + 12 + REACH]
+    if n[0] > 0.0 { s.open = .Some((n[0] - 1.0).to_u32()) }
+    s.line = n[1].to_u64()
+    s.notch = n[2]
+    move s
+}
+
+fn save(s: State, own: [f64], mut ui: [f64]) {
+    if ui.len() < MEMORY { return }
+    orng.hands.save(s.hands, mut ui[0..orng.hands.MEMORY])
+    s.touch.save(mut ui[orng.hands.MEMORY..PAST])
+    ui[PAST] = match s.hold.what { .Nothing => 0.0, .Bar => 1.0, .Overview => 2.0, .Rail => 3.0 }
+    ui[PAST + 1] = (s.hold.pointer & 0xffffffff).to_f64()
+    ui[PAST + 2] = (s.hold.pointer >> 32).to_f64()
+    ui[PAST + 3] = s.hold.id.to_f64()
+    ui[PAST + 4] = s.hold.from
+    ui[PAST + 5] = s.hold.y
+    ui[PAST + 6] = s.across
+    ui[PAST + 7] = s.down
+    ui[PAST + 8] = s.zoom
+    save_reach(s.reach, mut ui[PAST + 9..PAST + 9 + REACH])
+    ui[PAST + 9 + REACH] = match s.open { .Some(id) => id.to_f64() + 1.0, .None => 0.0 }
+    ui[PAST + 10 + REACH] = s.line.to_f64()
+    ui[PAST + 11 + REACH] = s.notch
+    for i in 0..std.num.min(OWN, own.len()) { ui[MEMORY - OWN + i] = own[i] }
+}
+
+fn page(mut rgb: [u32], width: u32, height: u32, scale: f64, w: f64, h: f64, v: [f64], live: [f64], ui: [f64], job: Job, e: orng.hands.Event) -> Page {
+    page_part(mut rgb, width, height, scale, (0, 0, width, height), w, h, v, live, ui, job, e)
+}
+// `part` is what may be painted, in pixels: left, top, right, bottom.
+fn page_part(mut rgb: [u32], width: u32, height: u32, scale: f64, part: (u32, u32, u32, u32), w: f64, h: f64, v: [f64], live: [f64], ui: [f64], job: Job, e: orng.hands.Event) -> Page {
+    Page {
+        v: v.to_vec(), live: padded(live), ui: if ui.len() >= MEMORY { ui[MEMORY - OWN..MEMORY].to_vec() } else { Vec.filled(OWN, 0.0f64) },
+        look: orng.song.NIGHT, q: orng.draw.canvas(mut rgb, width, height, scale, part.0, part.1, part.2, part.3), w, h,
+        rest: orng.hands.area(0.0, 0.0, w, h), used: false, job, e, up: .None, down: .None, turned: .None, list: [], stops: [],
+        reading: orng.hands.area(0.0, 0.0, 0.0, 0.0), s: load(ui), traces: [], ask: .Nothing, here: .None, pops: [], open_name: "", open_names: [], moving: false, spilled: ""
+    }
+}
+
+const NO_EVENT: orng.hands.Event = orng.hands.Event { phase: .KeyUp }
+
+/// Paint the whole window.
+pub fn paint(mut rgb: [u32], width: u32, height: u32, scale: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) {
+    if !(scale > 0.0) { return }
+    let p = page(mut rgb, width, height, scale, width.to_f64()/scale, height.to_f64()/scale, v, live, ui, .Paint, NO_EVENT)
+    p.q.fill(p.rest, 0.0, p.look.panel, 1.0)
+    window(mut p)
+    if p.opened() is .Some(o) { let q = orng.draw.canvas(mut rgb, width, height, scale, 0, 0, width, height); o.paint(mut q) }
+}
+
+/// Every control that can be touched, where it is now, with its name and its value in words.
+pub fn controls(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> Vec<orng.hands.Control> {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    p.only_list()
+    move p.list
+}
+
+// Numbers that are none must not get into yours. A pointer that ends nowhere has lost its hold.
+fn tame(event: orng.hands.Event) -> Option<orng.hands.Event> {
+    let e = event
+    if !e.x.is_finite() || !e.y.is_finite() {
+        if e.phase is .Press | .Move | .Wheel { return .None }
+        if e.phase == .Release { e.phase = .Cancel }
+        e.x = 0.0
+        e.y = 0.0
+    }
+    // Only the wheel goes by these. An end must never be lost for a number that it does not need.
+    if !e.dx.is_finite() || !e.dy.is_finite() || !e.steps.is_finite() || !e.zoom.is_finite() {
+        if e.phase == .Wheel { return .None }
+        e.dx = 0.0
+        e.dy = 0.0
+        e.steps = 0.0
+        e.zoom = 1.0
+    }
+    if !e.pressure.is_finite() { e.pressure = -1.0 }
+    if !e.width.is_finite() || !e.height.is_finite() { e.width = 0.0; e.height = 0.0 }
+    if !e.target.is_finite() { e.target = 0.0 }
+    .Some(e)
+}
+
+/// One event. Changes `v` and `ui`. True when it was used: give the others back to the host.
+pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: orng.hands.Event, window: (mut Page) -> ()) -> bool {
+    let e = tame(event) ?? return false
+    let none: [u32; 0] = []
+    // First find out what stands where.
+    let first = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, e)
+    window(mut first)
+    first.only_list()
+    let pops = move first.pops
+    let stops = move first.stops
+    let before: Vec<f64> = []
+    for c in stops { before.push(c.value) }
+    let s = load(ui)
+    let up: Option<u32> = .None
+    let down: Option<u32> = .None
+    let used = false
+    // Arrows and letters on the blocks and bars belong to the sheet.
+    if menus(mut s, mut v, pops[..], stops[..], w, h, e) { save(s, first.ui[..], mut ui); return true }
+    let turned: Option<(u32, f64)> = .None
+    let old = v.to_vec()
+    let notched = notch(mut s, mut v, pops[..], stops[..], e)
+    if notched {
+        used = true
+        for i in 0..v.len() { if v[i] != old[i] { turned = .Some((i.to_u32(), old[i])) } }
+    }
+    let sheet_has_keys = match orng.hands.focus(s.hands) { .Some(f) => f.0 >= BLOCKS, .None => true }
+    if !notched && (e.phase != .KeyDown || !sheet_has_keys || e.key is .Tab | .BackTab | .Escape) {
+        let done = orng.hands.handle(mut s.hands, mut stops[..], e)
+        used = s.hands.used
+        // Not every host says when a key goes up. Buttons and switches act at once.
+        if e.phase == .KeyDown && e.key is .Space | .Enter {
+            for a in orng.hands.handle(mut s.hands, mut stops[..], orng.hands.Event { phase: .KeyUp, ..e }) { done.push(a) }
+        }
+        for a in done {
+            if a.kind == .Down { down = .Some(a.id) }
+            if a.kind != .Up { continue }
+            for c in stops {
+                if c.id != a.id || !(c.role is .Button | .Pad) { continue }
+                let air = (e.target*0.5).max(4.0)
+                let on = e.x >= c.area.x - air && e.y >= c.area.y - air && e.x < c.area.x + c.area.w + air && e.y < c.area.y + c.area.h + air
+                if e.phase == .KeyDown || on { up = .Some(a.id) }
+            }
+        }
+    }
+    for i in 0..stops.len() {
+        let at = stops[i].id.to_u64()
+        if notched || stops[i].value == before[i] || at >= v.len() { continue }
+        if turned is .None { turned = .Some((stops[i].id, v[at])) }
+        v[at] = stops[i].value
+    }
+    // Then once more, and now the parts act.
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .Act, e)
+    p.s = move s
+    p.up = up
+    p.down = down
+    p.turned = turned
+    p.used = used
+    window(mut p)
+    // A key that did something on the sheet or the board: the ring is there from now on.
+    if e.phase == .KeyDown && p.used && sheet_has_keys && !notched && !(e.key is .None | .Tab | .BackTab | .Escape) {
+        let on = match orng.hands.focus(p.s.hands) { .Some(f) => f.0, .None => 0 }
+        for i in 0..stops.len() { if stops[i].id >= BLOCKS && (stops[i].id == on || on < BLOCKS) { let _ = orng.hands.aim(mut p.s.hands, stops[..], i); break } }
+    }
+    for i in 0..v.len() { v[i] = p.v[i] }
+    save(p.s, p.ui[..], mut ui)
+    p.used
+}
+
+/// Whether a part of this window scrolls, so that a test may expect something of the wheel.
+pub fn scrolls(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> bool {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    p.moving
+}
+
+/// The first words that run out of their place at this size, "" when all fit. It paints the window once.
+pub fn spilled(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> str {
+    let (wide, high) = (w.max(1.0).to_u32(), h.max(1.0).to_u32())
+    let rgb = Vec.filled(wide.to_u64()*high.to_u64(), 0u32)
+    let p = page(mut rgb[..], wide, high, 1.0, w, h, v, live, ui, .Paint, NO_EVENT)
+    window(mut p)
+    if p.spilled != "" { p.spilled.clone() } else { p.q.spilled.clone() }
+}
+fn Page.spill(mut p: Page, words: str) { if p.spilled == "" { p.spilled = words.clone() } }
+
+/// True once when the button with this ID was clicked, or pressed with Space or Enter.
+pub fn Page.clicked(p: Page, id: u32) -> bool { if p.up is .Some(u) { p.job == .Act && u == id } else { false } }
+
+/// True once when the button or pad with this ID went down, for what has to sound at once.
+pub fn Page.struck(p: Page, id: u32) -> bool { if p.down is .Some(d) { p.job == .Act && d == id } else { false } }
+
+/// A control as `orng.hands.dial`, `upright`, `across`, `toggle`, `choice` and `control` make it, painted by you: it is
+/// listed and works with mouse, fingers, wheel and keys, and its ID is the place of its number in `p.v`.
+pub fn Page.part(mut p: Page, c: orng.hands.Control) {
+    p.trace(c.area, number(number(text(text(1, c.name), c.words), c.value), c.option.to_f64()))
+    let k = c.clone()
+    // An arrow goes as far as a notch of the wheel, unless you set a step of your own.
+    if k.step == 0.02 { k.step = 0.01 }
+    p.enter(k)
+}
+
+/// What the hands are doing now: where the keys and the pointer are and what is held. Painters of controls ask for it.
+pub fn Page.hands(p: Page) -> orng.hands.Hands { p.s.hands.clone() }
+
+/// Take `height` points from the top of what is left, for something of your own. Draw into it with `p.q`.
+pub fn Page.cut(mut p: Page, height: f64) -> orng.hands.Area {
+    let high = height.min(p.rest.h).max(0.0)
+    let a = orng.hands.area(p.rest.x, p.rest.y, p.rest.w, high)
+    p.rest = orng.hands.area(p.rest.x, p.rest.y + high, p.rest.w, p.rest.h - high)
+    a
+}
+
+/// A control you paint yourself: it is listed, works, and keeps its number in `p.v`. `value` runs from 0 to 1. Returns
+/// whether the pointer is over it and whether the keys are on it.
+pub fn Page.own(mut p: Page, id: u32, role: orng.hands.Role, name: str, words: str, a: orng.hands.Area) -> (bool, bool) {
+    let c = orng.hands.control(id, role, name, words, a, p.number(id))
+    p.trace(a, number(text(text(1, name), words), p.number(id)))
+    p.enter(c)
+    (orng.hands.hovered(p.s.hands, id, -1), orng.hands.focused(p.s.hands, id, -1))
+}
+
+fn Page.number(p: Page, id: u32) -> f64 { if id.to_u64() < p.v.len() { p.v[id.to_u64()] } else { 0.0 } }
+fn Page.put(mut p: Page, id: u32, value: f64) { if id.to_u64() < p.v.len() { p.v[id.to_u64()] = value } }
+fn Page.enter(mut p: Page, c: orng.hands.Control) {
+    if p.job != .List { return }
+    // In a window too small for it nothing is less than nothing wide.
+    let k = c.clone()
+    k.area = orng.hands.area(c.area.x, c.area.y, c.area.w.max(0.0), c.area.h.max(0.0))
+    p.stops.push(k.clone())
+    p.list.push(k)
+}
+fn within(a: orng.hands.Area, x: f64, y: f64) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+fn padded(live: [f64]) -> Vec<f64> { let out = Vec.filled(std.num.max(live.len(), 64), 0.0f64); for i in 0..live.len() { out[i] = live[i] }; move out }
