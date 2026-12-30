@@ -1192,6 +1192,7 @@ int main(int argc, char **argv) {
     }
     if (!probe) { fprintf(stderr, "the factory makes neither an effect nor an instrument\n"); return 2; }
     probe->Close(probe); // never opened: only asked which kind it is
+    d.componentFlags = kAudioComponentFlag_SandboxSafe; // As its Info.plist says. In some sandboxes macOS opens no other.
     component = AudioComponentRegister(&d, CFSTR("ORNG: Under test"), 0x100, factory);
     if (!component) { fprintf(stderr, "could not register the factory in this process\n"); return 2; }
     Rig *r = rig_new(48000, 2, 512);
