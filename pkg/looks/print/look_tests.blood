@@ -3,3 +3,46 @@ namespace print
 test "the compressor holds up in a hand" { assert orng.referee.verdict(print.compressor.window()) == "" }
 test "the drum machine holds up in a hand" { assert orng.referee.verdict(print.drums.window()) == "" }
 test "every control of the look holds up in a hand" { assert orng.referee.verdict(print.everything.window()) == "" }
+
+test "the large number stands clear of its rail, and a small number stands under its place" {
+    for (w, h) in [(170.0f64, 84.0f64), (220.0, 96.0), (100.0, 90.0), (140.0, 110.0), (220.0, 160.0), (260.0, 240.0)] {
+        let (wide, high) = (w.to_u64() + 40, h.to_u64() + 40)
+        let px = Vec.filled(wide*high, 0u32)
+        let c = orng.draw.canvas(mut px[..], wide.to_u32(), high.to_u32(), 1.0, 0, 0, wide.to_u32(), high.to_u32())
+        case(mut c, THEME)
+        let a = orng.hands.area(20.0, 20.0, w, h)
+        knob(mut c, orng.hands.dial(0, "Level", "-18.0 dB", a, 0.0), orng.hands.hands(), THEME, ["0", "1", "2", "3", "4"])
+        let empty = px[0] // paper, nothing is drawn in the corner
+        // The rail is the lowest line that goes through from one side to the other.
+        let rail = 0u64
+        for y in 20..high - 20 { let through = true; for x in 21..wide - 21 { if px[y*wide + x] == empty { through = false } }; if through { rail = y } }
+        assert rail > 60
+        for y in rail - 5..rail - 2 { for x in 20..wide - 20 { assert px[y*wide + x] == empty } }
+        let (left, right) = (wide, 0u64)
+        for y in rail + 3..high - 18 { for x in 20 + (w*0.125).to_u64()..20 + (w*0.375).to_u64() { if px[y*wide + x] != empty { left = std.num.min(left, x); right = std.num.max(right, x) } } }
+        assert left <= right && ((left + right + 1).to_f64()*0.5 - 20.0 - w*0.25).abs() < 1.6
+    }
+}
+
+test "a small number that would touch its neighbour is left out, the last one stays, and with room all are there" {
+    // How many separate words stand under the rail: a gap of 5 points or more parts two.
+    for (w, many) in [(102.0f64, 4u64), (173.0, 5), (260.0, 5)] {
+        let (wide, high) = (w.to_u64() + 40, 124u64)
+        let px = Vec.filled(wide*high, 0u32)
+        let c = orng.draw.canvas(mut px[..], wide.to_u32(), high.to_u32(), 1.0, 0, 0, wide.to_u32(), high.to_u32())
+        case(mut c, THEME)
+        knob(mut c, orng.hands.dial(0, "Release", "120 ms", orng.hands.area(20.0, 20.0, w, 84.0), 0.0), orng.hands.hands(), THEME, ["10", "32", "100", "316", "1000"])
+        let empty = px[0]
+        let rail = 0u64
+        for y in 20..high - 20 { let through = true; for x in 21..wide - 21 { if px[y*wide + x] == empty { through = false } }; if through { rail = y } }
+        let (words, last, from) = (0u64, 0u64, 0u64)
+        for x in 10..wide - 10 {
+            let ink = false
+            for y in rail + 3..high - 18 { if px[y*wide + x] != empty { ink = true } }
+            if ink { if words == 0 || x >= last + 5 { words += 1; from = x }; last = x }
+        }
+        assert words == many
+        // The last is "1000", whole and alone, and ends where the rail ends.
+        assert last + 3 >= wide - 20 && last < wide - 19 && last - from >= 15 && (last - from).to_f64() <= orng.draw.width("1000", 9.5, .Mono) + 1.0
+    }
+}

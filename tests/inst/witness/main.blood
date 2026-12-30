@@ -128,8 +128,8 @@ pub fn process(memory: u64, mut io: [f64], messages: [f64]) -> i32 {
     let s = std.hot.try_box_take<Notebook>(memory) ?? return 0
     let frames = io.len()/2
     let n = messages.len()/8
-    // Silent but for what is written down.
-    for i in 0..frames { io[2*i] = 0.0 }
+    // Left: silent but for what is written down. Right: a quarter of what comes in.
+    for i in 0..frames { io[2*i] = 0.0; io[2*i + 1] = 0.25*io[2*i + 1] }
     if frames >= 8 { io[0] = (n + s.n).to_f64(); io[2] = s.rests.to_f64() }
     for i in 0..n + s.n {
         for j in 0..8u64 {

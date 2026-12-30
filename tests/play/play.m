@@ -77,12 +77,12 @@ static int pads(void){
     for(int i=0;i<2;i++)VT(Joint,ends[i])->release(ends[i]);
     return 0;
 }
-static int go(void){if(plug_open() || on())return 1;STEP(pads);return plug_off() || plug_close();}
+static int all_of_it(void){if(plug_open() || on())return 1;STEP(pads);return plug_off() || plug_close();}
 int main(int argc,char **argv){
     void *lib=argc==2?open_library(argv[1]):NULL;
     if(!lib){fprintf(stderr,"Give the library of tests/play/pads\n");return 2;}
     factory=((void *(*)(void))entry_of(lib))();
     if(!factory){printf("FAIL no factory\n");return 1;}
-    int rc;@autoreleasepool{[NSApplication sharedApplication];rc=go();}
+    int rc;@autoreleasepool{[NSApplication sharedApplication];rc=all_of_it();}
     return rc;
 }

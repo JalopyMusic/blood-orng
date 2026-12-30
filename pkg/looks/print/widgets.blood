@@ -25,15 +25,25 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let small = sized(a, 0.085, t.small, 18.0)
     c.text(k.name, orng.hands.area(a.x, a.y + 8.0, a.w, small*1.5), small, .Bold, .Left, color)
     // One size for every number of the window: the widest is five signs and a unit.
-    let size = ((a.w - small*3.4)/orng.draw.width("−88.8", 1.0, .Bold)).min(a.h*0.5).min(96.0)
-    let line = (a.y + a.h - 18.0).min(a.y + 8.0 + small*1.5 + size*1.15)
-    figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet)
+    // It stands between the name and the rail, clear of both.
     let foot = if marks.len() > 0 { 18.0 } else { 3.0 }
+    let under = a.y + 8.0 + small*1.5
+    let lowest = a.y + a.h - foot - 8.0
+    let size = ((a.w - small*3.4)/orng.draw.width("−88.8", 1.0, .Bold)).min(a.h*0.5).min(96.0).min(((lowest - under)/0.76).max(small))
+    let line = lowest.min(under + size*1.15)
+    figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet)
     let floor = (line + 14.0).min(a.y + a.h - foot)
     rail(mut c, a.x, floor, a.w, value, color, t)
+    // Each number stands under its place on the rail. One that would touch its neighbour is left out, never the last.
+    let end = a.x
+    let last = if marks.len() > 0 { a.x + a.w - orng.draw.width(marks[marks.len() - 1], 9.5, .Mono) } else { 0.0 }
     for i in 0..marks.len() {
         let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
-        c.text(marks[i], orng.hands.area(a.x + (a.w - 36.0)*part, floor + 3.0, 36.0, 13.0), 9.5, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.quiet)
+        let wide = orng.draw.width(marks[i], 9.5, .Mono)
+        let left = if i == 0 { a.x } else if i + 1 == marks.len() { last } else { a.x + a.w*part - wide*0.5 }
+        if i > 0 && i + 1 < marks.len() && (left < end + 5.0 || left + wide + 5.0 > last) { continue }
+        c.write(marks[i], left, floor + 13.0, 9.5, .Mono, t.quiet)
+        end = left + wide
     }
     ring(mut c, a, l, t)
 }
@@ -182,7 +192,8 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
     c.fill(orng.hands.area(a.x, a.y, a.w, 1.0), 0.0, t.ink, 1.0)
     let g = orng.hands.area(a.x, a.y + 8.0, a.w, a.h - 8.0)
     let size = t.small*0.92
-    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let (foot, rest) = g.bottom(size*1.2, 4.0)
+    let (head, plot) = rest.top(if title == "" { 0.0 } else { size*1.6 }, 0.0) // its own line: a loud sound fills the plot
     let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
     for i in 0..marks.len() {
         let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
@@ -192,5 +203,5 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
         c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.quiet)
     }
     c.wave(plot, wave, now, t.ink)
-    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.accent)
+    c.text(title, head, t.small, .Mono, .Right, t.accent)
 }

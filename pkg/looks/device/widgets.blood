@@ -201,10 +201,13 @@ pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hand
 }
 
 fn rubber_pad(mut c: orng.draw.Canvas, g: orng.hands.Area, tint: u32, glow: u32, level: f64, l: Look, t: Theme) {
+    // The well the pad stands in: a dark gap all round, with the case's edge lit below it.
+    let gap = (g.w.min(g.h)*0.035).max(2.5)
+    solid(mut c, orng.hands.area(g.x - gap, g.y - gap, g.w + gap*2.0, g.h + gap*2.0), g.w.min(g.h)*0.09 + gap, -1.0, orng.panel.satin(orng.draw.mix(t.well, 0x000000, 0.45)))
     let v = view(c)
     let clip = orng.panel.Rect.of(c)
     let base = orng.panel.Pad.square(g.x/MM, g.y/MM, g.w.min(g.h)/MM)
-    let p = orng.panel.Pad { w: g.w/MM, h: g.h/MM, rubber: orng.panel.rubber(lit(tint, Look { focus: false, hover: l.hover, held: false })), glow: orng.draw.ink(glow), level, press: if l.held { 1.0 } else { 0.0 }, ..base }
+    let p = orng.panel.Pad { w: g.w/MM, h: g.h/MM, rubber: orng.panel.rubber(lit(tint, Look { focus: false, hover: l.hover, held: false })), glow: orng.draw.ink(glow), level, press: if l.held { 1.0 } else { 0.0 }, through: 0.6, skirt: base.w*0.02, crown: 0.22, mottle: 0.035, shade: 0.22, ..base }
     let light = lamp(c)
     p.paint(mut c.px, v, clip, light)
     if l.focus { orng.panel.outline(mut c.px, v, clip, p.shape(), 0.4, 0.2, orng.draw.ink(t.focus), 1.0) }
@@ -343,7 +346,8 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
     solid(mut c, glass, 4.0, -0.8, orng.panel.glass(t.screen))
     let g = glass.inset(10.0)
     let size = t.small*0.92
-    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let (foot, rest) = g.bottom(size*1.2, 4.0)
+    let (head, plot) = rest.top(if title == "" { 0.0 } else { size*1.6 }, 0.0) // its own line: a loud sound fills the plot
     let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
     for i in 0..marks.len() {
         let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
@@ -353,5 +357,5 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
         c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, orng.draw.mix(t.accent, t.screen, 0.35))
     }
     c.wave(plot, wave, now, t.accent)
-    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.accent)
+    c.text(title, head, t.small, .Mono, .Right, t.accent)
 }

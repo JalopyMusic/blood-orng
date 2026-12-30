@@ -393,7 +393,7 @@ Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and 
 ```sh
 blood check --offline --frozen
 blood lint --frozen
-blood test --engine native --offline --frozen
+blood test --release --engine native --offline --frozen
 ```
 
 If the Mac linker reports `unknown architecture` for `arm64e.x1` with standalone Command Line Tools, retry with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk blood test --engine native --offline --frozen`.

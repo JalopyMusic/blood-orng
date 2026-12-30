@@ -47,7 +47,7 @@ if sys.platform == "darwin":
         sys.exit("The Audio Unit does not carry the version of its plug-in.")
 print("New projects build, save and reopen.")
 
-# The same project as an instrument. It has no sound input, so the check may not send any. This one is a drum: it hears note 36 only.
+# The same project as an instrument. It has no sound input, so the check may not send any. This one is a drum: it hears note 56 only.
 project = folder / "synth"
 subprocess.run([sys.executable, "-I", root / "new.py", project, "My Synth", "Example Audio", "com.example.synth"], check=True)
 main = project / "starter/main.blood"
@@ -56,13 +56,14 @@ head = "fn stereo("
 if text.count(".Effect") != 1 or text.count(head) != 1: sys.exit("The sound of a new project has another shape now, update this test.")
 text = text.replace(".Effect", ".Instrument")
 DRUM = """fn stereo(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
-    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == 36.0 { s[0] = 1.0 } }
+    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == 56.0 { s[0] = 1.0 } }
     s[0] = s[0]*0.999
     orng.vst3.Stereo { left: s[0]*p[0], right: s[0]*p[1] }
 }
 """
 end = text.index("\n}\n", text.index(head)) + 3
-for sound, words in ((DRUM, "Eight drum notes"), (DRUM.replace("== 36.0", "== 1.0"), "stays silent")):
+# One drum, on the key of the cowbell: the listening tool has to find it.
+for sound, words in ((DRUM, "Drum keys that sound: 56."), (DRUM.replace("== 56.0", "== 1.0"), "stays silent")):
     main.write_text(text[:text.index(head)] + sound + text[end:], encoding="utf-8")
     done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     said = done.stdout + done.stderr

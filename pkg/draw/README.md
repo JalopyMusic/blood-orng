@@ -30,7 +30,8 @@ fn knob(mut c: orng.draw.Canvas, a: orng.hands.Area, value: f64, name: str) {
   others only those near an edge.
 - Letters: `.Regular` and `.Bold` (Inter) for names and values, `.Black` (Archivo
   Black) for the name of the instrument, `.Mono` (Share Tech Mono) for displays,
-  scales and numbers. `text` shrinks to 70 % to fit, then runs over
+  scales and numbers. `.Light` (Inter) for large numbers: thin figures, all equally wide.
+  `write(..., 1.0, 0.5)` puts half a point of air after every letter, for small names. `text` shrinks to 70 % to fit, then runs over
   rather than cut. `words` draws all or nothing and says which. `best` takes the first
   wording that fits. `width` is the same at every scale. Below 16 pixels the
   foot, the x and the capital stand on whole pixels.

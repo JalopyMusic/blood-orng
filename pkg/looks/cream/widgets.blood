@@ -192,7 +192,8 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
     plate(mut c, a, t)
     let g = a.inset(12.0)
     let size = t.small*0.92
-    let (foot, plot) = g.bottom(size*1.2, 4.0)
+    let (foot, rest) = g.bottom(size*1.2, 4.0)
+    let (head, plot) = rest.top(if title == "" { 0.0 } else { size*1.6 }, 0.0) // its own line: a loud sound fills the plot
     let last = if marks.len() > 0 { plot.x + plot.w - orng.draw.width(marks[marks.len() - 1], size, .Mono) - size } else { 0.0 }
     for i in 0..marks.len() {
         let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
@@ -202,5 +203,5 @@ pub fn scope(mut c: orng.draw.Canvas, a: orng.hands.Area, wave: [f64], now: f64,
         c.text(marks[i], orng.hands.area(x - if i == 0 { 0.0 } else if i + 1 == marks.len() { 60.0 } else { 30.0 }, foot.y, 60.0, foot.h), size, .Mono, if i == 0 { .Left } else if i + 1 == marks.len() { .Right } else { .Center }, t.chalk)
     }
     c.wave(plot, wave, now, t.accent)
-    c.text(title, plot.top(size*1.4, 0.0).0, t.small, .Mono, .Right, t.chalk)
+    c.text(title, head, t.small, .Mono, .Right, t.chalk)
 }

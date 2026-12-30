@@ -88,8 +88,28 @@ fn through(path: str, cid: [u8; 16], rate: u32, dry: [f32], block: u64, edits: [
 }
 
 const TUNE: [i16; 8] = [57i16, 60, 64, 69, 53, 57, 60, 65]
-// Where a drum machine listens: kick, snare, hat, clap, kick, tom, open hat, cymbal.
-const DRUMS: [i16; 8] = [36i16, 38, 42, 39, 36, 45, 46, 49]
+// The keys of drums, from the lowest kick to the highest triangle of General MIDI.
+const DRUMS: (i16, i16) = (35, 81)
+
+// Which of them sound: each is struck once, in an instrument of its own, and heard until it sounds or a second is over.
+fn drums(path: str, cid: [u8; 16]) -> Vec<i16> needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let all: Vec<i16> = []
+    let out = Vec.filled(960, 0.0f32)
+    for key in DRUMS.0..DRUMS.1 + 1 {
+        let synth = orng.vst3host.instrument(path, cid, RATE, 480)?
+        defer orng.vst3host.Instance.close(move synth)
+        let top = 0.0f64
+        for b in 0..100u64 {
+            let notes: Vec<orng.vst3host.Note> = []
+            if b == 0 { notes.push(orng.vst3host.Note { offset: 0, id: 0, channel: 0, pitch: key, tuning: 0.0, velocity: 0.9, release: 0 }) }
+            synth.play(notes, mut out)?
+            top = top.max(peak(out))
+            if db(top) >= -80.0 { break }
+        }
+        if db(top) >= -80.0 { all.push(key) }
+    }
+    all
+}
 
 fn played(path: str, cid: [u8; 16], edits: [(u32, f64)], pitches: [i16; 8]) -> Vec<f32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
@@ -240,13 +260,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
         if synth {
             let sound = played(path, cid, [], TUNE)?
-            let drums = db(peak(sound)) < -80.0
-            if drums { sound = played(path, cid, [], DRUMS)? }
-            if db(peak(sound)) < -80.0 { say("LOOK: the instrument stays silent when eight notes are played, 53 to 69, and eight drums, 36 to 49.")?; return 3 }
+            let pitches = TUNE
+            let struck: Vec<i16> = []
+            if db(peak(sound)) < -80.0 {
+                struck = drums(path, cid)?
+                if struck.len() == 0 { say("LOOK: the instrument stays silent when eight notes are played, 53 to 69, and when each drum key is struck, 35 to 81.")?; return 3 }
+                // All of them, spread over eight notes: fewer come round again, of more every so many.
+                for i in 0..8u64 { pitches[i] = struck[if struck.len() > 8 { i*struck.len()/8 } else { i % struck.len() }] }
+                sound = played(path, cid, [], pitches)?
+            }
             std.sys.Fs.write("$folder/sound.wav", wav(sound, RATE, 1.0))?
             let top = tenth(db(peak(sound)))
-            say("Eight ${if drums { "drum notes" } else { "notes" }}, four soft and four loud. Highest peak $top dB (0 is full level).")?
-            turn(path, cid, true, if drums { DRUMS } else { TUNE }, [], sound)?
+            say("Eight ${if struck.len() > 0 { "drum notes" } else { "notes" }}, four soft and four loud. Highest peak $top dB (0 is full level).")?
+            if struck.len() > 0 {
+                let keys = ""
+                for key in struck { keys = "$keys $key" }
+                say("Drum keys that sound:$keys.")?
+            }
+            turn(path, cid, true, pitches, [], sound)?
             return 0
         }
         let before = tune()

@@ -207,6 +207,70 @@ test "every character of every face is there, and Mono gives each the same width
     }
 }
 
+test "the figures of Light are equally wide, no glyph is wider than its place, and air between letters is counted" {
+    for one in std.text.split_views("0 1 2 3 4 5 6 7 8 9", " ") { assert width(one, 100.0, .Light) == width("0", 100.0, .Light) }
+    for one in std.text.split_views("0 1 2 3 4 5 6 7 8 9 + - . , : / % − ∞ °", " ") {
+        let px = Vec.filled(200*160, 0u32)
+        let c = canvas(mut px[..], 200, 160, 1.0, 0, 0, 200, 160)
+        c.write(one, 40.0, 120.0, 100.0, .Light, 0xffffff)
+        let (first, last, ink) = (200u64, 0u64, 0u64)
+        for i in 0..px.len() { if px[i] != 0 { ink += 1; first = std.num.min(first, i%200); last = std.num.max(last, i%200) } }
+        assert ink > 20
+        assert first >= 40 && (last + 1).to_f64() <= 41.0 + width(one, 100.0, .Light)
+        // Thin: less ink than the same in Regular.
+        let more = Vec.filled(200*160, 0u32)
+        let c = canvas(mut more[..], 200, 160, 1.0, 0, 0, 200, 160)
+        c.write(one, 40.0, 120.0, 100.0, .Regular, 0xffffff)
+        let (thin, thick) = (0u64, 0u64)
+        for i in 0..px.len() { thin += (px[i] & 255).to_u64(); thick += (more[i] & 255).to_u64() }
+        assert thin < thick
+    }
+    // Its letters are those of Regular.
+    assert width("Hz", 20.0, .Light) == width("Hz", 20.0, .Regular)
+    // The last letter ends where the width says, less its own air.
+    for (words, apart) in [("Tempo", 0.0f64), ("Tempo", 0.5), ("Level", 3.0)] {
+        assert (width(words, 20.0, .Regular, apart) - width(words, 20.0, .Regular) - 5.0*apart).abs() < 0.000001
+        let one = Vec.filled(200*40, 0u32)
+        let two = Vec.filled(200*40, 0u32)
+        let c = canvas(mut one[..], 200, 40, 1.0, 0, 0, 200, 40)
+        c.write("${words}l", 4.0, 28.0, 20.0, .Regular, 0xffffff, 1.0, apart)
+        let c = canvas(mut two[..], 200, 40, 1.0, 0, 0, 200, 40)
+        c.write(words, 4.0, 28.0, 20.0, .Regular, 0xffffff, 1.0, apart)
+        c.write("l", 4.0 + width(words, 20.0, .Regular, apart), 28.0, 20.0, .Regular, 0xffffff)
+        assert one[..] == two[..]
+    }
+}
+
+/// One character of 100 points, in the middle of a picture whatever its width is.
+fn ink_of(one: str, weight: Weight) -> Vec<u32> {
+    let px = Vec.filled(140*150, 0u32)
+    let c = canvas(mut px[..], 140, 150, 1.0, 0, 0, 140, 150)
+    c.write(one, 70.0 - width(one, 100.0, weight)*0.5, 110.0, 100.0, weight, 0xffffff)
+    move px
+}
+test "every glyph of Light looks most like the same one of Regular" {
+    let all = std.text.split_views("0 1 2 3 4 5 6 7 8 9 + - . , : / % − ∞ °", " ")
+    let wrong = ""
+    for a in all {
+        let thin = ink_of(a, .Light)
+        let (best, who) = (-1.0f64, "")
+        for b in all {
+            let thick = ink_of(b, .Regular)
+            let (one, two) = (0.0f64, 0.0f64)
+            for i in 0..thin.len() { let (x, y) = ((thin[i] & 255).to_f64(), (thick[i] & 255).to_f64()); one += x*x; two += y*y }
+            let alike = 0.0f64
+            for by in 0..25u64 { // the same place, or up to 12 points beside it
+                let both = 0.0f64
+                for i in 12..thin.len() - 12 { both += (thin[i] & 255).to_f64()*(thick[i + by - 12] & 255).to_f64() }
+                alike = alike.max(both/(one*two).sqrt().max(1.0))
+            }
+            if alike > best { best = alike; who = "$b" }
+        }
+        if who != "$a" { wrong = "$wrong $a looks like $who;" }
+    }
+    assert wrong == ""
+}
+
 test "half the ink is half the change" {
     let full = Vec.filled(3200, 0u32)
     let half = Vec.filled(3200, 0u32)

@@ -13,7 +13,9 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <float.h>
 #include "../abi.h"
+#include "../way.h"
 #ifdef _WIN32
 static void *open_library(const char *path){
     HMODULE lib=LoadLibraryExA(path,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -196,7 +198,7 @@ static int place_and_input(void){
     EXPECT(is(1,0,5,1|4|8|16|64,4800,123,1.5,99) && said[1][7]==1024*7+8);
     for(int i=0;i<N;i++)EXPECT(g.out[1][i]==0);
     EXPECT(C->activate(g.c,0,0,0,1)==OK && run(N,NULL,NULL,NULL,1)==OK && records==1 && is(0,0,7,1,0,0,0,0));
-    for(int i=0;i<N;i++)EXPECT(g.out[1][i]==(i==5 || i==6?0:i/(double)N));
+    for(int i=0;i<N;i++)EXPECT(g.out[1][i]==(i==5 || i==6?0:0.25*i/N));
     EXPECT(run(N,NULL,NULL,NULL,0)==OK && is(0,0,7,0,0,0,0,0)); // on, but nothing comes
     for(int i=0;i<N;i++)EXPECT(g.out[1][i]==0);
     // What the host calls silent is silence, whatever lies there.
@@ -205,14 +207,14 @@ static int place_and_input(void){
         Audio out={2,0,{.d=to}},in={2,flags,{.d=from}};
         Block s={0,1,N,1,1,&in,&out,NULL,NULL,NULL,NULL,NULL};
         EXPECT(P->process(g.p,&s)==OK && g.out[0][8+2]==(flags!=3));
-        for(int i=7;i<N;i++)EXPECT(g.out[1][i]==(flags&2?0:i/(double)N));
+        for(int i=7;i<N;i++)EXPECT(g.out[1][i]==(flags&2?0:0.25*i/N));
     }
     // One memory for in and out.
     double *both[2]={g.out[0],g.out[1]};Audio io={2,0,{.d=both}};
     for(int i=0;i<N;i++)g.out[1][i]=i/(double)N;
     Block b={0,1,N,1,1,&io,&io,NULL,NULL,NULL,NULL,NULL};
     EXPECT(P->process(g.p,&b)==OK);
-    for(int i=0;i<N;i++)EXPECT(g.out[1][i]==i/(double)N);
+    for(int i=0;i<N;i++)EXPECT(g.out[1][i]==0.25*i/N);
     // No output, and no samples: a control lands all the same and time does not move.
     Curve c={&curve,FIRST+9,1,{0},{0.75}};Moves m={&moves,1,&c};
     Block none_={0,1,0,0,0,NULL,NULL,&m,NULL,NULL,NULL,NULL};
@@ -274,7 +276,7 @@ static int off_and_on(void){
     Audio out={2,0,{.f=to}},in={2,0,{.f=from}};
     Block b={0,0,N,1,1,&in,&out,NULL,NULL,NULL,NULL,NULL};
     EXPECT(P->process(g.p,&b)==OK && l[0]==MANY+2);
-    for(int i=0;i<N;i++)EXPECT(r[i]==ir[i]);
+    for(int i=0;i<N;i++)EXPECT(r[i]==0.25f*ir[i]);
     EXPECT(out.silent==0);
     b.bits=1;EXPECT(P->process(g.p,&b)!=OK); // not what was agreed
     EXPECT(!plug_off() && !plug_on(1,0) && run(N,NULL,NULL,NULL,0)==OK);
@@ -383,6 +385,21 @@ static int window(void){
 #endif
 
 #define STEP(f) do{if(f())return 1;printf("ok      %s\n",#f);}while(0)
+// Numbers too small to hear are zero while a block runs, and the host's thread counts as before, also after a refused block.
+static int tiny(void){
+    const uint64_t before=plain_way(),ways[]={before,before|ROUND,before|ROUND|TINY};
+    const double least=DBL_MIN,put[4]={1.5*least,0.75*least,8*least,0.5};
+    EXPECT(!plug_off() && !plug_on(1,1));
+    for(int k=0;k<3;k++){
+        for(int i=0;i<N;i++){g.in[0][i]=0;g.in[1][i]=put[i%4];}
+        go(ways[k]);I refused=run(N+1,NULL,NULL,NULL,1);uint64_t then=way();
+        I rc=run(N,NULL,NULL,NULL,1);uint64_t after=way();go(before);
+        EXPECT(refused!=OK && then==ways[k] && rc==OK && after==ways[k]);
+        EXPECT(g.out[1][16]==0 && g.out[1][17]==0 && g.out[1][18]==2*least && g.out[1][19]==0.125);
+    }
+    EXPECT(!plug_off() && !plug_on(1,0));
+    return 0;
+}
 static int all(void){
     if(plug_open())return 1;
     STEP(face);
@@ -400,6 +417,7 @@ static int all(void){
 #ifdef __APPLE__
     STEP(window);
 #endif
+    STEP(tiny);
     if(plug_off() || plug_close())return 1;
     return 0;
 }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build a new bundle, check it in two processes and only then replace the last result.
-# Then play music through it (hear.sh) and say what comes next (next.sh).
+# Then send music through it into files (hear.sh), look at its window (look.sh) and say what comes next (next.sh).
+# It opens no window on the screen and plays nothing aloud: sound and pictures go into build/hear and build/pictures.
 # --build-only leaves out the check and the listening and writes to build/preview instead.
 set -eu
 cd "$(dirname "$0")"

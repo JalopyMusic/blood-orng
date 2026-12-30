@@ -53,7 +53,7 @@ if $mac; then
 fi
 if test "${FAULTS:-}" = no; then echo "NOT RUN faults planted in the edge: left out by FAULTS=no"; exit 0; fi
 
-faults="order stable late early jump once told rest wheel player reload tail off tame fed plays bus range words both spoilt silent rings flush"
+faults="order stable late early jump once told rest wheel player reload tail off tame fed plays bus range words both spoilt silent rings flush tiny kept"
 if $mac; then faults="$faults full close stop readings controls twice ring"
 else echo "NOT RUN 7 faults in what a window asks of the sound: that needs a Mac"; fi
 for name in $faults; do kit "$name"; done
@@ -85,6 +85,8 @@ plants = {
     "silent": (inst, "let r = if silent(b, right) { 0u64 } else {", "let r = if false { 0u64 } else {"),
     "rings": (unit, "    if inst && get<u32>(u + IS_CONTROLLER) == 0 { tail_of(u, values, get<f64>(u + RATE)) }\n", ""),
     "flush": (inst, "        apply_pending(u)\n        let nobody", "        return OK\n        let nobody"),
+    "tiny": ("process", "        let counting = orng.native.tiny_is_zero()\n", "        if plays(card(unit(this))) { return inst_run(unit(this), get<Block>(block)) }\n        let counting = orng.native.tiny_is_zero()\n"),
+    "kept": ("process", "        counting.back()\n", ""),
     "words": (unit, "fn stepped(c: u64, j: u64) -> bool needs { std.Unsafe } { !plays(c) && ", "fn stepped(c: u64, j: u64) -> bool needs { std.Unsafe } { "),
     "full": (meters, "(m + ROW_FIRST, 5) >= MOST_ROWS", "(m + ROW_FIRST, 5) >= 99999"),
     "close": (door, "    let_all_go(get<u64>(v + OWNER))\n", ""),

@@ -63,7 +63,7 @@ old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "exampl
 # case, field, print, small print, lit, glass, knob, its cap, its pointer, four pads. Two makers should not get the same box.
 BODIES = {name: colors.split() for name, colors in {
     "olive": "43463a 23251d f3e6cc b9b196 b9f0a0 16281c 2c2f28 565b4e f2c27a c9603f d9a441 8fa68e d9ceb0",
-    "oxide": "7a2f24 2a1512 f6e7d6 dcb9a7 ffb45e 241009 1f1c1b 4a4542 f6e7d6 e9dcc6 c7b299 9d9184 d98a4e",
+    "oxide": "5b2d27 231412 f6e7d6 dcb9a7 ffb45e 241009 1f1c1b 4a4542 f6e7d6 e9dcc6 c7b299 9d9184 d98a4e",
     "night": "1f2c47 10182a eaf0fa a9b8d4 8fd8ff 0b1a2a e4e6ea b8c0cc 1f2c47 f0c64a d8dde6 7ea4d8 e0704e",
     "bone": "e6e1d4 2a2a28 1c1c1a 565146 ff7a50 1d120d 2a2a28 4a4a46 ff7a50 e0633d bdb8ac a19c90 8f8b80",
     "signal": "d9a514 2b240f 1b1708 40340a ffd94a 1b1705 1d1b16 3b382f ffd94a cf5a3e b9b9b0 8f8f88 e4e0d2",
