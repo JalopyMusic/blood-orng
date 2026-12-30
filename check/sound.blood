@@ -1,0 +1,53 @@
+namespace recall
+
+// Only sh build.sh --test checks these sample values. Edit them for your DSP.
+const INPUT: [f32; 4] = [0.75, -0.25, -0.5, 0.125]
+const DEFAULT: [f32; 4] = [0.75, -0.25, -0.5, 0.125]
+const LEFT: [f32; 4] = [0.375, -0.25, -0.25, 0.125]
+const BOTH: [f32; 4] = [0.375, -0.375, -0.25, 0.1875]
+
+fn matches(mut fx: orng.vst3host.Instance, label: str, expected: [f32; 4]) -> bool
+    needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let out = [0.0f32; 4]
+    fx.process(INPUT, mut out)?
+    for i in 0..4 {
+        if out[i] != expected[i] {
+            let want = expected[i]
+            let got = out[i]
+            std.sys.Stdio.write_out("$label changed at sample $i. Expected $want, got $got.\n")?
+            return false
+        }
+    }
+    true
+}
+
+fn sound(path: str, data: [u8]) -> u8
+    needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let fx = orng.vst3host.load(path, PROCESSOR, 48000, 32)?
+    defer orng.vst3host.Instance.close(move fx)
+    if !matches(mut fx, "Default sound", DEFAULT)? { return 5 }
+    fx.edit(100, 0.25)?
+    if !matches(mut fx, "Left at 25%", LEFT)? { return 6 }
+    fx.edit(101, 0.75)?
+    if !matches(mut fx, "Both gains", BOTH)? { return 7 }
+    let restored = orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)?
+    defer orng.vst3host.Instance.close(move restored)
+    if !matches(mut restored, "Reopened sound", BOTH)? { return 10 }
+
+    // The fade uses the same input and expected output as the two-knob test.
+    restored.edit(102, 1.0)?
+    let input = [0.0f32; 64]
+    for i in 0..64 { input[i] = INPUT[i%4] }
+    let out = [0.0f32; 64]
+    restored.process(input, mut out)?
+    for i in 0..64 {
+        let frame = i/2
+        let dry = (frame+1).to_f32() / 32.0
+        let want = BOTH[i%4] * (1.0-dry) + input[i] * dry
+        if (out[i]-want).abs() > 0.000001 {
+            std.sys.Stdio.write_out("The bypass fade changed at frame $frame.\n")?
+            return 13
+        }
+    }
+    0
+}

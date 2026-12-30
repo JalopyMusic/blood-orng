@@ -1,0 +1,37 @@
+namespace orng.vst3host
+
+test "invalid identity or shape fails before opening a bundle" {
+    provide { Bridge } {
+        if (try load("/missing", [0u8; 16], 48000, 32)) is .Ok(x) {
+            Instance.close(move x)
+            assert false
+        }
+        assert (try scan("relative.vst3")) is .Err(.Path)
+        assert (try scan("/a\x00b")) is .Err(.Path)
+    }
+}
+
+test "exact instrument tags and Unicode titles" {
+    assert instrument_tag(b"Instrument|Synth")
+    assert instrument_tag(b"Synth|Instrument")
+    assert !instrument_tag(b"Instrumental|Fx")
+    assert !instrument_tag(b"Fx|NotInstrument")
+    assert !instrument_tag([])
+    assert utf16([0x3c, 0xd8, 0xb9, 0xdf, 0, 0]) == "🎹"
+    assert utf16([0, 0xd8, 0x41, 0]) == "�A"
+    assert utf16([0xff, 0xdf]) == "�"
+}
+
+test "bundle path is absolute on the hosting system" {
+    assert absolute(b"/music/echo.vst3", false)
+    assert !absolute(b"/music/echo.vst3", true)
+    assert absolute(b"C:\\FX Rack\\echo.vst3", true)
+    assert absolute(b"z:/plugins/kit.vst3", true)
+    assert !absolute(b"C:\\plugins\\echo.vst3", false)
+    assert !absolute(b"C:drive-relative.vst3", true)
+    assert !absolute(b"\\\\server\\share\\echo.vst3", true)
+    assert !absolute(b"9:/plugins/e.vst3", true)
+    assert !absolute(b"C:\\plugins\\e.vst3\x00file", true)
+    assert !absolute(b"C:/", true)
+    assert !absolute(b"", true)
+}

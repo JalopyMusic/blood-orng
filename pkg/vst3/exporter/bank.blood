@@ -1,0 +1,176 @@
+namespace orng.vst3
+
+/// Continuous controls map normalized 0..1 to 0..100 percent. Switches
+/// have two values. Choose IDs once and keep them when reordering controls.
+pub struct Control {
+    pub id: u32
+    pub name: str
+    pub initial: f64
+    pub switched: bool
+    pub bypass: bool
+}
+
+pub fn control(id: u32, name: str, initial: f64) -> Control {
+    Control { id, name: name.clone(), initial, switched: false, bypass: false }
+}
+
+pub fn toggle(id: u32, name: str, bypass: bool) -> Control {
+    Control { id, name: name.clone(), initial: 0.0, switched: true, bypass }
+}
+
+priv fn accepted(c: Control, v: f64) -> bool {
+    unit(v) && (!c.switched || v == 0.0 || v == 1.0)
+}
+
+priv fn schema(controls: [Control]) -> bool {
+    if controls.len() < 2 || controls.len() > 32 { return false }
+    let switches = 0u64
+    for i in 0..controls.len() {
+        let c = controls[i]
+        if c.id > 0x7fffffff || !label(std.bytes.of_str(c.name)) || !accepted(c, c.initial) { return false }
+        if c.bypass {
+            if !c.switched || c.initial != 0.0 { return false }
+            switches += 1
+        }
+        for j in 0..i { if controls[j].id == c.id { return false } }
+    }
+    switches == 1
+}
+
+/// Unit label and maximum fractional digits for the 0–100 scale.
+pub struct Display { pub unit: str, pub decimals: u32 }
+
+// Format once in integer ticks. VST hosts append the unit from ParameterInfo.
+fn write_number(mut text: [u16], value: f64, decimals: u32) -> i32 {
+    if text.len() < 12 || !unit(value) || decimals > 6 { return 0 }
+    let scale = 1u64
+    for i in 0..decimals.to_u64() { scale *= 10 }
+    let ticks = (value * (100*scale).to_f64() + 0.5).floor().to_u64()
+    let whole = ticks / scale
+    let pos = 0u64
+    if whole == 100 { text[pos] = 49; pos += 1 }
+    if whole >= 10 { text[pos] = 48 + (whole/10%10).to_u16(); pos += 1 }
+    text[pos] = 48 + (whole%10).to_u16()
+    pos += 1
+    if ticks%scale != 0 {
+        text[pos] = 46
+        pos += 1
+        while scale > 1 {
+            scale /= 10
+            text[pos] = 48 + (ticks/scale%10).to_u16()
+            pos += 1
+        }
+    }
+    text[pos] = 0
+    1
+}
+
+// Parse the shown decimal in one division, with or without its unit.
+fn read_number(text: [u16], suffix: [u8], mut value: [f64]) -> i32 {
+    let i = 0u64
+    while i < text.len() && text[i] == 32 { i += 1 }
+    let start = i
+    let number = 0u64
+    let scale = 1u64
+    let dot = false
+    while i < text.len() {
+        let c = text[i]
+        if c == 46 && !dot { dot = true; i += 1; continue }
+        if c < 48 || c > 57 { break }
+        if dot {
+            if scale == 1000000000000 { return 0 }
+            scale *= 10
+        }
+        number = number*10 + (c-48).to_u64()
+        if number > 100*scale { return 0 }
+        i += 1
+    }
+    if i == start || (dot && scale == 1) { return 0 }
+    while i < text.len() && text[i] == 32 { i += 1 }
+    if i < text.len() && text[i] != 0 {
+        for c in suffix {
+            if i >= text.len() || text[i] != c.to_u16() { return 0 }
+            i += 1
+        }
+        while i < text.len() && text[i] == 32 { i += 1 }
+    }
+    if i == text.len() || text[i] != 0 { return 0 }
+    value[0] = number.to_f64() / (100*scale).to_f64()
+    1
+}
+
+pub fn parameter_text(style: Display, mut text: [u16], mut value: [f64], parse: i32) -> i32 {
+    if value.len() != 1 { return 0 }
+    if parse == 1 { return read_number(text, std.bytes.of_str(style.unit), mut value) }
+    write_number(mut text, value[0], style.decimals)
+}
+
+/// Build a table of LP64 ParameterInfo records outside audio processing.
+pub fn parameters(controls: [Control], mut data: [u8]) -> i32 {
+    parameters_as(controls, Display { unit: "%", decimals: 1 }, mut data)
+}
+
+pub fn parameters_as(controls: [Control], style: Display, mut data: [u8]) -> i32 {
+    let suffix = std.bytes.of_str(style.unit)
+    if style.decimals > 6 || (suffix.len() > 0 && !label(suffix)) ||
+        !schema(controls) || data.len() < 792*controls.len() { return 0 }
+    for i in 0..controls.len() {
+        let c = controls[i]
+        let at = i*792
+        for j in at..at+792 { data[j] = 0 }
+        put(mut data, at, c.id.to_u64(), 4)
+        let text = std.bytes.of_str(c.name)
+        for j in 0..text.len() {
+            data[at+4+2*j] = text[j]
+            data[at+260+2*j] = text[j]
+        }
+        if c.switched { data[at+772] = 1 } else {
+            for j in 0..suffix.len() { data[at+516+2*j] = suffix[j] }
+        }
+        put(mut data, at+776, c.initial.to_bits(), 8)
+        data[at+788] = 1
+        if c.bypass { data[at+790] = 1 }
+    }
+    controls.len().to_i32()
+}
+
+/// V2 payload for a fixed set of stable IDs. Reordering is supported. Adding
+/// or removing a control requires a versioned migration in the plug-in.
+pub fn bank_packet(cid: [u8; 16], controls: [Control], mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    let count = controls.len()
+    if !schema(controls) || cid == [0u8; 16] || values.len() != count ||
+        data.len() != 28 + 12*count { return 0 }
+    let end = data.len()-4
+    if save == 1 {
+        for i in 0..count { if !accepted(controls[i], values[i]) { return 0 } }
+        for i in 0..16 { data[i] = cid[i] }
+        put(mut data, 16, 2, 4)
+        put(mut data, 20, count, 4)
+        for i in 0..count {
+            put(mut data, 24+12*i, controls[i].id.to_u64(), 4)
+            put(mut data, 28+12*i, values[i].to_bits(), 8)
+        }
+        let sum = std.hash.crc32c(data[..end])
+        put(mut data, end, sum.to_u64(), 4)
+        return 1
+    }
+    if save != 0 || std.bytes.cmp(data[..16], cid) != .Equal ||
+       std.bytes.load_u32_le(data, 16) != 2 || std.bytes.load_u32_le(data, 20).to_u64() != count ||
+       std.bytes.load_u32_le(data, end) != std.hash.crc32c(data[..end]) { return 0 }
+    let decoded = [0.0f64; 32]
+    let found = [false; 32]
+    for i in 0..count {
+        let id = std.bytes.load_u32_le(data, 24+12*i)
+        let v = std.f64.from_bits(std.bytes.load_u64_le(data, 28+12*i))
+        for j in 0..count {
+            if controls[j].id == id {
+                if found[j] || !accepted(controls[j], v) { return 0 }
+                found[j] = true
+                decoded[j] = v
+            }
+        }
+    }
+    for j in 0..count { if !found[j] { return 0 } }
+    for j in 0..count { values[j] = decoded[j] }
+    1
+}

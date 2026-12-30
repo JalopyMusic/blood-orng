@@ -1,0 +1,74 @@
+namespace orng.vst3host
+
+@repr(C) @derive(Copy)
+pub struct Point { pub offset: i32, pub value: f64 }
+
+priv fn valid_points(items: [Point], maximum: u32) -> bool {
+    if items.len() == 0 || items.len() > maximum.to_u64() { return false }
+    let at = -1i32
+    for p in items {
+        if p.offset <= at || p.offset.to_u32() >= maximum ||
+           !(p.value >= 0.0 && p.value <= 1.0) { return false }
+        at = p.offset
+    }
+    true
+}
+
+/// Queue a new ordered curve for one control. Replaces any earlier queue for
+/// that ID. Call from the offline control thread. The guest interpolates.
+pub fn Instance.curve(mut inst: Instance, id: u32, items: [Point]) needs { Bridge } fails { Error } {
+    if !valid_points(items, inst.maximum) { fail Error.Edit }
+    if (Bridge.flags(inst.handle, id) & 32768) != 0 {
+        if items.len() != 1 || items[0].offset != 0 { fail Error.Edit }
+        queue_program(mut inst, id, items[0].value)?
+    } else if Bridge.curve(inst.handle, id, items) != 0 {
+        fail Error.Edit
+    }
+}
+
+test "automation must fit one block in strict frame order" {
+    let a = Point { offset: 0, value: 0.0 }
+    let b = Point { offset: 63, value: 1.0 }
+    assert valid_points([a, b], 64)
+    assert !valid_points([a, b], 63)
+    assert !valid_points([a, a], 64)
+    assert !valid_points([b, a], 64)
+    assert !valid_points([Point { offset: -1, value: 0.5 }], 64)
+    assert !valid_points([Point { offset: 0, value: std.f64.NAN }], 64)
+}
+
+@derive(Copy)
+pub struct Span { pub start: u64, pub end: u64, pub value: f64 }
+
+/// Build a bounded offline step schedule. Each half-open span fits one
+/// callback. Supply the starting level at zero and edit it at each boundary.
+/// Rebase any transport and events to the actual start of each callback.
+pub fn steps(items: [Point], frames: u32, maximum: u32) -> Vec<Span> fails { Error } {
+    if maximum == 0 || maximum > 65536 || frames == 0 || frames > 65536 { fail Error.Shape }
+    if !valid_points(items, frames) || items[0].offset != 0 { fail Error.Edit }
+    let spans: Vec<Span> = []
+    for i in 0..items.len() {
+        let start = items[i].offset.to_u64()
+        let limit = if i+1 == items.len() { frames.to_u64() } else { items[i+1].offset.to_u64() }
+        while start < limit {
+            let next = start + maximum.to_u64()
+            let end = if next < limit { next } else { limit }
+            spans.push(Span { start, end, value: items[i].value })
+            start = end
+        }
+    }
+    spans
+}
+
+test "step schedule never leaks a future level into a short final block" {
+    let a = Point { offset: 0, value: 0.0 }
+    let b = Point { offset: 8, value: 0.75 }
+    let plan = steps([a, b], 9, 5)?
+    assert plan.len() == 3 && plan[0].end == 5
+    assert plan[1].start == 5 && plan[1].end == 8 && plan[1].value == 0.0
+    assert plan[2].start == 8 && plan[2].end == 9 && plan[2].value == 0.75
+    assert (try steps([b], 9, 5)) is .Err(.Edit)
+    assert (try steps([], 9, 5)) is .Err(.Edit)
+    assert (try steps([a, b], 8, 1)) is .Err(.Edit)
+    assert (try steps([a], 9, 0)) is .Err(.Shape)
+}

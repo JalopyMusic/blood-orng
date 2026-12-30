@@ -1,0 +1,150 @@
+namespace orng.vst3host
+
+pub struct Unit {
+    pub id: i32
+    pub parent: i32
+    pub name: str
+    pub list: i32
+}
+
+pub struct Bank {
+    pub id: i32
+    pub name: str
+    pub names: Vec<str>
+}
+
+/// Controller units group parameters. List -1 means no program list.
+pub fn Instance.units(inst: Instance) -> Vec<Unit> needs { Bridge } fails { Error } {
+    let n = Bridge.unit_count(inst.handle, 0)
+    if n < 0 || n > 4096 { fail Error.Edit }
+    let result: Vec<Unit> = []
+    for i in 0..n.to_u64() {
+        let data = [0u8; 268]
+        if Bridge.unit(inst.handle, i.to_i32(), mut data) != 0 { fail Error.Edit }
+        let id = std.bytes.load_i32_le(data, 0)
+        for u in result { if u.id == id { fail Error.Ambiguous } }
+        result.push(Unit { id, parent: std.bytes.load_i32_le(data, 4),
+                           name: utf16(data[8..264]), list: std.bytes.load_i32_le(data, 264) })
+    }
+    result
+}
+
+priv fn list_count(inst: Instance) -> u64 needs { Bridge } fails { Error } {
+    let n = Bridge.unit_count(inst.handle, 1)
+    if n < 0 || n > 4096 { fail Error.Edit }
+    n.to_u64()
+}
+
+priv fn list_info(inst: Instance, index: u64) -> [u8; 264] needs { Bridge } fails { Error } {
+    let data = [0u8; 264]
+    if Bridge.bank(inst.handle, index.to_i32(), mut data) != 0 { fail Error.Edit }
+    let size = std.bytes.load_i32_le(data, 260)
+    if size < 0 || size > 65536 || std.bytes.load_i32_le(data, 0) == -1 { fail Error.Edit }
+    data
+}
+
+/// Read names from IUnitInfo. Keep duplicate names and their original indices.
+pub fn Instance.banks(inst: Instance) -> Vec<Bank> needs { Bridge } fails { Error } {
+    let result: Vec<Bank> = []
+    let n = list_count(inst)?
+    let total = 0u64
+    for i in 0..n {
+        let data = list_info(inst, i)?
+        let id = std.bytes.load_i32_le(data, 0)
+        for b in result { if b.id == id { fail Error.Ambiguous } }
+        let size = std.bytes.load_u32_le(data, 260).to_u64()
+        total += size
+        if total > 65536 { fail Error.Edit }
+        let names: Vec<str> = []
+        for k in 0..size {
+            let text = [0u8; 256]
+            if Bridge.program_name(inst.handle, id, k.to_i32(), mut text) != 0 { fail Error.Edit }
+            names.push(utf16(text))
+        }
+        result.push(Bank { id, name: utf16(data[4..260]), names: move names })
+    }
+    result
+}
+
+@derive(Copy)
+priv struct Selector { id: u32, size: u32 }
+
+priv fn selector(inst: Instance, unit: i32) -> Selector needs { Bridge } fails { Error } {
+    let list = -1i32
+    for u in inst.units()? { if u.id == unit { list = u.list } }
+    if list == -1 { fail Error.Edit }
+    let n = list_count(inst)?
+    let size = -1i32
+    for i in 0..n {
+        let data = list_info(inst, i)?
+        if std.bytes.load_i32_le(data, 0) == list {
+            if size >= 0 { fail Error.Ambiguous }
+            size = std.bytes.load_i32_le(data, 260)
+        }
+    }
+    if size <= 0 { fail Error.Edit }
+    let found = false
+    let id = 0u32
+    for p in inst.parameters()? {
+        if p.unit_id != unit || (p.flags & 32768) == 0 { continue }
+        if found { fail Error.Ambiguous }
+        if p.read_only || p.steps != size-1 { fail Error.Edit }
+        id = p.id
+        found = true
+    }
+    if !found { fail Error.Edit }
+    Selector { id, size: size.to_u32() }
+}
+
+priv fn exact_index(v: f64, steps: u32) -> u32 fails { Error } {
+    let position = v*steps.to_f64()
+    let index = (position+0.5).floor()
+    if !value(v) || (steps == 0 && v != 0.0) || (position-index).abs() > 0.00001 { fail Error.State }
+    index.to_u32()
+}
+
+/// Read a discrete index only when the controller is on a program step.
+/// Keep the host's original choice separately when saving opaque state.
+pub fn Instance.selected_program(inst: Instance, unit: i32) -> u32 needs { Bridge } fails { Error } {
+    let p = selector(inst, unit)?
+    exact_index(inst.controller_value(p.id)?, p.size-1)?
+}
+
+/// Queue a zero-based program on a unit. Neither its parameter ID nor its
+/// program-list ID has to equal its unit ID.
+pub fn Instance.program(mut inst: Instance, unit: i32, index: u32) needs { Bridge } fails { Error } {
+    let p = selector(inst, unit)?
+    if index >= p.size { fail Error.Edit }
+    let v = if p.size > 1 { index.to_f64()/(p.size-1).to_f64() } else { 0.0 }
+    queue_program(mut inst, p.id, v)?
+}
+
+priv fn queue_program(mut inst: Instance, id: u32, v: f64) needs { Bridge } fails { Error } {
+    let params = inst.parameters()?
+    if params.len() > 64 { fail Error.Shape }
+    let found = false
+    for p in params {
+        if p.id != id { continue }
+        if found { fail Error.Ambiguous }
+        if p.read_only || p.steps < 0 || (p.flags & 32768) == 0 ||
+           (try exact_index(v, p.steps.to_u32())) is .Err(_) { fail Error.Edit }
+        found = true
+    }
+    if !found || Bridge.curve(inst.handle, id, [Point { offset: 0, value: v }]) != 0 { fail Error.Edit }
+    // kParamValuesChanged. Stage controller values at offset zero without
+    // calling its setters again, which can trigger new program changes.
+    if (Bridge.changed(inst.handle) & 4) != 0 {
+        for p in params {
+            if p.read_only || (p.flags & 32768) != 0 { continue }
+            let level = inst.controller_value(p.id)?
+            if Bridge.mirror(inst.handle, p.id, level) != 0 { fail Error.Edit }
+        }
+    }
+}
+
+test "a normalized recall between steps must not silently change programs" {
+    assert exact_index(1.0/13.0, 13)? == 1
+    assert (try exact_index(9.0/127.0, 13)) is .Err(.State)
+    assert exact_index(1.0, 127)? == 127
+    assert (try exact_index(1.0, 0)) is .Err(.State)
+}

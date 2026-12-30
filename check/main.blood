@@ -1,0 +1,88 @@
+namespace recall
+
+const PROCESSOR: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x44\xc7\x35\x80"
+const CONTROLLER: [u8; 16] = b"\x85\x54\x74\x2a\x58\xd1\x43\x0a\x99\xe3\x68\x98\xb8\xd7\x93\x14"
+
+// Skip switches and read-only parameters, wherever the effect places them.
+fn knobs(fx: orng.vst3host.Instance) -> Vec<u32>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let ids: Vec<u32> = []
+    for p in fx.parameters()? {
+        if p.steps == 0 && !p.read_only && !p.bypass { ids.push(p.id) }
+    }
+    ids
+}
+
+fn target(index: u64) -> f64 {
+    if index == 0 { return 0.25 }
+    if index == 1 { return 0.75 }
+    // Give additional controls distinct values that are exactly representable.
+    (2*index+1).to_f64() / 64.0
+}
+
+fn settings(fx: orng.vst3host.Instance) -> bool
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let ids = knobs(fx)?
+    for i in 0..ids.len() {
+        if fx.controller_value(ids[i])? != target(i) { return false }
+    }
+    ids.len() > 0
+}
+
+fn save(path: str, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let classes = orng.vst3host.scan(path)?
+    if classes.len() != 2 || classes[0].cid != PROCESSOR || classes[1].cid != CONTROLLER { return 3 }
+    let fx = orng.vst3host.load(path, PROCESSOR, 48000, 32)?
+    defer orng.vst3host.Instance.close(move fx)
+    let ids = knobs(fx)?
+    if ids.len() == 0 { return 4 }
+    let out = [0.0f32; 4]
+    for i in 0..ids.len() {
+        fx.edit(ids[i], target(i))?
+        fx.process([0.75, -0.25, -0.5, 0.125], mut out)?
+    }
+    if !settings(fx)? { return 8 }
+    let data = [0u8; 512]
+    let n = fx.save(mut data)?
+    let packet: Vec<u8> = []
+    packet.push_bytes(data[..n])
+    std.sys.Fs.write(file, packet)?
+    let count = ids.len()
+    if count == 1 {
+        std.sys.Stdio.write_out("Saved one control at 25% at 48 kHz.\n")?
+    } else if count == 2 {
+        std.sys.Stdio.write_out("Saved the first two controls at 25% and 75% at 48 kHz.\n")?
+    } else {
+        std.sys.Stdio.write_out("Saved $count continuous controls at 48 kHz.\n")?
+    }
+    0
+}
+
+fn reopen(path: str, file: str) -> u8
+    needs { std.sys.Fs, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let data = std.sys.Fs.read(file)?
+    let fx = orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)?
+    defer orng.vst3host.Instance.close(move fx)
+    // Read the controller before processing can refresh it.
+    if !settings(fx)? { return 9 }
+    let out = [0.0f32; 4]
+    fx.process([0.75, -0.25, -0.5, 0.125], mut out)?
+    if !settings(fx)? { return 11 }
+    let next = [0u8; 512]
+    let n = fx.save(mut next)?
+    if std.bytes.cmp(next[..n], data) != .Equal { return 12 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, orng.vst3host.Error } {
+    let args = std.os.args()
+    if args.len() != 3 { return 2 }
+    provide { orng.vst3host.Bridge } {
+        if args[0] == "save" { return save(args[1], args[2])? }
+        if args[0] == "open" { return reopen(args[1], args[2])? }
+        if args[0] == "sound" { return sound(args[1], std.sys.Fs.read(args[2])?)? }
+    }
+    2
+}

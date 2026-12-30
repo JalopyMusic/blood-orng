@@ -1,0 +1,50 @@
+namespace orng.vst3host
+
+/// One or two channels on the main bus. Key zero means disabled, one mono,
+/// two stereo. An instrument must have key zero.
+@derive(Copy)
+pub struct Layout { pub main: u32, pub key: u32 }
+
+fn stereo() -> Layout { Layout { main: 2, key: 0 } }
+
+fn shape(inst: Instance, source: u64, side: u64, output: u64, wide: bool) -> bool needs { Bridge } {
+    let main = inst.layout.main.to_u64()
+    let frames = output / main
+    !inst.synth && inst.wide == wide && source == output && output % main == 0 &&
+    side == frames * inst.layout.key.to_u64() && frames > 0 &&
+    frames <= inst.maximum.to_u64() && frames >= Bridge.required(inst.handle).to_u64()
+}
+
+/// Process an effect with an enabled sidechain. Both interleaved inputs
+/// must cover the same number of frames, even when channel counts differ.
+pub fn Instance.keyed(mut inst: Instance, input: [f32], key: [f32], mut output: [f32])
+    needs { Bridge } fails { Error } {
+    if key.len() == 0 || !shape(inst, input.len(), key.len(), output.len(), false) { fail Error.Shape }
+    for x in input { if !x.is_finite() { fail Error.NonFinite } }
+    for x in key { if !x.is_finite() { fail Error.NonFinite } }
+    if Bridge.key(inst.handle, input, key, mut output) != 0 { fail Error.Render }
+    for x in output { if !x.is_finite() { fail Error.NonFinite } }
+    Bridge.uncue(inst.handle)
+}
+
+pub fn Instance.keyed64(mut inst: Instance, input: [f64], key: [f64], mut output: [f64])
+    needs { Bridge } fails { Error } {
+    if key.len() == 0 || !shape(inst, input.len(), key.len(), output.len(), true) { fail Error.Shape }
+    for x in input { if !x.is_finite() { fail Error.NonFinite } }
+    for x in key { if !x.is_finite() { fail Error.NonFinite } }
+    if Bridge.key64(inst.handle, input, key, mut output) != 0 { fail Error.Render }
+    for x in output { if !x.is_finite() { fail Error.NonFinite } }
+    Bridge.uncue(inst.handle)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tail { None, Frames(u32), Infinite }
+
+/// Ask the prepared guest how long it can keep sounding after input stops.
+/// An infinite tail needs an explicit render bound from the caller.
+pub fn Instance.tail(inst: Instance) -> Tail needs { Bridge } {
+    let n = Bridge.tail(inst.handle)
+    if n == 0 { return .None }
+    if n == 0xffffffff { return .Infinite }
+    .Frames(n)
+}

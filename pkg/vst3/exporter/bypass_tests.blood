@@ -1,0 +1,98 @@
+namespace orng.vst3
+
+test "fully wet output ignores a damaged dry input" {
+    let state = [0.0f64; 3]
+    let io = [std.f64.NAN, -std.f64.INFINITY]
+    assert render(mut state, mut io, 48000.0, [], [], [],
+        |mut _s, _f, _e| Stereo { left: 0.25, right: -0.5 }) == 1
+    assert io == [0.25, -0.5]
+}
+
+test "full bypass keeps delayed dry samples and advances the wet processor" {
+    let state = [0.0f64, 1.0, 1.0, 0.0, 0.25, -0.5, 0.0]
+    let io = [-0.75f64, 0.125]
+    assert render_aligned(mut state, mut io, 48000.0, [], [], [], 1,
+        |mut s, _f, _tap, _e| {
+            s[0] += 1.0
+            Stereo { left: std.f64.INFINITY, right: std.f64.NAN }
+        }) == 1
+    assert state[6] == 1.0 && state[4] == -0.75 && state[5] == 0.125
+    assert io == [0.25, -0.5]
+}
+
+test "bank bypass isolates only the inactive path" {
+    let state = [0.0f64]
+    let io = [std.f64.NAN, std.f64.INFINITY]
+    let values = [0.5f64, 0.0]
+    let ranges = [0u32, 0, 0, 0, 0, 2]
+    assert render_many(mut state, mut io, 48000.0, mut values, ranges, [], [],
+        |mut _s, _f, _v, _e| Stereo { left: 0.25, right: -0.5 }) == 1
+    assert io == [0.25, -0.5]
+    state[0] = 1.0
+    values[1] = 1.0
+    assert render_many(mut state, mut io, 48000.0, mut values, ranges, [], [],
+        |mut _s, _f, _v, _e| Stereo { left: std.f64.NAN, right: -std.f64.INFINITY }) == 1
+    assert io == [0.25, -0.5]
+    values[1] = 0.0
+    assert render_many(mut state, mut io, 48000.0, mut values, ranges, [], [],
+        |mut _s, _f, _v, _e| Stereo { left: std.f64.NAN, right: 0.5 }) == 1
+    assert !io[0].is_finite() && io[1] == -0.46875
+}
+
+test "bypass rejects damaged control memory before touching samples or automation" {
+    for bad in [std.f64.NAN, std.f64.INFINITY, -0.01, 1.01] {
+        let io = [0.5f64, -0.25]
+        for index in 0..3u64 {
+            let state = [0.0f64; 3]
+            state[index] = bad
+            assert render(mut state, mut io, 48000.0, [0.0, 0.75], [], [],
+                |mut _s, _f, _e| Stereo { left: 0.0, right: 0.0 }) == 0
+            assert io == [0.5, -0.25]
+        }
+        let mix = [bad]
+        let values = [0.0f64, 0.25]
+        assert render_many(mut mix, mut io, 48000.0, mut values,
+            [0u32, 2, 2, 2, 0, 0], [0.0, 1.0], [],
+            |mut _s, _f, _v, _e| Stereo { left: 0.0, right: 0.0 }) == 0
+        assert values == [0.0, 0.25] && io == [0.5, -0.25]
+    }
+}
+
+test "automation reaches dry on frame 32 across split blocks and wrapped lookahead" {
+    let s = [0.0f64; 9]
+    let start = [0.25f64; 62]
+    start[58] = -0.75
+    start[59] = 0.125
+    assert render_aligned(mut s, mut start, 48000.0, [], [0.0, 1.0], [], 2,
+        |mut _s, _f, _tap, _e| Stereo { left: 0.0, right: 0.5 }) == 1
+    assert start[60] == 0.2421875 && start[61] == 0.2578125 && s[3] == 1.0
+    let last = [0.75f64, -0.5]
+    assert render_aligned(mut s, mut last, 48000.0, [], [], [], 2,
+        |mut _s, _f, _tap, _e| Stereo { left: std.f64.NAN, right: -std.f64.INFINITY }) == 1
+    assert last == [-0.75, 0.125] && s[2] == 1.0 && s[3] == 0.0
+}
+
+test "bank bypass length rejects zero before editing, reverses and lands on dry" {
+    let s = [0.0f64, 0.0]
+    let io = [0.75f64, -0.25]
+    let v = [0.5f64, 0.0]
+    let r = [0u32, 0, 0, 0, 2, 2]
+    assert render_many_with_bypass(mut s, mut io, 96000.0, mut v, r, [0.0, 1.0], [], 0,
+        |mut _a, _b, _c, _d| Stereo { left: 1.0, right: 0.5 }) == 0
+    assert io == [0.75, -0.25] && s == [0.0, 0.0] && v == [0.5, 0.0]
+    for i in 0..22u64 {
+        io[0] = 0.75
+        io[1] = -0.25
+        let target = if i == 2 || i == 3 { 0.0 } else { 1.0 }
+        assert render_many_with_bypass(mut s, mut io, 96000.0, mut v, r, [0.0, target], [], 17,
+            |mut a, _b, _c, _d| {
+                a[0] += 1.0
+                Stereo { left: 0.0, right: 0.0 }
+            }) == 1
+        if i == 2 { assert s[0] == 1.0 / 17.0 }
+        if i == 3 { assert s[0] == 0.0 }
+        if i == 19 { assert s[0] == 16.0 / 17.0 }
+        if i >= 20 { assert io == [0.75, -0.25] && s[0] == 1.0 }
+    }
+    assert s[1] == 22.0
+}

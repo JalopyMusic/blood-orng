@@ -1,0 +1,102 @@
+namespace orng.vst3host
+
+pub fn Parameter.title(p: Parameter) -> str { p.long_name.clone() }
+pub fn Parameter.short_title(p: Parameter) -> str { p.short_name.clone() }
+pub fn Parameter.unit(p: Parameter) -> str { p.units.clone() }
+
+priv fn value(v: f64) -> bool { v >= 0.0 && v <= 1.0 }
+
+/// The controller may already show an edit that has not reached audio.
+pub fn Instance.controller_value(inst: Instance, id: u32) -> f64 needs { Bridge } fails { Error } {
+    let out = [0.0f64]
+    if Bridge.convert(inst.handle, id, 0, 0.0, mut out) != 0 || !value(out[0]) { fail Error.Edit }
+    out[0]
+}
+
+pub fn Instance.plain(inst: Instance, id: u32, normalized: f64) -> f64 needs { Bridge } fails { Error } {
+    let out = [0.0f64]
+    if !value(normalized) || Bridge.convert(inst.handle, id, 1, normalized, mut out) != 0 ||
+        !out[0].is_finite() { fail Error.Edit }
+    out[0]
+}
+
+pub fn Instance.normalized(inst: Instance, id: u32, plain: f64) -> f64 needs { Bridge } fails { Error } {
+    let out = [0.0f64]
+    if !plain.is_finite() || Bridge.convert(inst.handle, id, 2, plain, mut out) != 0 ||
+        !value(out[0]) { fail Error.Edit }
+    out[0]
+}
+
+pub fn Instance.display(inst: Instance, id: u32, normalized: f64) -> str needs { Bridge } fails { Error } {
+    let data = [0u8; 256]
+    if !value(normalized) || Bridge.display(inst.handle, id, normalized, mut data) != 0 { fail Error.Edit }
+    utf16(data)
+}
+
+priv fn string128(text: str) -> [u16; 128] fails { Error } {
+    let result = [0u16; 128]
+    let i = 0u64
+    let n = 0u64
+    while i < std.text.len(text) {
+        let c = std.text.scalar_at(text, i)
+        if c == 0 || n >= 127 { fail Error.Edit }
+        if c <= 65535 {
+            result[n] = c.to_u16()
+        } else {
+            if n >= 126 { fail Error.Edit }
+            result[n] = (0xd800 + ((c-65536) >> 10)).to_u16()
+            n += 1
+            result[n] = (0xdc00 + ((c-65536) & 1023)).to_u16()
+        }
+        n += 1
+        i += std.text.scalar_len(std.text.byte(text, i))
+    }
+    if n == 0 { fail Error.Edit }
+    result
+}
+
+/// Ask the guest to parse its own units. This does not edit anything.
+pub fn Instance.parse(inst: Instance, id: u32, text: str) -> f64 needs { Bridge } fails { Error } {
+    let result = [std.f64.NAN]
+    if Bridge.parse(inst.handle, id, string128(text)?, mut result) != 0 || !value(result[0]) { fail Error.Edit }
+    result[0]
+}
+
+test "controller strings keep complete UTF-16 surrogate pairs" {
+    let text = string128("öや🎹")?
+    assert text[0] == 246 && text[1] == 0x3084
+    assert text[2] == 0xd83c && text[3] == 0xdfb9 && text[4] == 0
+    assert (try string128("42\x00%")) is .Err(.Edit)
+    let s = ""
+    for i in 0..126 { std.text.push(mut s, "a") }
+    assert (try string128(std.text.concat(s, "🎹"))) is .Err(.Edit)
+}
+
+/// Require an exact displayed label. Some guest parsers accept arbitrary
+/// suffixes or convert "On" to zero. Enumerate modest discrete lists and
+/// refuse ambiguous labels. Continuous values must round-trip as written.
+pub fn Instance.parse_display(inst: Instance, id: u32, text: str) -> f64
+    needs { Bridge } fails { Error } {
+    if text == "" { fail Error.Edit }
+    let parameters = inst.parameters()?
+    for p in parameters {
+        if p.id != id { continue }
+        if p.steps < 0 || p.steps > 4096 { fail Error.Edit }
+        if p.steps == 0 {
+            let candidate = inst.parse(id, text)?
+            if inst.display(id, candidate)? != text { fail Error.Edit }
+            return candidate
+        }
+        let matched = -1.0f64
+        for step in 0..p.steps.to_u64()+1 {
+            let normalized = step.to_f64()/p.steps.to_f64()
+            if inst.display(id, normalized)? == text {
+                if matched >= 0.0 { fail Error.Edit }
+                matched = normalized
+            }
+        }
+        if matched < 0.0 { fail Error.Edit }
+        return matched
+    }
+    fail Error.Edit
+}

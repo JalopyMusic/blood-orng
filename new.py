@@ -1,0 +1,68 @@
+"""Copy the starter and its offline check into a new, independent workspace."""
+from pathlib import Path
+import argparse
+import re
+import uuid
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("directory", type=Path, help="unused path ending in a lowercase package name")
+parser.add_argument("title", help="display name, e.g. Stereo Level")
+parser.add_argument("vendor", help="your company or author name")
+parser.add_argument("identifier", help="your reverse-domain bundle identifier")
+args = parser.parse_args()
+source = Path(__file__).resolve().parent
+target = args.directory.resolve()
+name = target.name
+if source in target.parents or target == source:
+    parser.error("Choose a directory outside this workspace.")
+if target.exists() or args.directory.is_symlink():
+    parser.error("Choose a new directory. Existing projects are never overwritten.")
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std"):
+    parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
+if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+){2,}", args.identifier):
+    parser.error("Use a reverse-domain identifier such as com.example.myfx.")
+for label in (args.title, args.vendor):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .&'_-]{0,62}", label):
+        parser.error("Use 1–63 ASCII letters, digits, spaces or . & ' _ - in names. Start with a letter or digit.")
+
+# Give the processor and controller independent UUIDs once. The test pins both.
+ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSOR", "CONTROLLER")}
+files = [
+    ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh",
+    "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
+    "pkg/vst3/edge/export.c",
+]
+for folder, members in [
+    ("exporter", "package core bank render lanes bank_tests bypass_tests"),
+    ("host", "package automation dials layout load notes profile programs recall tests abi.h bridge.c"),
+]:
+    for member in members.split():
+        leaf = member if "." in member else member + ".blood"
+        files.append(f"pkg/vst3/{folder}/{leaf}")
+
+def transform(path, text):
+    if path in ("starter/main.blood", "check/main.blood"):
+        for key, value in ids.items():
+            pattern = rf'const {key}: \[u8; 16\] = b"[^"]+"'
+            text, count = re.subn(pattern, lambda _: f'const {key}: [u8; 16] = b"{value}"', text)
+            if count != 1:
+                parser.error(f"Expected one {key} declaration in {path}.")
+    if path == "pkg/vst3/edge/export.c":
+        if text.count('.vendor="Jalopy Music"') != 2:
+            parser.error("Expected two factory vendor fields.")
+        return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
+    if path == "workspace.blood":
+        return text.replace('"pkg/state", ', '')
+    if path == "build.sh":
+        return text.replace("music.jalopy.orng.dualgain", args.identifier).replace("pkg=dualgain", "pkg=" + name)
+    if path.startswith("starter/"):
+        return text.replace("dualgain", name).replace('b"Dual Gain"', f'b"{args.title}"')
+    return text
+
+data = {p: transform(p, (source / p).read_text(encoding="utf-8")) for p in files}
+target.mkdir()
+for path, content in data.items():
+    dest = target / path
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    dest.write_text(content, encoding="utf-8")
+print(f"Created {target}\nKeep both IDs. Build from that directory with sh build.sh.")

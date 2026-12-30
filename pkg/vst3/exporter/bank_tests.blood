@@ -1,0 +1,60 @@
+namespace orng.vst3
+
+test "recall by stable ID even if presentation order changes" {
+    let cid = [42u8; 16]
+    let first = [control(432, "Width", 0.5), toggle(10, "Bypass", true), control(8, "Level", 0.5)]
+    let second = [toggle(10, "Bypass", true), control(8, "Gain", 0.5), control(432, "Width", 0.5)]
+    let bytes = [0u8; 64]
+    let source = [0.125f64, 1.0, 0.75]
+    assert bank_packet(cid, first, mut source, mut bytes, 1) == 1
+    let out = [0.0f64; 3]
+    assert bank_packet(cid, second, mut out, mut bytes, 0) == 1
+    assert out == [1.0, 0.75, 0.125]
+    bytes[24] = 10
+    bytes[25] = 0
+    let sum = std.hash.crc32c(bytes[..60])
+    put(mut bytes, 60, sum.to_u64(), 4)
+    assert bank_packet(cid, first, mut out, mut bytes, 0) == 0
+    assert out == [1.0, 0.75, 0.125]
+}
+
+test "parameter info carries unique IDs, flags and normalized defaults" {
+    let info = [0u8; 1584]
+    assert parameters([control(3, "Size", 0.5), toggle(3, "Bypass", true)], mut info) == 0
+    assert parameters([control(3, "Size", 2.0), toggle(4, "Bypass", true)], mut info) == 0
+    assert parameters([control(3, "Size", 0.5), toggle(4, "Swap", false)], mut info) == 0
+    assert parameters([control(3, "Size", 0.125), toggle(4, "Bypass", true)], mut info) == 2
+    assert std.bytes.load_u32_le(info, 0) == 3
+    assert std.f64.from_bits(std.bytes.load_u64_le(info, 776)) == 0.125
+    assert std.bytes.load_u32_le(info, 792+788) == 65537
+}
+
+test "a malformed lane cannot partially edit the other controls" {
+    let memory = [0.0f64; 2]
+    let io = [0.75f64, -0.5]
+    let values = [0.75f64, 0.0]
+    let ranges = [0u32, 2, 0, 2, 2, 2]
+    assert render_many(mut memory, mut io, 48000.0, mut values, ranges, [0.0, 0.125, 1.0, 1.0], [],
+        |mut _s, f, _p, _n| { Stereo { left: f.left, right: f.right } }) == 0
+    assert values == [0.75, 0.0] && io == [0.75, -0.5]
+}
+
+test "the displayed percentage round trips without changing the source value" {
+    let style = Display { unit: "%", decimals: 1 }
+    let text = [0u16; 128]
+    let value = [0.625999987125f64]
+    assert parameter_text(style, mut text, mut value, 0) == 1
+    assert text[0] == 54 && text[1] == 50 && text[2] == 46 && text[3] == 54 && text[4] == 0
+    assert value[0] == 0.625999987125
+    text[4] = 32
+    text[5] = 37
+    assert parameter_text(style, mut text, mut value, 1) == 1 && value[0] == 0.626
+    for i in 0..1001 {
+        let target = i.to_f64()/1000.0
+        value[0] = target
+        assert parameter_text(style, mut text, mut value, 0) == 1
+        if i == 500 { assert text[0] == 53 && text[1] == 48 && text[2] == 0 }
+        value[0] = -1.0
+        assert parameter_text(style, mut text, mut value, 1) == 1 && value[0] == target
+    }
+}

@@ -1,0 +1,221 @@
+namespace orng.vst3host
+
+/// Native code executes in-process. Grant only to a trusted offline worker.
+pub extern service Bridge {
+    fn windows_target() -> i32 = "ov3_windows"
+    fn new_module(path: [u8]) -> u64 = "ov3_open"
+    fn count(h: u64) -> i32 = "ov3_count"
+    fn class_at(h: u64, index: i32, mut info: [u8]) -> i32 = "ov3_class"
+    fn buses(h: u64, medium: i32, direction: i32) -> i32 = "ov3_buses"
+    fn bus(h: u64, medium: i32, direction: i32, index: i32, mut info: [u8]) -> i32 = "ov3_bus"
+    fn details(h: u64, mut info: [u8]) -> i32 = "ov3_details"
+    fn create(h: u64, cid: [u8]) -> i32 = "ov3_create"
+    fn controller(h: u64) -> i32 = "ov3_controller"
+    fn prepare(h: u64, rate: u32, frames: u32, synth: u32, wide: u32, main: u32, key: u32) -> i32 = "ov3_prepare"
+    fn latency(h: u64) -> u32 = "ov3_latency"
+    fn tail(h: u64) -> u32 = "ov3_tail"
+    fn unit_count(h: u64, banks: i32) -> i32 = "ov3_unit_count"
+    fn unit(h: u64, index: i32, mut info: [u8]) -> i32 = "ov3_unit"
+    fn bank(h: u64, index: i32, mut info: [u8]) -> i32 = "ov3_bank"
+    fn program_name(h: u64, list: i32, index: i32, mut info: [u8]) -> i32 = "ov3_name"
+    fn param_count(h: u64) -> i32 = "ov3_param_count"
+    fn param(h: u64, index: i32, mut info: [u8]) -> i32 = "ov3_param"
+    fn display(h: u64, id: u32, value: f64, mut text: [u8]) -> i32 = "ov3_display"
+    fn parse(h: u64, id: u32, text: [u16], mut value: [f64]) -> i32 = "ov3_parse"
+    fn convert(h: u64, id: u32, op: i32, value: f64, mut out: [f64]) -> i32 = "ov3_convert"
+    fn changed(h: u64) -> u32 = "ov3_changed"
+    fn flags(h: u64, id: u32) -> i32 = "ov3_flags"
+    fn assignment(h: u64, channel: i32, number: i32) -> u32 = "ov3_assignment"
+    fn queued(h: u64, id: u32) -> i32 = "ov3_queued"
+    fn mirror(h: u64, id: u32, value: f64) -> i32 = "ov3_mirror"
+    fn curve(h: u64, id: u32, items: [Point]) -> i32 = "ov3_curve"
+    fn required(h: u64) -> u32 = "ov3_required"
+    fn cue(h: u64, words: [u64]) -> i32 = "ov3_cue"
+    fn uncue(h: u64) = "ov3_uncue"
+    fn play(h: u64, notes: [Note], mut output: [f32]) -> i32 = "ov3_play"
+    fn block(h: u64, input: [f32], mut output: [f32]) -> i32 = "ov3_block"
+    fn play64(h: u64, notes: [Note], mut output: [f64]) -> i32 = "ov3_play64"
+    fn block64(h: u64, input: [f64], mut output: [f64]) -> i32 = "ov3_block64"
+    fn key(h: u64, input: [f32], aux: [f32], mut output: [f32]) -> i32 = "ov3_key"
+    fn key64(h: u64, input: [f64], aux: [f64], mut output: [f64]) -> i32 = "ov3_key64"
+    fn flush(h: u64) -> i32 = "ov3_flush"
+    fn save(h: u64, mut out: [u8]) -> i32 = "ov3_save"
+    fn sync_initial(h: u64) -> i32 = "ov3_sync_initial"
+    fn restore(h: u64, data: [u8]) -> i32 = "ov3_restore"
+    fn destroy(h: u64) = "ov3_close"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { Path, Module, Class, Ambiguous, Instance, Layout, Shape, Edit, Render, NonFinite, Pending, State }
+
+pub linear struct Instance {
+    priv handle: u64
+    priv maximum: u32
+    priv rate: u32
+    priv synth: bool
+    priv wide: bool
+    priv layout: Layout
+    priv cid: [u8; 16]
+}
+
+pub fn Instance.close(move inst: Instance) needs { Bridge } {
+    let Instance { handle, .. } = move inst
+    Bridge.destroy(handle)
+
+}
+
+pub fn Instance.latency(inst: Instance) -> u32 needs { Bridge } {
+    Bridge.latency(inst.handle)
+}
+
+/// Queue a normalized control point at offset zero of the next real block.
+pub fn Instance.edit(mut inst: Instance, id: u32, value: f64) needs { Bridge } fails { Error } {
+    inst.curve(id, [Point { offset: 0, value }])?
+}
+
+pub fn Instance.process(mut inst: Instance, input: [f32], mut output: [f32])
+    needs { Bridge } fails { Error } {
+    if !shape(inst, input.len(), 0, output.len(), false) { fail Error.Shape }
+    for x in input { if !x.is_finite() { fail Error.NonFinite } }
+    if Bridge.block(inst.handle, input, mut output) != 0 { fail Error.Render }
+    for x in output { if !x.is_finite() { fail Error.NonFinite } }
+    Bridge.uncue(inst.handle)
+}
+
+@derive(Copy)
+pub enum Kind { Audio, Controller, Other }
+
+pub struct Class {
+    pub cid: [u8; 16]
+    pub kind: Kind
+    pub category: Vec<u8>
+    pub name: Vec<u8>
+    pub tags: Vec<u8>
+    pub flags: u32
+}
+
+pub struct Parameter {
+    pub id: u32
+    pub bypass: bool
+    pub read_only: bool
+    pub steps: i32
+    pub initial: f64
+    pub title_utf16: Vec<u16>
+    pub flags: u32
+    pub unit_id: i32
+    priv long_name: str
+    priv short_name: str
+    priv units: str
+}
+
+priv fn absolute(b: [u8], windows: bool) -> bool {
+    if b.len() < 2 || b.len() > 4095 { return false }
+    for c in b { if c == 0 { return false } }
+    if !windows { return b[0] == 47 }
+    if b.len() < 4 || b[1] != 58 || (b[2] != 47 && b[2] != 92) { return false }
+    (b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122)
+}
+
+priv fn open(path: str) -> u64 needs { Bridge } fails { Error } {
+    let bytes = std.bytes.of_str(path)
+    if !absolute(bytes, Bridge.windows_target() != 0) { fail Error.Path }
+    let h = Bridge.new_module(bytes)
+    if h == 0 { fail Error.Module }
+    h
+}
+
+priv fn enumerate(handle: u64) -> Vec<Class> needs { Bridge } fails { Error } {
+    let count = Bridge.count(handle)
+    if count < 1 || count > 4096 { fail Error.Class }
+    let classes: Vec<Class> = []
+    for i in 0..count.to_u64() {
+        let info = [0u8; 372]
+        if Bridge.class_at(handle, i.to_i32(), mut info) != 0 { fail Error.Class }
+        let cid = [0u8; 16]
+        for j in 0..16 { cid[j] = info[j] }
+        let kind = if std.bytes.cmp(info[16..35], b"Audio Module Class\x00") == .Equal {
+            Kind.Audio
+        } else if std.bytes.cmp(info[16..43], b"Component Controller Class\x00") == .Equal {
+            Kind.Controller
+        } else { Kind.Other }
+        let name: Vec<u8> = []
+        let wide = utf16(info[112..240])
+        let encoded = std.bytes.of_str(wide)
+        let raw = if wide == "" { info[48..112] } else { encoded[..] }
+        for b in raw {
+            if b == 0 { break }
+            name.push(b)
+        }
+        let category: Vec<u8> = []
+        for b in info[16..48] {
+            if b == 0 { break }
+            category.push(b)
+        }
+        let tags: Vec<u8> = []
+        for b in info[240..368] {
+            if b == 0 { break }
+            tags.push(b)
+        }
+        classes.push(Class { cid, kind, category: move category, name: move name, tags: move tags, flags: std.bytes.load_u32_le(info, 368) })
+    }
+    classes
+}
+
+/// Execute the bundle entry point and enumerate every factory class, including companions.
+pub fn scan(path: str) -> Vec<Class> needs { Bridge } fails { Error } {
+    let handle = open(path)?
+    defer Bridge.destroy(handle)
+    enumerate(handle)?
+}
+
+priv fn construct(path: str, cid: [u8; 16], rate: u32, maximum: u32, state: [u8], synth: bool, wide: bool, layout: Layout) -> Instance
+    needs { Bridge } fails { Error } {
+    if cid == [0u8; 16] { fail Error.Class }
+    if layout.main < 1 || layout.main > 2 || layout.key > 2 || (synth && layout.key != 0) { fail Error.Layout }
+    if rate < 8000 || rate > 384000 || maximum == 0 || maximum > 65536 { fail Error.Shape }
+    let handle = open(path)?
+    errdefer Bridge.destroy(handle)
+    select(handle, cid)?
+    if Bridge.create(handle, cid) != 0 || Bridge.controller(handle) != 0 { fail Error.Instance }
+    if state.len() == 0 && Bridge.sync_initial(handle) != 0 { fail Error.State }
+    if state.len() > 0 && Bridge.restore(handle, state) != 0 { fail Error.State }
+    if Bridge.prepare(handle, rate, maximum, if synth { 1 } else { 0 }, if wide { 1 } else { 0 }, layout.main, layout.key) != 0 { fail Error.Layout }
+    Instance { handle, maximum, rate, cid, synth, wide, layout }
+}
+
+pub fn Instance.parameters(inst: Instance) -> Vec<Parameter> needs { Bridge } fails { Error } {
+    let count = Bridge.param_count(inst.handle)
+    if count < 0 || count > 65536 { fail Error.Edit }
+    let result: Vec<Parameter> = []
+    for i in 0..count.to_u64() {
+        let data = [0u8; 792]
+        if Bridge.param(inst.handle, i.to_i32(), mut data) != 0 { fail Error.Edit }
+        let flags = std.bytes.load_u32_le(data, 4)
+        let title: Vec<u16> = []
+        for j in 0..128 {
+            let c = std.bytes.load_u16_le(data, 20+2*j)
+            if c == 0 { break }
+            title.push(c)
+        }
+        result.push(Parameter {
+            id: std.bytes.load_u32_le(data, 0), bypass: (flags & 65536) != 0,
+            read_only: (flags & 2) != 0, steps: std.bytes.load_i32_le(data, 8),
+            initial: std.f64.from_bits(std.bytes.load_u64_le(data, 12)), title_utf16: move title,
+            flags, unit_id: std.bytes.load_i32_le(data, 788), long_name: utf16(data[20..276]),
+            short_name: utf16(data[276..532]), units: utf16(data[532..788])
+        })
+    }
+    result
+}
+
+/// Host dry/wet audition. Keep processing while listening dry so delay lines
+/// keep their history. For reported latency, align a separate dry path instead.
+pub fn Instance.monitor(mut inst: Instance, input: [f32], mut output: [f32], wet: f32)
+    needs { Bridge } fails { Error } {
+    if !(wet >= 0.0 && wet <= 1.0) || inst.latency() != 0 { fail Error.Shape }
+    inst.process(input, mut output)?
+    if wet == 1.0 { return }
+    for i in 0..output.len() {
+        output[i] = if wet == 0.0 { input[i] } else { input[i] * (1.0 - wet) + output[i] * wet }
+    }
+}

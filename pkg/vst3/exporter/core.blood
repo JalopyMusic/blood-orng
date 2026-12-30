@@ -1,0 +1,75 @@
+namespace orng.vst3
+
+@derive(Copy)
+pub enum Kind { Effect, Instrument, Keyed }
+
+@derive(Copy)
+pub struct Pair {
+    pub processor: [u8; 16]
+    pub controller: [u8; 16]
+}
+
+@derive(Copy, Eq, Show)
+pub enum InvalidClass { Empty, Collision }
+
+pub fn bind(processor: [u8; 16], controller: [u8; 16]) -> Pair fails { InvalidClass } {
+    if processor == [0u8; 16] || controller == [0u8; 16] { fail InvalidClass.Empty }
+    if processor == controller { fail InvalidClass.Collision }
+    Pair { processor, controller }
+}
+
+priv fn label(s: [u8]) -> bool {
+    if s.len() == 0 || s.len() > 63 { return false }
+    for c in s {
+        if c < 32 || c > 126 { return false }
+    }
+    true
+}
+
+/// Factory metadata shared with the native vtable. ASCII names in 64-byte slots.
+pub fn describe(mut out: [u8], kind: Kind, name: [u8], control: [u8],
+                processor: [u8; 16], controller: [u8; 16]) -> i32 {
+    if out.len() != 161 || !label(name) || !label(control) { return 0 }
+    if (try bind(processor, controller)) is .Err(_) { return 0 }
+    for i in 0..out.len() { out[i] = 0 }
+    for i in 0..16 {
+        out[i] = processor[i]
+        out[i + 16] = controller[i]
+    }
+    for i in 0..name.len() { out[i + 32] = name[i] }
+    for i in 0..control.len() { out[i + 96] = control[i] }
+    if kind is .Instrument { out[160] = 1 }
+    if kind is .Keyed { out[160] = 2 }
+    1
+}
+
+priv fn unit(v: f64) -> bool { v >= 0.0 && v <= 1.0 }
+priv fn switch_value(v: f64) -> f64 { if v >= 0.5 { 1.0 } else { 0.0 } }
+
+/// Control thread. Reject bad packets before touching either parameter.
+pub fn packet(cid: [u8; 16], mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    if values.len() < 2 || data.len() != 40 || cid == [0u8; 16] { return 0 }
+    if save == 1 {
+        if !unit(values[0]) || !unit(values[1]) { return 0 }
+        for i in 0..16 { data[i] = cid[i] }
+        put(mut data, 16, 1, 4)
+        put(mut data, 20, values[0].to_bits(), 8)
+        put(mut data, 28, switch_value(values[1]).to_bits(), 8)
+        let sum = std.hash.crc32c(data[..36])
+        put(mut data, 36, sum.to_u64(), 4)
+        return 1
+    }
+    if save != 0 || std.bytes.cmp(data[..16], cid) != .Equal ||
+        std.bytes.load_u32_le(data, 16) != 1 ||
+        std.bytes.load_u32_le(data, 36) != std.hash.crc32c(data[..36]) { return 0 }
+    let level = std.f64.from_bits(std.bytes.load_u64_le(data, 20))
+    let bypass = std.f64.from_bits(std.bytes.load_u64_le(data, 28))
+    if !unit(level) || !unit(bypass) { return 0 }
+    values[0] = level
+    values[1] = switch_value(bypass)
+    1
+}
+
+priv fn put(mut dst: [u8], at: u64, x: u64, count: u64) {
+    for i in 0..count { dst[at+i] = ((x >> (i*8).to_u8()) & 255).to_u8() }
+}

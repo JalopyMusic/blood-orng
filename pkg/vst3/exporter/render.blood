@@ -1,0 +1,116 @@
+namespace orng.vst3
+
+@derive(Copy)
+pub struct Frame {
+    pub offset: u64
+    pub left: f64
+    pub right: f64
+    pub rate: f64
+    pub value: f64
+}
+
+@derive(Copy)
+pub struct Stereo { pub left: f64, pub right: f64 }
+
+// At either endpoint the unselected signal may be invalid. Multiplying
+// it by zero would still contaminate the output. Keep ticking both paths.
+priv fn blend_bypass(wet: f64, dry: f64, amount: f64) -> f64 {
+    if amount == 0.0 { return wet }
+    if amount == 1.0 { return dry }
+    wet * (1.0 - amount) + dry * amount
+}
+
+priv fn integer(x: f64, lo: f64, hi: f64) -> bool {
+    x >= lo && x <= hi && x == x.floor()
+}
+
+// Each point is [offset, value]. A note adds pitch, channel, key and tuning.
+// A negative value means key-up. Equal offsets retain host order.
+priv fn valid(xs: [f64], frames: u64, width: u64) -> bool {
+    if xs.len() % width != 0 { return false }
+    let last = 0.0
+    let end = if frames == 0 { 0.0 } else { (frames - 1).to_f64() }
+    let i = 0u64
+    while i < xs.len() {
+        if !integer(xs[i], last, end) { return false }
+        if width == 2 {
+            if !unit(xs[i + 1]) { return false }
+        } else {
+            if frames == 0 || !(unit(xs[i+1]) || xs[i+1] == -1.0) ||
+                !integer(xs[i+2], 0.0, 127.0) || !integer(xs[i+3], 0.0, 15.0) ||
+                !integer(xs[i+4], -2147483648.0, 2147483647.0) ||
+                !(xs[i+5] >= -12000.0 && xs[i+5] <= 12000.0) { return false }
+        }
+        last = xs[i]
+        i = i + width
+    }
+    true
+}
+
+/// Interpolate from the previous sample (-1) up to each point, inclusive.
+/// Bypass is stepped, with a separate 32-sample dry/wet transition.
+pub fn render(mut state: [f64], mut io: [f64], rate: f64, points: [f64],
+              bypass: [f64], notes: [f64],
+              tick: |mut [f64], Frame, [f64]| -> Stereo) -> i32 {
+    render_aligned(mut state, mut io, rate, points, bypass, notes, 0,
+        |mut scratch, f, _dry, events| tick(mut scratch, f, events))
+}
+
+/// A fixed lookahead. Report the same delay with orng_latency. The callback
+/// sees current side information in Frame and the delayed main in Stereo.
+/// State uses three control words, then 1+2*delay words when delay is nonzero.
+/// Keep delay fixed between processing starts. Empty blocks never advance it.
+pub fn render_aligned(mut state: [f64], mut io: [f64], rate: f64, points: [f64],
+                      bypass: [f64], notes: [f64], delay: u32,
+                      tick: |mut [f64], Frame, Stereo, [f64]| -> Stereo) -> i32 {
+    let width = delay.to_u64()
+    let base = if width == 0 { 3u64 } else { 4 + 2*width }
+    if state.len() < base || (width != 0 && !integer(state[3], 0.0, (width-1).to_f64())) { return 0 }
+    let frames = io.len() / 2
+    if !unit(state[0]) || !unit(state[1]) || !unit(state[2]) || io.len() % 2 != 0 || !(rate > 0.0 && rate.is_finite()) ||
+        !valid(points, frames, 2) || !valid(bypass, frames, 2) || !valid(notes, frames, 6) { return 0 }
+    if frames == 0 {
+        if points.len() > 0 { state[0] = points[points.len()-1] }
+        if bypass.len() > 0 { state[1] = bypass[bypass.len()-1] }
+        if bypass.len() > 0 { state[2] = if state[1] >= 0.5 { 1.0 } else { 0.0 } }
+        return 1
+    }
+    let p = 0u64
+    let b = 0u64
+    let n = 0u64
+    for i in 0..frames {
+        let at = i.to_f64()
+        if p < points.len() {
+            if points[p] == at {
+                while p < points.len() && points[p] == at {
+                    state[0] = points[p+1]
+                    p = p + 2
+                }
+            } else {
+                state[0] = state[0] + (points[p+1] - state[0]) / (points[p] - at + 1.0)
+            }
+        }
+        while b < bypass.len() && bypass[b] == at {
+            state[1] = bypass[b+1]
+            b = b + 2
+        }
+        let first = n
+        while n < notes.len() && notes[n] == at { n = n + 6 }
+        let dry = if state[1] >= 0.5 { 1.0 } else { 0.0 }
+        state[2] = state[2] + (dry - state[2]).clamp(-0.03125, 0.03125)
+        let f = Frame { offset: i, left: io[i*2], right: io[i*2+1], rate, value: state[0] }
+        let tap = if width == 0 { Stereo { left: f.left, right: f.right } } else {
+            let read = state[3].to_u64()
+            let j = 4 + 2*read
+            let pair = Stereo { left: state[j], right: state[j+1] }
+            state[j] = f.left
+            state[j+1] = f.right
+            state[3] = ((read+1)%width).to_f64()
+            pair
+        }
+        let wet = tick(mut state[base..], f, tap, notes[first..n])
+        io[i*2] = blend_bypass(wet.left, tap.left, state[2])
+        io[i*2+1] = blend_bypass(wet.right, tap.right, state[2])
+    }
+    1
+}

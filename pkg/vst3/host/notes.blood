@@ -1,0 +1,58 @@
+namespace orng.vst3host
+
+/// Offset counts frames from this block. Set release to 1 for note-off.
+/// Tuning is in cents. Keep IDs unique for overlapping notes on a channel.
+@repr(C) @derive(Copy)
+pub struct Note {
+    pub offset: i32
+    pub id: i32
+    pub channel: i16
+    pub pitch: i16
+    pub tuning: f32
+    pub velocity: f32
+    pub release: u32
+}
+
+pub fn instrument(path: str, cid: [u8; 16], rate: u32, maximum: u32) -> Instance
+    needs { Bridge } fails { Error } {
+    construct(path, cid, rate, maximum, [], true, false, stereo())?
+}
+
+pub fn resume_instrument(path: str, cid: [u8; 16], rate: u32, maximum: u32, data: [u8]) -> Instance
+    needs { Bridge } fails { Error } {
+    construct(path, cid, rate, maximum, body(cid, data)?, true, false, stereo())?
+}
+
+fn valid(notes: [Note], frames: u64) -> bool {
+    if notes.len() > 65536 { return false }
+    let previous = 0i32
+    for n in notes {
+        if n.offset < previous || n.offset.to_u64() >= frames ||
+           n.channel < 0 || n.channel > 15 || n.pitch < 0 || n.pitch > 127 ||
+           n.id < -1 || n.release > 1 || !n.tuning.is_finite() ||
+           !(n.velocity >= 0.0 && n.velocity <= 1.0) { return false }
+        previous = n.offset
+    }
+    true
+}
+
+/// A block belongs to one instance. Invalid events do not advance its clock.
+pub fn Instance.play(mut inst: Instance, notes: [Note], mut output: [f32])
+    needs { Bridge } fails { Error } {
+    let frames = output.len()/inst.layout.main.to_u64()
+    if inst.wide || frames < Bridge.required(inst.handle).to_u64() || !inst.synth || frames == 0 || frames > inst.maximum.to_u64() ||
+        output.len()%inst.layout.main.to_u64() != 0 || !valid(notes, frames) { fail Error.Shape }
+    if Bridge.play(inst.handle, notes, mut output) != 0 { fail Error.Render }
+    for x in output { if !x.is_finite() { fail Error.NonFinite } }
+    Bridge.uncue(inst.handle)
+}
+
+test "host checks event order, right edge and host ID range" {
+    let a = Note { offset: 1, id: 12, channel: 0, pitch: 60, tuning: 0.0, velocity: 0.75, release: 0 }
+    let b = a
+    b.offset = 2
+    b.release = 1
+    assert valid([a, b], 3) && !valid([a, b], 2) && !valid([b, a], 3)
+    b.id = -1000
+    assert !valid([b], 3)
+}

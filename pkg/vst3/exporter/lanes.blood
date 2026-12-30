@@ -1,0 +1,78 @@
+namespace orng.vst3
+
+// One triple per declared ID. The first two entries are an offset and
+// scalar count in the block's point buffer. The final entry is 0 (ramp),
+// 1 (switch), or 2 (the bypass switch).
+pub fn render_many(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+                   ranges: [u32], points: [f64], notes: [f64],
+                   tick: |mut [f64], Frame, [f64], [f64]| -> Stereo) -> i32 {
+    render_many_with_bypass(mut state, mut io, rate, mut values, ranges, points, notes, 32, tick)
+}
+
+/// Use a fixed positive number of frames for the entire processor lifetime.
+/// Initialize state to zero. Reversing the switch retraces the fade in place.
+pub fn render_many_with_bypass(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+                   ranges: [u32], points: [f64], notes: [f64],
+                   bypass_frames: u32, tick: |mut [f64], Frame, [f64], [f64]| -> Stereo) -> i32 {
+    if bypass_frames == 0 { return 0 }
+    let frames = io.len()/2
+    let count = values.len()
+    if state.len() < 1 || !unit(state[0]) || io.len()%2 != 0 || !rate.is_finite() || rate <= 0.0 ||
+        count < 2 || count > 32 || ranges.len() != count*3 || !valid(notes, frames, 6) { return 0 }
+    let pos = [0u64; 32]
+    let end = [0u64; 32]
+    let bypass = count
+    for j in 0..count {
+        pos[j] = ranges[3*j].to_u64()
+        end[j] = pos[j]+ranges[3*j+1].to_u64()
+        let kind = ranges[3*j+2]
+        if kind > 2 || !unit(values[j]) || end[j] > points.len() ||
+           !valid(points[pos[j]..end[j]], frames, 2) { return 0 }
+        if kind == 2 {
+            if bypass != count { return 0 }
+            bypass = j
+        }
+    }
+    if bypass == count { return 0 }
+    let length = bypass_frames.to_f64()
+    // Recover the integer position once per block. Avoid accumulated rounding
+    // error leaving the inactive path connected at either endpoint.
+    let position = (state[0] * length + 0.5).floor()
+    let n = 0u64
+    let steps = if frames == 0 { 1u64 } else { frames }
+    for i in 0..steps {
+        let at = i.to_f64()
+        for j in 0..count {
+            if pos[j] >= end[j] { continue }
+            if points[pos[j]] == at {
+                while pos[j] < end[j] && points[pos[j]] == at {
+                    let x = points[pos[j]+1]
+                    values[j] = if ranges[3*j+2] == 0 { x } else if x >= 0.5 { 1.0 } else { 0.0 }
+                    pos[j] += 2
+                }
+            } else if ranges[3*j+2] == 0 {
+                values[j] += (points[pos[j]+1] - values[j])/(points[pos[j]] - at + 1.0)
+            }
+        }
+        let target = if values[bypass] >= 0.5 { 1.0 } else { 0.0 }
+        if frames == 0 {
+            if ranges[3*bypass+1] != 0 { state[0] = target }
+            return 1
+        }
+        let first = n
+        while n < notes.len() && notes[n] == at { n += 6 }
+        if bypass_frames == 32 {
+            // Preserve the original path even for a fractional initial state.
+            state[0] += (target - state[0]).clamp(-0.03125, 0.03125)
+        } else {
+            position += (target * length - position).clamp(-1.0, 1.0)
+            state[0] = position / length
+        }
+        let dry = state[0]
+        let f = Frame { offset: i, left: io[2*i], right: io[2*i+1], rate, value: values[0] }
+        let wet = tick(mut state[1..], f, values, notes[first..n])
+        io[2*i] = blend_bypass(wet.left, f.left, dry)
+        io[2*i+1] = blend_bypass(wet.right, f.right, dry)
+    }
+    1
+}

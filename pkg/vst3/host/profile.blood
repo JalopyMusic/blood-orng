@@ -1,0 +1,123 @@
+namespace orng.vst3host
+
+pub struct Port {
+    pub event: bool
+    pub input: bool
+    pub index: i32
+    pub channels: i32
+    /// Steinberg speaker mask. Zero on event buses.
+    pub speakers: u64
+    pub auxiliary: bool
+    pub default_active: bool
+    pub control_voltage: bool
+    priv name: str
+}
+
+pub fn Port.title(port: Port) -> str { port.name.clone() }
+
+pub struct Profile {
+    pub controller: [u8; 16]
+    pub supports_f32: bool
+    pub supports_f64: bool
+    pub audio_inputs: i32
+    pub audio_outputs: i32
+    pub note_inputs: i32
+    pub note_outputs: i32
+    pub ports: Vec<Port>
+    priv instrument: bool
+}
+
+/// Require the factory tag as well as a note input and audio output.
+pub fn Profile.is_instrument(profile: Profile) -> bool {
+    profile.instrument && profile.note_inputs > 0 && profile.audio_outputs > 0
+}
+
+fn utf16(bytes: [u8]) -> str {
+    let i = 0u64
+    let result = ""
+    while i+1 < bytes.len() {
+        let code = std.bytes.load_u16_le(bytes, i).to_u32()
+        i += 2
+        if code == 0 { break }
+        if code >= 0xd800 && code <= 0xdbff && i+1 < bytes.len() {
+            let lo = std.bytes.load_u16_le(bytes, i).to_u32()
+            if lo >= 0xdc00 && lo <= 0xdfff {
+                code = 0x10000 + (code-0xd800)*1024 + lo-0xdc00
+                i += 2
+            }
+        }
+        if code >= 0xd800 && code <= 0xdfff { code = 0xfffd }
+        std.text.push(mut result, std.text.from_scalar(code))
+    }
+    result
+}
+
+priv fn instrument_tag(tags: [u8]) -> bool {
+    let start = 0u64
+    for i in 0..tags.len()+1 {
+        if i == tags.len() || tags[i] == 124 {
+            if std.bytes.cmp(tags[start..i], b"Instrument") == .Equal { return true }
+            start = i+1
+        }
+    }
+    false
+}
+
+/// Inspect default buses before setup. The guest has not been activated or
+/// asked to switch layouts. Zero controller ID means no separate ID reported.
+pub fn profile(path: str, cid: [u8; 16]) -> Profile needs { Bridge } fails { Error } {
+    let h = open(path)?
+    defer Bridge.destroy(h)
+    let tagged = select(h, cid)?
+    if Bridge.create(h, cid) != 0 { fail Error.Instance }
+    let data = [0u8; 18]
+    if Bridge.details(h, mut data) != 0 { fail Error.Instance }
+    let controller = [0u8; 16]
+    for i in 0..16 { controller[i] = data[i] }
+    let counts = [0i32; 4]
+    let ports: Vec<Port> = []
+    for kind in 0..4 {
+        let media = (kind/2).to_i32()
+        let dir = (kind%2).to_i32()
+        let count = Bridge.buses(h, media, dir)
+        if count < 0 || count > 256 { fail Error.Layout }
+        counts[kind] = count
+        for j in 0..count.to_u64() {
+            let info = [0u8; 284]
+            if Bridge.bus(h, media, dir, j.to_i32(), mut info) != 0 ||
+                std.bytes.load_i32_le(info, 0) != media ||
+                std.bytes.load_i32_le(info, 4) != dir { fail Error.Layout }
+            let channels = std.bytes.load_i32_le(info, 8)
+            let role = std.bytes.load_i32_le(info, 268)
+            let flags = std.bytes.load_u32_le(info, 272)
+            if channels < 0 || (role != 0 && role != 1) { fail Error.Layout }
+            ports.push(Port {
+                event: media == 1, input: dir == 0, index: j.to_i32(), channels,
+                speakers: std.bytes.load_u64_le(info, 276), auxiliary: role == 1, default_active: flags & 1 != 0,
+                control_voltage: flags & 2 != 0, name: utf16(info[12..268])
+            })
+        }
+    }
+    Profile {
+        controller, supports_f32: data[16] != 0, supports_f64: data[17] != 0,
+        audio_inputs: counts[0], audio_outputs: counts[1], note_inputs: counts[2],
+        note_outputs: counts[3], ports: move ports, instrument: tagged
+    }
+}
+
+fn select(handle: u64, cid: [u8; 16]) -> bool needs { Bridge } fails { Error } {
+    if cid == [0u8; 16] { fail Error.Class }
+    let tagged = false
+    let classes = enumerate(handle)?
+    let found = false
+    for c in classes {
+        if c.cid == cid {
+            if found { fail Error.Ambiguous }
+            if !(c.kind is .Audio) { fail Error.Class }
+            found = true
+            tagged = instrument_tag(c.tags)
+        }
+    }
+    if !found { fail Error.Class }
+    tagged
+}

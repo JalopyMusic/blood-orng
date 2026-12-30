@@ -1,0 +1,46 @@
+namespace dualgain
+
+// Permanent class identities. Give each new product its own pair.
+const PROCESSOR: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x44\xc7\x35\x80"
+const CONTROLLER: [u8; 16] = b"\x85\x54\x74\x2a\x58\xd1\x43\x0a\x99\xe3\x68\x98\xb8\xd7\x93\x14"
+
+// Host display only. The DSP and saved normalized values keep full precision.
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.control(100, "Left", 0.5),
+    orng.vst3.control(101, "Right", 0.5),
+    orng.vst3.toggle(102, "Bypass", true)
+]
+
+// The host supplies normalized values. At the midpoint, gain is one.
+fn stereo(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    orng.vst3.Stereo { left: f.left * (2.0 * p[0]), right: f.right * (2.0 * p[1]) }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Effect, b"Dual Gain", b"Left", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 {
+    orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out)
+}
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.parameter_text(DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}
