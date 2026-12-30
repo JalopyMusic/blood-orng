@@ -68,6 +68,9 @@ if has orng_tail; then tail=true; fi
 if has orng_gesture; then
     echo "The window of $pkg is not in the Audio Unit yet. The host shows its own controls." >&2
 fi
+if has orng_doc_size; then
+    echo "The Audio Unit of $pkg saves its controls only. Its own data, a recording for one, would be lost there. The VST3 saves both." >&2
+fi
 # Plug-in and edge become one Blood image, so there is one Blood runtime in it.
 # Blood builds what a workspace names and takes no links to packages, so the build
 # works on a copy of this workspace with one small package added: `orng_wrap` holds the

@@ -49,7 +49,8 @@ if test "${1:-}" = --window; then part window sh tests/window/run.sh "$logs/wind
 if test -n "$mode" && test "$(cat "$logs/build.result")" = ok && test "$(cat "$logs/listen.result")" = ok; then
     part mac sh tests/mac/prepare.sh "$logs/transfer"
 fi
-if test "${1:-}" = --au; then part au sh tests/au/run.sh "$logs/au"; fi
+if test "${1:-}" = --au; then part au sh tests/au/run.sh "$logs/au"
+elif test -n "$mode"; then part au sh au.sh; fi
 wait
 part checks sh checks/run.sh
 wait
