@@ -86,6 +86,7 @@ elif test -n "$vst"; then
     echo "  Music programs found here, not opened: $(line "$vst"). They load VST3. To put it there, with the program closed:"
     echo "    mkdir -p \"\$HOME/$folder\" && cp -R \"$bundle\" \"\$HOME/$folder/\""
     echo "    Ask your person before you do that."
+    case "$vst" in *REAPER*) echo "    If REAPER does not list it after a restart: Preferences > Plug-ins > VST > Re-scan > Re-scan VST paths for new/modified plug-ins. Still missing: Clear cache and re-scan, in the same menu." ;; esac
 else
     echo "  No music program that loads VST3 was found in the usual places."
 fi
