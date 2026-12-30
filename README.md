@@ -1,4 +1,6 @@
-# ORNG • Make a VST3 audio plug-in on Mac or Linux
+# Blood ORNG • Make a VST3 audio plug-in on Mac or Linux
+
+Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-ins in the Blood language. Try it in your browser at https://bloodorng.com.
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
@@ -62,7 +64,7 @@ On Apple silicon, `sh check.sh` builds universal plug-ins and prints a transfer 
 
 ## Build and reopen the VST3 on Linux
 
-Use Git, Clang 16 or newer, LLD and the standard C development files. On Debian or Ubuntu that is `sudo apt install git curl clang lld libc6-dev`. These commands download Blood 0.0.28 for x86_64 or arm64, check its SHA-256 and unpack it in a new directory.
+Use Git, Clang 16 or newer, LLD and the standard C development files. On Ubuntu 24.04 or newer that is `sudo apt install git curl clang lld libc6-dev`. These commands download Blood 0.0.28 for x86_64 or arm64, check its SHA-256 and unpack it in a new directory.
 
 ```sh
 kit="$HOME/blood-0.0.28"

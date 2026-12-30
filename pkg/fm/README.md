@@ -79,7 +79,7 @@ path. A shared linear decimator after summation keeps the same impulse
 centre at 44 frames. Summing in a different order can change rounding.
 For individual outputs, panning or independent patches use separate voices.
 
-The bank keeps packed state across calls. The example prints the actual
+The bank keeps packed state across calls. [`checks/fmcarry`](../../checks/fmcarry) prints the actual
 Bank and Voice storage sizes for the target. Rendering uses a fixed 512-value
 mix buffer on the stack plus local state. No worker thread or lookahead is
 required. Measure in the intended host with its actual block size and event

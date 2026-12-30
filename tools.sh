@@ -18,7 +18,7 @@ done
 if test "$(uname -s)" = Linux; then
     for part in clang ld.lld; do
         if ! command -v "$part" >/dev/null; then
-            echo "Cannot find $part. Install Clang 16 or newer and LLD, on Debian or Ubuntu with: sudo apt install clang lld" >&2
+            echo "Cannot find $part. Install Clang 16 or newer and LLD, on Ubuntu 24.04 or newer with: sudo apt install clang lld" >&2
             exit 2
         fi
     done

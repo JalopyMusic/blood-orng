@@ -1,4 +1,4 @@
-# Make a VST3 audio plug-in with ORNG
+# Make a VST3 audio plug-in with Blood ORNG
 
 Read [README.md](README.md) and `blood guide style`. Use the whole Blood 0.0.28 release directory on PATH. Run the README workspace checks sequentially. Keep all package members under one workspace and use only the declared FFI. The lockfile needs no downloads.
 
