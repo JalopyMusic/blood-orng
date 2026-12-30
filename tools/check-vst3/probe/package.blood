@@ -1,0 +1,5 @@
+Package {
+    name: "acceptance"
+    entry: "acceptance.main"
+    deps: [Dep { name: "orng.vst3host", allow_ffi: true }]
+}

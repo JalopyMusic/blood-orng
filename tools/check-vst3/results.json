@@ -1,0 +1,137 @@
+{
+  "linux": {
+    "system": "Linux 6.18.58.1-microsoft-standard-WSL2 x86_64",
+    "blood": "blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)",
+    "host": "host 7.86/linux-x86_64 Dummy Audio",
+    "tools_sha256": {
+      "validator": "334b42125a21287b15026004f41df8b11e366b5c100aa6cb1818383350ed22c9",
+      "pluginval": "d3d342ea92293b0699a5c983937211e3faf2b0f38145b31cb8d78424a25e10ba",
+      "reaper": "5a3e7719e21f1f29c18aabae13ea683108e1ffdfbbbbbe70f39590b340d44482",
+      "blood": "988ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10"
+    },
+    "bundles": {
+      "dualgain": {
+        "binary_sha256": "e5a4c3e2b3843d2142634560c67244cd4896af5206e468dfa1a5b11a93c2ce21",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "f36eb6a265e9faf845d259053aed6df95a25bc8c491b4f62f105f79713dfbb93",
+          "automation": "3f87ef82d4c60c9925244fd94eb680c49b8ba8001054a0ec4189e56bd829169b"
+        }
+      },
+      "glint": {
+        "binary_sha256": "24ad6a851023bb9430935aca18885a6595d50de6ea722f47c42c60df2c73f606",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "0bf3b914860de0da64bfa09b1eda7087899053f84bce1262e9caeeb6e7e5fc08",
+          "automation": "0ab77127a9f2de13150dc30e54faa3b86bf74934ef69e04b91c0edf29d2349f6"
+        }
+      },
+      "stairwell": {
+        "binary_sha256": "d7e23d91892e4f0829c0c44888f0e81bca4f714dc48931aa27c95c3f2fdf6cf3",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "2a4d8ebb2a3ffb3dbc6e1e7f637f99fcb5d56ee7f21db43146c9ff1d72fecc74",
+          "automation": "d69f951025367def765d61f69276a5b27db8eefd9c945cbfc3702e1682343ce0"
+        }
+      },
+      "silent": {
+        "binary_sha256": "dda10ef82c161839ab1f154e959a685860665ea9951f91f98e07f25fcee5f20d",
+        "checks": {
+          "ORNG": "FAIL",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "SKIP"
+        }
+      },
+      "adelay": {
+        "binary_sha256": "23d2979779e340f287962046f93e38b32f1cd2ce28c1ab454db526ba3b7240d8",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "c78f9064714c170222922d4dbd15cde8f18062ca592e3012f81673d24db56976",
+          "automation": "dba9f8c5b9d17369c52b1aa49f01566e8e970c59a14eaa1e90b0e7ea4a1103ca"
+        }
+      }
+    }
+  },
+  "mac": {
+    "system": "macOS 15.7.7 arm64",
+    "blood": "blood 0.0.28 (#43475fb3, store vintage #b6a0044a)",
+    "host": "host 7.86/macOS-arm64 Dummy Audio",
+    "tools_sha256": {
+      "validator": "c8756b18c3083560ca249ca36baa3da952645075a4406a0fb3b9fc8e91fbc96b",
+      "pluginval": "32ec60efb9f8161f0b840103f9bd98fa455cd86ec59eb2803133b4382fa4425c",
+      "reaper": "9bb04baf6b8468eebe97d5c27d58ef37aefbeec9af4db89e2e5bad5680b946b0",
+      "blood": "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef"
+    },
+    "bundles": {
+      "dualgain": {
+        "binary_sha256": "15c086420cd1fda170ad42bfa258be74d3c670bcb03df5c7b96ac881ef38ede0",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "f36eb6a265e9faf845d259053aed6df95a25bc8c491b4f62f105f79713dfbb93",
+          "automation": "3f87ef82d4c60c9925244fd94eb680c49b8ba8001054a0ec4189e56bd829169b"
+        }
+      },
+      "glint": {
+        "binary_sha256": "380df9b435861ced6c4a2239c04a969d1e6802692ac75a00ad53c5697b87d08e",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "0bf3b914860de0da64bfa09b1eda7087899053f84bce1262e9caeeb6e7e5fc08",
+          "automation": "0ab77127a9f2de13150dc30e54faa3b86bf74934ef69e04b91c0edf29d2349f6"
+        }
+      },
+      "stairwell": {
+        "binary_sha256": "d701f71ab7a97ca4696f500686f3dab2fa0f40eb0cf4e19d1da27b032269f4f3",
+        "checks": {
+          "ORNG": "PASS",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "PASS"
+        },
+        "pcm_sha256": {
+          "knob": "2a4d8ebb2a3ffb3dbc6e1e7f637f99fcb5d56ee7f21db43146c9ff1d72fecc74",
+          "automation": "d69f951025367def765d61f69276a5b27db8eefd9c945cbfc3702e1682343ce0"
+        }
+      },
+      "silent": {
+        "binary_sha256": "bf25df45578f1c30e31d68c0aa432a7f1f159f835cde7ec5aacd85a50d539f64",
+        "checks": {
+          "ORNG": "FAIL",
+          "Steinberg extended": "PASS",
+          "pluginval": "PASS",
+          "REAPER": "SKIP"
+        }
+      }
+    }
+  }
+}

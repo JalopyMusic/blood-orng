@@ -1,10 +1,15 @@
 #!/bin/sh
 # sh check.sh            Everything a pull request has to pass, side by side. A minute or two.
 # sh check.sh --window   Also the Mac window with its planted faults.
+# sh check.sh --vst3 PATH   Check one trusted bundle, including REAPER if installed.
 set -eu
+if test "${1:-}" = --vst3; then
+    shift
+    exec python3 -EsB "$(dirname "$0")/tools/check-vst3/check.py" "$@"
+fi
 cd "$(dirname "$0")"
 if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --window; }; then
-    echo "Usage: sh check.sh [--window]" >&2
+    echo "Usage: sh check.sh [--window | --vst3 PATH]" >&2
     exit 2
 fi
 . ./tools.sh

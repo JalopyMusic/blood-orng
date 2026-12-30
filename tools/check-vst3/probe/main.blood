@@ -1,0 +1,94 @@
+namespace acceptance
+
+// Use the processor class the factory actually exports. A second process
+// discovers it again, then restores only the state saved by the first.
+fn hex_id(id: [u8; 16]) -> str {
+    let digits = b"0123456789ABCDEF"
+    let result = ""
+    for byte in id {
+        std.text.push(mut result, std.text.from_scalar(digits[(byte >> 4).to_u64()].to_u32()))
+        std.text.push(mut result, std.text.from_scalar(digits[(byte & 15).to_u64()].to_u32()))
+    }
+    result
+}
+
+fn render(mut fx: orng.vst3host.Instance, synth: bool) -> f64
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let input = [0.0f32; 256]
+    let output = [0.0f32; 256]
+    let onset = orng.vst3host.Note {
+        offset: 17, id: 1, channel: 0, pitch: 69, tuning: 0.0, velocity: 0.8, release: 0
+    }
+    let sum = 0.0f64
+    for block in 0..1125 {
+        if synth {
+            if block == 0 { fx.play([onset], mut output)? } else { fx.play([], mut output)? }
+        } else {
+            for frame in 0..128 {
+                let wave = if (block*128 + frame) % 218 < 109 { 0.125f32 } else { -0.125f32 }
+                input[2*frame] = wave
+                input[2*frame+1] = -0.5*wave
+            }
+            fx.process(input, mut output)?
+        }
+        for x in output { sum += x.abs().to_f64() }
+    }
+    sum
+}
+
+fn check(path: str, cid: [u8; 16], file: str, saving: bool) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge }
+    fails { std.sys.IoError, orng.vst3host.Error } {
+    let profile = orng.vst3host.profile(path, cid)?
+    let synth = profile.is_instrument()
+    let processor = hex_id(cid)
+    let controller = hex_id(profile.controller)
+    let kind = if synth { "instrument" } else { "effect" }
+    std.sys.Stdio.write_out("class $processor $controller $kind\n")?
+    let fx = if saving {
+        if synth { orng.vst3host.instrument(path, cid, 48000, 128)? }
+        else { orng.vst3host.load(path, cid, 48000, 128)? }
+    } else {
+        let state = std.sys.Fs.read(file)?
+        if synth { orng.vst3host.resume_instrument(path, cid, 48000, 128, state)? }
+        else { orng.vst3host.resume(path, cid, 48000, 128, state)? }
+    }
+    defer orng.vst3host.Instance.close(move fx)
+    for p in fx.parameters()? {
+        if p.steps != 0 || p.read_only || p.bypass || p.flags & 1 == 0 { continue }
+        let id = p.id
+        let target: f64 = if p.initial > 0.5 { 0.375 } else { 0.625 }
+        std.sys.Stdio.write_out("parameter $id $target\n")?
+        if saving { fx.edit(id, target)? }
+        else if (fx.controller_value(id)? - target).abs() > 0.00001 { return 6 }
+        let sum = render(mut fx, synth)?
+        std.sys.Stdio.write_out("absolute sample sum $sum\n")?
+        if !sum.is_finite() || sum <= 0.001 { return 5 }
+        if (fx.controller_value(id)? - target).abs() > 0.00001 { return 7 }
+        if saving {
+            let data = Vec.filled(16777240, 0u8)
+            let count = fx.save(mut data)?
+            let state: Vec<u8> = []
+            state.push_bytes(data[..count])
+            std.sys.Fs.write(file, state)?
+        }
+        return 0
+    }
+    4
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, orng.vst3host.Error } {
+    let args = std.os.args()
+    if args.len() != 3 || (args[0] != "save" && args[0] != "open") { return 2 }
+    provide { orng.vst3host.Bridge } {
+        let classes = orng.vst3host.scan(args[1])?
+        let count = 0u32
+        for item in classes { if item.kind is .Audio { count += 1 } }
+        if count != 1 { return 3 }
+        for item in classes {
+            if item.kind is .Audio { return check(args[1], item.cid, args[2], args[0] == "save")? }
+        }
+    }
+    3
+}
