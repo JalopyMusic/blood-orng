@@ -131,13 +131,26 @@ def move(source, target):
     return source.rename(target)
 
 
+def place(source, target):
+    # The host can leave the new bundle readable but locked against renaming.
+    # In that case finish a second copy out of sight, then rename it in one go.
+    try:
+        move(source, target)
+    except OSError as error:
+        if getattr(error, "winerror", None) not in (5, 32, 33) or not source.is_dir() or target.exists():
+            raise
+        copy = Path(tempfile.mkdtemp(dir=source.parent))
+        shutil.copytree(source, copy, dirs_exist_ok=True)
+        move(copy, target)
+
+
 def promote(path, folder=OUT):
     dest = folder / path.name
     previous = path.parent / ("previous-" + path.name)
     if dest.exists():
         move(dest, previous)
     try:
-        move(path, dest)
+        place(path, dest)
     except OSError:
         if previous.exists() and not dest.exists():
             move(previous, dest)
@@ -156,7 +169,7 @@ def listen(stage, dist):
     if not filecmp.cmp(folder / "save.wav", folder / "open.wav", shallow=False):
         sys.exit("The saved and reopened audio differ.")
     for plug in (glint, echo):
-        move(plug, folder / plug.name)
+        place(plug, folder / plug.name)
     promote(folder)
     print("Two processes, two block sizes, identical audio. Play build\\listen\\open.wav.")
     print("Add the build\\listen folder to your DAW's VST3 scan paths. Rescan and play Glint with MIDI.")
