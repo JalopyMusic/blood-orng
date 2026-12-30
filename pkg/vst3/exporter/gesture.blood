@@ -46,6 +46,7 @@ pub const ECHO: i32 = -7      // the host set `current`, x is 1 while an edit is
 pub const SETTLED: i32 = -8   // too much time has passed for an answer to come
 pub const SET_VALUE: i32 = -9 // direct accessibility setting, x in millionths of the range
 pub const TOGGLE: i32 = -10   // for a switch, in place of a press. No drag follows
+pub const ASKED: i32 = -11   // the edge asks the host for `current` in place of the knob. x is 1 for a begin
 priv const ESCAPE: i32 = 6
 priv const TAB: i32 = 2
 
@@ -71,6 +72,13 @@ pub fn gesture(mut dial: Dial, event: i32, x: i32, y: i32, current: f64) -> u32 
     }
     if !unit(current) { return 0 }
     if event == ECHO { return echo(mut dial, x != 0, current) }
+    if event == ASKED {
+        dial.value = current
+        if x == 0 { remember(mut dial); return 8 }
+        dial.start = current
+        if dial.heard == dial.made { forget(mut dial, current) }
+        return 8
+    }
     let action = if event == CHARACTER { cocoa_key(x) } else { event }
     if event == CHARACTER || event > 0 { dial.key = action }
     if dragging {

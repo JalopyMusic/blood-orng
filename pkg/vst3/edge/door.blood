@@ -1,0 +1,501 @@
+namespace orng.vst3edge
+
+// A plug-in that owns its whole window. It gets every event as one record and
+// answers with another: whether it used the event, what to paint and what to
+// ask the host. Its function has returned before any of that is done, so the
+// host may do what it likes in a call: run its own event loop, close the
+// window, end the plug-in. Edits that come up meanwhile wait behind the ones
+// that are running, and every begin the host took gets exactly one end.
+
+// What a view keeps for such a plug-in, in memory of its own at DOOR.
+priv const WINDOW_HANDLE: u64 = 0 // the plug-in's own value, zero when closed
+priv const SIZE_NOW: u64 = 8      // width and height in points, f64
+priv const LEAST: u64 = 24
+priv const MOST_SIZE: u64 = 40
+priv const OPENS: u64 = 56        // a bit for each control the host has begun
+priv const AGAIN: u64 = 60        // the plug-in asked for the next picture
+priv const NEW_VALUES: u64 = 64   // a bit for each control the host has set
+priv const ALL_NEW: u64 = 68
+priv const FIRST: u64 = 72        // the queue: the next edit and the place after the last
+priv const LAST: u64 = 76
+priv const FORCE: u64 = 80        // end whatever is still open
+priv const GONE: u64 = 84         // a bit for each edit that ended without the plug-in
+priv const INSIDE: u64 = 88       // the plug-in's own function is running
+priv const HOST_TOOK: u64 = 92    // a bit for each control with a new value the host took
+priv const LEFT: u64 = 96         // and for each a hand has left
+priv const QUIET: u64 = 100       // 1 + the control whose new value is the plug-in's own
+priv const REPLY: u64 = 104
+priv const REPLY_BYTES: u64 = 2064
+priv const REPLY_EDITS: u64 = 16
+priv const REPLY_PARTS: u64 = 1552
+priv const BEFORE: u64 = 2168     // the value of each control at its begin, 32 f64
+priv const QUEUE: u64 = 2424      // edits, 16 bytes each
+priv const QUEUE_ROOM: u32 = 256
+priv const KEY_SEEN: u64 = 6520   // the last key: Seen
+priv const POINTER_AT: u64 = 6544 // where the pointer was last
+priv const HANDS: u64 = 6560      // a bit for each pointer that is down
+priv const LEAVING: u64 = 6568    // the plug-in hears that everything ends now, and may still send a whole edit
+const DOOR_BYTES: u64 = 6576
+
+priv const ASKED: i32 = -11       // orng_gesture: the edge asks the host for this value. x is 1 for a begin
+priv const MOST_POINTS: i32 = 8192
+
+@repr(C) @derive(Copy) priv struct Edit { what: u32, control: i32, value: f64 }
+@repr(C) @derive(Copy) priv struct Seen { time: u64, kind: u32, native: u32, on: u32, outcome: u32 }
+@repr(C) @derive(Copy) struct Extent { w: f64, h: f64 }
+
+fn door(v: u64) -> u64 needs { std.Unsafe } { get<u64>(v + DOOR) }
+fn owns_window(u: u64) -> bool needs { std.Unsafe } { get<u32>(card(u) + HAS_OWN_WINDOW) != 0 }
+priv fn bit(i: i32) -> u32 { 1u32 << i.to_u32() }
+priv fn has_bit(at: u64, i: i32) -> bool needs { std.Unsafe } { (get<u32>(at) & bit(i)) != 0 }
+priv fn set_bit(at: u64, i: i32, on: bool) needs { std.Unsafe } {
+    put<u32>(at, if on { get<u32>(at) | bit(i) } else { get<u32>(at) & ~bit(i) })
+}
+fn door_open(v: u64, i: i32) -> bool needs { std.Unsafe } { has_bit(door(v) + OPENS, i) }
+fn door_size(v: u64) -> Extent needs { std.Unsafe } { get<Extent>(door(v) + SIZE_NOW) }
+
+/// Ask the plug-in for its window. False: it has none to show.
+fn door_make(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    if get<u64>(d + WINDOW_HANDLE) != 0 { return true }
+    let window = orng.native.Plugin.window_open(0)
+    if window == 0 { return false }
+    let s = [0i32; 6]
+    let good = orng.native.Plugin.window_size(window, mut s) != 0
+    for i in 0..2u64 { good = good && s[i+2] >= 1 && s[i+2] <= s[i] && s[i] <= s[i+4] && s[i+4] <= MOST_POINTS }
+    if !good { orng.native.Plugin.window_close(window); return false }
+    let at = [SIZE_NOW, LEAST, MOST_SIZE]
+    let known = door_size(v).w > 0.0
+    for i in 0..3u64 {
+        if i == 0 && known { continue } // attached again: the host's size counts
+        put<Extent>(d + at[i], Extent { w: s[2*i].to_f64(), h: s[2*i + 1].to_f64() })
+    }
+    put<u64>(d + WINDOW_HANDLE, window)
+    put<u32>(d + ALL_NEW, 0)
+    put<u32>(d + NEW_VALUES, 0)
+    put<u32>(d + AGAIN, 0)
+    let now = door_size(v)
+    if now.w != s[0].to_f64() || now.h != s[1].to_f64() { let _ = door_send(v, door_event(orng.native.WINDOW_RESIZED, 0)) }
+    true
+}
+/// The plug-in hears nothing more. Edits it left behind are ended by door_run.
+fn door_close(v: u64) needs { std.Unsafe, orng.native.Plugin } {
+    let window = get<u64>(door(v) + WINDOW_HANDLE)
+    put<u64>(door(v) + WINDOW_HANDLE, 0)
+    if window != 0 { orng.native.Plugin.window_close(window) }
+}
+priv fn door_event(kind: u32, time_ns: u64) -> orng.native.WindowEvent { orng.native.WindowEvent { kind, time_ns } }
+
+// Every value as it shows. A hand owns the controls it holds, not a late echo.
+priv fn door_values(u: u64, v: u64) -> [f64; 32] needs { std.Unsafe } {
+    let all = get<[f64; 32]>(u + STATE)
+    for i in 0..get<i32>(card(u) + COUNT) {
+        if door_open(v, i) { all[i.to_u64()] = get<f64>(record(v, i) + DIAL_VALUE) }
+    }
+    all
+}
+
+// One event to the plug-in. What it asks of the host only joins the queue.
+// Nothing in here calls the host.
+priv fn door_send(v: u64, what: orng.native.WindowEvent) -> bool
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    let window = get<u64>(d + WINDOW_HANDLE)
+    if what.kind == orng.native.WINDOW_CANCEL_ALL { put<u64>(d + HANDS, 0) }
+    if window == 0 || get<u32>(d + INSIDE) != 0 { return false }
+    let u = get<u64>(v + OWNER)
+    let size = door_size(v)
+    let e = orng.native.WindowEvent { width: size.w, height: size.h, ..what }
+    let values = door_values(u, v)
+    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let r = d + REPLY
+    let _ = orng.native.Native.fill(r, 0, REPLY_BYTES)
+    put<u32>(d + INSIDE, 1)
+    let understood = orng.native.Plugin.window_event(window, mut e, values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()], r)
+    put<u32>(d + INSIDE, 0)
+    if understood != 1 { return false }
+    door_reply(v, e.kind != orng.native.WINDOW_CHANGED && e.kind != orng.native.WINDOW_REFUSED && e.kind != orng.native.WINDOW_RESIZED)
+}
+// What the plug-in wants. In the answer to news its edits do not count: they would chase the host.
+priv fn door_reply(v: u64, edits: bool) -> bool needs { std.Unsafe, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    let r = d + REPLY
+    if get<u32>(r + 4) != 0 { put<u32>(d + AGAIN, 1) }
+    door_damage(v, get<u32>(r + 12), r + REPLY_PARTS)
+    let n = if edits { get<u32>(r + 8) } else { 0u32 }
+    let used = get<u32>(r) != 0 || n != 0 // an event that edits is used, or its release would not come
+    for i in 0..(if n > 96 { 96 } else { n }).to_u64() { door_queue(d, get<Edit>(r + REPLY_EDITS + 16*i)) }
+    used
+}
+priv fn door_queue(d: u64, edit: Edit) needs { std.Unsafe } {
+    let last = get<u32>(d + LAST)
+    if last - get<u32>(d + FIRST) >= QUEUE_ROOM { put<u32>(d + FORCE, 1); return } // the host has been in one call for that long
+    put<Edit>(d + QUEUE + 16*(last % QUEUE_ROOM).to_u64(), edit)
+    put<u32>(d + LAST, last + 1)
+}
+priv fn door_damage(v: u64, n: u32, parts: u64) needs { std.Unsafe, orng.native.Mac, orng.native.Win } {
+    let child = get<u64>(v + CHILD)
+    if child == 0 || n == 0 { return }
+    if n > 32 { orng.native.child_redraw(child); return }
+    let size = door_size(v)
+    let w = size.w.ceil().to_i32()
+    let h = size.h.ceil().to_i32()
+    for i in 0..n.to_u64() {
+        let a = get<[i32; 4]>(parts + 16*i)
+        let l = std.num.max(a[0], 0)
+        let t = std.num.max(a[1], 0)
+        let r = std.num.min(a[2], w)
+        let b = std.num.min(a[3], h)
+        if r > l && b > t { orng.native.child_damage(child, l, t, r, b) } // the rest is out of sight
+    }
+}
+
+// Do what is in the queue. The caller holds the view. In a host call this
+// leaves it to the turn that is already running.
+priv fn door_run(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let u = get<u64>(v + OWNER)
+    let d = door(v)
+    if flag(u + CALLING) { return }
+    if get<u32>(d + FIRST) == get<u32>(d + LAST) && get<u32>(d + FORCE) == 0 { return }
+    let ready = flag(u + INITIALIZED) && get<u64>(u + PANEL) == v && get<u64>(u + HANDLER) != 0
+    mark(u + CALLING, true)
+    loop {
+        let first = get<u32>(d + FIRST)
+        if first != get<u32>(d + LAST) {
+            let e = get<Edit>(d + QUEUE + 16*(first % QUEUE_ROOM).to_u64())
+            put<u32>(d + FIRST, first + 1)
+            if e.control >= 0 && e.control < get<i32>(card(u) + COUNT) { door_step(u, v, e, ready) }
+        } else if get<u32>(d + FORCE) != 0 {
+            put<u32>(d + FORCE, 0)
+            for i in 0..get<i32>(card(u) + COUNT) {
+                if !door_open(v, i) { continue }
+                set_bit(d + GONE, i, true)
+                door_end(u, v, i)
+            }
+        } else { break }
+    }
+    mark(u + CALLING, false)
+    settle(u)
+    let left = get<u32>(d + LEFT)
+    put<u32>(d + LEFT, 0)
+    let gone = get<u32>(d + GONE)
+    put<u32>(d + GONE, 0)
+    for i in 0..get<i32>(card(u) + COUNT) {
+        if (left & bit(i)) != 0 && flag(u + INITIALIZED) { hand_left(u, i.to_u64()) }
+        if (gone & bit(i)) != 0 {
+            let _ = door_send(v, orng.native.WindowEvent { control: i, ..door_event(orng.native.WINDOW_REFUSED, orng.native.uptime()) })
+        }
+    }
+}
+// One host call for one control, by the rules of `edit` in view.blood.
+priv fn door_step(u: u64, v: u64, e: Edit, ready: bool)
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    let i = e.control
+    let id = knob_id(u, i)
+    let k = record(v, i)
+    let h = get<u64>(u + HANDLER) // stays while a host call is running
+    if e.what == 1 {
+        if door_open(v, i) { return }
+        // Nothing new once this has to end, or while another handler waits.
+        if !ready || !flag(u + INITIALIZED) || (flag(v + CLOSED) && get<u32>(d + LEAVING) == 0) || flag(u + SWAP) || get<u32>(d + FORCE) != 0 {
+            set_bit(d + GONE, i, true)
+            return
+        }
+        expire(k)
+        put<i32>(v + ACTIVE, i)
+        mark(v + OPENING, true)
+        let ok = accepted(orng.native.Native.edit(orng.native.method(h, BEGIN_EDIT), h, id))
+        mark(v + OPENING, false)
+        if !ok { set_bit(d + GONE, i, true); return }
+        set_bit(d + OPENS, i, true)
+        set_bit(d + HOST_TOOK, i, false)
+        let now = value(u, id)
+        put<f64>(d + BEFORE + 8*i.to_u64(), now)
+        put<f64>(k + TRUTH, now)
+        put<f64>(k + STORED, now)
+        let _ = ask(k, own(ASKED, 1), now)
+        return
+    }
+    if !door_open(v, i) { return } // refused, or never begun
+    if e.what == 3 { door_end(u, v, i); return }
+    if e.what != 2 || !flag(u + INITIALIZED) { return }
+    let ok = e.value.is_finite()
+    if ok {
+        let wanted = e.value.max(0.0).min(1.0)
+        if on_off(card(u), i.to_u64()) { wanted = step(wanted) }
+        let back = get<f64>(k + TRUTH)
+        ok = door_change(d, u, i, wanted)
+        if ok {
+            put<f64>(k + TRUTH, wanted)
+            put<f64>(k + STORED, wanted)
+            put<u64>(k + ASKED_AT, orng.native.uptime())
+            let _ = ask(k, own(ASKED, 0), wanted)
+            ok = accepted(orng.native.Native.edit_to(orng.native.method(h, PERFORM_EDIT), h, id, wanted))
+            // A host correction during perform takes precedence over rollback.
+            if !ok && get<f64>(k + TRUTH) == wanted { put<f64>(k + TRUTH, back) }
+            if ok { set_bit(d + HOST_TOOK, i, true) }
+        }
+    }
+    if ok || !door_open(v, i) { return }
+    let _ = ask(k, own(REFUSED, 0), value(u, id))
+    put<f64>(k + DIAL_VALUE, get<f64>(k + TRUTH))
+    set_bit(d + HOST_TOOK, i, false)
+    set_bit(d + GONE, i, true)
+    door_end(u, v, i)
+}
+// The host can set other controls from inside of this. Those are news.
+priv fn door_change(d: u64, u: u64, i: i32, x: f64) -> bool
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    put<u32>(d + QUIET, i.to_u32() + 1) // it knows
+    let ok = change(u, knob_id(u, i), x) == OK
+    put<u32>(d + QUIET, 0)
+    ok
+}
+priv fn door_end(u: u64, v: u64, i: i32) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    let id = knob_id(u, i)
+    let k = record(v, i)
+    let h = get<u64>(u + HANDLER)
+    set_bit(d + OPENS, i, false)
+    // A late echo gives way to what was asked for last. Anything else the host
+    // set meanwhile stays and shows.
+    let stored = value(u, id)
+    if stored == get<f64>(k + STORED) && stored != get<f64>(k + TRUTH) { let _ = change(u, id, get<f64>(k + TRUTH)) }
+    else if stored != get<f64>(k + DIAL_VALUE) { changed(u, i) }
+    if has_bit(d + HOST_TOOK, i) && get<f64>(k + DIAL_VALUE) != get<f64>(d + BEFORE + 8*i.to_u64()) { set_bit(d + LEFT, i, true) }
+    let _ = orng.native.Native.edit(orng.native.method(h, END_EDIT), h, id)
+}
+
+/// What is in the window now, for a helper. -1 in the middle of the plug-in's own function.
+fn door_items(v: u64, to: u64, room: u64) -> i32 needs { std.Unsafe, orng.native.Plugin } {
+    let d = door(v)
+    let window = get<u64>(d + WINDOW_HANDLE)
+    if window == 0 || get<u32>(d + INSIDE) != 0 { return -1 }
+    let u = get<u64>(v + OWNER)
+    let values = door_values(u, v)
+    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    put<u32>(d + INSIDE, 1)
+    let n = orng.native.Plugin.window_items(window, to, room, values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()])
+    put<u32>(d + INSIDE, 0)
+    std.num.max(n, 0)
+}
+/// A helper wants something done with one of them. The rest goes as after an event.
+fn door_act(v: u64, id: u32, option: i32, what: u32, value: f64) -> bool
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let d = door(v)
+    if get<u64>(d + WINDOW_HANDLE) == 0 || get<u32>(d + INSIDE) != 0 { return false }
+    let _ = view_hold(v)
+    door_tell_news(v)
+    let u = get<u64>(v + OWNER)
+    let values = door_values(u, v)
+    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    let r = d + REPLY
+    let _ = orng.native.Native.fill(r, 0, REPLY_BYTES)
+    put<u32>(d + INSIDE, 1)
+    let done = orng.native.Plugin.window_act(get<u64>(d + WINDOW_HANDLE), id, option, what, value, values[..count(card(u))],
+                                             readings[..get<u32>(v + READ).to_u64()], r) == 1
+    put<u32>(d + INSIDE, 0)
+    if done {
+        let held = get<u32>(d + OPENS)
+        let _ = door_reply(v, true)
+        // A helper sends no release, so what this began ends with it. What a hand holds stays.
+        for i in 0..std.num.min(get<u32>(r + 8), 96).to_u64() {
+            let e = get<Edit>(r + REPLY_EDITS + 16*i)
+            if e.what != 1 || e.control < 0 || e.control >= get<i32>(card(u) + COUNT) || (held & bit(e.control)) != 0 { continue }
+            door_queue(d, Edit { what: 3, control: e.control, value: 0.0 })
+        }
+    }
+    door_run(v)
+    let _ = view_drop(v)
+    done
+}
+
+/// Focus lost, window closing, another handler: everything the hand holds ends now.
+fn door_cancel(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let _ = view_hold(v)
+    let _ = door_send(v, door_event(orng.native.WINDOW_CANCEL_ALL, orng.native.uptime()))
+    // A whole edit that it sends now still counts: a pad that a helper pressed has to come up.
+    put<u32>(door(v) + LEAVING, 1)
+    door_run(v)
+    put<u32>(door(v) + LEAVING, 0)
+    put<u32>(door(v) + FORCE, 1)
+    door_run(v)
+    let _ = view_drop(v)
+}
+/// The host set control `i`, or everything (-1). The plug-in hears it with the
+/// next picture or before the next event, once however often it was set.
+fn door_news(v: u64, i: i32) needs { std.Unsafe } {
+    let d = door(v)
+    if i >= 0 && get<u32>(d + QUIET) == i.to_u32() + 1 { return }
+    if i < 0 { put<u32>(d + ALL_NEW, 1) } else { set_bit(d + NEW_VALUES, i, true) }
+}
+priv fn door_tell_news(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let u = get<u64>(v + OWNER)
+    let d = door(v)
+    if !fresh(u) { put<u32>(d + ALL_NEW, 1) } // set on another thread
+    let all = get<u32>(d + ALL_NEW) != 0
+    let some = get<u32>(d + NEW_VALUES)
+    put<u32>(d + ALL_NEW, 0)
+    put<u32>(d + NEW_VALUES, 0)
+    let e = door_event(orng.native.WINDOW_CHANGED, orng.native.uptime())
+    if all { let _ = door_send(v, e); return }
+    for i in 0..get<i32>(card(u) + COUNT) {
+        if (some & bit(i)) != 0 { let _ = door_send(v, orng.native.WindowEvent { control: i, ..e }) }
+    }
+}
+
+// An event from the child or the host. True: the plug-in used it.
+priv fn door_happened(v: u64, e: orng.native.WindowEvent) -> bool
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let _ = view_hold(v)
+    door_tell_news(v)
+    let used = door_send(v, e)
+    if e.kind == orng.native.WINDOW_CANCEL_ALL { put<u32>(door(v) + FORCE, 1) }
+    door_run(v)
+    let _ = view_drop(v)
+    used
+}
+// Is this pointer still with us? After a cancel the rest of its way, up to the
+// release, is nobody's.
+priv fn door_follows(d: u64, e: orng.native.WindowEvent) -> bool needs { std.Unsafe } {
+    let hand = 1u64 << (e.pointer & 63)
+    let down = get<u64>(d + HANDS)
+    match e.kind {
+        orng.native.WINDOW_PRESS => { put<u64>(d + HANDS, down | hand); true }
+        orng.native.WINDOW_RELEASE | orng.native.WINDOW_CANCEL => { put<u64>(d + HANDS, down & ~hand); (down & hand) != 0 }
+        orng.native.WINDOW_MOVE => e.button == 0 || (down & hand) != 0
+        _ => true
+    }
+}
+// The child and the host can both deliver one physical key. The first to
+// arrive is the event, the other gets the same answer.
+priv fn door_key(v: u64, e: orng.native.WindowEvent, native: bool) -> bool
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let at = door(v) + KEY_SEEN
+    let last = get<Seen>(at)
+    let by = if native { 1u32 } else { 0u32 }
+    if last.on != 0 && last.time == e.time_ns && last.kind == e.kind && last.native != by {
+        put<Seen>(at, Seen { on: 0, ..last })
+        return last.outcome != 0
+    }
+    let _ = view_hold(v)
+    let used = door_happened(v, e)
+    put<Seen>(at, Seen { time: e.time_ns, kind: e.kind, native: by, on: 1, outcome: if used { 1 } else { 0 } })
+    let _ = view_drop(v)
+    used
+}
+@c_fn("oe3_view_event")
+pub fn view_event(v: u64, event: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if orng.native.Native.load_4(v + FATE, 5) == PARKED { reap(get<u64>(v + OWNER)); return 0 }
+        let e = get<orng.native.WindowEvent>(event)
+        if e.kind <= orng.native.WINDOW_ZOOM && e.pointer != 0 { put<Extent>(door(v) + POINTER_AT, Extent { w: e.x, h: e.y }) }
+        if !door_follows(door(v), e) { return 0 }
+        let key = e.kind == orng.native.WINDOW_KEY_DOWN || e.kind == orng.native.WINDOW_KEY_UP
+        let used = if key { door_key(v, e, true) } else { door_happened(v, e) }
+        if used { 1 } else { 0 }
+    }
+}
+/// The host's own way for keys. Its modifiers are 1 shift, 2 alt, 4 the key
+/// for shortcuts and 8 the control key of a Mac.
+fn door_host_key(v: u64, down: bool, letter: u16, key: i16, held: i16) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if !on_ui(get<u64>(v + OWNER)) || flag(v + CLOSED) || (key <= 0 && letter == 0) { return NO }
+    let mac = std.os.target() is .MacOs
+    let all = 0u32
+    if (held & 1) != 0 { all = all | 1 }
+    if (held & 2) != 0 { all = all | 4 }
+    if (held & 4) != 0 { all = all | (if mac { 8 } else { 2 }) }
+    if (held & 8) != 0 { all = all | (if mac { 2 } else { 8 }) }
+    let time = match orng.native.key_time() { .Some(t) => t, .None => orng.native.uptime() }
+    let e = orng.native.WindowEvent {
+        modifiers: all, key: if key <= 0 && letter == 32 { 7 } else { key.to_i32() }, letter: letter.to_u32()
+        ..door_event(if down { orng.native.WINDOW_KEY_DOWN } else { orng.native.WINDOW_KEY_UP }, time)
+    }
+    if door_key(v, e, false) { OK } else { NO }
+}
+fn door_host_wheel(v: u64, notches: f64) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if !on_ui(get<u64>(v + OWNER)) || flag(v + CLOSED) || !notches.is_finite() { return NO }
+    let at = get<Extent>(door(v) + POINTER_AT)
+    let e = orng.native.WindowEvent {
+        pointer: 1, x: at.w, y: at.h, dy: 0.0 - notches*orng.native.WINDOW_NOTCH
+        ..door_event(orng.native.WINDOW_WHEEL, orng.native.uptime())
+    }
+    if door_happened(v, e) { OK } else { NO }
+}
+/// One picture of the screen.
+fn door_tick(v: u64, now: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let _ = view_hold(v)
+    door_tell_news(v)
+    let moved = look_at_meters(v, now)
+    let d = door(v)
+    if moved || get<u32>(d + AGAIN) != 0 {
+        put<u32>(d + AGAIN, 0)
+        let _ = door_send(v, door_event(orng.native.WINDOW_FRAME, now))
+        door_run(v)
+    }
+    let _ = view_drop(v)
+}
+
+fn door_paint(v: u64, rgb: u64, w: u32, h: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64) -> i32
+    needs { std.Unsafe, orng.native.Plugin } {
+    let d = door(v)
+    let window = get<u64>(d + WINDOW_HANDLE)
+    if window == 0 || get<u32>(d + INSIDE) != 0 { return 0 }
+    let u = get<u64>(v + OWNER)
+    let values = door_values(u, v)
+    let readings = get<[f64; 32]>(v + READINGS_HERE)
+    put<u32>(d + INSIDE, 1)
+    let done = orng.native.Plugin.window_paint(window, rgb, w.to_u64()*h.to_u64(), w, h, left, top, right, bottom, w.to_f64()/door_size(v).w, now,
+                                               values[..count(card(u))], readings[..get<u32>(v + READ).to_u64()])
+    put<u32>(d + INSIDE, 0)
+    if done != 0 { 1 } else { 0 }
+}
+/// Paint once off screen, before the host opens a window for it.
+fn door_paintable(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let size = door_size(v)
+    let w = size.w.to_u32()
+    let h = size.h.to_u32()
+    let rgb = orng.native.Native.calloc(w.to_u64()*h.to_u64(), 4)
+    if rgb == 0 { return false }
+    defer orng.native.Native.free(rgb)
+    door_paint(v, rgb, w, h, 0, 0, w, h, orng.native.uptime()) != 0
+}
+
+// The host's rectangle, kept within what the plug-in allows.
+fn door_fit(v: u64, r: [i32; 4]) -> [i32; 4] needs { std.Unsafe } {
+    let least = get<Extent>(door(v) + LEAST)
+    let most = get<Extent>(door(v) + MOST_SIZE)
+    let scale = get<f64>(v + SCALE_FACTOR)
+    [r[0], r[1], door_edge(r[0], r[2], least.w*scale, most.w*scale), door_edge(r[1], r[3], least.h*scale, most.h*scale)]
+}
+priv fn door_edge(from: i32, to: i32, least: f64, most: f64) -> i32 {
+    let wanted = (to.to_f64() - from.to_f64()).max((least + 0.5).floor()).min((most + 0.5).floor())
+    (from.to_f64() + wanted).min(2147483647.0).to_i32()
+}
+fn door_resizes(v: u64) -> bool needs { std.Unsafe } {
+    let least = get<Extent>(door(v) + LEAST)
+    let most = get<Extent>(door(v) + MOST_SIZE)
+    least.w != most.w || least.h != most.h
+}
+/// The host has given the window a new size. One that is not allowed becomes
+/// the nearest that is, and the answer says so.
+fn door_resize(v: u64, r: [i32; 4]) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if !on_ui(get<u64>(v + OWNER)) { return NO }
+    let good = door_fit(v, r)
+    let scale = get<f64>(v + SCALE_FACTOR)
+    let size = Extent { w: (good[2].to_f64() - good[0].to_f64())/scale, h: (good[3].to_f64() - good[1].to_f64())/scale }
+    let answer = if good == r { OK } else { NO }
+    let was = door_size(v)
+    let _ = view_hold(v)
+    if size.w != was.w || size.h != was.h {
+        put<Extent>(door(v) + SIZE_NOW, size)
+        let _ = door_send(v, door_event(orng.native.WINDOW_RESIZED, orng.native.uptime()))
+    }
+    let child = get<u64>(v + CHILD)
+    if child != 0 && !orng.native.child_resize(child, size.w, size.h, scale) { answer = NO }
+    let _ = view_drop(v)
+    answer
+}

@@ -30,6 +30,10 @@ pub extern service Win {
     priv fn uncapture() -> i32 = "ReleaseCapture"
     priv fn focus(w: u64) -> u64 = "SetFocus"
     priv fn key_state(key: i32) -> i16 = "GetKeyState"
+    priv fn keys(@ptr mut state: [u8]) -> i32 = "GetKeyboardState"
+    priv fn letter(key: u32, scan: u32, @ptr state: [u8], @ptr mut text: [u16], room: i32, flags: u32) -> i32 = "ToUnicode"
+    priv fn to_client(w: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient"
+    priv fn track(@ptr mut data: [u64]) -> i32 = "TrackMouseEvent"
     priv fn message_time() -> i32 = "GetMessageTime"
     priv fn clock(w: u64, id: u64, milliseconds: u32, f: u64) -> u64 = "SetTimer"
     priv fn ticks() -> u64 = "GetTickCount64"
@@ -42,10 +46,12 @@ pub extern service WinMethods {
 }
 
 // What a child keeps after the fields it shares with the Mac.
-priv const HANDLE: u64 = 640   // the HWND, zero before and after
-priv const SCALE: u64 = 648    // pixels for one of the plug-in's points
-priv const HOLDS: u64 = 656    // the edge, the window and each message that is running
-priv const CHILD_BYTES: u64 = 664
+priv const HANDLE: u64 = SHARED_END   // the HWND, zero before and after
+priv const SCALE: u64 = SHARED_END + 8    // pixels for one of the plug-in's points
+priv const HOLDS: u64 = SHARED_END + 16    // the edge, the window and each message that is running
+priv const BUTTONS: u64 = SHARED_END + 20
+priv const TRACKING: u64 = SHARED_END + 24
+priv const CHILD_BYTES: u64 = SHARED_END + 32
 
 priv const STATIC_CLASS: [u16; 7] = [83, 84, 65, 84, 73, 67, 0]
 
@@ -120,8 +126,17 @@ fn win_close(k: u64) needs { std.Unsafe, Native, Win } {
     if it != 0 { let _ = Win.destroy(it) }
     child_drop(k)
 }
+/// Change the drawing area in points. Paint it all even when rounding
+/// gives the same number of physical pixels as before.
+fn win_resize(k: u64, w: f64, h: f64, scale: f64) -> bool needs { std.Unsafe, Win } {
+    if !(w > 0.0 && h > 0.0 && w <= 8192.0 && h <= 8192.0) { return false }
+    if (w*scale).round()*(h*scale).round() > 67108864.0 { return false }
+    put<Size>(k + DESIGN, Size { w, h })
+    win_scale(k, scale)
+}
 /// A new scale, and the window made to fit.
 fn win_scale(k: u64, scale: f64) -> bool needs { std.Unsafe, Win } {
+    put<u32>(k + WHOLE, 1)
     put<f64>(k + SCALE, scale)
     let it = get<u64>(k + HANDLE)
     let (w, h) = win_size(k)
@@ -223,7 +238,175 @@ priv fn signed(word: u64) -> f64 {
     let n = (word & 0xffff).to_i64()
     (if n > 32767 { n - 65536 } else { n }).to_f64()
 }
+// The whole-window interface. Coordinates stay in points, including half
+// points, and the three mouse buttons keep separate gestures under one capture.
+priv const WM_MIDDLE_TWICE: u32 = 0x209
+priv const WM_VERTICAL: u32 = 0x20A
+priv const WM_HORIZONTAL: u32 = 0x20E
+priv const WM_LEAVE: u32 = 0x2A3
+priv const WM_KEY_UP: u32 = 0x101
+priv const WM_SYS_DOWN: u32 = 0x104
+priv const WM_SYS_UP: u32 = 0x105
+
+priv fn win_new_event(k: u64, kind: u32) -> WindowEvent needs { std.Unsafe, Win } {
+    let design = get<Size>(k + DESIGN)
+    WindowEvent { kind, time_ns: win_message_time(), width: design.w, height: design.h, modifiers: win_held() }
+}
+
+priv fn win_deliver(k: u64, e: WindowEvent) -> bool needs { std.Unsafe, Native } {
+    let panel = get<u64>(k + PANEL)
+    if panel == 0 { return false }
+    let copy = e
+    Native.happened(calls(k).event, panel, mut copy) != 0
+}
+
+// The mouse message includes Shift and Control as they were at that time.
+priv fn win_modifiers(held: u32, keys: u64) -> u32 {
+    (held & 12) | ((keys >> 2) & 3).to_u32()
+}
+
+priv fn win_wheel(k: u64, it: u64, message: u32, a: u64, b: u64) -> bool needs { std.Unsafe, Native, Win } {
+    let point = [signed(b).to_i32(), signed(b >> 16).to_i32()]
+    if Win.to_client(it, mut point) == 0 { return false }
+    let e = win_new_event(k, WINDOW_WHEEL)
+    let scale = get<f64>(k + SCALE)
+    e.x = point[0].to_f64()/scale
+    e.y = point[1].to_f64()/scale
+    e.pointer = 1
+    e.modifiers = win_modifiers(e.modifiers, a)
+    let amount = signed(a >> 16)*WINDOW_NOTCH/120.0
+    if message == WM_HORIZONTAL { e.dx = amount }
+    else if (e.modifiers & 1) != 0 { e.dx = -amount }
+    else { e.dy = -amount }
+    win_deliver(k, e)
+}
+
+// Translate without consuming the keyboard's dead-key state. Keep Unicode
+// characters outside the BMP, which Windows reports as two UTF-16 words.
+priv fn win_letter(vk: u32, scan: u32) -> u32 needs { Win } {
+    let state = [0u8; 256]
+    if Win.keys(mut state) == 0 { return 0 }
+    let text = [0u16; 8]
+    let n = Win.letter(vk, scan, state, mut text, 8, 4)
+    if n <= 0 { return 0 }
+    let a = text[0].to_u32()
+    if a < 0xd800 || a > 0xdfff { return a }
+    let b = text[1].to_u32()
+    if n < 2 || a >= 0xdc00 || b < 0xdc00 || b > 0xdfff { return 0 }
+    0x10000 + (a - 0xd800)*1024 + b - 0xdc00
+}
+
+priv fn win_keyboard(k: u64, message: u32, a: u64, b: u64) -> bool needs { std.Unsafe, Native, Win } {
+    if a >= 256 { return false }
+    let down = message == WM_KEY || message == WM_SYS_DOWN
+    let e = win_new_event(k, if down { WINDOW_KEY_DOWN } else { WINDOW_KEY_UP })
+    e.key = if a == 13 && (b & 0x1000000) != 0 { 19 } else if a == 8 { 1 } else if a == 46 { 22 } else { win_key(a, 0) }
+    e.letter = win_letter(a.to_u32(), ((b >> 16) & 255).to_u32())
+    if down && (b & 0x40000000) != 0 { e.flags = WINDOW_REPEATS }
+    win_deliver(k, e)
+}
+
+priv fn win_cancel(k: u64, all: bool) needs { std.Unsafe, Native, Win } {
+    let buttons = get<u32>(k + BUTTONS)
+    put<u32>(k + BUTTONS, 0)
+    if all { let _ = win_deliver(k, win_new_event(k, WINDOW_CANCEL_ALL)); return }
+    for i in 0..3u32 {
+        if (buttons & (1u32 << i)) == 0 { continue }
+        let e = win_new_event(k, WINDOW_CANCEL)
+        e.pointer = i.to_u64() + 1
+        e.button = i + 1
+        let _ = win_deliver(k, e)
+    }
+}
+
+priv fn win_buttons(k: u64, it: u64, message: u32, keys: u64, at: u64) -> bool needs { std.Unsafe, Native, Win } {
+    let scale = get<f64>(k + SCALE)
+    let x = signed(at)/scale
+    let y = signed(at >> 16)/scale
+    if message == WM_MOVED {
+        if get<u32>(k + TRACKING) == 0 {
+            // TRACKMOUSEEVENT: cbSize=24, TME_LEAVE, HWND, hover time.
+            let data = [0x200000018u64, it, 0]
+            if Win.track(mut data) != 0 { put<u32>(k + TRACKING, 1) }
+        }
+        let held = get<u32>(k + BUTTONS)
+        let used = false
+        for i in 0..3u32 {
+            if held == 0 && i > 0 { break }
+            if held != 0 && (get<u32>(k + BUTTONS) & (1u32 << i)) == 0 { continue }
+            let e = win_new_event(k, WINDOW_MOVE)
+            e.modifiers = win_modifiers(e.modifiers, keys)
+            e.x = x
+            e.y = y
+            e.pointer = i.to_u64() + 1
+            e.button = if held == 0 { 0 } else { i + 1 }
+            if win_deliver(k, e) { used = true }
+            if get<u64>(k + HANDLE) != it { break }
+        }
+        return used
+    }
+    let offset = message - WM_DOWN
+    let index = offset/3
+    let bit = 1u32 << index
+    let press = offset % 3 != 1
+    if press {
+        let _ = Win.focus(it)
+        if get<u64>(k + HANDLE) != it { return true }
+    } else {
+        // A lost capture may already have cancelled this gesture.
+        let held = get<u32>(k + BUTTONS)
+        if (held & bit) == 0 { return false }
+        put<u32>(k + BUTTONS, held & (7 - bit))
+    }
+    let e = win_new_event(k, if press { WINDOW_PRESS } else { WINDOW_RELEASE })
+    e.x = x
+    e.y = y
+    e.modifiers = win_modifiers(e.modifiers, keys)
+    e.button = index + 1
+    e.pointer = e.button.to_u64()
+    e.clicks = if offset % 3 == 2 { 2 } else { 1 }
+    let used = win_deliver(k, e)
+    if get<u64>(k + HANDLE) != it { return true }
+    if press && used {
+        put<u32>(k + BUTTONS, get<u32>(k + BUTTONS) | bit)
+        if Win.captured() != it { let _ = Win.capture(it) }
+        if Win.captured() != it && get<u64>(k + HANDLE) == it { win_cancel(k, false) }
+    } else if !press && get<u32>(k + BUTTONS) == 0 && Win.captured() == it {
+        let _ = Win.uncapture()
+    }
+    used
+}
+
+// None means a message for both kinds of child. Some(false) leaves the
+// event for Windows and the parent, without a second call to the old editor.
+priv fn win_whole(k: u64, it: u64, message: u32, a: u64, b: u64) -> Option<bool> needs { std.Unsafe, Native, Win } {
+    if message >= WM_MOVED && message <= WM_MIDDLE_TWICE { return .Some(win_buttons(k, it, message, a, b)) }
+    match message {
+        WM_KEY | WM_KEY_UP | WM_SYS_DOWN | WM_SYS_UP => .Some(win_keyboard(k, message, a, b))
+        WM_VERTICAL | WM_HORIZONTAL => .Some(win_wheel(k, it, message, a, b))
+        WM_LEAVE => {
+            put<u32>(k + TRACKING, 0)
+            if get<u32>(k + BUTTONS) == 0 {
+                let e = win_new_event(k, WINDOW_LEAVE)
+                e.pointer = 1
+                let _ = win_deliver(k, e)
+            }
+            .Some(false)
+        }
+        WM_LOST_CAPTURE => { win_cancel(k, false); .Some(false) }
+        WM_LOST_FOCUS | WM_CANCELLED => {
+            win_cancel(k, true)
+            if Win.captured() == it { let _ = Win.uncapture() }
+            .Some(false)
+        }
+        _ => .None
+    }
+}
+
 priv fn win_event(k: u64, it: u64, message: u32, a: u64, b: u64) -> bool needs { std.Unsafe, Native, Win } {
+    if calls(k).event != 0 {
+        if win_whole(k, it, message, a, b) is .Some(used) { return used }
+    }
     match message {
         WM_PAINT => { win_paint(k, it); true }
         WM_PRINT => { if win_refresh(k) != 0 { win_give(k, a, [0, 0, 65536, 65536]) }; true }
@@ -259,7 +442,7 @@ pub fn on_message(it: u64, message: u32, a: u64, b: u64, _id: u64, k: u64) -> u6
             let _ = Win.untake(it, WinMethods.message().raw(), 1)
             if get<u64>(k + HANDLE) == it { // the host destroyed its window first
                 put<u64>(k + HANDLE, 0)
-                let _ = win_send(k, CANCEL, 0, 0)
+                if calls(k).event != 0 { win_cancel(k, true) } else { let _ = win_send(k, CANCEL, 0, 0) }
             }
             child_drop(k)
             return Win.usual(it, message, a, b)

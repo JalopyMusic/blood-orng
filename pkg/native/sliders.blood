@@ -73,6 +73,11 @@ fn offer_sliders(v: Obj) needs { std.Unsafe, Native, Mac, MacMethods } {
     let k = kept(v)
     let ask = calls(k)
     if ask.knob == 0 || ask.adjust == 0 { return }
+    if has_items(k) { // the list is made when a helper asks for it
+        Mac.set_element(v, true)
+        Mac.set_role(v, Mac.group_role().read())
+        return
+    }
     let .Some(kind) = slider_class(Mac.class_of(v)) else { return }
     let .Some(list) = made(Mac.array_class()) else { return }
     let design = get<Size>(k + DESIGN)
@@ -107,7 +112,8 @@ fn offer_sliders(v: Obj) needs { std.Unsafe, Native, Mac, MacMethods } {
     Mac.set_role(v, Mac.group_role().read())
     Mac.set_children(v, .Some(list))
 }
-fn forget_sliders(v: Obj) needs { std.Unsafe, Mac } {
+fn forget_sliders(v: Obj) needs { std.Unsafe, Native, Mac } {
+    forget_items(kept(v))
     let raw = get<u64>(kept(v) + SLIDERS)
     if raw == 0 { return }
     put<u64>(kept(v) + SLIDERS, 0)
@@ -181,9 +187,12 @@ priv fn screen_area(o: Obj) -> Rect needs { std.Unsafe, Mac } {
 
 @target(os: "macos") @c_fn("onw_hit")
 pub fn on_hit(v: Obj, _s: u64, move at: Point) -> u64 {
-    provide { std.Unsafe, Native, Mac } {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
         let raw = get<u64>(kept(v) + SLIDERS)
-        if raw != 0 {
+        if has_items(kept(v)) {
+            let hit = item_hit(v, at)
+            if hit != 0 { return hit }
+        } else if raw != 0 {
             for i in 0..Mac.count(Obj { raw }) {
                 let o = Mac.at(Obj { raw }, i)
                 let a = screen_area(o)
@@ -195,9 +204,12 @@ pub fn on_hit(v: Obj, _s: u64, move at: Point) -> u64 {
 }
 @target(os: "macos") @c_fn("onw_focused")
 pub fn on_focused(v: Obj, _s: u64) -> u64 {
-    provide { std.Unsafe, Native, Mac } {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
         let raw = get<u64>(kept(v) + SLIDERS)
-        if raw != 0 {
+        if has_items(kept(v)) {
+            let on = item_with_focus(v)
+            if on != 0 { return on }
+        } else if raw != 0 {
             for i in 0..Mac.count(Obj { raw }) {
                 if focused_here(Mac.at(Obj { raw }, i)) { return Mac.at(Obj { raw }, i).raw }
             }

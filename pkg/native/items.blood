@@ -1,0 +1,336 @@
+namespace orng.native
+
+// What helpers such as VoiceOver find in a window that belongs to the plug-in.
+// The plug-in lists what is in view, in one call. Here is one element for each
+// thing, which stays the same object for as long as the thing is listed: a
+// helper stands on it while the rest scrolls. Nobody asks the plug-in for the
+// list before a helper has asked this window.
+
+/// One thing in a window of the plug-in's own. The same record as
+/// orng.vst3.WindowItem, which says what each number means.
+@derive(Copy) @repr(C)
+pub struct WindowItem {
+    pub id: u32 = 0
+    pub option: i32 = -1
+    pub role: u32 = 0
+    pub group: u32 = 0
+    pub flags: u32 = 0
+    pub name_bytes: u32 = 0
+    pub words_bytes: u32 = 0
+    pub spare: u32 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub value: f64 = 0.0
+    pub low: f64 = 0.0
+    pub high: f64 = 1.0
+    pub step: f64 = 0.0
+    pub name: [u8; 112] = [0; 112]
+    pub words: [u8; 112] = [0; 112]
+}
+const MOST_ITEMS: u64 = 1024
+const ITEM_BYTES: u64 = 320
+priv const ENABLED: u32 = 1
+priv const FOCUSED: u32 = 2
+priv const SELECTED: u32 = 8
+priv const CAN_PRESS: u32 = 16
+priv const CAN_STEP: u32 = 32
+priv const CAN_SET: u32 = 64
+priv const DO_FOCUS: u32 = 1
+priv const DO_PRESS: u32 = 2
+priv const DO_MORE: u32 = 3
+priv const DO_LESS: u32 = 4
+priv const DO_SET: u32 = 5
+priv const ANNOUNCE_NS: u64 = 100000000 // no more often. Nobody can listen faster
+
+// What each element keeps. VIEW is the first, as in a slider.
+priv const KEY: u64 = 8         // the id and the option in one number
+priv const PLACE: u64 = 16      // where in the list it was last
+priv const TOLD_VALUE: u64 = 24
+priv const TOLD_FOCUS: u64 = 32
+
+priv fn item_key(at: u64) -> u64 needs { std.Unsafe } { get<u64>(at) }
+
+priv fn item_class(view: Class) -> Option<Class> needs { std.Unsafe, Mac, MacMethods, Native } {
+    let from = Mac.name_of(view)
+    let n = 0u64
+    while get<u8>(from + n) != 0 { n = n + 1 }
+    let name = Native.calloc(n + 5, 1)
+    if name == 0 { return .None }
+    defer Native.free(name)
+    let _ = Native.copy(name, from, n)
+    let _ = Native.copy(name + n, c"Item".as_ptr(), 4)
+    if Mac.look(name) is .Some(c) { return .Some(c) }
+    let .Some(c) = Mac.pair(Mac.element_class(), name, 0) else { return .None }
+    let _ = Mac.ivar(c, c"_kept", 8*SLIDER_WORDS, 3, c"[8Q]")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityElement"), MacMethods.there().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityFrame"), MacMethods.item_frame().raw(), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityRole"), MacMethods.item_role().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityLabel"), MacMethods.item_name().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityValue"), MacMethods.item_value().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityValueDescription"), MacMethods.item_words().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityMinValue"), MacMethods.item_low().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityMaxValue"), MacMethods.item_high().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityEnabled"), MacMethods.item_enabled().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilitySelected"), MacMethods.item_selected().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityFocused"), MacMethods.item_focused().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilitySelectorAllowed:"), MacMethods.item_allows().raw(), c"B@::")
+    let _ = Mac.method(c, Mac.sel(c"setAccessibilityFocused:"), MacMethods.item_focus().raw(), c"v@:B")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformIncrement"), MacMethods.item_more().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformDecrement"), MacMethods.item_less().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformPress"), MacMethods.item_press().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"setAccessibilityValue:"), MacMethods.item_set().raw(), c"v@:@")
+    Mac.register(c)
+    .Some(c)
+}
+
+fn has_items(k: u64) -> bool needs { std.Unsafe } { calls(k).event != 0 && calls(k).knob != 0 }
+/// Something has happened, so the list may be out of date.
+fn items_old(k: u64) needs { std.Unsafe } { put<u32>(k + ITEMS_OLD, 1) }
+
+// The list as it is now. True when it can be used.
+priv fn read_items(v: Obj) -> bool needs { std.Unsafe, Native, Mac, MacMethods } {
+    let k = kept(v)
+    if get<u64>(k + PANEL) == 0 || !has_items(k) { return false }
+    if get<u64>(k + ITEMS) == 0 {
+        put<u64>(k + ITEMS, Native.calloc(MOST_ITEMS, ITEM_BYTES))
+        items_old(k)
+    }
+    let table = get<u64>(k + ITEMS)
+    if table == 0 { return false }
+    if get<u32>(k + ITEMS_OLD) == 0 { return true }
+    let n = Native.items(calls(k).knob, get<u64>(k + PANEL), table, MOST_ITEMS)
+    if n < 0 { return get<u64>(k + SLIDERS) != 0 } // the plug-in is at work in this very call, so the last list stands
+    put<u32>(k + ITEMS_OLD, 0)
+    match_items(v, table, std.num.min(n.to_u64(), MOST_ITEMS))
+    get<u64>(k + SLIDERS) != 0
+}
+// The elements for this list: those we have, and new ones for what is new.
+priv fn match_items(v: Obj, table: u64, n: u64) needs { std.Unsafe, Native, Mac, MacMethods } {
+    let k = kept(v)
+    let raw = get<u64>(k + SLIDERS)
+    let had: Vec<u64> = []
+    if raw != 0 { for i in 0..Mac.count(Obj { raw }) { had.push(Mac.at(Obj { raw }, i).raw) } }
+    let keys: Vec<u64> = []
+    for o in had { keys.push(get<u64>(kept(Obj { raw: o }) + KEY)) }
+    let same = raw != 0 && had.len() == n
+    if same { for i in 0..n { if keys[i] != item_key(table + ITEM_BYTES*i) { same = false; break } } }
+    if same { return }
+    let .Some(kind) = item_class(Mac.class_of(v)) else { return }
+    let .Some(list) = made(Mac.array_class()) else { return }
+    let from = 0u64 // most things keep their order, so the next one is mostly where the last was found
+    for i in 0..n {
+        let want = item_key(table + ITEM_BYTES*i)
+        let found = 0u64
+        for j in 0..had.len() {
+            let at = (from + j) % had.len()
+            if had[at] != 0 && keys[at] == want { found = had[at]; had[at] = 0; from = at + 1; break }
+        }
+        if found == 0 {
+            let .Some(o) = made(kind) else { break }
+            let it = get<WindowItem>(table + ITEM_BYTES*i)
+            put<u64>(kept(o) + VIEW, v.raw)
+            put<u64>(kept(o) + KEY, want)
+            put<f64>(kept(o) + TOLD_VALUE, it.value)
+            put<u32>(kept(o) + TOLD_FOCUS, it.flags & FOCUSED)
+            Mac.set_parent(o, .Some(v))
+            Mac.append(list, o)
+            Mac.release(o)
+            found = o.raw
+        } else { Mac.append(list, Obj { raw: found }) }
+        put<u64>(kept(Obj { raw: found }) + PLACE, i)
+    }
+    for o in had { if o != 0 { put<u64>(kept(Obj { raw: o }) + VIEW, 0); Mac.set_parent(Obj { raw: o }, .None) } }
+    put<u64>(k + SLIDERS, list.raw)
+    // Whoever asked last may still go through the old one.
+    if raw != 0 { let _ = Mac.release_later(Obj { raw }) }
+    put<u32>(k + ITEMS_NEW, 1)
+}
+/// What the window has for a helper now, or zero.
+fn item_list(v: Obj) -> u64 needs { std.Unsafe, Native, Mac, MacMethods } {
+    if !read_items(v) { return 0 }
+    Mac.release_later(Mac.retain(Obj { raw: get<u64>(kept(v) + SLIDERS) })).raw
+}
+fn forget_items(k: u64) needs { std.Unsafe, Native } {
+    let table = get<u64>(k + ITEMS)
+    put<u64>(k + ITEMS, 0)
+    if table != 0 { Native.free(table) }
+}
+// After a picture, and not at once: only what a helper has seen before and what is different now.
+fn announce_items(v: Obj, now: u64) needs { std.Unsafe, Native, Mac, MacMethods } {
+    let k = kept(v)
+    if get<u64>(k + SLIDERS) == 0 || get<u32>(k + ITEMS_OLD) == 0 || now < get<u64>(k + TOLD_AT) + ANNOUNCE_NS { return }
+    put<u64>(k + TOLD_AT, now)
+    if !read_items(v) { return }
+    if get<u32>(k + ITEMS_NEW) != 0 {
+        put<u32>(k + ITEMS_NEW, 0)
+        Mac.tell_helpers(v, Mac.layout_changed().read())
+    }
+    // A helper may answer in here and close the window.
+    let raw = get<u64>(k + SLIDERS)
+    if raw == 0 { return }
+    let list = Mac.retain(Obj { raw })
+    defer Mac.release(list)
+    for i in 0..Mac.count(list) {
+        let o = Mac.at(list, i)
+        let .Some(it) = item_of(o) else { continue }
+        let s = kept(o)
+        if get<f64>(s + TOLD_VALUE) != it.value {
+            put<f64>(s + TOLD_VALUE, it.value)
+            Mac.tell_helpers(o, Mac.value_changed().read())
+        }
+        let focus = it.flags & FOCUSED
+        if get<u32>(s + TOLD_FOCUS) != focus {
+            put<u32>(s + TOLD_FOCUS, focus)
+            if focus != 0 && get<u64>(s + VIEW) != 0 { Mac.tell_helpers(o, Mac.focus_changed().read()) }
+        }
+    }
+}
+
+// The thing an element stands for, none once it is out of view.
+priv fn item_of(o: Obj) -> Option<WindowItem> needs { std.Unsafe, Native, Mac, MacMethods } {
+    let .Some(v) = view_of(o) else { return .None }
+    if !read_items(v) || get<u64>(kept(o) + VIEW) == 0 { return .None }
+    .Some(get<WindowItem>(get<u64>(kept(v) + ITEMS) + ITEM_BYTES*get<u64>(kept(o) + PLACE)))
+}
+priv fn item_area(o: Obj) -> Rect needs { std.Unsafe, Native, Mac, MacMethods } {
+    let none = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let .Some(it) = item_of(o) else { return none }
+    let .Some(v) = view_of(o) else { return none }
+    if !it.x.is_finite() || !it.y.is_finite() || !(it.w > 0.0) || !(it.h > 0.0) || !it.w.is_finite() || !it.h.is_finite() { return none }
+    let a = placed(v, Rect { x: it.x, y: it.y, w: it.w, h: it.h })
+    let .Some(w) = Mac.window(v) else { return a }
+    Mac.to_screen(w, Mac.convert_rect(v, a, .None))
+}
+// The last in the list is drawn on top of the others.
+fn item_hit(v: Obj, at: Point) -> u64 needs { std.Unsafe, Native, Mac, MacMethods } {
+    let raw = item_list(v)
+    if raw == 0 { return 0 }
+    let hit = 0u64
+    for i in 0..Mac.count(Obj { raw }) {
+        let o = Mac.at(Obj { raw }, i)
+        let a = item_area(o)
+        if at.x >= a.x && at.x < a.x + a.w && at.y >= a.y && at.y < a.y + a.h { hit = o.raw }
+    }
+    hit
+}
+fn item_with_focus(v: Obj) -> u64 needs { std.Unsafe, Native, Mac, MacMethods } {
+    let raw = item_list(v)
+    if raw == 0 { return 0 }
+    for i in 0..Mac.count(Obj { raw }) { if item_has_focus(Mac.at(Obj { raw }, i)) { return Mac.at(Obj { raw }, i).raw } }
+    0
+}
+priv fn item_has_focus(o: Obj) -> bool needs { std.Unsafe, Native, Mac, MacMethods } {
+    let .Some(it) = item_of(o) else { return false }
+    if (it.flags & FOCUSED) == 0 { return false }
+    let .Some(v) = view_of(o) else { return false }
+    let .Some(w) = Mac.window(v) else { return false }
+    Mac.first_responder(w) is .Some(at) && at.raw == v.raw
+}
+priv fn act(o: Obj, what: u32, value: f64) -> bool needs { std.Unsafe, Native, Mac, MacMethods } {
+    let .Some(it) = item_of(o) else { return false }
+    let .Some(v) = view_of(o) else { return false }
+    let k = kept(v)
+    if (it.flags & ENABLED) == 0 && what != DO_FOCUS { return false }
+    // The host may close the editor in here.
+    let _ = Mac.retain(v)
+    let good = Native.act(calls(k).adjust, get<u64>(k + PANEL), it.id, it.option, what, value) != 0
+    items_old(k)
+    if good && what == DO_FOCUS && get<u64>(k + PANEL) != 0 && Mac.window(v) is .Some(w) { let _ = Mac.focus_on(w, v) }
+    Mac.release(v)
+    good
+}
+priv fn has(o: Obj, flag: u32) -> bool needs { std.Unsafe, Native, Mac, MacMethods } {
+    match item_of(o) { .Some(it) => (it.flags & flag) != 0, .None => false }
+}
+priv fn text_of(from: [u8; 112], n: u32) -> Obj needs { Mac } {
+    let bytes: Vec<u8> = []
+    for i in 0..std.num.min(n.to_u64(), 112) { if from[i] == 0 { break }; bytes.push(from[i]) }
+    bytes.push(0)
+    // Half a letter at the end of a cut name is no text.
+    let nothing = [0u8]
+    match Mac.maybe_text(Mac.string_class(), bytes[..]) { .Some(s) => s, .None => Mac.byte_text(Mac.string_class(), nothing) }
+}
+priv fn number_at(x: f64) -> u64 needs { Mac } { if x.is_finite() { Mac.number(Mac.number_class(), x).raw } else { 0 } }
+priv fn slides(role: u32) -> bool { (role >= 1 && role <= 3) || role == 8 }
+
+@target(os: "macos") @c_fn("onw_children")
+pub fn on_children(v: Obj, _s: u64) -> u64 { provide { std.Unsafe, Native, Mac, MacMethods } { item_list(v) } }
+@target(os: "macos") @c_fn("oni_frame")
+pub fn on_item_frame(o: Obj, _s: u64) -> Rect { provide { std.Unsafe, Native, Mac, MacMethods } { item_area(o) } }
+@target(os: "macos") @c_fn("oni_role")
+pub fn on_item_role(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
+        let role = match item_of(o) { .Some(it) => it.role, .None => 0 }
+        match role {
+            1 | 2 | 3 => Mac.slider_role().read().raw
+            4 => Mac.box_role().read().raw
+            5 => Mac.radio_role().read().raw
+            8 => Mac.level_role().read().raw
+            _ => Mac.button_role().read().raw
+        }
+    }
+}
+@target(os: "macos") @c_fn("oni_name")
+pub fn on_item_name(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } { match item_of(o) { .Some(it) => text_of(it.name, it.name_bytes).raw, .None => 0 } }
+}
+@target(os: "macos") @c_fn("oni_value")
+pub fn on_item_value(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
+        let .Some(it) = item_of(o) else { return 0 }
+        if slides(it.role) { return number_at(it.value) }
+        if it.role == 4 { return number_at(if it.value >= 0.5 { 1.0 } else { 0.0 }) }
+        if it.role == 5 { return number_at(if (it.flags & SELECTED) != 0 { 1.0 } else { 0.0 }) }
+        if it.words_bytes != 0 { text_of(it.words, it.words_bytes).raw } else { 0 }
+    }
+}
+@target(os: "macos") @c_fn("oni_words")
+pub fn on_item_words(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
+        let .Some(it) = item_of(o) else { return 0 }
+        if slides(it.role) && it.words_bytes != 0 { text_of(it.words, it.words_bytes).raw } else { 0 }
+    }
+}
+@target(os: "macos") @c_fn("oni_low")
+pub fn on_item_low(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } { match item_of(o) { .Some(it) => if slides(it.role) { number_at(it.low) } else { 0 }, .None => 0 } }
+}
+@target(os: "macos") @c_fn("oni_high")
+pub fn on_item_high(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac, MacMethods } { match item_of(o) { .Some(it) => if slides(it.role) { number_at(it.high) } else { 0 }, .None => 0 } }
+}
+@target(os: "macos") @c_fn("oni_enabled")
+pub fn on_item_enabled(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { has(o, ENABLED) } }
+@target(os: "macos") @c_fn("oni_selected")
+pub fn on_item_selected(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { has(o, SELECTED) } }
+@target(os: "macos") @c_fn("oni_focused")
+pub fn on_item_focused(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { item_has_focus(o) } }
+// A helper offers only what the thing can do.
+@target(os: "macos") @c_fn("oni_allows")
+pub fn on_item_allows(o: Obj, _s: u64, what: u64) -> bool {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
+        if what == Mac.sel(c"accessibilityPerformPress").raw { return has(o, CAN_PRESS) }
+        if what == Mac.sel(c"accessibilityPerformIncrement").raw || what == Mac.sel(c"accessibilityPerformDecrement").raw { return has(o, CAN_STEP) }
+        if what == Mac.sel(c"setAccessibilityValue:").raw { return has(o, CAN_SET) }
+        true
+    }
+}
+@target(os: "macos") @c_fn("oni_focus")
+pub fn on_item_focus(o: Obj, _s: u64, yes: bool) { provide { std.Unsafe, Native, Mac, MacMethods } { if yes { let _ = act(o, DO_FOCUS, 0.0) } } }
+@target(os: "macos") @c_fn("oni_more")
+pub fn on_item_more(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { has(o, CAN_STEP) && act(o, DO_MORE, 0.0) } }
+@target(os: "macos") @c_fn("oni_less")
+pub fn on_item_less(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { has(o, CAN_STEP) && act(o, DO_LESS, 0.0) } }
+@target(os: "macos") @c_fn("oni_press")
+pub fn on_item_press(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac, MacMethods } { has(o, CAN_PRESS) && act(o, DO_PRESS, 0.0) } }
+@target(os: "macos") @c_fn("oni_set")
+pub fn on_item_set(o: Obj, _s: u64, value: u64) {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
+        if value == 0 || !Mac.is_kind(Obj { raw: value }, Mac.number_class()) { return }
+        let .Some(it) = item_of(o) else { return }
+        let x = Mac.double_of(Obj { raw: value })
+        if (it.flags & CAN_SET) != 0 && x >= it.low && x <= it.high { let _ = act(o, DO_SET, x) }
+    }
+}

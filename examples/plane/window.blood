@@ -1,0 +1,229 @@
+namespace plane
+
+// What one window remembers. Two windows can be open at once, so nothing of this is global.
+const BALANCE: i32 = 0
+const LEVEL: i32 = 1
+const BYPASS: u64 = 2
+const HANDLE: f64 = 12.0    // radius in points
+const CLOSEST: f64 = 0.02   // the narrowest part of the field a window can show
+const ESCAPE: i32 = 6
+
+@derive(Copy)
+struct Look {
+    w: f64 = 0.0, h: f64 = 0.0  // the window, in points
+    x: f64 = 0.0, y: f64 = 0.0  // the part of the field it shows. The whole field is 1 by 1
+    span: f64 = 1.0
+    goal: f64 = 1.0             // the span it is on its way to
+    at_x: f64 = 0.0, at_y: f64 = 0.0 // the point that stays in its place meanwhile
+    held: bool = false
+    far_x: f64 = 0.0, far_y: f64 = 0.0 // from the hand to the middle of the handle
+    was: [f64; 2] = [0.5; 2]    // Escape goes back here
+    shown: [f64; 3] = [0.0; 3]  // the values in the picture
+}
+
+@export("orng_window_open")
+pub fn open(_data: u64) -> u64 { if std.hot.try_box_new(Look {}) is .Ok(id) { id } else { 0 } }
+
+@export("orng_window_close")
+pub fn close(window: u64) { let _ = std.hot.try_box_drop<Look>(window) }
+
+// First, least and most.
+@export("orng_window_size")
+pub fn size(_window: u64, mut points: [i32]) -> i32 {
+    if points.len() != 6 { return 0 }
+    let all = [640i32, 420, 320, 240, 4096, 4096]
+    for i in 0..6u64 { points[i] = all[i] }
+    1
+}
+
+@export("orng_window_event")
+pub fn event(window: u64, mut e: orng.vst3.WindowEvent, values: [f64], _meters: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    if values.len() != 3 { return 0 }
+    let look = std.hot.try_box_take<Look>(window) ?? return 0
+    look.w = e.width
+    look.h = e.height
+    look.happened(e, values, mut reply)
+    let _ = std.hot.try_box_put(window, move look)
+    1
+}
+
+@export("orng_window_paint")
+pub fn paint(window: u64, mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+             scale: f64, _now_ns: u64, values: [f64], _meters: [f64]) -> i32 {
+    if values.len() != 3 || right > width || bottom > height || rgb.len() != width.to_u64()*height.to_u64() { return 0 }
+    let look = std.hot.try_box_take<Look>(window) ?? return 0
+    look.w = width.to_f64()/scale
+    look.h = height.to_f64()/scale
+    look.shown = [values[0], values[1], values[2]]
+    let _ = std.hot.try_box_put(window, look)
+    look.draw(mut rgb, width.to_u64(), [left.to_u64(), top.to_u64(), right.to_u64(), bottom.to_u64()], scale)
+    1
+}
+
+// For VoiceOver the handle is two sliders, because it can only say one number at a time.
+@export("orng_window_items")
+pub fn items(window: u64, mut out: [orng.vst3.WindowItem], values: [f64], _meters: [f64]) -> i32 {
+    if values.len() != 3 || out.len() < 2 { return 0 }
+    let look = std.hot.try_box_take<Look>(window) ?? return 0
+    let _ = std.hot.try_box_put(window, look)
+    let (x, y) = look.place(values)
+    let can = orng.vst3.ITEM_ENABLED | orng.vst3.ITEM_STEP | orng.vst3.ITEM_SET
+    let one = orng.vst3.WindowItem {
+        flags: if look.held { can | orng.vst3.ITEM_HELD } else { can }
+        x: x - HANDLE, y: y - HANDLE, w: 2.0*HANDLE, h: 2.0*HANDLE, high: 100.0, step: 1.0
+    }
+    out[0] = orng.vst3.WindowItem { id: 1, role: orng.vst3.ITEM_ACROSS, value: 100.0*values[0], ..one }.named("Balance", "${(100.0*values[0]).round().to_i32()} %")
+    out[1] = orng.vst3.WindowItem { id: 2, role: orng.vst3.ITEM_UP, value: 100.0*values[1], ..one }.named("Level", "${(100.0*values[1]).round().to_i32()} %")
+    2
+}
+
+@export("orng_window_act")
+pub fn act(window: u64, id: u32, _option: i32, what: u32, value: f64, values: [f64], _meters: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    if values.len() != 3 || id < 1 || id > 2 { return 0 }
+    let look = std.hot.try_box_take<Look>(window) ?? return 0
+    let i = id.to_u64() - 1
+    let to = match what {
+        orng.vst3.ACT_MORE => values[i] + 0.01
+        orng.vst3.ACT_LESS => values[i] - 0.01
+        orng.vst3.ACT_SET => value/100.0
+        _ => -1.0
+    }
+    let good = !look.held && what >= orng.vst3.ACT_MORE && what <= orng.vst3.ACT_SET // a hand on it goes first
+    if good {
+        let next = [values[0], values[1], values[2]]
+        next[i] = to.max(0.0).min(1.0)
+        let _ = reply.begin(id.to_i32() - 1)
+        let _ = reply.perform(id.to_i32() - 1, next[i])
+        let _ = reply.end(id.to_i32() - 1)
+        look.touch(next, mut reply)
+    }
+    let _ = std.hot.try_box_put(window, move look)
+    if good { 1 } else { 0 }
+}
+
+fn Look.place(look: Look, values: [f64]) -> (f64, f64) {
+    ((values[0] - look.x)/look.span*look.w, (1.0 - values[1] - look.y)/look.span*look.h)
+}
+
+fn Look.happened(mut look: Look, e: orng.vst3.WindowEvent, values: [f64], mut reply: orng.vst3.WindowReply) {
+    let (x, y) = look.place(values)
+    match e.kind {
+        orng.vst3.WINDOW_PRESS => if e.pointer == 1 && std.f64.hypot(e.x - x, e.y - y) <= HANDLE + 4.0 {
+            look.held = true
+            look.far_x = x - e.x
+            look.far_y = y - e.y
+            look.was = [values[0], values[1]]
+            // One hand on two controls. The host records both.
+            let _ = reply.begin(BALANCE)
+            let _ = reply.begin(LEVEL)
+            reply.used = 1
+        }
+        orng.vst3.WINDOW_MOVE => if look.held && e.pointer == 1 {
+            let across = (look.x + (e.x + look.far_x)/look.w*look.span).max(0.0).min(1.0)
+            let up = (1.0 - look.y - (e.y + look.far_y)/look.h*look.span).max(0.0).min(1.0)
+            look.go([across, up], mut reply)
+        }
+        orng.vst3.WINDOW_RELEASE => if e.pointer == 1 { look.let_go(mut reply) }
+        orng.vst3.WINDOW_CANCEL | orng.vst3.WINDOW_CANCEL_ALL => look.let_go(mut reply)
+        orng.vst3.WINDOW_KEY_DOWN => if look.held && e.key == ESCAPE {
+            look.go(look.was, mut reply)
+            look.let_go(mut reply)
+        }
+        // The edge has ended this one. The hand still has the other until it lets go.
+        orng.vst3.WINDOW_REFUSED | orng.vst3.WINDOW_CHANGED => look.touch(values, mut reply)
+        orng.vst3.WINDOW_WHEEL => {
+            let old_x = look.x
+            let old_y = look.y
+            look.show(look.x + e.dx/look.w*look.span, look.y + e.dy/look.h*look.span)
+            // At the edge of the field the wheel is the host's.
+            if look.x != old_x || look.y != old_y { reply.used = 1; reply.damage_all() }
+        }
+        orng.vst3.WINDOW_ZOOM => {
+            look.goal = (look.goal/e.zoom).max(CLOSEST).min(1.0)
+            look.at_x = e.x
+            look.at_y = e.y
+            reply.used = 1
+            reply.again = 1
+        }
+        orng.vst3.WINDOW_FRAME => look.zoom(mut reply)
+        _ => ()
+    }
+}
+fn Look.go(mut look: Look, to: [f64; 2], mut reply: orng.vst3.WindowReply) {
+    let _ = reply.perform(BALANCE, to[0])
+    let _ = reply.perform(LEVEL, to[1])
+    look.touch([to[0], to[1], look.shown[2]], mut reply)
+    reply.used = 1
+}
+fn Look.let_go(mut look: Look, mut reply: orng.vst3.WindowReply) {
+    if !look.held { return }
+    look.held = false
+    let _ = reply.end(BALANCE)
+    let _ = reply.end(LEVEL)
+    reply.used = 1
+}
+// Only what looks different: the handle's old place and its new one.
+fn Look.touch(mut look: Look, values: [f64], mut reply: orng.vst3.WindowReply) {
+    if values[BYPASS] != look.shown[BYPASS] { reply.damage_all() }
+    for (x, y) in [look.place(look.shown), look.place(values)] {
+        reply.damage(near(x - HANDLE - 2.0), near(y - HANDLE - 2.0), near(x + HANDLE + 3.0), near(y + HANDLE + 3.0))
+    }
+    look.shown = [values[0], values[1], values[2]]
+}
+fn near(x: f64) -> i32 { x.max(-10000.0).min(10000.0).floor().to_i32() }
+
+// Keep the window on the field.
+fn Look.show(mut look: Look, x: f64, y: f64) {
+    look.x = x.max(0.0).min(1.0 - look.span)
+    look.y = y.max(0.0).min(1.0 - look.span)
+}
+// A fifth of the way with each picture, around the fingers.
+fn Look.zoom(mut look: Look, mut reply: orng.vst3.WindowReply) {
+    if look.span == look.goal { return }
+    let next = look.span + (look.goal - look.span)*0.2
+    if (look.goal/next - 1.0).abs() < 0.002 { next = look.goal }
+    let across = look.at_x/look.w
+    let down = look.at_y/look.h
+    let x = look.x + across*(look.span - next)
+    let y = look.y + down*(look.span - next)
+    look.span = next
+    look.show(x, y)
+    reply.damage_all()
+    if next != look.goal { reply.again = 1 }
+}
+
+// The field with its lines, and the handle over it.
+fn Look.draw(look: Look, mut rgb: [u32], width: u64, part: [u64; 4], scale: f64) {
+    let (hx, hy) = look.place(look.shown)
+    let quiet = look.shown[BYPASS] >= 0.5
+    let color: [f64; 3] = if quiet { [120.0, 124.0, 130.0] } else { [255.0, 176.0, 84.0] }
+    // Ten lines across the field, more of them the closer it is.
+    let step = 0.1
+    while look.span/step < 4.0 { step = step/5.0 }
+    let point = look.span/look.w
+    for py in part[1]..part[3] {
+        let y = (py.to_f64() + 0.5)/scale
+        let fy = look.y + y/look.h*look.span
+        let along = line(fy, step, look.span/look.h).max(2.0*line(fy - 0.5, 1.0, look.span/look.h))
+        for px in part[0]..part[2] {
+            let x = (px.to_f64() + 0.5)/scale
+            let fx = look.x + x/look.w*look.span
+            let lines = along.max(line(fx, step, point)).max(2.0*line(fx - 0.5, 1.0, point))
+            let far = std.f64.hypot(x - hx, y - hy)
+            let on = ((HANDLE - far)*scale + 0.5).max(0.0).min(1.0)
+            let rim = ((2.0 - (HANDLE - far).abs())*scale).max(0.0).min(1.0)
+            let ground = 24.0 + 18.0*lines
+            let out = 0u32
+            for c in color {
+                let inside = ground + (c*0.55 - ground)*on
+                out = out*256 + (inside + (c - inside)*rim + 0.5).to_u32()
+            }
+            rgb[py*width + px] = out
+        }
+    }
+}
+// How much of a line one point wide is at this place of the field.
+fn line(at: f64, step: f64, point: f64) -> f64 {
+    let far = (at/step - (at/step + 0.5).floor()).abs()*step/point
+    (1.0 - far).max(0.0)
+}

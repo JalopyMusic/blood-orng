@@ -32,6 +32,7 @@ const HAS_LIFE: u64 = 26228    // it wants to know when a processor comes and go
 const HAS_TOUCH: u64 = 26232   // and which control a hand has left
 const HAS_METERS: u64 = 26236
 const HAS_METER_PAINT: u64 = 26240
+const HAS_OWN_WINDOW: u64 = 26244 // the plug-in gets every event of its window, see door.blood. 2: and lists what is in it
 const HAS_DOC: u64 = 26248     // it has data of its own to save, see saved.blood
 const CARD_BYTES: u64 = 26256
 

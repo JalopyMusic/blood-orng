@@ -106,11 +106,38 @@ pub extern service Mac {
     @objc("setAccessibilityMaxValue:") priv fn set_high(o: Obj, n: Obj)
     priv fn tell_helpers(o: Obj, what: Obj) = "NSAccessibilityPostNotification"
     @c_symbol("NSAccessibilitySliderRole") priv fn slider_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityRadioButtonRole") priv fn radio_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityButtonRole") priv fn button_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityLevelIndicatorRole") priv fn level_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityLayoutChangedNotification") priv fn layout_changed() -> std.ffi.Ptr<Obj>
+    @objc("autorelease") priv fn release_later(o: Obj) -> Obj
+    @objc("stringWithUTF8String:") priv fn maybe_text(c: Class, @ptr text: [u8]) -> Option<Obj>
     @c_symbol("NSAccessibilityCheckBoxRole") priv fn box_role() -> std.ffi.Ptr<Obj>
     @c_symbol("NSAccessibilityGroupRole") priv fn group_role() -> std.ffi.Ptr<Obj>
     @c_symbol("NSAccessibilityValueChangedNotification") priv fn value_changed() -> std.ffi.Ptr<Obj>
     @c_symbol("NSAccessibilityFocusedUIElementChangedNotification") priv fn focus_changed() -> std.ffi.Ptr<Obj>
     @objc_super("keyDown:") priv fn super_key(v: Obj, c: Class, event: Obj)
+    // For a plug-in that gets every event.
+    @objc_class("NSTrackingArea") priv fn tracking_class() -> Class
+    @objc("initWithRect:options:owner:userInfo:")
+    priv fn init_tracking(o: Obj, move area: Rect, how: u64, owner: Obj, info: Option<Obj>) -> Option<Obj>
+    @objc("addTrackingArea:") priv fn track(v: Obj, area: Obj)
+    @objc("setFrameSize:") priv fn set_size(v: Obj, move s: Size)
+    @objc("scrollingDeltaX") priv fn wheel_x(event: Obj) -> f64
+    @objc("scrollingDeltaY") priv fn wheel_y(event: Obj) -> f64
+    @objc("hasPreciseScrollingDeltas") priv fn exact(event: Obj) -> bool
+    @objc("momentumPhase") priv fn coasting(event: Obj) -> u64
+    @objc("magnification") priv fn grown(event: Obj) -> f64
+    @objc("clickCount") priv fn clicks(event: Obj) -> i64
+    @objc("buttonNumber") priv fn button(event: Obj) -> i64
+    @objc("isARepeat") priv fn repeats(event: Obj) -> bool
+    @objc_super("scrollWheel:") priv fn super_wheel(v: Obj, c: Class, event: Obj)
+    @objc_super("magnifyWithEvent:") priv fn super_pinch(v: Obj, c: Class, event: Obj)
+    @objc_super("keyUp:") priv fn super_key_up(v: Obj, c: Class, event: Obj)
+    @objc_super("rightMouseDown:") priv fn super_right_down(v: Obj, c: Class, event: Obj)
+    @objc_super("rightMouseUp:") priv fn super_right_up(v: Obj, c: Class, event: Obj)
+    @objc_super("otherMouseDown:") priv fn super_other_down(v: Obj, c: Class, event: Obj)
+    @objc_super("otherMouseUp:") priv fn super_other_up(v: Obj, c: Class, event: Obj)
     @objc_super("resignFirstResponder") priv fn super_resign(v: Obj, c: Class) -> bool
 
     @c_symbol("NSApp") priv fn app() -> std.ffi.Ptr<u64>
@@ -152,6 +179,17 @@ pub extern service MacMethods {
     @c_symbol("onw_drag") priv fn drag() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
     @c_symbol("onw_up") priv fn up() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
     @c_symbol("onw_key") priv fn key() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_wheel") priv fn wheel() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_pinch") priv fn pinch() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_hover") priv fn hover() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_exit") priv fn exit() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_right_down") priv fn right_down() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_right_drag") priv fn right_drag() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_right_up") priv fn right_up() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_other_down") priv fn other_down() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_other_drag") priv fn other_drag() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_other_up") priv fn other_up() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_key_up") priv fn key_up() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
     @c_symbol("onw_resign") priv fn resign() -> std.ffi.CFn<fn(Obj, u64) -> bool>
     @c_symbol("onw_lost_key") priv fn lost_key() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
     @c_symbol("onw_draw") priv fn draw() -> std.ffi.CFn<fn(Obj, u64, move Rect) -> ()>
@@ -161,6 +199,23 @@ pub extern service MacMethods {
     @c_symbol("onw_tick") priv fn tick() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
     @c_symbol("onw_hit") priv fn hit() -> std.ffi.CFn<fn(Obj, u64, move Point) -> u64>
     @c_symbol("onw_focused") priv fn focused() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("onw_children") priv fn children() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_frame") priv fn item_frame() -> std.ffi.CFn<fn(Obj, u64) -> Rect>
+    @c_symbol("oni_role") priv fn item_role() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_name") priv fn item_name() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_value") priv fn item_value() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_words") priv fn item_words() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_low") priv fn item_low() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_high") priv fn item_high() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("oni_enabled") priv fn item_enabled() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_selected") priv fn item_selected() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_focused") priv fn item_focused() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_allows") priv fn item_allows() -> std.ffi.CFn<fn(Obj, u64, u64) -> bool>
+    @c_symbol("oni_focus") priv fn item_focus() -> std.ffi.CFn<fn(Obj, u64, bool) -> ()>
+    @c_symbol("oni_more") priv fn item_more() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_less") priv fn item_less() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_press") priv fn item_press() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("oni_set") priv fn item_set() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
     @c_symbol("ons_there") priv fn there() -> std.ffi.CFn<fn(Obj, u64) -> bool>
     @c_symbol("ons_frame") priv fn frame() -> std.ffi.CFn<fn(Obj, u64) -> Rect>
     @c_symbol("ons_value") priv fn value() -> std.ffi.CFn<fn(Obj, u64) -> u64>
@@ -191,10 +246,14 @@ priv const CHARACTER: i32 = -6
 ///   tick(panel, now_ns, area)       once for each picture of the screen. 1 repaints `area`, four i32 in points
 ///   knob(panel, index, out)         1 a knob, 2 a switch, both fill a Knob. 0 leaves one out, -1 past the last
 ///   adjust(panel, index, event, x)  a helper's edit: 0 focus, 13 up, 11 down, -9 to x millionths, -10 flips a switch
+/// With `event` the plug-in lists the things in its window itself, and `knob` and `adjust` are
+///   items(panel, out, room)         fills a WindowItem for each, answers how many. -1: not now
+///   act(panel, id, option, what, value)   1 focus, 2 press, 3 more, 4 less, 5 set
+///   event(panel, WindowEvent)       everything that happens in the window, in place of `input`. Nonzero: used
 /// Time is in nanoseconds, modifiers are 1 shift, 2 control, 4 option, 8 command.
 /// Pointer 0 is the keyboard and 1 the mouse.
 @derive(Copy) @repr(C)
-pub struct Calls { pub input: u64, pub paint: u64, pub part: u64, pub tick: u64, pub knob: u64, pub adjust: u64 }
+pub struct Calls { pub input: u64, pub paint: u64, pub part: u64, pub tick: u64, pub knob: u64, pub adjust: u64, pub event: u64 = 0 }
 
 /// For VoiceOver. `title` is the address of UTF-16 that ends in zero, `area` in points. `words`
 /// is the value as the plug-in says it, UTF-16 as well, or zero for percent.
@@ -204,19 +263,25 @@ pub struct Knob { pub title: u64, pub value: f64, pub focused: i32, pub enabled:
 // What each view keeps, inside the object: messages can come after the end.
 priv const PANEL: u64 = 0
 priv const CALLS: u64 = 8
-priv const PLACING: u64 = 56   // the host's view is taking the child
-priv const CLOCK: u64 = 64     // display link or timer
-priv const SLIDERS: u64 = 72   // NSMutableArray
-priv const PIXELS: u64 = 80    // the only picture, 0x00RRGGBB from the top left
-priv const WIDTH: u64 = 88
-priv const HEIGHT: u64 = 92
-priv const WHOLE: u64 = 96     // all of it is out of date
-priv const PARTS: u64 = 100    // or this many areas
-priv const AREAS: u64 = 104    // four i32 in points each
+priv const PLACING: u64 = 64   // the host's view is taking the child
+priv const CLOCK: u64 = 72     // display link or timer
+priv const SLIDERS: u64 = 80   // NSMutableArray
+priv const PIXELS: u64 = 88    // the only picture, 0x00RRGGBB from the top left
+priv const WIDTH: u64 = 96
+priv const HEIGHT: u64 = 100
+priv const WHOLE: u64 = 104     // all of it is out of date
+priv const PARTS: u64 = 108    // or this many areas
+priv const AREAS: u64 = 112    // four i32 in points each
 priv const MOST_PARTS: u32 = 32
-priv const DESIGN: u64 = 616   // width and height the plug-in asked for, as f64. A host may stretch the view
-priv const OWN: u64 = 632      // the class made here. Blood's super starts above it
-priv const KEPT_WORDS: u64 = 80
+priv const DESIGN: u64 = 624   // width and height the plug-in asked for, as f64. A host may stretch the view
+const SHARED_END: u64 = 640   // win32.blood keeps its own from here
+priv const OWN: u64 = 640      // the class made here. Blood's super starts above it
+priv const HELD: u64 = 648     // the mouse buttons that are down, a bit for each
+const ITEMS: u64 = 656     // the plug-in's list, see items.blood
+const ITEMS_OLD: u64 = 664
+const ITEMS_NEW: u64 = 668
+const TOLD_AT: u64 = 672
+priv const KEPT_WORDS: u64 = 85
 
 // What each slider keeps.
 priv const VIEW: u64 = 0       // not held, zero once the view closes
@@ -240,7 +305,7 @@ pub fn window_open(name: u64, w: i32, h: i32, panel: u64, calls: Calls) -> u64
         .Some(c) => c
         .None => {
             let .Some(c) = Mac.pair(Mac.view_class(), name, 0) else { return 0 }
-            let _ = Mac.ivar(c, c"_kept", 8*KEPT_WORDS, 3, c"[80Q]")
+            let _ = Mac.ivar(c, c"_kept", 8*KEPT_WORDS, 3, c"[82Q]")
             for s in [c"isFlipped", c"isOpaque", c"acceptsFirstResponder"] {
                 let _ = Mac.method(c, Mac.sel(s), MacMethods.yes().raw(), c"B@:")
             }
@@ -258,6 +323,8 @@ pub fn window_open(name: u64, w: i32, h: i32, panel: u64, calls: Calls) -> u64
             let _ = Mac.method(c, Mac.sel(c"tick:"), MacMethods.tick().raw(), c"v@:@")
             let _ = Mac.method(c, Mac.sel(c"accessibilityHitTest:"), MacMethods.hit().raw(), c"@@:{CGPoint=dd}")
             let _ = Mac.method(c, Mac.sel(c"accessibilityFocusedUIElement"), MacMethods.focused().raw(), c"@@:")
+            if calls.event != 0 { all_events(c) } // one build is one kind of window
+            if calls.event != 0 && calls.knob != 0 { let _ = Mac.method(c, Mac.sel(c"accessibilityChildren"), MacMethods.children().raw(), c"@@:") }
             Mac.register(c)
             c
         }
@@ -290,7 +357,41 @@ pub fn window_place(child: u64, parent: u64) -> bool needs { std.Unsafe, Native,
     put<u64>(k + PLACING, 0)
     if get<u64>(k + PANEL) == 0 { window_close(child); return false }
     if !(Mac.parent(v) is .Some(at) && at.raw == parent) { return false }
+    if calls(k).event != 0 { follow_pointer(v) }
     if calls(k).tick != 0 { start_clock(v) }
+    true
+}
+priv fn all_events(c: Class) needs { std.Unsafe, Mac, MacMethods } {
+    let own = [
+        (c"scrollWheel:", MacMethods.wheel().raw())
+        (c"magnifyWithEvent:", MacMethods.pinch().raw())
+        (c"mouseMoved:", MacMethods.hover().raw())
+        (c"mouseExited:", MacMethods.exit().raw())
+        (c"rightMouseDown:", MacMethods.right_down().raw())
+        (c"rightMouseDragged:", MacMethods.right_drag().raw())
+        (c"rightMouseUp:", MacMethods.right_up().raw())
+        (c"otherMouseDown:", MacMethods.other_down().raw())
+        (c"otherMouseDragged:", MacMethods.other_drag().raw())
+        (c"otherMouseUp:", MacMethods.other_up().raw())
+        (c"keyUp:", MacMethods.key_up().raw())
+    ]
+    for (name, call) in own { let _ = Mac.method(c, Mac.sel(name), call, c"v@:@") }
+}
+// Moves without a button, and leaving, while the host is the active program.
+priv fn follow_pointer(v: Obj) needs { Mac } {
+    let .Some(raw) = Mac.alloc(Mac.tracking_class()) else { return }
+    // Entered and exited, moved, active program, whatever is visible.
+    let .Some(area) = Mac.init_tracking(raw, Mac.bounds(v), 0x243, v, .None) else { return }
+    Mac.track(v, area)
+    Mac.release(area)
+}
+
+/// Another size in points, and a new picture for it.
+pub fn window_resize(child: u64, w: f64, h: f64) -> bool needs { std.Unsafe, Mac } {
+    let v = Obj { raw: child }
+    put<Size>(kept(v) + DESIGN, Size { w, h })
+    Mac.set_size(v, Size { w, h })
+    window_redraw(child)
     true
 }
 
@@ -338,7 +439,7 @@ pub fn window_damage(child: u64, left: i32, top: i32, right: i32, bottom: i32) n
 fn note_part(k: u64, left: i32, top: i32, right: i32, bottom: i32) -> bool needs { std.Unsafe } {
     let design = get<Size>(k + DESIGN)
     let n = get<u32>(k + PARTS)
-    let inside = left >= 0 && top >= 0 && right > left && bottom > top && right.to_f64() <= design.w && bottom.to_f64() <= design.h
+    let inside = left >= 0 && top >= 0 && right > left && bottom > top && right.to_f64() <= design.w.ceil() && bottom.to_f64() <= design.h.ceil()
     if !inside || get<u32>(k + WHOLE) != 0 { return false }
     for i in 0..n.to_u64() {
         let a = get<[i32; 4]>(k + AREAS + 16*i)
@@ -497,6 +598,11 @@ priv fn start_clock(v: Obj) needs { std.Unsafe, Mac } {
 // The host may close the editor before this returns.
 priv fn send(v: Obj, event: i32, x: i32, y: i32, from: Option<Obj>) -> bool needs { std.Unsafe, Native, Mac } {
     let k = kept(v)
+    if calls(k).event != 0 {
+        if event != CANCEL { return false }
+        put<u64>(k + HELD, 0)
+        return tell(v, WindowEvent { kind: WINDOW_CANCEL_ALL, time_ns: window_uptime(), ..WindowEvent {} })
+    }
     let panel = get<u64>(k + PANEL)
     if panel == 0 { return false }
     let time: Option<u64> = match from { .Some(e) => moment(e), .None => .None }
@@ -514,10 +620,72 @@ priv fn held_keys(flags: u64) -> u32 {
     all
 }
 priv fn mouse(v: Obj, event: Obj, what: i32) needs { std.Unsafe, Native, Mac } {
+    if calls(kept(v)).event != 0 {
+        let _ = button(v, event, if what == PRESS { WINDOW_PRESS } else if what == DRAG { WINDOW_MOVE } else { WINDOW_RELEASE }, 1)
+        return
+    }
     let at = Mac.convert(v, Mac.place_of(event), .None)
     let all = Mac.bounds(v)
     let design = get<Size>(kept(v) + DESIGN)
     let _ = send(v, what, whole((at.x - all.x)*design.w/all.w), whole((at.y - all.y)*design.h/all.h), .Some(event))
+}
+// One event for a plug-in that gets them all. The host may close the editor
+// before this returns, so the caller holds the view if it goes on with it.
+priv fn tell(v: Obj, e: WindowEvent) -> bool needs { std.Unsafe, Native, Mac } {
+    let k = kept(v)
+    let panel = get<u64>(k + PANEL)
+    if panel == 0 { return false }
+    let _ = Mac.retain(v)
+    let event = e
+    let used = Native.happened(calls(k).event, panel, mut event) != 0
+    Mac.release(v)
+    used
+}
+priv fn event_of(v: Obj, event: Obj, kind: u32) -> WindowEvent needs { std.Unsafe, Mac } {
+    WindowEvent { kind, time_ns: moment(event) ?? window_uptime(), modifiers: held_keys(Mac.modifiers(event)), ..WindowEvent {} }
+}
+priv fn event_at(v: Obj, event: Obj, kind: u32, pointer: u64) -> WindowEvent needs { std.Unsafe, Mac } {
+    let at = Mac.convert(v, Mac.place_of(event), .None)
+    let all = Mac.bounds(v)
+    let design = get<Size>(kept(v) + DESIGN)
+    WindowEvent { pointer, x: (at.x - all.x)*design.w/all.w, y: (at.y - all.y)*design.h/all.h, ..event_of(v, event, kind) }
+}
+// A press, a move with a button held or a release. `which`: 1 left, 2 right, 3 middle.
+priv fn button(v: Obj, event: Obj, kind: u32, which: u32) -> bool needs { std.Unsafe, Native, Mac } {
+    let k = kept(v)
+    let bit = 1u64 << which.to_u64()
+    let held = get<u64>(k + HELD)
+    let e = WindowEvent { button: which, ..event_at(v, event, kind, which.to_u64()) }
+    if kind == WINDOW_PRESS { put<u64>(k + HELD, held | bit) }
+    else if (held & bit) == 0 { return false } // cancelled, or pressed somewhere else
+    if kind == WINDOW_RELEASE { put<u64>(k + HELD, held & ~bit) }
+    if kind != WINDOW_MOVE { e.clicks = std.num.max(std.num.min(Mac.clicks(event), 1000), 0).to_u32() }
+    let _ = Mac.retain(v)
+    let used = tell(v, e)
+    if kind == WINDOW_PRESS && !used { put<u64>(k + HELD, get<u64>(k + HELD) & ~bit) } // nothing more of this press
+    let design = get<Size>(k + DESIGN)
+    let outside = e.x < 0.0 || e.y < 0.0 || e.x >= design.w || e.y >= design.h
+    if kind == WINDOW_RELEASE && outside && get<u64>(k + HELD) == 0 { let _ = tell(v, WindowEvent { kind: WINDOW_LEAVE, button: 0, clicks: 0, ..e }) }
+    Mac.release(v)
+    used
+}
+priv fn key(v: Obj, event: Obj, kind: u32) -> bool needs { std.Unsafe, Native, Mac } {
+    let e = event_of(v, event, kind)
+    let .Some(text) = Mac.letters(event) else { return false }
+    if Mac.length(text) == 0 { return false } // an accent that waits for its letter
+    let letter = Mac.letter(text, 0).to_u32()
+    e.key = key_number(letter)
+    // Codes of keys without a letter are no letters.
+    if letter >= 32 && letter != 127 && !(letter >= 0xf700 && letter <= 0xf8ff) { e.letter = letter }
+    if Mac.repeats(event) { e.flags = WINDOW_REPEATS }
+    tell(v, e)
+}
+priv fn key_number(letter: u32) -> i32 {
+    match letter {
+        127 => 1, 9 | 25 => 2, 13 => 4, 27 => 6, 32 => 7, 0xf72b => 9, 0xf729 => 10, 0xf702 => 11, 0xf700 => 12, 0xf703 => 13
+        0xf701 => 14, 0xf72c => 15, 0xf72d => 16, 3 => 19, 0xf728 => 22
+        _ => 0
+    }
 }
 priv fn whole(x: f64) -> i32 { x.floor().max(-1000000.0).min(1000000.0).to_i32() }
 
@@ -534,6 +702,11 @@ pub fn on_up(v: Obj, _s: u64, event: Obj) { provide { std.Unsafe, Native, Mac } 
 pub fn on_key(v: Obj, _s: u64, event: Obj) {
     provide { std.Unsafe, Native, Mac } {
         let _ = Mac.retain(v)
+        if calls(kept(v)).event != 0 {
+            if !key(v, event, WINDOW_KEY_DOWN) { Mac.super_key(v, own(v), event) }
+            Mac.release(v)
+            return
+        }
         let shortcut = 0x1e0000u64 // shift, control, option, command
         let used = match Mac.letters(event) {
             .Some(text) => {
@@ -545,6 +718,89 @@ pub fn on_key(v: Obj, _s: u64, event: Obj) {
             .None => false
         }
         if !used { Mac.super_key(v, own(v), event) } // up the responder chain to the host
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_key_up")
+pub fn on_key_up(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if !key(v, event, WINDOW_KEY_UP) { Mac.super_key_up(v, own(v), event) }
+        Mac.release(v)
+    }
+}
+// AppKit's numbers say how far the content moves with the fingers. Ours say how far to scroll.
+@target(os: "macos") @c_fn("onw_wheel")
+pub fn on_wheel(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        let exact = Mac.exact(event)
+        let unit = if exact { 1.0 } else { WINDOW_NOTCH }
+        let flags = (if exact { WINDOW_EXACT } else { 0 }) | (if Mac.coasting(event) != 0 { WINDOW_COASTS } else { 0 })
+        let e = WindowEvent {
+            dx: 0.0 - Mac.wheel_x(event)*unit, dy: 0.0 - Mac.wheel_y(event)*unit, flags, ..event_at(v, event, WINDOW_WHEEL, 1)
+        }
+        // The beginning and the end of a movement come without a distance.
+        let used = (e.dx != 0.0 || e.dy != 0.0) && tell(v, e)
+        if !used { Mac.super_wheel(v, own(v), event) }
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_pinch")
+pub fn on_pinch(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        let zoom = (1.0 + Mac.grown(event)).max(0.1).min(10.0)
+        let used = zoom != 1.0 && tell(v, WindowEvent { zoom, ..event_at(v, event, WINDOW_ZOOM, 1) })
+        if !used { Mac.super_pinch(v, own(v), event) }
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_hover")
+pub fn on_hover(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } { let _ = tell(v, event_at(v, event, WINDOW_MOVE, 1)) }
+}
+@target(os: "macos") @c_fn("onw_exit")
+pub fn on_exit(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        if get<u64>(kept(v) + HELD) == 0 { let _ = tell(v, event_at(v, event, WINDOW_LEAVE, 1)) }
+    }
+}
+@target(os: "macos") @c_fn("onw_right_down")
+pub fn on_right_down(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if !button(v, event, WINDOW_PRESS, 2) { Mac.super_right_down(v, own(v), event) } // the host's own menu
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_right_drag")
+pub fn on_right_drag(v: Obj, _s: u64, event: Obj) { provide { std.Unsafe, Native, Mac } { let _ = button(v, event, WINDOW_MOVE, 2) } }
+@target(os: "macos") @c_fn("onw_right_up")
+pub fn on_right_up(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if !button(v, event, WINDOW_RELEASE, 2) { Mac.super_right_up(v, own(v), event) }
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_other_down")
+pub fn on_other_down(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if Mac.button(event) != 2 || !button(v, event, WINDOW_PRESS, 3) { Mac.super_other_down(v, own(v), event) }
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_other_drag")
+pub fn on_other_drag(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } { if Mac.button(event) == 2 { let _ = button(v, event, WINDOW_MOVE, 3) } }
+}
+@target(os: "macos") @c_fn("onw_other_up")
+pub fn on_other_up(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if Mac.button(event) != 2 || !button(v, event, WINDOW_RELEASE, 3) { Mac.super_other_up(v, own(v), event) }
         Mac.release(v)
     }
 }
@@ -576,7 +832,7 @@ pub fn on_draw(v: Obj, _s: u64, move dirty: Rect) {
         if n <= 0 { good = present(v, g, dirty) }
         for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { good = present(v, g, get<Rect>(list + 32*i)) && good }
         if !good { Mac.later(v, Mac.sel(c"drawAgain:"), .None, 0.0) }
-        announce(v)
+        if !has_items(kept(v)) { announce(v) }
     }
 }
 @target(os: "macos") @c_fn("onw_again")
@@ -600,13 +856,17 @@ pub fn on_scale(v: Obj, _s: u64) {
 }
 @target(os: "macos") @c_fn("onw_tick")
 pub fn on_tick(v: Obj, _s: u64, _clock: u64) {
-    provide { std.Unsafe, Native, Mac } {
+    provide { std.Unsafe, Native, Mac, MacMethods } {
         let k = kept(v)
         let panel = get<u64>(k + PANEL)
         if panel == 0 || Mac.hidden(v) { return }
         let area = [0i32; 4]
         if Native.tick(calls(k).tick, panel, window_uptime(), mut area) == 1 {
             window_damage(v.raw, area[0], area[1], area[2], area[3])
+        }
+        if has_items(k) && get<u64>(k + PANEL) != 0 {
+            items_old(k)
+            announce_items(v, window_uptime())
         }
     }
 }

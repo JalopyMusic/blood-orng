@@ -61,7 +61,8 @@ const SCALE_FACE: u64 = BEGAN + 8
 const SCALE_FACTOR: u64 = SCALE_FACE + 8
 const SCALE_TABLE: u64 = SCALE_FACE + 16
 priv const METHODS: u64 = SCALE_TABLE + 32
-priv const PANEL_BYTES: u64 = METHODS + 120
+const DOOR: u64 = METHODS + 120 // for a plug-in that owns its window: memory of door.blood, or zero
+priv const PANEL_BYTES: u64 = DOOR + 8
 priv const WORDS_ROOM: u64 = 160
 // A record starts with the plug-in's Dial. tests/window/knobs.sh compares
 // these numbers with the Dial itself.
@@ -111,8 +112,11 @@ pub extern service ViewTable {
     @c_symbol("oe3_view_part") priv fn part() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32, u32, u32, u32, u64) -> i32>
     @c_symbol("oe3_view_tick") priv fn tick() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("oe3_view_knob") priv fn knob() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("oe3_view_items") priv fn items() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_view_act") priv fn act() -> std.ffi.CFn<fn(u64, u32, i32, u32, f64) -> i32>
     @c_symbol("oe3_view_adjust") priv fn adjust() -> std.ffi.CFn<fn(u64, i32, i32, i32) -> i32>
     @c_symbol("oe3_view_turn") priv fn turn() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("oe3_view_event") priv fn event() -> std.ffi.CFn<fn(u64, u64) -> i32>
 }
 priv fn view_table(v: u64) needs { std.Unsafe, orng.native.Native, ViewTable } {
     let table = [
@@ -172,6 +176,7 @@ priv fn ask(dial: u64, e: Input, current: f64) -> u32 needs { std.Unsafe, orng.n
 }
 // Only the pointer that began a drag can end it, so ours has to be that one.
 priv fn cancel(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if door(v) != 0 { door_cancel(v); return }
     let _ = edit(v, Input { pointer: get<u32>(record(v, chosen(v)) + DIAL_CAPTURED), ..own(CANCEL, 0) })
 }
 
@@ -377,6 +382,7 @@ priv fn close_view(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.P
     mark(v + CLOSED, true)
     if child != 0 { orng.native.child_close(child) }
     cancel(v)
+    if door(v) != 0 { door_close(v) }
 }
 // Leave the last holder's part to the main thread, unless terminate was first.
 priv fn park(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
@@ -408,6 +414,7 @@ priv fn view_drop(v: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.na
         orng.native.let_go(get<u64>(v + FRAME))
     }
     orng.native.turn_let_go(get<u64>(v + WAKE))
+    orng.native.Native.free(door(v))
     orng.native.Native.free(v)
     let _ = unit_drop(u)
     0
@@ -433,6 +440,11 @@ priv fn leave(u: u64) needs { std.Unsafe, orng.native.Native } {
 fn changed(u: u64, i: i32) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let c = card(u)
     if get<u32>(c + HAS_EDITOR) == 0 { return }
+    if on_ui(u) && owns_window(u) {
+        let v = get<u64>(u + PANEL)
+        if v != 0 { door_news(v, i) }
+        return
+    }
     // Bypass can change how everything looks.
     if !on_ui(u) || get<u32>(c + HAS_PART) == 0 || i == get<i32>(c + BYPASS) { redraw(u); return }
     let v = get<u64>(u + PANEL)
@@ -457,17 +469,23 @@ fn redraw(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.
     }
     let v = get<u64>(u + PANEL)
     if v == 0 { return }
+    if door(v) != 0 { door_news(v, -1); return }
     let child = get<u64>(v + CHILD)
     if child != 0 { orng.native.child_redraw(child) }
+}
+// The host has begun an edit of this control and waits for its end.
+priv fn held_open(v: u64, i: i32) -> bool needs { std.Unsafe } {
+    if door(v) != 0 { door_open(v, i) } else { flag(v + OPEN) && i == chosen(v) }
 }
 /// The host set a control. Never an edit, but it can be an echo of one.
 fn heard(u: u64, id: u32, x: f64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let v = open_panel(u)
     let .Some(j) = slot(card(u), id) else { return }
     let i = j.to_i32()
-    if v == 0 || !editable(u, i) || (i == chosen(v) && flag(v + OPENING)) { return }
+    if v == 0 || (i == chosen(v) && flag(v + OPENING)) { return }
+    if door(v) == 0 && !editable(u, i) { return }
     let k = record(v, i)
-    let open = flag(v + OPEN) && i == chosen(v)
+    let open = held_open(v, i)
     if !open { expire(k) }
     let answer = ask(k, own(ECHO, if open { 1 } else { 0 }), x)
     if (answer & STOPPED) == 0 {
@@ -488,7 +506,7 @@ fn recalled(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orn
             let k = record(v, i)
             put<f64>(k + TRUTH, get<f64>(u + STATE + 8*i.to_u64()))
             // Expect no more echoes of an edit that has ended.
-            if i != chosen(v) || !flag(v + OPEN) { let _ = orng.native.Native.fill(k, 0, DIAL_BYTES) }
+            if !held_open(v, i) { let _ = orng.native.Native.fill(k, 0, DIAL_BYTES) }
         }
     }
     redraw(u)
@@ -567,7 +585,8 @@ priv fn picture(u: u64, v: u64, rgb: u64, w: u32, h: u32) -> i32 needs { std.Uns
 }
 @c_fn("oe3_view_paint")
 pub fn view_paint(v: u64, rgb: u64, width: u32, height: u32) -> i32 {
-    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if door(v) != 0 { return door_paint(v, rgb, width, height, 0, 0, width, height, orng.native.uptime()) }
         let u = get<u64>(v + OWNER)
         let _ = fresh(u)
         picture(u, v, rgb, width, height)
@@ -576,6 +595,7 @@ pub fn view_paint(v: u64, rgb: u64, width: u32, height: u32) -> i32 {
 @c_fn("oe3_view_part")
 pub fn view_part(v: u64, rgb: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if door(v) != 0 { return door_paint(v, rgb, width, height, left, top, right, bottom, now) }
         let u = get<u64>(v + OWNER)
         if !fresh(u) { return 0 } // more than this part is out of date
         let values = shown_values(u, v)
@@ -594,13 +614,14 @@ pub fn view_part(v: u64, rgb: u64, width: u32, height: u32, left: u32, top: u32,
 pub fn view_tick(v: u64, now: u64, area: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         let c = card(get<u64>(v + OWNER))
-        if flag(c + HAS_METER_PAINT) { look_at_meters(v, now) }
+        if door(v) != 0 { door_tick(v, now); return 0 }
+        if flag(c + HAS_METER_PAINT) { let _ = look_at_meters(v, now) }
         if flag(c + HAS_TICK) { orng.native.Plugin.tick(now, area, 4) } else { 0 }
     }
 }
 // Take the newest readings and have each meter painted that moved. One that
-// comes to rest or leaves it may look different at the same reading.
-priv fn look_at_meters(v: u64, now: u64)
+// comes to rest or leaves it may look different at the same reading. True if any did.
+priv fn look_at_meters(v: u64, now: u64) -> bool
     needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
     let u = get<u64>(v + OWNER)
     let before = get<[f64; 32]>(v + READINGS_HERE)
@@ -609,13 +630,16 @@ priv fn look_at_meters(v: u64, now: u64)
     put<u32>(v + READ, n)
     for i in n.to_u64()..32 { put<f64>(v + READINGS_HERE + 8*i, 0.0) }
     let child = get<u64>(v + CHILD)
-    if child == 0 { return }
+    let moved = n != had
     for i in 0..(if n > had { n } else { had }).to_u64() {
         if n == had && get<f64>(v + READINGS_HERE + 8*i) == before[i] { continue }
+        moved = true
+        if child == 0 || door(v) != 0 { break }
         let a = [0i32; 4]
-        if orng.native.Plugin.bounds(-1 - i.to_i32(), mut a) == 0 { orng.native.child_redraw(child); return }
+        if orng.native.Plugin.bounds(-1 - i.to_i32(), mut a) == 0 { orng.native.child_redraw(child); break }
         orng.native.child_damage(child, a[0], a[1], a[2], a[3])
     }
+    moved
 }
 
 // The value as the host shows it, with its unit, or zero.
@@ -648,7 +672,7 @@ pub fn view_knob(v: u64, i: i32, to: u64) -> i32 {
     provide { std.Unsafe, orng.native.Plugin } {
         let u = get<u64>(v + OWNER)
         let c = card(u)
-        if i < 0 || i >= get<i32>(c + COUNT) { return -1 }
+        if i < 0 || i >= get<i32>(c + COUNT) || door(v) != 0 { return -1 }
         if !editable(u, i) { return 0 }
         let area = [0i32; 4]
         if get<u32>(c + HAS_PART) == 0 || orng.native.Plugin.bounds(i, mut area) == 0 {
@@ -665,12 +689,26 @@ pub fn view_knob(v: u64, i: i32, to: u64) -> i32 {
         if switch(u, i) { 2 } else { 1 }
     }
 }
+// The same two for a window of the plug-in's own.
+@c_fn("oe3_view_items")
+pub fn view_items(v: u64, to: u64, room: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } { door_items(v, to, room) }
+}
+@c_fn("oe3_view_act")
+pub fn view_act(v: u64, id: u32, option: i32, what: u32, value: f64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = get<u64>(v + OWNER)
+        if !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v { return 0 }
+        if get<u64>(v + CHILD) == 0 || flag(v + CLOSED) || flag(v + ATTACHING) || !value.is_finite() { return 0 }
+        if door_act(v, id, option, what, value) { 1 } else { 0 }
+    }
+}
 // A helper's edit takes the same way as a key. 0 only moves the focus.
 @c_fn("oe3_view_adjust")
 pub fn view_adjust(v: u64, i: i32, event: i32, x: i32) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         let u = get<u64>(v + OWNER)
-        if !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !editable(u, i) { return 0 }
+        if door(v) != 0 || !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !editable(u, i) { return 0 }
         if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || get<u64>(v + CHILD) == 0 || get<u64>(u + HANDLER) == 0 { return 0 }
         if flag(v + CLOSED) || flag(v + ATTACHING) || flag(v + OPEN) || flag(u + CALLING) { return 0 }
         if event != 0 && (event == TOGGLE) != switch(u, i) { return 0 }
@@ -736,12 +774,19 @@ priv fn same_text(at: u64, text: [u8]) -> bool needs { std.Unsafe } {
     true
 }
 fn extent(v: u64) -> Option<(i32, i32)> needs { std.Unsafe, orng.native.Plugin } {
-    let .Some((w, h)) = default_size() else { return .None }
+    let .Some(size) = design_of(v) else { return .None }
     let scale = get<f64>(v + SCALE_FACTOR)
-    let x = (w.to_f64()*scale + 0.5).floor().to_i32()
-    let y = (h.to_f64()*scale + 0.5).floor().to_i32()
-    if x < 1 || y < 1 || x > 4096 || y > 4096 { return .None }
+    let x = (size.w*scale + 0.5).floor().to_i32()
+    let y = (size.h*scale + 0.5).floor().to_i32()
+    let most = if door(v) != 0 { 65536 } else { 4096 }
+    if x < 1 || y < 1 || x > most || y > most { return .None }
     .Some((x, y))
+}
+// In points: what the host gave a plug-in that owns its window, or else the one size there is.
+priv fn design_of(v: u64) -> Option<Extent> needs { std.Unsafe, orng.native.Plugin } {
+    if door(v) != 0 { return .Some(door_size(v)) }
+    let .Some((w, h)) = default_size() else { return .None }
+    .Some(Extent { w: w.to_f64(), h: h.to_f64() })
 }
 priv fn default_size() -> Option<(i32, i32)> needs { orng.native.Plugin } {
     let size = [0i32, 0]
@@ -754,18 +799,22 @@ pub fn view_attach(v: u64, parent: u64, name: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.MacMethods, orng.native.WinMethods, ViewTable } {
         let u = get<u64>(v + OWNER)
         if !on_ui(u) || parent == 0 || !platform_name(name) { return NO }
-        let .Some((w, h)) = default_size() else { return NO }
         if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || flag(u + CALLING) { return NO }
         if get<u64>(v + CHILD) != 0 || flag(v + ATTACHING) { return NO }
+        let all = door(v) != 0
+        if all && !door_make(v) { return NO }
+        let .Some(size) = design_of(v) else { return NO }
         let class = get<u64>(card(u) + WINDOW)
         let c = card(u)
-        let child = orng.native.child_open(class, w, h, get<f64>(v + SCALE_FACTOR), v, orng.native.Calls {
+        let child = orng.native.child_open(class, size.w.ceil().to_i32(), size.h.ceil().to_i32(), get<f64>(v + SCALE_FACTOR), v, orng.native.Calls {
             input: ViewTable.input().raw(), paint: ViewTable.paint().raw()
-            part: if flag(c + HAS_PART) { ViewTable.part().raw() } else { 0 }
-            tick: if flag(c + HAS_TICK) || flag(c + HAS_METER_PAINT) { ViewTable.tick().raw() } else { 0 }
-            knob: ViewTable.knob().raw(), adjust: ViewTable.adjust().raw()
+            part: if all || flag(c + HAS_PART) { ViewTable.part().raw() } else { 0 }
+            tick: if all || flag(c + HAS_TICK) || flag(c + HAS_METER_PAINT) { ViewTable.tick().raw() } else { 0 }
+            knob: if !all { ViewTable.knob().raw() } else if get<u32>(c + HAS_OWN_WINDOW) == 2 { ViewTable.items().raw() } else { 0 }
+            adjust: if all { ViewTable.act().raw() } else { ViewTable.adjust().raw() }, event: if all { ViewTable.event().raw() } else { 0 }
         })
         if child == 0 { return NO }
+        if all && !orng.native.child_resize(child, size.w, size.h, get<f64>(v + SCALE_FACTOR)) { orng.native.child_close(child); return NO }
         put<u64>(v + CHILD, child)
         put<u32>(v + READ, 0) // at rest until the first tick
         let _ = view_hold(v)
@@ -789,10 +838,15 @@ pub fn view_remove(v: u64) -> i32 {
     }
 }
 @c_fn("oe3_view_wheel")
-pub fn view_wheel(_v: u64, _distance: f32) -> i32 { NO }
+pub fn view_wheel(v: u64, distance: f32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if door(v) != 0 { door_host_wheel(v, distance.to_f64()) } else { NO }
+    }
+}
 @c_fn("oe3_view_key_down")
 pub fn view_key_down(v: u64, character: u16, code: i16, modifiers: i16) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if door(v) != 0 { return door_host_key(v, true, character, code, modifiers) }
         let key = if code == 0 && character == 32 { 7 } else { code } // some hosts send Space as a letter
         let back = key == 2 && modifiers == 1 // Shift-Tab
         if !on_ui(get<u64>(v + OWNER)) || flag(v + CLOSED) || key <= 0 || (modifiers != 0 && !back) { return NO }
@@ -804,7 +858,11 @@ pub fn view_key_down(v: u64, character: u16, code: i16, modifiers: i16) -> i32 {
     }
 }
 @c_fn("oe3_view_key_up")
-pub fn view_key_up(_v: u64, _character: u16, _key: i16, _modifiers: i16) -> i32 { NO }
+pub fn view_key_up(v: u64, character: u16, code: i16, modifiers: i16) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if door(v) != 0 { door_host_key(v, false, character, code, modifiers) } else { NO }
+    }
+}
 
 // ViewRect: left, top, right, bottom.
 @c_fn("oe3_view_size")
@@ -826,6 +884,7 @@ priv fn fixed(v: u64, r: [i32; 4]) -> Option<[i32; 4]> needs { std.Unsafe, orng.
 pub fn view_constrain(v: u64, rect: u64) -> i32 {
     provide { std.Unsafe, orng.native.Plugin } {
         if rect == 0 { return invalid() }
+        if door(v) != 0 { put<[i32; 4]>(rect, door_fit(v, get<[i32; 4]>(rect))); return OK }
         let .Some(r) = fixed(v, get<[i32; 4]>(rect)) else { return NO }
         put<[i32; 4]>(rect, r)
         OK
@@ -836,6 +895,7 @@ pub fn view_resize(v: u64, rect: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         if rect == 0 { return invalid() }
         let wanted = get<[i32; 4]>(rect)
+        if door(v) != 0 { return door_resize(v, wanted) }
         if !(fixed(v, wanted) is .Some(r) && r == wanted) { return NO }
         if std.os.target() is .Windows {
             if !on_ui(get<u64>(v + OWNER)) { return NO }
@@ -851,7 +911,9 @@ pub fn view_resize(v: u64, rect: u64) -> i32 {
     }
 }
 @c_fn("oe3_view_can_resize")
-pub fn view_can_resize(_v: u64) -> i32 { NO }
+pub fn view_can_resize(v: u64) -> i32 {
+    provide { std.Unsafe } { if door(v) != 0 && door_resizes(v) { OK } else { NO } }
+}
 @c_fn("oe3_view_focus")
 pub fn view_focus(v: u64, on: u8) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
@@ -882,7 +944,9 @@ fn open_view(u: u64, name: u64) -> u64
     claim_ui(u)
     if !on_ui(u) || !same_text(name, b"editor\0") { return 0 }
     reap(u)
-    if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != 0 || flag(u + CALLING) || !paintable(u) { return 0 }
+    if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != 0 || flag(u + CALLING) { return 0 }
+    let all = owns_window(u)
+    if !all && !paintable(u) { return 0 }
     let v = orng.native.Native.calloc(1, PANEL_BYTES)
     if v == 0 { return 0 }
     let wake = orng.native.turn_new(ViewTable.turn().raw(), v)
@@ -895,7 +959,18 @@ fn open_view(u: u64, name: u64) -> u64
     put<u32>(v + HOLDERS, 1)
     put<u64>(v + WAKE, wake)
     put<u64>(v + OWNER, u)
-    put<i32>(v + ACTIVE, first_knob(u))
+    put<i32>(v + ACTIVE, if all { 0 } else { first_knob(u) })
+    if all {
+        put<u64>(v + DOOR, orng.native.Native.calloc(1, DOOR_BYTES))
+        if door(v) == 0 || !door_make(v) || !door_paintable(v) {
+            if door(v) != 0 { door_close(v) }
+            orng.native.turn_end(wake)
+            orng.native.turn_let_go(wake)
+            orng.native.Native.free(door(v))
+            orng.native.Native.free(v)
+            return 0
+        }
+    }
     let _ = unit_hold(u)
     orng.native.Native.store_8(u + PANEL, v, 5)
     v

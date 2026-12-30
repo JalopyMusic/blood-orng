@@ -55,6 +55,10 @@ pub extern service Native {
     @indirect fn tick(f: u64, panel: u64, now_ns: u64, @ptr mut area: [i32]) -> i32
     @indirect fn knob(f: u64, panel: u64, index: i32, mut to: Knob) -> i32
     @indirect fn adjust(f: u64, panel: u64, index: i32, event: i32, x: i32) -> i32
+    // In a window of the plug-in's own these two stand where `knob` and `adjust` do.
+    @indirect fn items(f: u64, panel: u64, to: u64, room: u64) -> i32
+    @indirect fn act(f: u64, panel: u64, id: u32, option: i32, what: u32, value: f64) -> i32
+    @indirect fn happened(f: u64, panel: u64, mut event: WindowEvent) -> i32
 
     // How the thread counts, see tiny.blood. Windows has a call of its own.
     fn floats(@ptr mut to: [u64]) -> i32 = "fegetenv"
@@ -113,14 +117,69 @@ pub extern service Plugin {
     fn doc_made(memory: u64) -> u64 = "orng_doc_made"
     fn doc_back(memory: u64, doc: u64) = "orng_doc_back"
     fn doc_seal(memory: u64) -> u64 = "orng_doc_seal"
+    fn window_open(data: u64) -> u64 = "orng_window_open"
+    fn window_close(window: u64) = "orng_window_close"
+    fn window_size(window: u64, mut size: [i32]) -> i32 = "orng_window_size"
+    fn window_event(window: u64, mut event: WindowEvent, values: [f64], meters: [f64], reply: u64) -> i32 = "orng_window_event"
+    fn window_paint(window: u64, rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+                    scale: f64, now_ns: u64, values: [f64], meters: [f64]) -> i32 = "orng_window_paint"
+    fn window_items(window: u64, to: u64, room: u64, values: [f64], meters: [f64]) -> i32 = "orng_window_items"
+    fn window_act(window: u64, id: u32, option: i32, what: u32, value: f64, values: [f64], meters: [f64], reply: u64) -> i32 = "orng_window_act"
 }
+
+/// Everything that happens in a window whose plug-in asks for all of it. The
+/// same record as orng.vst3.WindowEvent, which says what each number means.
+@derive(Copy) @repr(C)
+pub struct WindowEvent {
+    pub size: u32 = 128
+    pub kind: u32 = 0
+    pub pointer: u64 = 0
+    pub time_ns: u64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub pressure: f64 = -1.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub touch: f64 = 0.0
+    pub modifiers: u32 = 0
+    pub button: u32 = 0
+    pub key: i32 = 0
+    pub letter: u32 = 0
+    pub clicks: u32 = 0
+    pub flags: u32 = 0
+    pub control: i32 = -1
+    pub spare: u32 = 0
+}
+pub const WINDOW_PRESS: u32 = 1
+pub const WINDOW_MOVE: u32 = 2
+pub const WINDOW_RELEASE: u32 = 3
+pub const WINDOW_CANCEL: u32 = 4
+pub const WINDOW_CANCEL_ALL: u32 = 5
+pub const WINDOW_KEY_DOWN: u32 = 6
+pub const WINDOW_KEY_UP: u32 = 7
+pub const WINDOW_WHEEL: u32 = 8
+pub const WINDOW_ZOOM: u32 = 9
+pub const WINDOW_LEAVE: u32 = 10
+pub const WINDOW_FRAME: u32 = 11
+pub const WINDOW_CHANGED: u32 = 12
+pub const WINDOW_REFUSED: u32 = 13
+pub const WINDOW_RESIZED: u32 = 14
+/// Bits of `flags`.
+pub const WINDOW_EXACT: u32 = 1
+pub const WINDOW_REPEATS: u32 = 2
+pub const WINDOW_COASTS: u32 = 4
+/// One notch of a mouse wheel, in points.
+pub const WINDOW_NOTCH: f64 = 40.0
 
 /// Which optional functions a plug-in really has, and the name of its window
 /// class. All plug-ins in a DAW share one set of class names.
 @derive(Copy)
 pub struct Features {
     pub memory: bool, pub tail: bool, pub life: bool, pub touch: bool, pub meters: bool, pub editor: bool, pub many: bool
-    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub window: std.ffi.CStr
+    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub own_window: bool, pub items: bool, pub window: std.ffi.CStr
 }
 
 pub fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }

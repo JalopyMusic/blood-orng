@@ -159,10 +159,12 @@ echo "Cases: $(echo $cases | wc -w | tr -d ' '), each plain and sanitized. Faile
 test "$failed" = 0
 
 # A second host calls back in while the editor opens and closes. A third turns
-# two knobs and a switch in one window. The last takes the window by itself.
+# two knobs and a switch in one window. Then the window by itself, and a
+# plug-in that gets every event of it.
 sh "$sdk/tests/window/lifetime.sh" "$work/lifetime" & second=$!
 sh "$sdk/tests/window/knobs.sh" "$work/knobs" & third=$!
 wait $second || failed=1
 wait $third || failed=1
 sh "$sdk/tests/window/look.sh" "$work/look" || failed=1
+sh "$sdk/tests/window/own.sh" "$work/own" || failed=1
 test "$failed" = 0

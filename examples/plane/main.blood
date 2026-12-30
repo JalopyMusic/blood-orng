@@ -1,0 +1,51 @@
+namespace plane
+
+// Place a sound in a field: across is the balance, up is the level. window.blood is a
+// window the plug-in owns, that zooms, scrolls and takes the size the host gives it.
+const PROCESSOR: [u8; 16] = b"\x71\x0e\x5b\x9c\x42\xd8\x4f\x1a\x93\x6b\x2e\xc4\x58\x07\xaf\x31"
+const CONTROLLER: [u8; 16] = b"\xb4\x29\x86\xe0\x1d\x73\x45\xfc\x8a\x50\xd7\x3b\x6e\x92\x14\xc8"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.control(100, "Balance", 0.5),
+    orng.vst3.control(101, "Level", 0.5),
+    orng.vst3.toggle(102, "Bypass", true)
+]
+
+// In the middle both sides pass as they are. At either end the other side is silent.
+fn stereo(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    let level = 2.0*p[1]
+    orng.vst3.Stereo { left: f.left*level*(2.0 - 2.0*p[0]).min(1.0), right: f.right*level*(2.0*p[0]).min(1.0) }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Effect, b"Plane", b"Balance", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}
+
+// The host's late answers. Every plug-in with a window has this one line.
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}

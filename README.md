@@ -295,7 +295,7 @@ It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` a
 sh pkg/vst3/edge/bundle.sh duet com.example.duet /absolute/new/folder
 ```
 
-On Windows run `.\build.cmd --duet` and scan `build\duet.vst3`.
+On Windows run `.\build.cmd --duet` and scan `build\duet.vst3`. Plane is built the same way, with its name in place of Duet's.
 
 Two exports make the difference to Glint. Both name a knob or switch by its place in `CONTROLS`.
 
@@ -329,6 +329,10 @@ For something that moves by itself, also export `orng_tick(now_ns: u64, mut out:
 `orng_bounds` names the place of the first meter at −1, of the second at −2 and so on. Only meters that moved are painted.
 
 **VoiceOver** finds a slider for each knob, with its name, its place and the value as your `orng_text` writes it. A switch becomes a check box if `orng_bounds` says where it is. A helper's change reaches the host as a begin, a value and an end, as a key does.
+
+**The whole window yourself.** For a view that zooms and scrolls, export the five `orng_window` functions instead. Then every event of the window comes to you: the mouse with all its buttons, the wheel and the trackpad both ways, zoom, and the keys. You say what to paint, you can move several controls with one hand, and the host may change the size between the least and the most you allow. Nobody has pinched on a real trackpad yet: zoom is tested with events we made ourselves. What you leave unused goes on to the host, so Space still starts playback. [Plane](examples/plane) is a small one, and the records are in [`window.blood`](pkg/vst3/exporter/window.blood). If your plug-in has knobs and switches only, the way above is less work.
+
+VoiceOver finds nothing in such a window until you export two more. `orng_window_items` lists what is in view, each thing with its name, its place, its value in words and what can be done with it. `orng_window_act` does what a helper asks: focus, press, more, less or a value. Keep the `id` of a thing the same for as long as it exists, so that a blind person does not lose their place when the view scrolls. This is tested through the same calls VoiceOver makes; nobody has worked with VoiceOver itself in such a window yet.
 
 
 `sh tests/window/run.sh /absolute/new/folder` checks the window with a scripted host. It presses, drags, closes the window in the middle of a drag, and repeats that with faults planted on purpose. It needs Apple silicon and about a minute.

@@ -1,4 +1,4 @@
-"""Exercise the Glint and Duet editors in a hidden host, without a DAW."""
+"""Exercise the Glint, Duet and Plane editors in a hidden host, without a DAW."""
 import ctypes as c
 from ctypes import wintypes
 from concurrent.futures import ThreadPoolExecutor
@@ -56,7 +56,6 @@ def compare(child, width, height, paint, *values):
 
 
 def load(bundle):
-    duet = bundle.stem == "duet"
     root = bundle / "Contents"
     plugin = c.WinDLL(str(root / "x86_64-win" / bundle.name))
     plugin.InitDll.restype = plugin.ExitDll.restype = c.c_bool
@@ -64,8 +63,11 @@ def load(bundle):
     plugin.GetPluginFactory.restype = P
     factory = plugin.GetPluginFactory()
     info, ctrl = c.create_string_buffer(116), P()
-    ids = (("ecb586533c71599982755440704f7a0e", "34f3c33ed30768f6d754e7c63152d6f3") if duet else
-           ("656f72e29e444c068dae7d3cb55a1edb", "7e3cfa5728354d96bec1dab618728aad"))
+    ids = {
+        "duet": ("ecb586533c71599982755440704f7a0e", "34f3c33ed30768f6d754e7c63152d6f3"),
+        "glint": ("656f72e29e444c068dae7d3cb55a1edb", "7e3cfa5728354d96bec1dab618728aad"),
+        "plane": ("710e5b9c42d84f1a936b2ec45807af31", "b42986e01d7345fc8a50d73b6e9214c8"),
+    }[bundle.stem]
     for index, class_id in enumerate(ids):
         assert call(factory, 5, I, (I, P), index, info) == 0
         assert info.raw[:16] == UUID(class_id).bytes_le, info.raw[:16].hex()
@@ -98,15 +100,66 @@ def threads(bundle):
     print("other threads: editor opens, late message is safe", flush=True)
 
 
+def plane(source, view, ctrl, child, edits, zoom):
+    """Compare the plug-in's drawing to the child after resizing and moving two controls."""
+    assert call(view, 13) == 0
+    size = Rect(0, 0, 1, 1)
+    assert call(view, 14, I, (P,), c.byref(size)) == 0
+    assert list(size) == [0, 0, 320 * zoom, 240 * zoom], list(size)
+    w, h = int(640 * zoom), int(420 * zoom)
+    for k in (100, 101):
+        assert call(ctrl, 15, I, (I, D), k, 0.5) == 0
+    source.orng_window_open.restype = P
+    look = P(source.orng_window_open(None))
+    assert look
+
+    def paint(rgb, n, width, height, x, y):
+        values = (D * 3)(x, y, 0)
+        return source.orng_window_paint(look, rgb, c.c_size_t(n), width, height, 0, 0, width, height, D(zoom),
+                                        c.c_uint64(0), values, c.c_size_t(len(values)), None, c.c_size_t(0))
+
+    def mouse(message, x, y):
+        U.SendMessageW(child, message, int(message != 0x202), int(x) | (int(y) << 16))
+
+    compare(child, w, h, paint, 0.5, 0.5)
+    edits.clear()
+    # Both destinations are whole pixels at all three scales.
+    mouse(0x201, w / 2, h / 2)
+    mouse(0x200, 3 * w / 4, h / 5)
+    mouse(0x202, 3 * w / 4, h / 5)
+    for k, value in ((100, 0.75), (101, 0.8)):
+        assert [e for e in edits if e[1] == k] == [("begin", k), ("perform", k, value), ("end", k)], edits
+    compare(child, w, h, paint, 0.75, 0.8)
+
+    edits.clear()
+    mouse(0x201, 3 * w / 4, h / 5)
+    mouse(0x200, w / 2, h / 2)
+    U.SendMessageW(child, 0x100, 27, 0)  # Escape rolls both edits back.
+    mouse(0x202, w / 2, h / 2)
+    for k, value in ((100, 0.75), (101, 0.8)):
+        assert [e for e in edits if e[1] == k] == [
+            ("begin", k), ("perform", k, 0.5), ("perform", k, value), ("end", k)], edits
+        assert call(ctrl, 14, D, (I,), k) == value
+
+    # An odd pixel count at 150% or 200% needs fractional points.
+    for x, y in ((w + 1, h + 3), (w, h)):
+        size = Rect(0, 0, x, y)
+        assert call(view, 10, I, (P,), c.byref(size)) == 0
+        compare(child, x, y, paint, 0.75, 0.8)
+    source.orng_window_close(look)
+    print("plane", w, h, "pixels, two controls, Escape and resizing match", flush=True)
+
+
 def check(bundle):
     plugin, factory, ctrl = load(bundle)
     name = bundle.stem
     scale = P()
     duet = name == "duet"
-    folder = bundle.parent if duet else bundle.parent.parent
+    folder = bundle.parent.parent if name == "glint" else bundle.parent
     source = c.WinDLL(str(folder / (name + "-paint.dll")))
-    paint = source.orng_paint_many if duet else source.orng_paint
-    paint.argtypes = [P, c.c_size_t, I, I] + ([P, c.c_size_t, I] if duet else [D])
+    if name != "plane":
+        paint = source.orng_paint_many if duet else source.orng_paint
+        paint.argtypes = [P, c.c_size_t, I, I] + ([P, c.c_size_t, I] if duet else [D])
     assert call(ctrl, 3, I, (P,), None) == 0
     edits = []
 
@@ -139,6 +192,9 @@ def check(bundle):
     refuse = False
     for zoom in (1, 1.5, 2):
         assert call(scale, 3, I, (F,), zoom) == 0
+        if name == "plane":
+            plane(source, view, ctrl, child, edits, zoom)
+            continue
         w, h = [int(z * zoom) for z in ((440, 268) if duet else (320, 344))]
         rect = Rect()
         assert call(view, 9, I, (P,), c.byref(rect)) == 0 and list(rect) == [0, 0, w, h]

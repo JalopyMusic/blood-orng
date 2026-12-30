@@ -50,7 +50,7 @@ all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
 memory=false tail=false life=false touch=false meters=false doc=false
-editor=false many=false part=false meter_paint=false tick=false
+editor=false many=false part=false meter_paint=false tick=false own_window=false items=false
 if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
 if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
@@ -59,12 +59,19 @@ if has orng_meters; then meters=true; fi
 # Data of its own beside the controls: all eleven, and memory to keep it in.
 docs="orng_doc_begin orng_doc_feed orng_doc_end orng_doc_size orng_doc_read orng_doc_hold orng_doc_drop orng_doc_use orng_doc_made orng_doc_back orng_doc_seal"
 for name in $docs; do if has "$name"; then all $docs orng_open; doc=true; fi; done
+if has orng_window_open || has orng_window_event; then
+    all orng_window_open orng_window_close orng_window_size orng_window_event orng_window_paint orng_gesture
+    own_window=true
+fi
+if has orng_window_items || has orng_window_act; then all orng_window_open orng_window_items orng_window_act; items=true; fi
 if has orng_gesture; then
-    all orng_editor_size
-    if has orng_paint_many; then all orng_focus; many=true; else all orng_paint; fi
-    if has orng_paint_region; then all orng_bounds; part=true; fi
-    if has orng_paint_meters; then all orng_meters orng_paint_region; meter_paint=true; fi
-    if has orng_tick; then all orng_paint_region; tick=true; fi
+    if ! $own_window; then
+        all orng_editor_size
+        if has orng_paint_many; then all orng_focus; many=true; else all orng_paint; fi
+        if has orng_paint_region; then all orng_bounds; part=true; fi
+        if has orng_paint_meters; then all orng_meters orng_paint_region; meter_paint=true; fi
+        if has orng_tick; then all orng_paint_region; tick=true; fi
+    fi
     if test "$bin" = MacOS; then editor=true
     else echo "The window of $pkg needs a Mac so far. Here the host shows its own controls." >&2; fi
 fi
@@ -98,7 +105,7 @@ namespace orng_wrap
     provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
         orng.vst3edge.factory(orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
-            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, window: c"OrngEditor_${pkg}_$build"
+            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, own_window: $own_window, items: $items, window: c"OrngEditor_${pkg}_$build"
         })
     } }
 }
@@ -124,6 +131,13 @@ stub orng_paint_many '_rgb: u64, _n: u64, _w: u32, _h: u32, _values: u64, _value
 stub orng_bounds '_index: i32, _points: u64, _n: u64' '-> i32 { 0 }'
 stub orng_paint_region '_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32' '-> i32 { 0 }'
 stub orng_tick '_now: u64, _points: u64, _n: u64' '-> i32 { 0 }'
+stub orng_window_open '_data: u64' '-> u64 { 0 }'
+stub orng_window_close '_window: u64' '{ }'
+stub orng_window_size '_window: u64, _size: u64, _n: u64' '-> i32 { 0 }'
+stub orng_window_event '_window: u64, _event: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64, _reply: u64' '-> i32 { 0 }'
+stub orng_window_paint '_window: u64, _rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _scale: f64, _now: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64' '-> i32 { 0 }'
+stub orng_window_items '_window: u64, _to: u64, _n: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64' '-> i32 { 0 }'
+stub orng_window_act '_window: u64, _id: u32, _option: i32, _what: u32, _value: f64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64, _reply: u64' '-> i32 { 0 }'
 stub orng_paint '_rgb: u64, _n: u64, _width: u32, _height: u32, _value: f64' '-> i32 { 0 }'
 stub orng_doc_begin '_size: u64' '-> u64 { 0 }'
 stub orng_doc_feed '_loader: u64, _data: u64, _n: u64' '-> i32 { 0 }'

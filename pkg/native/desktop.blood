@@ -24,6 +24,10 @@ pub fn child_close(child: u64) needs { std.Unsafe, Native, Mac, Win } {
 pub fn child_scale(child: u64, scale: f64) -> bool needs { std.Unsafe, Win } {
     match std.os.target() { .Windows => win_scale(child, scale), _ => true }
 }
+/// Another size in points, at this many of Windows' pixels for one. All of it is out of date.
+pub fn child_resize(child: u64, w: f64, h: f64, scale: f64) -> bool needs { std.Unsafe, Mac, Win } {
+    match std.os.target() { .MacOs => window_resize(child, w, h), .Windows => win_resize(child, w, h, scale), _ => false }
+}
 pub fn child_redraw(child: u64) needs { std.Unsafe, Mac, Win } {
     match std.os.target() { .MacOs => window_redraw(child), .Windows => win_redraw(child), _ => () }
 }

@@ -91,9 +91,17 @@ def wrap(work, name, header, project=ROOT):
     part = editor and "orng_paint_region" in symbols
     meter_paint = editor and "orng_paint_meters" in symbols
     tick = editor and "orng_tick" in symbols
+    window = {"orng_window_open", "orng_window_close", "orng_window_size", "orng_window_event", "orng_window_paint"}
+    own_window = "orng_window_open" in symbols or "orng_window_event" in symbols
+    items = "orng_window_items" in symbols or "orng_window_act" in symbols
+    if items:
+        required.update(window | {"orng_window_items", "orng_window_act"})
     if life or touch:
         required.update(("orng_made", "orng_gone"))
-    if editor:
+    if own_window:
+        required.update(window | {"orng_gesture"})
+        many = part = meter_paint = tick = False
+    elif editor:
         required.update(("orng_editor_size", "orng_focus" if many else "orng_paint"))
     if part:
         required.add("orng_bounds")
@@ -142,7 +150,7 @@ def wrap(work, name, header, project=ROOT):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, window: c""
         }})
     }} }}
 }}
@@ -169,6 +177,13 @@ def wrap(work, name, header, project=ROOT):
         "orng_bounds": "(_index: i32, _points: u64, _n: u64) -> i32 { 0 }",
         "orng_paint_region": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32) -> i32 { 0 }",
         "orng_tick": "(_now: u64, _points: u64, _n: u64) -> i32 { 0 }",
+        "orng_window_open": "(_data: u64) -> u64 { 0 }",
+        "orng_window_close": "(_window: u64) { }",
+        "orng_window_size": "(_window: u64, _size: u64, _n: u64) -> i32 { 0 }",
+        "orng_window_event": "(_window: u64, _event: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64, _reply: u64) -> i32 { 0 }",
+        "orng_window_paint": "(_window: u64, _rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _scale: f64, _now: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64) -> i32 { 0 }",
+        "orng_window_items": "(_window: u64, _to: u64, _n: u64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64) -> i32 { 0 }",
+        "orng_window_act": "(_window: u64, _id: u32, _option: i32, _what: u32, _value: f64, _values: u64, _values_n: u64, _meters: u64, _meters_n: u64, _reply: u64) -> i32 { 0 }",
         "orng_paint": "(_rgb: u64, _n: u64, _width: u32, _height: u32, _value: f64) -> i32 { 0 }",
         "orng_doc_begin": "(_size: u64) -> u64 { 0 }",
         "orng_doc_feed": "(_loader: u64, _data: u64, _n: u64) -> i32 { 0 }",
@@ -213,7 +228,7 @@ def bundle(stage, dist, name, project=ROOT):
     shutil.copyfile(dll, resources / dll.name)
     run("clang.exe", "-std=c11", "-O2", "-shared", EDGE / "windows-loader.c",
         "-Wl,/implib:edge.lib", "-o", binary / package.name, cwd=work)
-    if name in ("glint", "duet") and (ROOT / "tests/window/windows.py").is_file():
+    if name in ("glint", "duet", "plane") and (ROOT / "tests/window/windows.py").is_file():
         # Keep the plain Blood drawing for the independent window test.
         drawing = stage / (name + "-paint.dll")
         move(work / "look.dll", drawing)
@@ -414,10 +429,11 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--test", action="store_true", help="test the starter's exact samples")
     group.add_argument("--build-only", action="store_true", help="skip the recall check and write to build/preview")
-    parser.set_defaults(listen=False, check=False, duet=False)
+    parser.set_defaults(listen=False, check=False, duet=False, plane=False)
     if (ROOT / "examples/listen").is_dir():
         group.add_argument("--listen", action="store_true", help="build Glint and Stairwell and render audio")
         group.add_argument("--duet", action="store_true", help="build Duet with two knobs and a switch")
+        group.add_argument("--plane", action="store_true", help="build Plane, that owns its whole window")
         group.add_argument("--check", action="store_true", help="run all workspace checks")
     args = parser.parse_args()
     dist = setup()
@@ -447,7 +463,9 @@ def main():
         run(sys.executable, "-I", "tests/rude/windows.py", stage / "rude")
     if args.duet or args.check:
         promote(bundle(stage, dist, "duet"))
-    if not args.listen and not args.duet:
+    if args.plane or args.check:
+        promote(bundle(stage, dist, "plane"))
+    if not args.listen and not args.duet and not args.plane:
         starter(stage, dist, args.test or args.check)
         hear(stage)
     if args.listen or args.check:

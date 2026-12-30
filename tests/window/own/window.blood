@@ -1,0 +1,54 @@
+namespace plane
+
+// Plane with its window written in C, in tests/window/own.m: each call goes to
+// the test host, which finds out what the edge says and answers what it likes.
+priv extern service Test {
+    fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn open(f: u64, data: u64) -> u64
+    @indirect fn close(f: u64, window: u64)
+    @indirect fn size(f: u64, window: u64, points: u64, n: u64) -> i32
+    @indirect fn event(f: u64, window: u64, event: u64, values: u64, n: u64, meters: u64, m: u64, reply: u64) -> i32
+    @indirect fn paint(f: u64, window: u64, rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+                       scale: f64, now: u64, values: u64, values_n: u64, meters: u64, meters_n: u64) -> i32
+    @indirect fn items(f: u64, window: u64, to: u64, n: u64, values: u64, values_n: u64, meters: u64, meters_n: u64) -> i32
+    @indirect fn act(f: u64, window: u64, id: u32, option: i32, what: u32, value: f64, values: u64, values_n: u64, meters: u64, meters_n: u64, reply: u64) -> i32
+    @indirect fn left(f: u64, control: u32, value: f64)
+    @indirect fn meters(f: u64, to: u64, n: u64) -> i32
+}
+@export("orng_window_open")
+pub fn open(data: u64) -> u64 { provide { std.Unsafe } { provide { Test } { Test.open(Test.find(-2, c"probe_open"), data) } } }
+@export("orng_window_close")
+pub fn close(window: u64) { provide { std.Unsafe } { provide { Test } { Test.close(Test.find(-2, c"probe_close"), window) } } }
+@export("orng_window_size")
+pub fn size(window: u64, points: u64, n: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } { Test.size(Test.find(-2, c"probe_size"), window, points, n) } }
+}
+@export("orng_window_event")
+pub fn event(window: u64, event: u64, values: u64, n: u64, meters: u64, m: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } { Test.event(Test.find(-2, c"probe_event"), window, event, values, n, meters, m, reply) } }
+}
+@export("orng_window_paint")
+pub fn paint(window: u64, rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+             scale: f64, now: u64, values: u64, values_n: u64, meters: u64, meters_n: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } {
+        Test.paint(Test.find(-2, c"probe_paint"), window, rgb, n, width, height, left, top, right, bottom, scale, now, values, values_n, meters, meters_n)
+    } }
+}
+@export("orng_made") pub fn made(_host: [u8]) -> u64 { 1 }
+@export("orng_gone") pub fn gone(_made: u64) { }
+@export("orng_let_go")
+pub fn left(_made: u64, control: u32, value: f64) {
+    provide { std.Unsafe } { provide { Test } { Test.left(Test.find(-2, c"probe_left"), control, value) } }
+}
+@export("orng_meters")
+pub fn meters(_memory: u64, _state: u64, _n: u64, to: u64, m: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } { Test.meters(Test.find(-2, c"probe_meters"), to, m) } }
+}
+@export("orng_window_items")
+pub fn items(window: u64, to: u64, n: u64, values: u64, values_n: u64, meters: u64, meters_n: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } { Test.items(Test.find(-2, c"probe_items"), window, to, n, values, values_n, meters, meters_n) } }
+}
+@export("orng_window_act")
+pub fn act(window: u64, id: u32, option: i32, what: u32, value: f64, values: u64, values_n: u64, meters: u64, meters_n: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Test } { Test.act(Test.find(-2, c"probe_act"), window, id, option, what, value, values, values_n, meters, meters_n, reply) } }
+}
