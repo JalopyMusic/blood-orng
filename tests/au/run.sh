@@ -66,6 +66,18 @@ for pkg in dualgain glint stairwell; do
     "$out/$pkg-host" "$unit" "$vst3" >"$out/$pkg-plain.log" 2>&1 || status=1
     grep -v '^PASS' "$out/$pkg-plain.log"
 
+    # Where a sandbox lets a program open Audio Units at all, as GarageBand's does, macOS asks for this mark.
+    if test "$(plutil -extract AudioComponents.0.sandboxSafe raw "$out/$pkg-au/$pkg.component/Contents/Info.plist" 2>&1)" != true; then
+        say "FAIL $pkg.component does not say that it is safe in a sandbox"; status=1
+    fi
+    if ! /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+        say "not run: the test host in a sandbox that forbids nothing. These checks run in one already, and macOS allows no second."
+    elif /usr/bin/sandbox-exec -p '(version 1)(allow default)' "$out/$pkg-host" "$unit" "$vst3" >"$out/$pkg-sandbox.log" 2>&1; then
+        say "passes in a sandbox that forbids nothing"
+    else
+        say "FAIL in a sandbox that forbids nothing"; tail -n 5 "$out/$pkg-sandbox.log"; status=1
+    fi
+
     if test "$how" = universal; then
         say "-- the Intel half, translated by Rosetta on this Mac"
         if test "${ORNG_AU_INTEL:-}" = skip; then
