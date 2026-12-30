@@ -86,7 +86,7 @@ export PATH="$kit:$PATH" && blood --version
 
 Run the same clone command as above, or `sh build.sh` in an existing checkout.
 
-The same two processes check recall. The bundle contains `Contents/x86_64-linux/dualgain.so`, or `aarch64-linux` on arm64. To use it in a DAW, copy the whole `build/dualgain.vst3` directory to `~/.vst3/` and rescan.
+The same two processes check recall. The bundle contains `Contents/x86_64-linux/dualgain.so`, or `aarch64-linux` on arm64. The x86_64 file also runs on processors without AVX. To build it you need one with AVX2, because Blood does. To use it in a DAW, copy the whole `build/dualgain.vst3` directory to `~/.vst3/` and rescan.
 
 For a trusted bundle on a Mac or x86_64 Linux, run `sh check.sh --vst3 build/dualgain.vst3` from this checkout. It needs two external validators and opens REAPER if found. Use `--no-reaper` to skip the DAW. See the [setup, failure example and Mac and Linux results](tools/check-vst3/README.md).
 

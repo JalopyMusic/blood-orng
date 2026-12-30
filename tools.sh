@@ -16,6 +16,7 @@ for part in std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     fi
 done
 if test "$(uname -s)" = Linux; then
+    export BLOOD_CPU=generic  # The tests run the same code as the plug-in.
     for part in clang ld.lld; do
         if ! command -v "$part" >/dev/null; then
             echo "Cannot find $part. Install Clang 16 or newer and LLD, on Ubuntu 24.04 or newer with: sudo apt install clang lld" >&2

@@ -32,6 +32,9 @@ wait
 part gameinput sh examples/gameinput/check.sh
 part rude sh tests/rude/run.sh "$logs/rude"
 part native python3 -EsB tests/native/run.py
+if test "$(uname -s)-$(uname -m)" = Linux-x86_64; then
+    part cpu python3 -EsB tests/cpu/run.py build/dualgain.vst3 build/listen/glint.vst3 build/listen/stairwell.vst3
+fi
 if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
 if test -n "$mode" && test "$(cat "$logs/build.result")" = ok && test "$(cat "$logs/listen.result")" = ok; then
     part mac sh tests/mac/prepare.sh "$logs/transfer"

@@ -31,10 +31,12 @@ cp LICENSE STEINBERG-LICENSE.txt "$licenses/"
 cp "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.md" "$dist/UNICODE-LICENSE.txt" "$licenses/Blood/"
 chmod 644 "$licenses/"*.txt "$licenses/LICENSE" "$licenses/Blood/"*
 set --
+# Blood would use what newer processors add. A plug-in also goes to older ones.
+export BLOOD_CPU=generic
 if test "$bin" = MacOS; then
     # Blood has no Intel Mac static archive. Keep both engines together and
     # link relative to this bundle, even after a move or a project rename.
-    export MACOSX_DEPLOYMENT_TARGET=13.0 BLOOD_CPU=generic
+    export MACOSX_DEPLOYMENT_TARGET=13.0
     archs=arm64
     if test "$mode" = universal; then archs="arm64 x86_64"; fi
     mkdir "$root/Frameworks"
