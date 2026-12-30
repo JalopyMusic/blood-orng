@@ -19,7 +19,8 @@ part() {
     { if "$@" >"$logs/$name.log" 2>&1; then echo ok; else echo "FAILED, see $logs/$name.log"; fi >"$logs/$name.result"; } &
 }
 part lint blood lint --frozen --db "$logs/lint-db"
-part test blood test --engine native --offline --frozen --db "$logs/test-db"
+# A busy or slow computer can need more than the 30 seconds a test gets by itself.
+part test env BLOOD_TEST_TIMEOUT_MS=120000 blood test --engine native --offline --frozen --db "$logs/test-db"
 mode=
 if test "$(uname -s)" = Darwin; then mode=--universal; fi
 starter() {

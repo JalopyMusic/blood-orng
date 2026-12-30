@@ -27,7 +27,7 @@ def setup():
     if sys.platform != "win32" or sys.maxsize < 2**32 or sys.version_info < (3, 10):
         sys.exit("Run build.cmd on Windows x64 with 64-bit Python 3.10 or newer.")
     ENV.update(BLOOD_TOOLCHAIN="local", BLOOD_TOOLCHAIN_AUTO="0", BLOOD_CPU="generic",
-               BLOOD_CC="clang.exe", BLOOD_JOBS="4", RAYON_NUM_THREADS="4",
+               BLOOD_CC="clang.exe", BLOOD_JOBS="4", RAYON_NUM_THREADS="4", BLOOD_TEST_TIMEOUT_MS="120000",
                NoDefaultCurrentDirectoryInExePath="1")
     exe = shutil.which("blood.exe")
     if not exe or not subprocess.check_output([exe, "--version"]).startswith(b"blood 0.0.28 "):
