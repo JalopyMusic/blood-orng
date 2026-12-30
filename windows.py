@@ -248,7 +248,9 @@ def put_away():
     # module inside a bundle ends in .vst3 as well, so it is renamed first.
     for folder in WORK:
         held = None
-        for path in sorted(folder.rglob("*.vst3"), key=lambda p: len(p.parts), reverse=True):
+        # os.walk passes over a folder it cannot list. Path.rglob stops there before Python 3.12.
+        found = [Path(at) / name for at, folders, files in os.walk(folder) for name in folders + files if name.endswith(".vst3")]
+        for path in sorted(found, key=lambda p: len(p.parts), reverse=True):
             if held and path in held.parents:
                 continue
             try:
@@ -282,7 +284,11 @@ def promote(path, folder=OUT):
         place(path, dest)
     except BaseException:
         if previous.exists() and not dest.exists():
-            move(previous, dest)
+            try:
+                move(previous, dest)
+            except OSError:
+                print("The last good plug-in could not go back to", dest)
+                print("It is in", previous, "and the module inside now ends in .vst3.old.")
         raise
     print("Built", dest)
 
