@@ -4,10 +4,14 @@
 #include <commctrl.h>
 #define PLATFORM "HWND"
 static bool on_ui(Unit *u){return GetCurrentThreadId()==u->ui_thread;}
+// A host may make the controller on a loading thread. The editor belongs to the
+// thread that asks for it, while none is open.
+static void claim_ui(Unit *u){if(!u->panel)u->ui_thread=GetCurrentThreadId();}
 #else
 #include <CoreFoundation/CoreFoundation.h>
 #define PLATFORM "NSView"
 static bool on_ui(Unit *u){(void)u;return pthread_main_np();}
+static void claim_ui(Unit *u){(void)u;}
 #endif
 #include "child.h"
 GUID(viewID,0x5bc32507,0xd06049ea,0xa6151b52,0x2b755b29);
@@ -155,6 +159,7 @@ static Outcome edit_key(Panel *v,I event,I character,double time,bool native){
 }
 static I handler(void *p,void *h){
     Unit *u=unit(p);
+    claim_ui(u);
     if(!on_ui(u))return NO;
     if(h==(u->swap?u->next:u->handler))return OK;
     retain(p);
@@ -257,6 +262,7 @@ static I set_frame(void *p,void *frame){
 // terminate. Let go of every host object now. A handler still inside one of
 // our calls follows when that call has returned.
 static I retire(Unit *u){
+    claim_ui(u);
     if(!on_ui(u))return NO;
     retain(&u->main);
     Panel *v=u->panel;
@@ -401,6 +407,7 @@ static bool paintable(Unit *u){
     return ok;
 }
 static void *view(void *p,const char *name){
+    claim_ui(unit(p));
     if(!on_ui(unit(p)) || !name || strcmp(name,"editor"))return NULL;
     Unit *u=unit(p);
     reap(u);

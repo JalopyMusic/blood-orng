@@ -46,6 +46,9 @@ static LRESULT CALLBACK wake_message(HWND w,UINT msg,WPARAM a,LPARAM b,UINT_PTR 
     return DefSubclassProc(w,msg,a,b);
 }
 static HWND make_wake(Panel *v){
+    // Its message can arrive after a host has closed this module. Like the engine, stay.
+    HMODULE pinned;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,(LPCWSTR)wake_message,&pinned))return NULL;
     HWND w=CreateWindowExW(0,L"STATIC",NULL,0,0,0,0,0,HWND_MESSAGE,NULL,NULL,NULL);
     if(w && !SetWindowSubclass(w,wake_message,1,(DWORD_PTR)v)){DestroyWindow(w);return NULL;}
     return w;

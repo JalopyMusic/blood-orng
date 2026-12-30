@@ -1,5 +1,7 @@
 """Exercise the Windows Glint editor in a hidden host, without a DAW."""
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
+from ctypes import wintypes
 from pathlib import Path
 import struct
 import sys
@@ -9,7 +11,7 @@ c.windll.kernel32.SetErrorMode(0x8007)
 if not __debug__:
     sys.exit("Run with assertions enabled.")
 P, I, F, D = c.c_void_p, c.c_int32, c.c_float, c.c_double
-U, G = c.windll.user32, c.windll.gdi32
+U, G, K = c.windll.user32, c.windll.gdi32, c.windll.kernel32
 for fn in (U.CreateWindowExW, U.GetWindow, G.CreateCompatibleDC, G.CreateDIBSection, G.SelectObject):
     fn.restype = P
 Rect = I * 4
@@ -53,19 +55,49 @@ def compare(child, width, height, paint, value):
     G.DeleteDC(dc)
 
 
-def check(bundle):
-    root = bundle / "Contents"
-    plugin = c.WinDLL(str(root / "x86_64-win/glint.vst3"))
+def load(bundle):
+    plugin = c.WinDLL(str(bundle / "Contents/x86_64-win/glint.vst3"))
     plugin.InitDll.restype = plugin.ExitDll.restype = c.c_bool
     assert plugin.InitDll()
-    paint = c.WinDLL(str(root / "Resources/engine.dll")).orng_paint
-    paint.argtypes = [P, c.c_size_t, I, I, D]
     plugin.GetPluginFactory.restype = P
     factory = plugin.GetPluginFactory()
-    info, ctrl, scale = c.create_string_buffer(116), P(), P()
+    info, ctrl = c.create_string_buffer(116), P()
     assert call(factory, 5, I, (I, P), 1, info) == 0
     iid = UUID("dcd7bbe3-7742-448d-a874-aacc979c759e").bytes_le
     assert call(factory, 6, I, (P, P, P), info, iid, c.byref(ctrl)) == 0
+    return plugin, factory, ctrl
+
+
+def threads(bundle):
+    """Load on one thread, open on another, let go on a third, close the file, then read the messages."""
+    def away(*values):
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(call, *values).result()
+    plugin, factory, ctrl = load(bundle)
+    assert away(ctrl, 3, I, (P,), None) == 0
+    handler = Interface(*[((I,), lambda p, k: 0), ((I, D), lambda p, k, v: 0), ((I,), lambda p, k: 0)])
+    assert call(ctrl, 16, I, (P,), handler.obj) == 0, "no handler after loading on another thread"
+    view = call(ctrl, 17, P, (P,), b"editor")
+    assert view, "no editor after loading on another thread"
+    parent = P(U.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 800, 800, None, None, None, None))
+    assert call(view, 4, I, (P, P), parent, b"HWND") == 0 and call(view, 5) == 0
+    away(view, 2)
+    away(ctrl, 2)  # What they still hold goes with the late message.
+    call(factory, 2)
+    assert U.DestroyWindow(parent) and plugin.ExitDll() and K.FreeLibrary(P(plugin._handle))
+    message = wintypes.MSG()
+    while U.PeekMessageW(c.byref(message), None, 0, 0, 1):
+        U.DispatchMessageW(c.byref(message))
+    assert handler.refs == 1, "the host's handler is still held"
+    print("other threads: editor opens, late message is safe", flush=True)
+
+
+def check(bundle):
+    root = bundle / "Contents"
+    plugin, factory, ctrl = load(bundle)
+    paint = c.WinDLL(str(root / "Resources/engine.dll")).orng_paint
+    paint.argtypes = [P, c.c_size_t, I, I, D]
+    scale = P()
     assert call(ctrl, 3, I, (P,), None) == 0
     edits = []
 
@@ -111,4 +143,6 @@ def check(bundle):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(strict=True))
+    glint = Path(sys.argv[1]).resolve(strict=True)
+    threads(glint)
+    check(glint)

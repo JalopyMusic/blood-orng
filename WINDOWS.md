@@ -40,6 +40,7 @@ For the stereo starter, run `.\build.cmd`. It writes `build\dualgain.vst3` after
 
 - The Steinberg validator we tested could not open plug-ins in paths containing non-ASCII letters, even its own ADelay. If you see a LoadLibraryW error, copy the whole bundle to an ASCII-only path for validation. Glint loaded from the original folder in the offline host and DawDreamer.
 - Close the DAW and its scanner before rebuilding. The engine stays mapped until the process exits so a host thread can finish safely. A failed build can leave the last good bundle in place.
+- Do not build in a folder with a percent sign in its name. The linker stops there with "no such file or directory".
 - Prefer a short path on a local disk. For OneDrive make the source available offline or clone outside the synced folder. Paths with spaces and non-ASCII characters work in the local test. Live synchronization and online-only files have not been tested.
 - The bundles are unsigned local builds. Check the source, archive hash and any Windows Security report. Keep Defender and SmartScreen enabled. If a policy blocks a tool or a DLL, use a permitted development folder or ask your administrator. Do not add a scanner exclusion.
 - These tests do not establish compatibility with ARM, older CPUs, every desktop DAW or distribution signing.
