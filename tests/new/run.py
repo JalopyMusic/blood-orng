@@ -1,7 +1,7 @@
 """python3 tests/new/run.py   Makes one project from each base new.py offers and builds it, as a beginner does.
 In a temporary folder, because new.py makes no project inside the kit.
 The kit's own build cannot show that new.py forgot a file."""
-import hashlib, pathlib, re, shutil, subprocess, sys, tempfile
+import hashlib, pathlib, plistlib, re, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 # Windows can hold a file a moment longer. Python 3.9 on a Mac does not know the option yet.
@@ -11,17 +11,23 @@ folder = pathlib.Path(room.name).resolve()
 # With .\, because windows.py keeps Windows from finding programs in the current folder by name alone.
 build = ["cmd.exe", "/c", ".\\build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
 # A music program lists plug-ins by company. The name of the kit's maker must not be left in somebody else's.
-def named(project, name):
+# The version stands once, in starter/package.blood. The program and the Finder have to say the same.
+def named(project, name, version="2.31.4"):
     inside = project / "build" / (name + ".vst3") / "Contents"
     code = [inside / "Resources/engine.dll"] if sys.platform == "win32" else inside.glob(f"*/{name}*")
     program = b"".join(p.read_bytes() for p in code)
-    return b"Example Audio" in program and b"Jalopy Music" not in program
+    if sys.platform == "darwin":
+        told = plistlib.loads((inside / "Info.plist").read_bytes())
+        if (told["CFBundleShortVersionString"], told["CFBundleVersion"]) != (version, version): return False
+    return b"Example Audio" in program and b"Jalopy Music" not in program and version.encode() in program
 
 # The sound test in a new project belongs to the starter. The echo brings other sound.
 for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("patch", ["--from", "patchbay"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
+    package = project / "starter/package.blood"
+    package.write_text(package.read_text(encoding="utf-8").replace('version: "0.1.0"', 'version: "2.31.4"'), encoding="utf-8")
     done = subprocess.run([*build, *test], cwd=project, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     print(done.stdout, end="", flush=True)
     if done.returncode: sys.exit(f"A new project does not build: new.py {' '.join(more)}")
@@ -30,11 +36,15 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
         if not picture or not (project / picture[1]).is_file(): sys.exit(f"{name}: the build names no picture of the window, or one that is not there.")
     if not (project / "build" / (name + ".vst3")).is_dir():
         sys.exit(f"{name}.vst3 is missing after a build that said yes.")
-    if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company.")
+    if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company and version 2.31.4.")
 if sys.platform == "darwin":
+    # Logic goes by the number: 2.31.4 is 2 * 65536 + 31 * 256 + 4.
     # In the page's plug-in the cables are switches: with all of them off it is silent, and rightly.
     for name in ("plain", "patch"):
         if subprocess.run(["sh", "au.sh"], cwd=folder / name).returncode: sys.exit(f"The Audio Unit of a new project does not build: {name}")
+    told = plistlib.loads((folder / "plain/build/plain.component/Contents/Info.plist").read_bytes())
+    if (told["CFBundleShortVersionString"], told["AudioComponents"][0]["version"]) != ("2.31.4", 139012):
+        sys.exit("The Audio Unit does not carry the version of its plug-in.")
 print("New projects build, save and reopen.")
 
 # The same project as an instrument. It has no sound input, so the check may not send any. This one is a drum: it hears note 36 only.
@@ -155,5 +165,5 @@ for part in ("starter", "check"):
     shutil.copytree(before / part, project / part)
 if subprocess.run([*build, "--test"], cwd=project).returncode:
     sys.exit(f"A project from {release} does not build after the move README describes.")
-if not named(project, "moved"): sys.exit("The moved project does not carry the name of its company.")
+if not named(project, "moved", "0.1.0"): sys.exit("The moved project does not carry the name of its company or its own version.")
 print(f"A project from {release} moves to this kit.")

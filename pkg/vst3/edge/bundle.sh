@@ -97,6 +97,12 @@ while read -r member; do
     done
 done < "$stage/members"
 sed 's/members: \[/members: ["orng_wrap", /' workspace.blood > "$work/workspace.blood"
+# The version stands once, in the plug-in's own package.blood. A music program
+# and the Finder show the same.
+own=$(grep -l "^ *name: \"$pkg\"" "$work"/*/package.blood "$work"/*/*/package.blood "$work"/*/*/*/package.blood 2>/dev/null | head -n 1)
+version=$(sed -n 's/^ *version: *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' "$own" | head -n 1)
+if test -z "$version"; then echo "Write the version of $pkg as three numbers, such as 1.0.0, in its package.blood." >&2; exit 2; fi
+sed "s/^priv const VERSION: .*/priv const VERSION: [u8] = b\"$version\"/" "$edge/factory.blood" > "$work/$edge/factory.blood"
 if test -e package.lock; then cp package.lock "$work/"; fi
 mkdir "$work/orng_wrap"
 stub() { # NAME "PARAMETERS" "-> RESULT { VALUE }"   for what the plug-in leaves out
@@ -260,8 +266,8 @@ cat > "$root/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>CFBundleName</key><string>$pkg</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$stage/$pkg.vst3"

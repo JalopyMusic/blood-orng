@@ -51,6 +51,12 @@ case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;
 esac
+# The version stands once, in the plug-in's own package.blood. Logic checks a unit again when the number grows.
+own=$(grep -l "^ *name: \"$pkg\"" ./*/package.blood ./*/*/package.blood ./*/*/*/package.blood 2>/dev/null | grep -v '^\./build/' | head -n 1)
+version=$(sed -n 's/^ *version: *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' "${own:-/dev/null}" | head -n 1)
+if test -z "$version"; then echo "Write the version of $pkg as three numbers, such as 1.0.0, in its package.blood." >&2; exit 2; fi
+number=$(echo "$version" | awk -F. '$1 < 32768 && $2 < 256 && $3 < 256 { print $1 * 65536 + $2 * 256 + $3 }')
+if test -z "$number" || test "$number" = 0; then echo "An Audio Unit cannot carry version $version: the second and third number end at 255, and 0.0.0 is none." >&2; exit 2; fi
 mkdir "$3"
 stage=$(cd "$3" && pwd)
 export MACOSX_DEPLOYMENT_TARGET=13.0 BLOOD_CPU=generic
@@ -186,15 +192,15 @@ cat >"$root/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$bundle_id.audiounit</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>CFBundleName</key><string>$pkg</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>AudioComponents</key><array><dict>
 <key>type</key><string>$type</string>
 <key>subtype</key><string>$subtype</string>
 <key>manufacturer</key><string>$maker</string>
 <key>name</key><string>$(plain "$vendor: $name")</string>
 <key>description</key><string>$(plain "$name")</string>
-<key>version</key><integer>256</integer>
+<key>version</key><integer>$number</integer>
 <key>factoryFunction</key><string>OrngAUFactory</string>
 <key>sandboxSafe</key><true/>
 <key>tags</key><array><string>$tag</string></array>

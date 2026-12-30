@@ -141,6 +141,14 @@ def wrap(work, name, header, project=ROOT):
                 shutil.copytree(member, root / member.relative_to(project), dirs_exist_ok=True)
     text = workspace[:members.start(1)] + '"orng_wrap", ' + workspace[members.start(1):]
     (root / "workspace.blood").write_text(text, encoding="utf-8")
+    # The version stands once, in the plug-in's own package.blood.
+    own = [p for p in root.glob("**/package.blood") if re.search(rf'^ *name: "{name}"', p.read_text(encoding="utf-8"), re.M)]
+    version = re.search(r'^ *version: *"(\d+\.\d+\.\d+)"', own[0].read_text(encoding="utf-8") if own else "", re.M)
+    if not version:
+        sys.exit(f"Write the version of {name} as three numbers, such as 1.0.0, in its package.blood.")
+    edge = root / "pkg/vst3/edge/factory.blood"
+    line = f'priv const VERSION: [u8] = b"{version[1]}"'
+    edge.write_text(re.sub(r"(?m)^priv const VERSION: .*$", line, edge.read_text(encoding="utf-8")), encoding="utf-8")
     shutil.copyfile(project / "package.lock", root / "package.lock")
     # What the plug-in may do, such as read files, the joining package has to allow as well.
     caps = ""

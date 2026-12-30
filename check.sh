@@ -29,6 +29,10 @@ starter() {
     sh build.sh ${mode:+"$mode"} --test && sh hear.sh build/hear/1-before.wav | grep "own recording" &&
         python3 -EsB tests/unload/run.py build/dualgain.vst3 && sh tests/save/run.sh "$logs/save"
 }
+packed() {
+    if test "$1" = --au; then sh au.sh --universal; fi # else the part before has just built it
+    python3 -EsB tests/pack/run.py .
+}
 part build starter
 part listen sh examples/listen.sh ${mode:+"$mode"}
 part facts sh next.sh --facts
@@ -54,9 +58,10 @@ if test -n "$mode" && test "$(cat "$logs/build.result")" = ok && test "$(cat "$l
     part mac sh tests/mac/prepare.sh "$logs/transfer"
 fi
 if test "${1:-}" = --au; then part au sh tests/au/run.sh "$logs/au"
-elif test -n "$mode"; then part au sh au.sh; fi
+elif test -n "$mode"; then part au sh au.sh --universal; fi
 wait
 part checks sh checks/run.sh
+if test -n "$mode"; then part pack packed "${1:-}"; fi
 wait
 # The programs in sounds need one download, Blood's audio package. GitHub's machines (CI) run them, at home you decide.
 if test "${CI:-}" = true; then part sounds python3 -EsB sounds/run.py; wait; fi

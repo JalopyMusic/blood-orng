@@ -49,7 +49,7 @@ ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSO
 files = [
     ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
-    "get.sh", "report.sh", "hear.sh", "next.sh", "facts.txt", "build.cmd", "windows.py",
+    "get.sh", "report.sh", "hear.sh", "next.sh", "pack.sh", "SELLING.md", "facts.txt", "build.cmd", "windows.py",
     "au.sh", "pkg/au/edge/who.py", "tests/au/host.c", "tests/au/vst3.c", "tests/au/vst3.h", "tests/abi.h", "tests/way.h",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
@@ -148,6 +148,9 @@ def transform(path, text):
     if path == "au.sh":
         text = once(text, "maker=OrnG", "maker=" + maker) # the vendor comes from the VST3 edge
         return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)
+    if path == "pack.sh":
+        text = once(once(text, "pkg=dualgain", "pkg=" + name), 'title="Dual Gain"', f'title="{args.title}"')
+        return once(text, "bundle_id=music.jalopy.orng.dualgain", "bundle_id=" + args.identifier)
     if args.base == "one-knob" and path == "starter/main.blood":
         example = (source / "starter/one-knob.blood.in").read_text(encoding="utf-8")
         text = section(text, "const CONTROLS:", '@export("orng_describe")', example + "\n")
@@ -186,6 +189,7 @@ When the sound is ready, finish like this:
 4. End with a question: which of the two sounds they like better, or how they like the one sound of an instrument, and what bothers them. If a music program was found, offer to put it in there. If the build also names something that can use the screen, offer to have it tried there the way a musician would. Say that this uses their screen for some minutes, that the maker of that tool sees the screen, and that it may count against their plan. Wait for the yes, and have private windows closed first.
 5. Give a screen helper a person and a goal, no clicks: "You make music at home. Load it on a drum loop, make the drums better, compare it on and off, save, close, open the project again. Tell me what confused you and whether your settings came back." With two versions, do not say which is new.
 6. Write what they want for the sound and what you learned into NOTES.md. No names, nothing private: it goes along when the project is shared. If the kit got in your way, `sh report.sh` writes a report without names, paths or code. Add one sentence, show it to them, and they decide about posting it.
+7. If your person wants to pass it on or sell it, run `sh pack.sh` on a Mac instead of packing by hand, and read SELLING.md first. Write `ABOUT.txt` beforehand: what it does and each knob in one line, for the person who gets it. If you made up the names of the plug-in or its maker, say so and ask for theirs. Never leave our name there as the maker. The certificate and its password are theirs: ask only for the two names that `pack.sh` takes.
 """
 
 WINDOW_NOTES = """

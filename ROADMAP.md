@@ -6,6 +6,7 @@ No dates here. A line moves up when it works on a real machine.
 
 - Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
+- Packing for other people's Macs with `sh pack.sh`: a zip for a friend, or with your own Apple certificate an installer that Apple has checked. See [SELLING.md](SELLING.md).
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
 - A window of your own on Mac and Windows, with knobs and switches, and VoiceOver for them. The Audio Unit shows the host's controls.
 - MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
@@ -24,7 +25,7 @@ No dates here. A line moves up when it works on a real machine.
 ## Not started
 
 - A window on Linux.
-- Signing and notarizing a plug-in for other people's Macs.
+- Installers for Windows and Linux.
 - CLAP and AAX.
 
 ## Questions we want answered

@@ -66,7 +66,7 @@ Reopened at 96 kHz. Controls and saved bytes match.
 
 The offline host scans the factory, loads the effect and moves one control at a time at 48 kHz. It saves the component state to `build/run.*/settings.bin` and exits. A second process loads that file at 96 kHz, checks both values **before and after** processing and saves the same bytes again. Only load trusted bundles. The host runs native code in its own process.
 
-This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build.
+This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. To give a plug-in to somebody else or to sell it, see [SELLING.md](SELLING.md).
 
 ### Build for Intel and Apple silicon
 
@@ -140,7 +140,7 @@ A change that the host sends with a position inside a block lands on that sample
 
 On an Intel Mac with macOS 26.6.2 the three universal Audio Units gave the same samples and saved bytes as their VST3 in the small host. **`auval` and a DAW have not run there:** both ran the Apple silicon half on macOS 15.7 only.
 
-Not there yet: your own window inside the Audio Unit (the host shows its controls, so pads that you play in the window are VST3 only for now), and signing for other people's Macs.
+Not there yet: your own window inside the Audio Unit (the host shows its controls, so pads that you play in the window are VST3 only for now). `sh pack.sh` packs and signs both formats for other people's Macs, see [SELLING.md](SELLING.md).
 
 `sh tests/au/run.sh /absolute/new/folder` checks all three plug-ins of this repository as Audio Units, also under Blood's address and thread sanitizers and with faults planted on purpose, runs the Intel half of the starter through Rosetta if the Mac has it, checks knobs in dB and Hz against the VST3, and builds a product with `new.py` to try `sh au.sh` there. It needs about ten minutes.
 
