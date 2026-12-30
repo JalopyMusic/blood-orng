@@ -1,0 +1,54 @@
+namespace polybench
+
+// Four matched listening passes. Compare the direct source, the smaller
+// shared spectrum, 32 detuned copies and a common modulation trajectory.
+// Timing includes the mix. Setup, measurements and WAV I/O stay outside.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { std.sys.IoError, orng.sound.InvalidRate, orng.sound.TableError, audio.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let n = 96000u64
+    let bank = orng.sound.Bank.sync_saw(15.5)?
+    let file = audio.Buffer.silent(48000,4*n)
+    let truth: Vec<f64> = Vec.filled(4*n,std.f64.NAN)
+    let direct = cycle(true)
+    let table = cycle(false)
+    let raw: Vec<f64> = Vec.filled(n,std.f64.NAN)
+    for pass in 0..4 {
+        if !render(pass,bank,mut raw)? { return 1 }
+        if !check_take(pass,raw,direct,table)? { return 1 }
+        let power = 0.0
+        for j in 0..n { power += raw[j]*raw[j] }
+        let rms = std.f64.sqrt(power/n.to_f64())
+        if !(rms > 0.02 && rms < 1.0) { return 1 }
+        for j in 0..n {
+            let t = pass*n+j
+            let envelope = std.f64.min(1.0,std.f64.min(j.to_f64(),(n-1-j).to_f64())/2400.0)
+            truth[t] = raw[j]/rms
+            let value = 0.06*truth[t]*envelope
+            if !(std.f64.abs(value)<0.9) { return 1 }
+            file.samples[2*t] = value.to_f32()
+            file.samples[2*t+1] = value.to_f32()
+            raw[j] = std.f64.NAN
+        }
+    }
+    let difference = 0.0
+    for j in 0..n {
+        let d = truth[j]-truth[j+n]
+        difference += d*d
+    }
+    let error = std.f64.sqrt(difference/n.to_f64())
+    std.sys.Stdio.write_out(std.bytes.of_str("normalized direct minus table RMS $error\n"))?
+    if !(error > 0.01 && error < 0.3) { return 1 }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    let heard = audio.decode_wav(std.sys.Fs.read(args[0])?)?
+    if heard.sample_rate != 48000 || heard.frames() != 4*n { return 1 }
+    for t in 0..(4*n) {
+        let i = t%n
+        let fade = if i < 2400 { i } else if i >= n-2400 { n-1-i } else { 2400 }
+        let target = truth[t]*fade.to_f64()/40000.0
+        if heard.samples[2*t] != heard.samples[2*t+1] ||
+            !(std.f64.abs(heard.samples[2*t].to_f64()-target) < 5.0e-8) { return 1 }
+    }
+    0
+}

@@ -1,0 +1,65 @@
+namespace hotbench
+
+// Full-scale reference versus hot input. Listen to only the residual
+// after removing the driven fundamental. No other harmonic lies below
+// Nyquist. All four passes share a gain of 20 and play at 16 kHz.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs }
+    fails { audio.Error, std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let file = audio.Buffer.silent(16000,128000)
+    let expected = [-72.21473f64, -132.49851, -47.81356, -78.60551]
+    let residual: Vec<f64> = Vec.filled(4*4096, 0.0)
+    let k = 1821u64
+    for section in 0..4 {
+        let processor = if section%2 == 0 { orng.sound.Drive.master() }
+            else { orng.sound.Drive.offline() }
+        let level = if section < 2 { 1.0 } else { 2.0 }
+        let samples = [0.0f64; 4096]
+        let gain = 0.0
+        let quadrature = 0.0
+        for i in 0..8192 {
+            let x = std.f64.sin(std.f64.TAU*((i*k)%4096).to_f64()/4096.0)
+            let y = processor.step(level*x, 16.0)
+            if i >= 4096 {
+                let j = (i-processor.latency())%4096
+                samples[j] = y
+                gain += y*std.f64.sin(std.f64.TAU*((j*k)%4096).to_f64()/4096.0)/2048.0
+                quadrature += y*std.f64.cos(std.f64.TAU*((j*k)%4096).to_f64()/4096.0)/2048.0
+            }
+        }
+        if !(gain > 1.26 && gain < 1.28 && std.f64.abs(quadrature) < 1.0e-9) { return 1 }
+        let err = 0.0
+        for j in 0..4096 {
+            let angle = std.f64.TAU*((j*k)%4096).to_f64()/4096.0
+            samples[j] -= gain*std.f64.sin(angle) + quadrature*std.f64.cos(angle)
+            residual[4096*section+j] = samples[j]
+            err += samples[j]*samples[j]
+        }
+        let db = 10.0*std.f64.log10(err/(2048.0*gain*gain))
+        let line = "section $section peak input $level carrier $gain residual dBc $db\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        if !(std.f64.abs(db-expected[section]) < 0.02) { return 1 }
+        for j in 0..32000 {
+            let at = 2*(section*32000+j)
+            let fade = std.f64.min(1.0, std.f64.min(j.to_f64(), (31999-j).to_f64())/1600.0)
+            let x = samples[j%4096]*20.0*fade
+            if !(std.f64.abs(x) < 0.5) { return 1 }
+            file.samples[at] = x.to_f32()
+            file.samples[at+1] = x.to_f32()
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    let actual = audio.decode_wav(std.sys.Fs.read(args[0])?)?
+    if actual.sample_rate != 16000 || actual.frames() != 128000 { return 1 }
+    for i in 0..128000 {
+        let j = i%32000
+        let edge = if j < 1600 { j } else if j >= 30400 { 31999-j } else { 1600 }
+        let v = residual[(i/32000)*4096+j%4096] * edge.to_f64()/80.0
+        let l = actual.samples[2*i]
+        if l != actual.samples[2*i+1] || !(std.f64.abs(l.to_f64()-v) < 1.0e-12+1.0e-7*std.f64.abs(v)) {
+            return 1
+        }
+    }
+    0
+}

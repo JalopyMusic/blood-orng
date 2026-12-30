@@ -1,0 +1,8 @@
+Package {
+    name: "motiontest"
+    entry: "motiontest.main"
+    deps: [
+        Dep { name: "orng.sound" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

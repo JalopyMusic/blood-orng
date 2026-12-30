@@ -164,6 +164,14 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 
 Export `orng_tail` as well if the sound rings on after the input ends.
 
+### Listen to parts of it
+
+```sh
+python3 sounds/run.py dubtest
+```
+
+builds a small program, runs it and leaves its WAV in `build/sounds`: a plucked string through a tempo echo, first plain, then with an echo that steps back while the string plays. [`sounds`](sounds) has 22 of them, with a line on what to listen for in each. The first one you run downloads Blood's `audio` package once.
+
 ## MIDI, FM and tests for sound
 
 | Package | What it does |

@@ -1,0 +1,41 @@
+namespace motiontest
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate, orng.sound.MotionError, orng.sound.TableError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let tone = orng.sound.PartialOsc.new(0.0)
+    let split = orng.sound.Split.new()
+    let table = orng.sound.Bank.new([1.0, 0.5, 0.25, 0.125, 0.1, 0.1, 0.1, 0.1], [0.0; 8])?
+    let m = orng.sound.Motion.new([
+        orng.sound.Knot { ticks: 120, value: 1.0, curve: .Smooth },
+        orng.sound.Knot { ticks: 360, value: 0.1, curve: .Octaves },
+        orng.sound.Knot { ticks: 120, value: 0.6, curve: .EaseIn },
+        orng.sound.Knot { ticks: 360, value: 0.05, curve: .Smooth },
+        orng.sound.Knot { ticks: 960, value: 0.0, curve: .Smooth }
+    ], 4, .Some(0))?
+    let out = audio.Buffer.silent(48000, 288000)
+    m.on(.Restart)
+    let counts = [0u64; 3]
+    for i in 0..288000 {
+        let segment = i / 96000
+        let tempo = if segment == 0 { 90.0 } else if segment == 1 { 150.0 } else { 120.0 }
+        if i == 246000 { m.off() }
+        let v = m.step(rate, tempo)
+        if v == 1.0 { counts[segment] += 1 }
+        let x = tone.table(rate, 147.0, table)
+        let y = split.step(rate, x, 160.0 * std.f64.exp2(4.0 * v), 1.25)
+        let p = 0.16 * v * y.low
+        out.samples[i * 2] = p.to_f32()
+        out.samples[i * 2 + 1] = p.to_f32()
+    }
+    for j in 0..3 {
+        let count = counts[j]
+        let line = "two-second segment $j full peaks $count\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    }
+    if m.active() || counts[0] != 3 || counts[1] != 5 || counts[2] != 3 { return 1 }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

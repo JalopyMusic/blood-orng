@@ -1,0 +1,62 @@
+namespace phasebench
+
+// Both paths derive an all-pass as twice notch minus input.
+// Compare the static response before changing coefficients.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    for mode in 0..3 {
+        let stock = audio.CytomicSvf.new(12000.0, 2.0)
+        let f = orng.sound.PhaseSplit.new()
+        let input = 0.0
+        let before = 0.0
+        let after = 0.0
+        let peak = 0.0
+        let largest = 0.0
+        for i in 0..96000 {
+            let x: f64 = if i >= 48000 || i%2 == 1 { 0.0 } else if i%4 == 0 { 1.0 } else { -1.0 }
+            let hz: f64 = if mode == 0 || i >= 48000 { 12000.0 }
+                else if i%2 == 0 { 20160.0 } else { 3840.0 }
+            let q: f64 = if mode == 2 && i%2 == 1 { 0.5 } else { 40.0 }
+            stock.set_params(hz.to_f32(), q.to_f32())
+            let a = 2.0*stock.step(.Notch, x.to_f32()).to_f64() - x
+            let b = f.step(rate, x, hz, q).allpass()
+            before += a*a
+            after += b*b
+            input += x*x
+            peak = std.f64.max(peak, std.f64.abs(a))
+            largest = std.f64.max(largest, std.f64.abs(b))
+        }
+        let gain = before/input
+        let balance = (after + f.stored_energy())/input
+        let msg = "case $mode power ratios stock $gain lattice $balance peaks $peak $largest\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(msg))?
+        if !(std.f64.abs(balance-1.0) < 1.0e-10 && f.stored_energy() < 1.0e-25) { return 1 }
+    }
+    // One moving notch, then a four-stage phaser. Two octaves of
+    // modulation on a stationary harmonic tone. No audio device needed.
+    let out = audio.Buffer.silent(48000, 384000)
+    for mode in 0..2 {
+        let stages = [orng.sound.PhaseSplit.new(); 4]
+        let src = orng.sound.PartialOsc.new(0.25)
+        for i in 0..192000 {
+            let v = 1.0 - std.f64.cos(std.f64.TAU * i.to_f64()/96000.0)
+            let input = src.step(rate, 110.0, .Saw)
+            let wet = input
+            let count: u64 = if mode == 0 { 1 } else { 4 }
+            for index in 0..count {
+                let hz = 190.0*std.f64.exp2(v + index.to_f64()*0.78)
+                wet = stages[index].step(rate, wet, hz, 0.75).allpass()
+            }
+            let fade = std.f64.min(1.0, std.f64.min(i.to_f64(), (191999-i).to_f64())/960.0)
+            let y = (0.12*fade*(input+wet)).to_f32()
+            let j = 2*(mode*192000+i)
+            out.samples[j] = y
+            out.samples[j+1] = y
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

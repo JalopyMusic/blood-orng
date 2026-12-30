@@ -1,0 +1,94 @@
+namespace bandbench
+
+// Compare a linear round trip against the best integer-aligned impulse.
+// The stock all-pass and DC blocker intentionally change phase on bypass.
+fn nulls() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let tape = audio.TapeSaturator4x.new()
+    let base = orng.sound.Drive.new()
+    let fast = orng.sound.BandDrive.new()
+    let studio = orng.sound.BandDrive.studio()
+    let ok = true
+    for mode in 0..4 {
+        let out = [0.0f64; 4096]
+        let lag = 0u64
+        for i in 0..4096 {
+            let x: f64 = if i == 0 { 1.0 } else { 0.0 }
+            let (stock, _) = tape.step(x.to_f32(), x.to_f32(), 0.0, 0.0)
+            out[i] = if mode == 0 { stock.to_f64() }
+                else if mode == 1 { base.step(x, 0.0) }
+                else if mode == 2 { fast.step(x, x, 0.0, 1.0) }
+                else { studio.step(x, x, 0.0, 1.0) }
+            if out[i] > out[lag] { lag = i }
+        }
+        let error = 0.0
+        for i in 0..4096 {
+            let d = out[i] - (if i == lag { 1.0 } else { 0.0 })
+            error += d*d
+        }
+        if mode >= 2 && (error != 0.0 || lag != (if mode == 2 { 108 } else { 116 })) { ok = false }
+        let line = "mode $mode peak lag $lag impulse residual energy $error\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    }
+    ok
+}
+
+// Three identical input bursts. Dry, whole-signal drive, low-band drive.
+// The same dry latency applies to all three passes. Trim the leading delay.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, orng.sound.InvalidRate, audio.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    if !nulls()? { return 1 }
+    let file = audio.Buffer.silent(48000, 432000)
+    let rate = orng.sound.Rate.new(48000)?
+    let reference = 0.0
+    let full = 0.0
+    for pass in 0..3 {
+        let d = orng.sound.BandDrive.studio()
+        let f = orng.sound.Split.new()
+        let power = 0.0
+        let difference = 0.0
+        let tone_s = 0.0
+        let tone_c = 0.0
+        let dry = [0.0f64; 116]
+        for i in 0..(144000 + d.latency()) {
+            let t = (i % 24000).to_f64() / 48000.0
+            let shape = std.f64.min(1.0, t * 800.0) * std.f64.exp(-12.0 * t) *
+                std.f64.clamp((0.4 - t) * 20.0, 0.0, 1.0)
+            let x = if i >= 144000 { 0.0 } else {
+                shape * (0.4 * std.f64.sin(std.f64.TAU * (86.0*t + 20.0 * t*t)) +
+                    0.09 * std.f64.sin(std.f64.TAU * 3600.0 * t))
+            }
+            let bands = f.step(rate, x, 350.0, 0.707)
+            let select = if pass == 2 { bands.low } else { x }
+            let y = d.step(x, select, 7.0, if pass == 0 { 0.0 } else { 0.6 })
+            let idx = i % d.latency()
+            difference += (y - dry[idx]) * (y - dry[idx])
+            dry[idx] = x
+            power += y*y
+            if i >= d.latency() {
+                let frame = 2 * (pass * 144000 + i - d.latency())
+                let phase = std.f64.TAU * ((i-d.latency()) % 40).to_f64() * 3.0 / 40.0
+                tone_s += y * std.f64.sin(phase)
+                tone_c += y * std.f64.cos(phase)
+                file.samples[frame] = (y * 0.5).to_f32()
+                file.samples[frame+1] = (y * 0.5).to_f32()
+            }
+        }
+        if !(power > 1.0) || (pass == 0 && difference != 0.0) || (pass != 0 && !(difference > 1.0)) { return 1 }
+        // Match the file's RMS per section so level does not decide the A/B.
+        if pass == 0 { reference = power }
+        let gain = std.f64.sqrt(reference / power)
+        for j in 0..288000 {
+            let idx = pass * 288000 + j
+            file.samples[idx] *= gain.to_f32()
+        }
+        let tone = std.f64.sqrt(tone_s*tone_s + tone_c*tone_c) * gain / 72000.0
+        if pass == 1 { full = tone }
+        if pass == 2 && !(std.f64.abs(full - tone) > 0.001) { return 1 }
+        let line = "pass $pass energy $power dry difference energy $difference match $gain 3600 Hz $tone\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    0
+}

@@ -1,0 +1,70 @@
+namespace syncbench
+
+// Stock comparison: sample PolyBlepOsc at the slave phase implied by
+// the master, even at fractional reset positions. This gives stock an
+// exact external clock. There is no dedicated stock hard-sync input.
+fn forced(t: f64, hz: f64, ratio: f64) -> f64 {
+    let offset = t * ratio
+    let slave = audio.PolyBlepOsc.new((offset - std.f64.floor(offset)).to_f32())
+    slave.step(.Saw, (hz * ratio).to_f32(), 0.5).to_f64()
+}
+
+fn projection(rate: orng.sound.Rate, part: u64) -> f64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let osc = orng.sound.PartialOsc.new(0.0)
+    let data = [0.0f64; 64]
+    let dc = 0.0
+    for i in 0..64 {
+        let t = ((i*5)%64).to_f64() / 64.0
+        let x = if part == 0 { forced(t, 3750.0, 1.75) }
+            else { osc.sync_saw(rate, 3750.0, 1.75) }
+        data[i] = x
+        dc += x / 64.0
+    }
+    let valid = 0.0
+    let rest = 0.0
+    for k in 1..33 {
+        let a = 0.0
+        let b = 0.0
+        for j in 0..64 {
+            let t = std.f64.TAU * ((j*k)%64).to_f64() / 64.0
+            a += data[j] * std.f64.sin(t)
+            b += data[j] * std.f64.cos(t)
+        }
+        let power = (a*a + b*b) * (if k == 32 { 1.0 } else { 2.0 }) / 4096.0
+        if k % 5 == 0 { valid += power } else { rest += power }
+    }
+    let line = "pass $part DC $dc legal power $valid residual $rest\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    if !(valid > 0.01) { return std.f64.NAN }
+    rest/valid
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { audio.Error, std.sys.IoError, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let _ = projection(rate, 0)?
+    let fresh = projection(rate, 1)?
+    if !(fresh < 1.0e-24) { return 1 }
+    let file = audio.Buffer.silent(48000, 384000)
+    for pass in 0..2 {
+        let osc = orng.sound.PartialOsc.new(0.0)
+        let raw = 0.0
+        let filtered = 0.0
+        for i in 0..192000 {
+            let t = (i%160).to_f64()/160.0
+            let ratio = 1.0 + 2.5 * (1.0 - std.f64.cos(std.f64.TAU * i.to_f64() / 192000.0))
+            let x = if pass == 0 { forced(t, 300.0, ratio) } else { osc.sync_saw(rate, 300.0, ratio) }
+            // Identical DC blocker for the moving-ratio comparison.
+            filtered = x - raw + 0.998 * filtered
+            raw = x
+            let fade = std.f64.min(1.0, std.f64.min(i.to_f64(), (191999-i).to_f64()) / 2400.0)
+            let j = 2*(pass*192000 + i)
+            file.samples[j] = (filtered * 0.15 * fade).to_f32()
+            file.samples[j+1] = file.samples[j]
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    0
+}

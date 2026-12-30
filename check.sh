@@ -44,6 +44,8 @@ fi
 wait
 part checks sh checks/run.sh
 wait
+# The programs in sounds need one download, Blood's audio package. GitHub's machines (CI) run them, at home you decide.
+if test "${CI:-}" = true; then part sounds python3 -EsB sounds/run.py; wait; fi
 bad=0
 for result in "$logs"/*.result; do
     name=$(basename "$result" .result)
@@ -55,4 +57,5 @@ if test -n "$mode"; then echo "Intel Mac: NOT TESTED on this machine."; fi
 if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
     echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
 fi
+if ! test -e "$logs/sounds.result"; then echo "sounds: not run, it needs one download. python3 sounds/run.py"; fi
 exit "$bad"

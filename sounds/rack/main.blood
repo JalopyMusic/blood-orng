@@ -1,0 +1,49 @@
+namespace rack
+
+// Static plug-ins. The host owns scheduling and the file, the voice owns DSP.
+fn render(move voice: audio.PluckVoice, process: |f32| -> f32) -> audio.Buffer {
+    let out = audio.Buffer.silent(audio.SR, 48000)
+    voice.trigger(220.0, 0.8, 0.0, 0.2, 0.3, 0.8, 0.0, 42)
+    let cursor = 0u64
+    while cursor < out.frames() {
+        let block = orng.hosting.block(audio.SR, 257, out.frames(), cursor)
+        let count = block.frames.to_u64()
+        for i in cursor..cursor + count {
+            let (l, r) = voice.step()
+            out.samples[2 * i] = process(l)
+            out.samples[2 * i + 1] = process(r)
+        }
+        cursor += count
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let key = orng.state.Key { schema: 1, rate: audio.SR, revision: [1; 32] }
+    try {
+        if args.len() == 1 && args[0] == "scan" {
+            std.sys.Stdio.write_out("{\"static\":[\"gain\",\"invert\"],\"parameters\":[\"level\"]}\n")?
+            return 0
+        }
+        if args.len() == 3 && args[0] == "save" {
+            let id = if args[1] == "gain" { 1u8 } else if args[1] == "invert" { 2u8 } else { return 2 }
+            std.sys.Fs.write(args[2], orng.state.seal(key, [id, 64])?)?
+        } else if args.len() == 3 && args[0] == "render" {
+            let bytes = std.sys.Fs.read(args[1])?
+            let p = orng.state.open(key, bytes)?
+            if p.len() != 2 || p[0] < 1 || p[0] > 2 || p[1] > 127 { return 3 }
+            let polarity: f32 = if p[0] == 1 { 1.0 } else { -1.0 }
+            let gain = polarity * p[1].to_f32() / 128.0
+            let sound = render(audio.PluckVoice.new(), |x| x * gain)
+            std.sys.Fs.write(args[2], audio.encode_wav_f32(sound)?)?
+        } else { return 2 }
+        std.sys.Stdio.write_out("{\"ok\":true}\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("{\"error\":\"cannot read state or write output\"}")
+            3
+        },
+    }
+}

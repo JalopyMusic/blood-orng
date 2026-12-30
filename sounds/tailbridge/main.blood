@@ -1,0 +1,151 @@
+namespace tailbridge
+
+// A held reverb has no finite tail to prerender. Switch at an arbitrary
+// source frame. Keep the old field until thaw while new sends arrive at
+// the new clock. Compare with a full uninterrupted render of each field.
+fn check(old: u32, new: u32, mut out: audio.Buffer, mut truth: audio.Buffer)
+    -> bool needs { std.sys.Stdio } fails { std.sys.IoError, orng.sound.InvalidRate } {
+    let a = orng.sound.Rate.new(old)?
+    let b = orng.sound.Rate.new(new)?
+    let n = old.to_u64()
+    let m = new.to_u64()
+    let prefix = n+37
+    let room = orng.sound.Chamber.new(a, 1.2, 0.31)
+    let fresh = orng.sound.Chamber.new(b, 0.8, 0.57)
+    let carry = Tail.new(a,b)
+    for i in 0..prefix {
+        let (l,r) = room.step(send(i,n,397.0),0.0)
+        carry.push(l.to_f32(),r.to_f32())
+    }
+    // A listening file needs a uniform clock. Convert just the prefix
+    // here, before the first held sample exists. In a host the preceding
+    // audio would already have been delivered at the original rate.
+    if out.frames() > 0 {
+        let first = (carry.head+carry.cap-n)%carry.cap
+        for j in 0..m {
+            let (l,r) = carry.converter.sample_stereo(carry.history.view_of(),first,first+n,j)
+            out.samples[2*j] = l
+            out.samples[2*j+1] = r
+        }
+    }
+    room.hold(true)
+    let rendered = audio.Buffer.silent(new,3*m)
+    let alloc = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    let t = std.perf.now_ns()
+    carry.prime(mut room)
+    let setup = std.perf.now_ns()-t
+    let total = 0u64
+    let late = 0u64
+    let peak = 0u64
+    let pos = 0u64
+    while pos < 3*m {
+        let count = std.num.min(64u64, 3*m-pos)
+        let now = std.perf.now_ns()
+        for i in pos..(pos+count) {
+            let (u,v) = carry.read(mut room)
+            let (l,r) = fresh.step(0.0, new_send(i,m))
+            rendered.samples[2*i] = u + l.to_f32()
+            rendered.samples[2*i+1] = v + r.to_f32()
+        }
+        let ns = std.perf.now_ns()-now
+        peak = std.num.max(peak,ns)
+        total += ns
+        if ns*m > 1000000000*count { late += 1 }
+        pos += count
+    }
+    let heap = std.perf.heap_allocs()-alloc
+    let moved = std.perf.buffer_copies()-copies
+    let reference = audio.Buffer.silent(old,4*n+769)
+    let dry_run = orng.sound.Chamber.new(a,1.2,0.31)
+    for i in 0..(prefix + 3*n+769) {
+        if i == prefix { dry_run.hold(true) }
+        if i == prefix+n { dry_run.hold(false) }
+        let (l,r) = dry_run.step(if i < prefix { send(i,n,397.0) } else { 0.0 },0.0)
+        if i >= 37 {
+            reference.samples[2*(i-37)] = l.to_f32()
+            reference.samples[2*(i-37)+1] = r.to_f32()
+        }
+    }
+    let resample = audio.PolyphaseResampler.new(old,new)
+    let other = orng.sound.Chamber.new(b,0.8,0.57)
+    let energy = [0.0f64;3]
+    let diff = 0.0
+    let fresh_energy = 0.0
+    for j in 0..(4*m) {
+        let end = if j < m { n } else { reference.frames() }
+        let (u,v) = resample.sample_stereo(reference.samples.view_of(),0,end,j)
+        let l = u
+        let r = v
+        let left = u
+        let right = v
+        if j >= m {
+            let i = j-m
+            let (x,y) = other.step(0.0,new_send(i,m))
+            fresh_energy += x*x+y*y
+            l += x.to_f32()
+            r += y.to_f32()
+            left = rendered.samples[2*i]
+            right = rendered.samples[2*i+1]
+            energy[i/m] += (u*u + v*v).to_f64()
+            let error = (std.f32.abs(l-left)+std.f32.abs(r-right)).to_f64()
+            if !std.f64.is_finite(error) { return false }
+            diff = std.f64.max(diff,error)
+        }
+        if out.frames() > 0 {
+            if j >= m {
+                out.samples[2*j] = left
+                out.samples[2*j+1] = right
+            }
+            truth.samples[2*j] = l
+            truth.samples[2*j+1] = r
+        }
+    }
+    // A room masks the final input frames behind its propagation time.
+    // Flush past the longest line to expose even a lost last send.
+    for _ in 0..(m/20) {
+        let (x,y) = fresh.step(0.0,0.0)
+        let (l,r) = other.step(0.0,0.0)
+        if x != l || y != r { return false }
+    }
+    let line = "$old $new $setup $total $peak $late $heap $moved $diff ${energy[0]} ${energy[1]} ${energy[2]} $fresh_energy\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    diff == 0.0 && heap == 0 && moved == 0 && energy[0] > 0.001 && energy[1] > 0.0001 &&
+        energy[2] < energy[1]*0.001 && fresh_energy > 0.001
+}
+
+fn new_send(i: u64, m: u64) -> f64 {
+    if i == 0 || i == m-1 || i == m || i == m+1 || i == 2*m || i == 3*m-1 {
+        return if i%2 == 0 { 0.075 } else { -0.04 }
+    }
+    send(i,m,613.0)
+}
+
+fn send(i: u64, n: u64, hz: f64) -> f64 {
+    let t = i.to_f64()/n.to_f64()-0.69
+    if t < 0.0 || t > 0.15 { return 0.0 }
+    0.12*(1.0-std.f64.cos(std.f64.TAU*t/0.15))*std.f64.sin(std.f64.TAU*hz*t)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, orng.sound.InvalidRate, audio.Error } {
+    let args = std.os.args()
+    if args.len() > 1 { return 2 }
+    let out = audio.Buffer.silent(48000,192000)
+    let truth = audio.Buffer.silent(48000,192000)
+    let empty = audio.Buffer.silent(8000,0)
+    if !check(44100,48000,mut out,mut truth)? { return 1 }
+    for (old,new) in [(48000u32,44100u32),(48000,48000),(384000,8000),(8000,384000),
+        (96000,48000),(123457,47999),(48000,192000)] {
+        if !check(old,new,mut empty,mut truth)? { return 1 }
+    }
+    let bytes = audio.encode_wav_f32(out)?
+    if args.len() == 1 { std.sys.Fs.write(args[0],bytes)? }
+    let actual = if args.len() == 1 { audio.decode_wav(std.sys.Fs.read(args[0])?)? }
+        else { audio.decode_wav(bytes)? }
+    if actual.sample_rate != 48000 || actual.frames() != 192000 { return 1 }
+    for i in 0..384000 {
+        if actual.samples[i] != truth.samples[i] { return 1 }
+    }
+    0
+}

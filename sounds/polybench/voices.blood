@@ -1,0 +1,39 @@
+namespace polybench
+
+fn render(pass: u64, bank: orng.sound.Bank, mut samples: Vec<f64>)
+    -> bool needs { std.sys.Stdio } fails { orng.sound.InvalidRate, std.sys.IoError } {
+    let rate = orng.sound.Rate.new(48000)?
+    let count = if pass < 2 { 1u64 } else { 32u64 }
+    let a = [orng.sound.PartialOsc.new(0.0);32]
+    let b = [orng.sound.PartialOsc.new(0.0);32]
+    let depth = orng.sound.PhaseDepth.new(0.0)
+    let total = 0u64
+    let peak = 0u64
+    let late = 0u64
+    let heap = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    for block in 0..750 {
+        let t = std.perf.now_ns()
+        for j in 0..128 {
+            let i = block*128+j
+            if pass == 3 { depth.set(8.0-8.0*std.f64.cos(std.f64.TAU*i.to_f64()/96000.0)) }
+            let y = 0.0
+            for part in 0..count {
+                let f = 55.0+part.to_f64()*0.125
+                y += if pass == 0 { a[part].sync_saw(rate,f,15.5) }
+                    else if pass == 3 { depth.step(mut a[part],mut b[part],rate,f,f*0.5) }
+                    else { a[part].table(rate,f,bank) }
+            }
+            samples[i] = y/count.to_f64()
+        }
+        let ns = std.perf.now_ns()-t
+        total += ns
+        peak = std.num.max(peak,ns)
+        if ns*48000 > 128000000000 { late += 1 }
+    }
+    let allocs = std.perf.heap_allocs()-heap
+    let moved = std.perf.buffer_copies()-copies
+    let line = "$pass $count $total $peak $late $allocs $moved\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    allocs == 0 && moved == 0
+}

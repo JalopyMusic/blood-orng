@@ -1,0 +1,44 @@
+namespace wire
+
+// A terminal trace of the rendered attack. No window framework or UI dependency.
+fn draw(sound: audio.Buffer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ink = std.bytes.Bytes.with_capacity(800)
+    for y in 0..9 {
+        for x in 0..64 {
+            let a = sound.samples[8 * x]
+            let b = sound.samples[8 * (x + 1)]
+            let v = 0.4 - y.to_f32() * 0.1
+            if (a <= v && b >= v) || (b <= v && a >= v) {
+                ink.push_str(if b > a { "/" } else { "\\" })
+            } else {
+                ink.push_str(if y == 4 { "-" } else { " " })
+            }
+        }
+        ink.push_str("\n")
+    }
+    std.sys.Stdio.write_out(ink)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.state.Error } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let fret = match args[0] { "low" => 0u8, "high" => 1u8, _ => return 2 }
+    let key = orng.state.Key { schema: 1, revision: [8; 32], rate: audio.SR }
+    let saved = orng.state.seal(key, [fret])?
+    let settings = orng.state.open(key, saved)?
+    if settings.len() != 1 || settings[0] > 1 { return 2 }
+    let high = settings[0] == 1
+    std.sys.Stdio.write_out(if high { "|----(@)--|\n" } else { "|--(@)----|\n" })?
+    let string = audio.PluckVoice.new()
+    string.trigger(if high { 330.0 } else { 220.0 }, 0.7, 0.0, 0.2, 0.3, 0.9, 0.0, 7)
+    let sound = audio.Buffer.silent(audio.SR, 48000)
+    for frame in 0..sound.frames() {
+        let (l, r) = string.step()
+        sound.samples[2 * frame] = l
+        sound.samples[2 * frame + 1] = r
+    }
+    draw(sound)?
+    std.sys.Fs.write(args[1], audio.encode_wav_f32(sound)?)?
+    0
+}

@@ -1,0 +1,133 @@
+namespace pairbench
+
+fn stock_voice(hz: u32, depth: f64) -> audio.FmVoice {
+    let v = audio.FmVoice.new_with_rate(hz.to_f32())
+    let patch = audio.FmPatch {
+        algo: .TwoTwo, feedback: 0.0,
+        ratios: [1.0, 2.4, 1.0, 1.0],
+        levels: [1.0, (depth/std.f64.TAU).to_f32(), 0.0, 0.0],
+        envs: [audio.FmOpEnv { sustain: 1.0 }; 4]
+    }
+    v.trigger_custom(patch, hz.to_f32() * 5.0 / 64.0, 1.0, 0.0)
+    v
+}
+
+fn analyze(data: [f64; 64]) -> (f64, f64) {
+    let wanted = 0.0
+    let rest = 0.0
+    // At fc = 5 and fm = 12, the only available lines are
+    // |5 + 12*n| below bin 32. Include DC and Nyquist as errors.
+    // Folds onto accepted lines are invisible to this measure.
+    for k in 0..33 {
+        let a = 0.0
+        let b = 0.0
+        for j in 0..64 {
+            let (s,c) = std.f64.sin_cos(std.f64.TAU * ((j*k)%64).to_f64() / 64.0)
+            a += data[j] * s
+            b += data[j] * c
+        }
+        let power = (a*a + b*b) * (if k == 0 || k == 32 { 1.0 } else { 2.0 }) / 4096.0
+        if k%12 == 5 || k%12 == 7 { wanted += power } else { rest += power }
+    }
+    (wanted, 10.0 * std.f64.log10(rest/wanted))
+}
+
+// Integrate a sine of a sine at 64x, without the Bessel expansion.
+// Keep signed coefficients. A reversed modulator has the same powers.
+fn reference_period(depth: f64) -> [f64;64] {
+    let y = [0.0f64;64]
+    for k in [5u64,7,17,19,29,31] {
+        let coefficient = 0.0
+        for j in 0..4096 {
+            let t = std.f64.TAU*j.to_f64()/4096.0
+            let x = std.f64.sin(5.0*t + depth*std.f64.sin(12.0*t))
+            coefficient += x*std.f64.sin(k.to_f64()*t)/2048.0
+        }
+        if k == 31 { coefficient *= 0.625 }
+        for j in 0..64 {
+            y[j] += coefficient*std.f64.sin(std.f64.TAU*((j*k)%64).to_f64()/64.0)
+        }
+    }
+    y
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs }
+    fails { std.sys.IoError, orng.sound.InvalidRate, audio.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    // Render four matched pairs at 48 kHz. Listen three times slower
+    // so that the entire measurement band is below 8 kHz.
+    let out = audio.Buffer.silent(16000, 256000)
+    let reference = [0.0f64;512]
+    // Stationary power for the six retained lines, including the edge
+    // taper. An unmodulated sine would pass a residual-only test.
+    let legal_power = [0.5f64, 0.49968583, 0.48541423, 0.25195710, 0.09910763, 0.05851196]
+    let depths = [0.0f64, 1.0, 2.0, 4.0, 8.0, 16.0]
+    let start = 0u64
+    for index in 0..6 {
+        let depth = depths[index]
+        let ideal = reference_period(depth)
+        let check = stock_voice(48000, depths[index])
+        for _ in 0..24000 { let _ = check.step() }
+        let pinned = [0.0f64;64]
+        for i in 0..64 {
+            let (x,_) = check.step()
+            pinned[i] = x.to_f64()
+        }
+        for pass in 0..2 {
+            let v = stock_voice(48000, depth)
+            let p = orng.sound.PhasePair.new(0.0, 0.0, depth)
+            let data = [0.0f64;64]
+            let power = 0.0
+            for j in 0..80000 {
+                let x = if pass == 0 { let (l,_) = v.step(); l.to_f64() }
+                    else { p.step(rate, 3750.0, 9000.0) }
+                if j >= 48000 {
+                    let i = j-48000
+                    let target = if pass == 0 { pinned[i%64] } else { ideal[i%64] }
+                    if !(std.f64.abs(x-target) < 1.0e-10) { return 1 }
+                    if i < 64 { data[i] = x }
+                    power += x*x
+                    if depth >= 2.0 { out.samples[2*(start+i)] = x.to_f32() }
+                }
+            }
+            let (legal, residual) = analyze(data)
+            let rms = std.f64.sqrt(power/32000.0)
+            let line = "depth $depth pass $pass legal $legal rest $residual dBc RMS $rms\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            if !(legal > 0.01 && rms > 0.1 && rms < 1.0) { return 1 }
+            if pass == 1 && !(residual < -220.0 &&
+                std.f64.abs(legal-legal_power[index]) < 1.0e-7) { return 1 }
+            if depth >= 2.0 {
+                for j in 0..64 { reference[(2*(index-2)+pass)*64+j] = data[j]/rms }
+                for j in 0..32000 {
+                    let fade = std.f64.min(1.0, std.f64.min(j.to_f64(), (31999-j).to_f64()) / 1600.0)
+                    let k = 2*(start+j)
+                    let y = (out.samples[k].to_f64() * 0.1 * fade / rms).to_f32()
+                    out.samples[k] = y
+                    out.samples[k+1] = y
+                }
+                start += 32000
+            }
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    let actual = audio.decode_wav(std.sys.Fs.read(args[0])?)?
+    if actual.sample_rate != 16000 || actual.frames() != 256000 { return 1 }
+    for section in 0..8 {
+        let period = [0.0f64;64]
+        for j in 0..64 { period[j] = actual.samples[2*(section*32000+1600+j)].to_f64() }
+        let (_,db) = analyze(period)
+        std.sys.Stdio.write_out(std.bytes.of_str("WAV section $section off-bin $db dBc\n"))?
+        if section%2 == 1 && !(db < -140.0) { return 1 }
+    }
+    for i in 0..256000 {
+        let j = i%32000
+        let edge = if j < 1600 { j } else if j >= 30400 { 31999-j } else { 1600 }
+        let v = reference[(i/32000)*64+j%64] * edge.to_f64()/16000.0
+        let l = actual.samples[2*i]
+        if l != actual.samples[2*i+1] || !(std.f64.abs(l.to_f64()-v) < 1.0e-7) { return 1 }
+    }
+    0
+}

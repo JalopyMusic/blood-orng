@@ -208,6 +208,11 @@ def checks(stage):
     programs = sorted(path for path in (ROOT / "checks").iterdir() if path.is_dir())
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(check, programs))
+    # The programs in sounds need one download, Blood's audio package. GitHub's machines (CI) run them, at home you decide.
+    if os.environ.get("CI") == "true":
+        run(sys.executable, "-I", "sounds/run.py")
+    else:
+        print("Not run, because it needs one download: sounds/run.py")
     print(f"All Windows checks passed, including {len(programs)} small programs.")
 
 

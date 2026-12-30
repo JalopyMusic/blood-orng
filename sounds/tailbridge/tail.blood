@@ -1,0 +1,67 @@
+namespace tailbridge
+
+// One transition, both clocks known before the switch. Store two copies
+// of a sliding window so the stock reader always sees a contiguous slice.
+// One old-clock second of leading space keeps every fractional phase exact
+// through the one-second output wrap. Stock's longest sinc radius is 768.
+struct Tail {
+    history: Vec<f32>
+    converter: audio.PolyphaseResampler
+    n: u64
+    m: u64
+    cap: u64
+    head: u64
+    index: u64
+    remainder: u64
+    thaw: u64
+}
+
+fn Tail.new(before: orng.sound.Rate, after: orng.sound.Rate) -> Tail {
+    let n = before.hz().to_u64()
+    let m = after.hz().to_u64()
+    let cap = 2*n+769
+    Tail {
+        history: Vec.filled(4*cap, 0.0),
+        converter: audio.PolyphaseResampler.new(before.hz(),after.hz()),
+        n, m, cap, head: 0, index: 0, remainder: 0, thaw: n
+    }
+}
+
+fn Tail.push(mut c: Tail, l: f32, r: f32) {
+    c.history[2*c.head] = l
+    c.history[2*c.head+1] = r
+    c.history[2*(c.head+c.cap)] = l
+    c.history[2*(c.head+c.cap)+1] = r
+    c.head = (c.head+1)%c.cap
+}
+
+// The old room can keep running without input. This example thaws at
+// exactly one old-clock second, including the 769 frames already rendered.
+fn Tail.advance(mut c: Tail, mut room: orng.sound.Chamber) {
+    if c.thaw == 0 {
+        room.hold(false)
+    } else {
+        c.thaw -= 1
+    }
+    let (l,r) = room.step(0.0,0.0)
+    c.push(l.to_f32(),r.to_f32())
+}
+
+fn Tail.prime(mut c: Tail, mut room: orng.sound.Chamber) {
+    for _ in 0..769 { c.advance(mut room) }
+}
+
+fn Tail.read(mut c: Tail, mut room: orng.sound.Chamber) -> (f32,f32) {
+    // The desired center is 769 frames behind the next write. Shift
+    // the slice so that the integer part of the converter lands there.
+    let center = c.n + (c.index*c.n)/c.m
+    let first = (c.head+c.cap-769-center)%c.cap
+    let frame = c.converter.sample_stereo(c.history.view_of(),first,first+c.cap,c.m+c.index)
+    c.index = (c.index+1)%c.m
+    c.remainder += c.n
+    while c.remainder >= c.m {
+        c.remainder -= c.m
+        c.advance(mut room)
+    }
+    frame
+}

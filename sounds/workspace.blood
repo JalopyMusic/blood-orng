@@ -1,0 +1,5 @@
+// sounds/run.py copies this folder and pkg/ into build/sounds. Work there, not here.
+Workspace {
+    members: ["pkg/sound", "pkg/state", "pkg/judge", "pkg/hosting", "bandbench", "bankbench", "crossbench", "drivebench", "dubtest", "earlybench", "edgebench", "files", "hotbench", "motiontest", "pairbench", "phasebench", "polybench", "rack", "sawtest", "slewbench", "spacebench", "spill", "splitbench", "syncbench", "tailbridge", "wire"]
+    toolchain: "0.0.28"
+}

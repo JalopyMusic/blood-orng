@@ -1,0 +1,50 @@
+namespace sawtest
+
+// Stock and additive, sequential mono in both channels. Match fundamental
+// level first. Report folded 3rd at 21 kHz relative to the 9 kHz fundamental.
+fn trial(stock: bool) -> (f64, f64) fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(48000)?
+    let a = audio.PolyBlepOsc.new(0.0)
+    let b = orng.sound.PartialOsc.new(0.0)
+    let fundamental = 0.0
+    let image = 0.0
+    for i in 0..4096 {
+        let angle = (i % 16).to_f64() * std.f64.TAU / 16.0
+        let x = if stock { a.step(.Saw, 9000.0, 0.5).to_f64() } else { b.step(rate, 9000.0, .Saw) }
+        fundamental += x * std.f64.sin(3.0 * angle)
+        image += x * std.f64.sin(7.0 * angle)
+    }
+    (std.f64.abs(fundamental / 2048.0), std.f64.abs(image / fundamental))
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let (fa, ia) = trial(true)?
+    let (fb, ib) = trial(false)?
+    let line = "9000 Hz fundamental, 21000 Hz relative amplitude. Blood $fa $ia ORNG $fb $ib\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    if !(fa > 0.5 && fb > 0.63 && ib < 1.0e-11) { return 1 }
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 192000)
+    for pass in 0..2 {
+        let a = audio.PolyBlepOsc.new(0.0)
+        let b = orng.sound.PartialOsc.new(0.0)
+        for i in 0..96000 {
+            let f = 2000.0 + 14000.0 * i.to_f64() / 96000.0
+            let w = std.f64.PI * f / 48000.0
+            let sinc = std.f64.sin(w) / w
+            let x = if pass == 0 {
+                a.step(.Saw, f.to_f32(), 0.5).to_f64() / (sinc * sinc)
+            } else { b.step(rate, f, .Saw) }
+            let fade = std.f64.min(1.0, std.f64.min(i.to_f64(), (95999 - i).to_f64()) / 960.0)
+            let y = (x * fade * 0.16).to_f32()
+            let frame = 2 * (pass * 96000 + i)
+            out.samples[frame] = y
+            out.samples[frame + 1] = y
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

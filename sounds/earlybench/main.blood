@@ -1,0 +1,84 @@
+namespace earlybench
+
+fn setup(far: bool) -> orng.sound.Shoebox {
+    let width = if far { 12.0 } else { 6.0 }
+    orng.sound.Shoebox {
+        size: [width, 9.0, 3.0],
+        source: [2.5, 4.5, 1.3],
+        left: [2.2, 4.0, 1.6],
+        right: [2.8, 4.0, 1.6],
+        reflection: [0.52, 0.87, 0.33, 0.62, 0.41, 0.25]
+    }
+}
+
+// Isolate early returns by placing stock late reverb behind 60 ms of
+// predelay. Compare the first 40 ms, then displace only the high X wall.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate, orng.sound.RoomError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 432000)
+    for mode in 0..3 {
+        let room = setup(mode == 2)
+        let images = orng.sound.Early.new(rate, room)?
+        let stock = audio.HouseholderFdnReverb.new(2.0, 60.0, 0.5)
+        stock.set_early_level(0.8)
+        let first = 1920u64
+        let energy = 0.0
+        for i in 0..1920 {
+            let x: f64 = if i == 0 { 1.0 } else { 0.0 }
+            let (l, r) = if mode == 0 {
+                let (a, b) = stock.step(x.to_f32(), x.to_f32(), i%64 == 0)
+                (a.to_f64(), b.to_f64())
+            } else { images.step(x) }
+            let power = l*l + r*r
+            if first == 1920 && power > 1.0e-12 { first = i }
+            energy += power
+        }
+        let msg = "pass $mode first stereo return $first frames energy through 40 ms $energy\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(msg))?
+        if !(first < 1920 && energy > 0.001) { return 1 }
+        if mode != 0 {
+            let side = room
+            side.reflection = [0.0, 0.87, 0.0, 0.0, 0.0, 0.0]
+            let echo = orng.sound.Early.new(rate, side)?
+            let sum = 0.0
+            let moment = 0.0
+            for i in 0..3600 {
+                let (l, _) = echo.step(if i == 0 { 1.0 } else { 0.0 })
+                sum += l
+                moment += l * i.to_f64()
+            }
+            let ms = moment / sum / 48.0
+            std.sys.Stdio.write_out(std.bytes.of_str("high X wall to left receiver $ms ms gain $sum\n"))?
+            let x = if mode == 1 { 7.3 } else { 19.3 }
+            let dist = std.f64.sqrt(x*x + 0.34)
+            if !(std.f64.abs(ms-1000.0*dist/343.0) < 1.0e-10 &&
+                std.f64.abs(sum-0.87/dist) < 1.0e-12) { return 1 }
+        }
+        // Compare identical deterministic clicks with the direct path at
+        // the same level. The first pass includes only stock early returns.
+        let noise = 101u64
+        for i in 0..144000 {
+            noise = (48271*noise)%2147483647
+            let j = i%24000
+            let x = if j < 400 && i < 120000 {
+                (noise.to_f64()/1073741824.0-1.0) * std.f64.exp(-j.to_f64()/90.0)
+            } else { 0.0 }
+            if j == 0 {
+                stock.reset()
+                images.clear()
+            }
+            let (l, r) = if mode == 0 {
+                let (a, b) = stock.step(x.to_f32(), x.to_f32(), i%64 == 0)
+                if j < 2800 { (a.to_f64(), b.to_f64()) } else { (0.0f64, 0.0f64) }
+            } else { images.step(x) }
+            let at = 2*(mode*144000 + i)
+            out.samples[at] = (0.35 * (0.35*x + l)).to_f32()
+            out.samples[at+1] = (0.35 * (0.35*x + r)).to_f32()
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

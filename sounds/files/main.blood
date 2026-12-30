@@ -1,0 +1,21 @@
+namespace files
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.judge.CompareError } {
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let a = audio.decode_wav(std.sys.Fs.read(args[0])?)?
+    let b = audio.decode_wav(std.sys.Fs.read(args[1])?)?
+    if a.sample_rate != b.sample_rate || a.frames() != b.frames() { return 2 }
+    let meter = orng.judge.Comparator.new(a.sample_rate, 2)?
+    for i in 0..a.samples.len() {
+        meter.push_sample(a.samples[i].to_f64(), b.samples[i].to_f64())?
+    }
+    let r = meter.finish()?
+    if r.first_diff is .Some(hit) {
+        std.sys.Stdio.write_out("frame ${hit.frame} channel ${hit.channel}\n")?
+        return 1
+    }
+    std.sys.Stdio.write_out("same decoded stereo samples\n")?
+    0
+}

@@ -1,0 +1,104 @@
+namespace spill
+
+// Offline rate change at exactly 1 second. Compare to uninterrupted wet
+// render plus a fresh-clock send. One channel must not mask the other.
+fn check_spill(before: u32, after: u32, mut file: audio.Buffer, mut truth: audio.Buffer)
+    -> bool needs { std.sys.Stdio } fails { orng.sound.InvalidRate, std.sys.IoError } {
+    let old = orng.sound.Rate.new(before)?
+    let new = orng.sound.Rate.new(after)?
+    let n = before.to_u64()
+    let m = after.to_u64()
+    if file.frames() != 0 && (file.frames() != 8*m || file.sample_rate != after ||
+        truth.frames() != 8*m || truth.sample_rate != after) { return false }
+    let previous = Return.new(old)
+    let prefix = audio.Buffer.silent(before, n)
+    let expected = audio.Buffer.silent(before, 4 * n)
+    let old_echo = orng.sound.Echo.new(old, 500.0, 375.0)
+    let old_room = orng.sound.Chamber.new(old, 1.8, 0.35)
+    for i in 0..(4 * n) {
+        let x = if i < n { hit(i.to_f64() / n.to_f64()) } else { 0.0 }
+        let (u, v) = direct(mut old_echo, mut old_room, x)
+        expected.samples[2*i] = u
+        expected.samples[2*i+1] = v
+        if i < n {
+            let (a, b) = previous.step(x)
+            prefix.samples[2*i] = a
+            prefix.samples[2*i+1] = b
+        }
+    }
+    let carry = switch_rate(mut previous, new, prefix)
+    let reference = audio.PolyphaseResampler.new(before, after)
+    let new_echo = orng.sound.Echo.new(new, 500.0, 375.0)
+    let new_room = orng.sound.Chamber.new(new, 1.8, 0.35)
+    let peak_error = 0.0
+    let tail_l = 0.0
+    let tail_r = 0.0
+    let new_energy = 0.0
+    for j in 0..(4 * m) {
+        let (a, b) = reference.sample_stereo(expected.samples.view_of(), 0, 4*n, j)
+        let (l, r) = if j < m { (0.0f32, 0.0f32) } else {
+            let x = hit((j-m).to_f64() / m.to_f64())
+            previous.step(x)
+        }
+        let (u, v) = if j < m { (0.0f32, 0.0f32) } else {
+            direct(mut new_echo, mut new_room, hit((j-m).to_f64() / m.to_f64()))
+        }
+        let wet_l = carry.samples[j*2]
+        let wet_r = carry.samples[j*2+1]
+        let err = ((wet_l + l) - (a + u)).to_f64().abs() + ((wet_r + r) - (b + v)).to_f64().abs()
+        if !std.f64.is_finite(err) { return false }
+        peak_error = std.f64.max(peak_error, err)
+        if j >= m {
+            tail_l += (wet_l * wet_l).to_f64()
+            tail_r += (wet_r * wet_r).to_f64()
+            new_energy += (l*l + r*r).to_f64()
+        }
+        if file.frames() == 8*m {
+            let fade = std.f64.min(1.0, (4*m-1-j).to_f64() / (0.1 * m.to_f64())).to_f32()
+            // First pass discards previous wet samples at the switch.
+            file.samples[2*j] = (if j < m { wet_l } else { l }) * fade
+            file.samples[2*j+1] = (if j < m { wet_r } else { r }) * fade
+            file.samples[8*m+2*j] = (wet_l + l) * fade
+            file.samples[8*m+2*j+1] = (wet_r + r) * fade
+            // Independent continuous reference, including the A/B cut.
+            let last = truth.frames() / 2 - 1
+            let end_gain = std.f32.min(1.0, (last - j).to_f32() * 10.0 / after.to_f32())
+            truth.samples[2*j] = (if j < after.to_u64() { a } else { u }) * end_gain
+            truth.samples[2*j+1] = (if j < after.to_u64() { b } else { v }) * end_gain
+            truth.samples[truth.frames()+2*j] = (a + u) * end_gain
+            truth.samples[truth.frames()+1+2*j] = (b + v) * end_gain
+        }
+    }
+    let line = "$before -> $after Hz tail L $tail_l R $tail_r fresh $new_energy max stereo error $peak_error\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    tail_l > 0.01 && tail_r > 0.01 && new_energy > 0.01 && peak_error < 0.000001
+}
+
+fn direct(mut line: orng.sound.Echo, mut room: orng.sound.Chamber, x: f64) -> (f32, f32) {
+    let tap = line.step(x, 0.53)
+    let (a, b) = room.step(0.4 * tap + x, 0.0)
+    ((a + x + 0.55 * tap).to_f32(), (b + x + 0.25 * tap).to_f32())
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { orng.sound.InvalidRate, std.sys.IoError, audio.Error } {
+    let args = std.os.args()
+    let file = audio.Buffer.silent(48000, 384000)
+    let truth = audio.Buffer.silent(48000, 384000)
+    let scratch = audio.Buffer.silent(44100, 0)
+    let ok = check_spill(44100, 48000, mut file, mut truth)?
+    for hz in [8000u32, 44100, 48000, 96000, 123457, 192000, 384000] {
+        if !check_spill(hz, 44100, mut scratch, mut truth)? { ok = false }
+    }
+    if !ok { return 1 }
+    if args.len() > 1 { return 2 }
+    let encoded = audio.encode_wav_f32(file)?
+    if args.len() == 1 { std.sys.Fs.write(args[0], encoded)? }
+    let heard = if args.len() == 1 { audio.decode_wav(std.sys.Fs.read(args[0])?)? }
+        else { audio.decode_wav(encoded)? }
+    if heard.sample_rate != 48000 || heard.frames() != 384000 { return 1 }
+    for i in 0..768000 {
+        if !((truth.samples[i] - heard.samples[i]).abs() < 1.0e-7) { return 1 }
+    }
+    0
+}

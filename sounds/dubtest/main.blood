@@ -1,0 +1,44 @@
+namespace dubtest
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate, orng.sound.TimingError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 480000)
+    let residual = 0.0
+    for pass in 0..2 {
+        let delay = orng.sound.Dub.new(rate, 2000.0, 120.0, 0.5, 0.75)?
+        delay.route(0.71, 0.9, 3500.0)
+        delay.duck(if pass == 0 { 0.0 } else { 0.88 })
+        let wire = audio.PluckVoice.new()
+        let power = 0.0
+        let tail = 0.0
+        for i in 0..240000 {
+            let hit = i % 18000
+            if i < 90000 && hit == 0 {
+                wire.trigger(196.0, 0.65, 0.0, 0.25, 0.25, 0.9, 0.0, 7)
+            }
+            if i == 108000 { delay.sync(96.0, 0.5, 0.75, 0.0, 24.0)? }
+            let (x, _) = wire.step()
+            let key = if i < 90000 && hit < 9000 { 1.0 } else { 0.0 }
+            let gate = if i >= 90000 { 0.0 } else {
+                std.f64.clamp((8400.0 - hit.to_f64()) / 2400.0, 0.0, 1.0)
+            }
+            let input = x.to_f64() * gate
+            let (l, r) = delay.step(input, 0.0, key)
+            if key > 0.0 { power += l*l + r*r }
+            if i >= 144000 { tail += l*l + r*r }
+            let fade = std.f64.min(1.0, (239999 - i).to_f64() / 7200.0)
+            let frame = (pass * 240000 + i) * 2
+            out.samples[frame] = ((0.35 * input + 0.4 * l) * fade).to_f32()
+            out.samples[frame + 1] = ((0.35 * input + 0.4 * r) * fade).to_f32()
+        }
+        let line = "pass $pass wet energy under key $power after 3 seconds $tail\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        if pass == 0 { residual = power }
+        if pass == 1 && !(power < residual * 0.1 && tail > 0.00001) { return 1 }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

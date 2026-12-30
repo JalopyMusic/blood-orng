@@ -1,0 +1,86 @@
+namespace spacebench
+
+// Time-of-flight and equal-window tail slope. The stock effects run at
+// audio.SR. Use the actual stock clock instead of reinterpreting their audio.
+fn measure(rate: orng.sound.Rate) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let hz = rate.hz()
+    let n = hz.to_u64()
+    let room = orng.sound.Chamber.new(rate, 1.0, 0.0)
+    let echo = orng.sound.Echo.new(rate, 1500.0, 125.0)
+    let first = n
+    let moment = 0.0
+    let power = [0.0f64; 12]
+    let l2 = 0.0
+    let r2 = 0.0
+    let lr = 0.0
+    for i in 0..(n * 12 / 10) {
+        let x = if i == 0 { 1.0 } else { 0.0 }
+        let y = echo.step(x, 0.0)
+        moment += i.to_f64() * y
+        let (l, r) = room.step(x, 0.0)
+        if first == n && (l != 0.0 || r != 0.0) { first = i }
+        power[i * 10 / n] += l*l + r*r
+        l2 += l*l
+        r2 += r*r
+        lr += l*r
+    }
+    let slope = 10.0 * std.f64.log10(power[11] / power[1])
+    let rho = lr / std.f64.sqrt(l2 * r2)
+    let line = "$hz Hz, echo centroid $moment frames, room first $first frames, tail dB/s $slope, LR correlation $rho\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    std.f64.abs(moment - hz.to_f64() / 8.0) < 1.0e-6 &&
+        std.f64.abs(slope + 60.0) < 2.0 && std.f64.abs(rho) < 0.35 && l2 > 0.01 && r2 > 0.01
+}
+
+fn stock() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a = audio.PingPongDelay.new(125.0, 0.0)
+    let b = audio.HouseholderFdnReverb.new(1.0, 0.0, 0.0)
+    let first = 96000u64
+    let power = [0.0f64; 12]
+    for i in 0..57600 {
+        let x = if i == 0 { 1.0f32 } else { 0.0 }
+        let (d, _) = a.step(x, 0.0)
+        if d != 0.0 && first == 96000 { first = i }
+        let (l, r) = b.step(x, 0.0, false)
+        power[i / 4800] += (l*l + r*r).to_f64()
+    }
+    let slope = 10.0 * std.f64.log10(power[11] / power[1])
+    let line = "Blood ${audio.SR} Hz, first repeat $first frames, FDN tail dB/s $slope\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    stock()?
+    let ok = true
+    for hz in [8000u32, 44100, 48000, 88200, 96000, 192000, 384000] {
+        if !measure(orng.sound.Rate.new(hz)?)? { ok = false }
+    }
+    // Three identical plucks with dry, delay and room returns respectively.
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 576000)
+    for pass in 0..3 {
+        let wire = audio.PluckVoice.new()
+        wire.trigger(220.0, 0.65, 0.0, 0.25, 0.25, 0.9, 0.0, 7)
+        let a = orng.sound.Echo.new(rate, 1000.0, 312.5)
+        let b = orng.sound.Echo.new(rate, 1000.0, 468.75)
+        let room = orng.sound.Chamber.new(rate, 2.4, 0.48)
+        for i in 0..192000 {
+            let (x, _) = wire.step()
+            let send = x.to_f64() * std.f64.clamp((12000.0 - i.to_f64()) / 2400.0, 0.0, 1.0)
+            let l = a.step(send, 0.54)
+            let r = b.step(send, -0.49)
+            let (u, v) = room.step(send, send * 0.7)
+            let fade = std.f64.min(1.0, (191999 - i).to_f64() / 4800.0)
+            let frame = (pass * 192000 + i) * 2
+            let wet_l = if pass == 1 { l } else if pass == 2 { u } else { 0.0 }
+            let wet_r = if pass == 1 { r } else if pass == 2 { v } else { 0.0 }
+            out.samples[frame] = ((send + wet_l) * 0.45 * fade).to_f32()
+            out.samples[frame + 1] = ((send + wet_r) * 0.45 * fade).to_f32()
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,74 @@
+namespace crossbench
+
+// Compare a parallel sum. Stock LR8 has flat magnitude with all-pass
+// phase. The moving FIR has a pure delay that can also align a dry send.
+fn impulse() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, orng.sound.InvalidRate, orng.sound.SpanError } {
+    let stock = audio.Lr8Split.new(1200.0)
+    let fresh = orng.sound.Crossover.new(orng.sound.Rate.new(48000)?, 256)?
+    let power = 0.0
+    let error = 0.0
+    let old_error = 0.0
+    for i in 0..8192 {
+        let x: f64 = if i == 0 { 1.0 } else { 0.0 }
+        let (lo, hi) = stock.step(x.to_f32())
+        let y = lo.to_f64() + hi.to_f64()
+        let b = fresh.step(x, 1200.0)
+        let delayed: f64 = if i == 256 { 1.0 } else { 0.0 }
+        power += y*y
+        old_error += (y-x)*(y-x)
+        let d = b.low + b.high - delayed
+        error += d*d
+    }
+    let msg = "stock sum energy $power, squared error vs input $old_error, FIR squared error vs delayed input $error\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(msg))?
+    error < 1.0e-24 && std.f64.abs(power-1.0) < 0.001
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { audio.Error, std.sys.IoError, orng.sound.InvalidRate, orng.sound.SpanError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    if !impulse()? { return 1 }
+    let file = audio.Buffer.silent(48000, 432000)
+    let r = orng.sound.Rate.new(48000)?
+    let worst = 0.0
+    for pass in 0..3 {
+        let stock = audio.Lr8Split.new(1200.0)
+        let cross = orng.sound.Crossover.new(r, 256)?
+        let pluck = audio.PluckVoice.new()
+        let lag = if pass == 0 { 0u64 } else { cross.latency() }
+        let power = 0.0
+        for i in 0..(144000 + lag) {
+            if i < 120000 && i % 24000 == 0 {
+                pluck.trigger(220.0, 0.65, 0.0, 0.25, 0.25, 0.9, 0.0, 7)
+            }
+            let (s, _) = pluck.step()
+            let x = if i < 144000 { s.to_f64() } else { 0.0 }
+            let value = if pass == 0 {
+                let (lo, hi) = stock.step(s)
+                0.5 * (x + lo.to_f64() + hi.to_f64())
+            } else {
+                let hz = 450.0 * std.f64.exp2(3.5 * (1.0 + std.f64.sin(i.to_f64() * std.f64.TAU / 36000.0)) / 2.0)
+                let y = cross.step(x, hz)
+                let e = std.f64.abs(y.low + y.high - y.dry)
+                if !(e < 1.0e-12) { return 1 }
+                worst = std.f64.max(worst, e)
+                if pass == 1 { 0.5 * (y.dry + y.low + y.high) } else { y.low + 0.05 * y.high }
+            }
+            if i >= lag {
+                let j = i - lag
+                let fade = std.f64.min(1.0, (143999-j).to_f64() / 4800.0)
+                let z = value * fade * 0.35
+                power += z*z
+                let frame = 2*(pass*144000 + j)
+                file.samples[frame] = z.to_f32()
+                file.samples[frame+1] = z.to_f32()
+            }
+        }
+        let msg = "pass $pass energy $power max moving split error $worst\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(msg))?
+        if !(power > 0.01) { return 1 }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    0
+}

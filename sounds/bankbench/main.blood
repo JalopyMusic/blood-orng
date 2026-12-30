@@ -1,0 +1,55 @@
+namespace bankbench
+
+// 75 Hz at 48 kHz. Compare costs, not identical spectra. PolyBLEP,
+// the 319-partial tapered series and a 256-partial bank differ.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate, orng.sound.TableError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let harmonics = [0.0f64; 256]
+    for i in 0..256 { harmonics[i] = -2.0 * std.f64.INV_PI / (i + 1).to_f64() }
+    let began = std.perf.now_ns()
+    let bank = orng.sound.Bank.new(harmonics, [0.0; 256])?
+    let cost = std.perf.now_ns() - began
+    std.sys.Stdio.write_out(std.bytes.of_str("prepare ns $cost\n"))?
+    let reference: Vec<f64> = Vec.filled(640, 0.0)
+    for i in 0..640 {
+        for j in 0..256 {
+            let angle = std.f64.TAU * (i * (j + 1)).to_f64() / 640.0
+            reference[i] += harmonics[j] * std.f64.sin(angle)
+        }
+    }
+    for mode in 0..3 {
+        let osc = orng.sound.PartialOsc.new(0.0)
+        let stock = audio.PolyBlepOsc.new(0.0)
+        let start = std.perf.now_ns()
+        let power = 0.0
+        let error = 0.0
+        for i in 0..96000 {
+            let v = if mode == 0 { stock.step(.Saw, 75.0, 0.5).to_f64() }
+                else if mode == 1 { osc.step(rate, 75.0, .Saw) }
+                else { osc.table(rate, 75.0, bank) }
+            power += v * v
+            error = std.f64.max(error, std.f64.abs(reference[i % 640] - v))
+        }
+        let elapsed = std.perf.now_ns() - start
+        let line = "mode $mode frames 96000 ns $elapsed energy $power peak difference $error\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        if !(power > 10000.0) || (mode == 2 && !(error < 1.0e-6)) { return 1 }
+    }
+    let other = orng.sound.Bank.new([0.0, 0.0, 0.0, 0.2], [0.7, 0.1, 0.0, 0.0])?
+    let left = orng.sound.PartialOsc.new(0.0)
+    let right = orng.sound.PartialOsc.new(0.125)
+    let out = audio.Buffer.silent(48000, 192000)
+    for i in 0..192000 {
+        let t = i.to_f64() / 192000.0
+        let width = std.f64.sin(t * std.f64.PI)
+        let pitch = 93.75 * std.f64.exp2(4.0 * t)
+        let gain = 0.18 * std.f64.clamp(width * 40.0, 0.0, 1.0)
+        out.samples[2*i] = (left.morph(rate, pitch, bank, other, width) * gain).to_f32()
+        out.samples[2*i + 1] = (right.morph(rate, pitch * 1.003, bank, other, width) * gain).to_f32()
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

@@ -1,0 +1,42 @@
+namespace slewbench
+
+// Same 20 ms full-scale travel in both directions. Measure the control
+// trajectory of a new 960-frame ramp on each edit versus a fixed slope.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 288000)
+    for mode in 0..3 {
+        let lane = audio.AutoLanes.new()
+        let track = orng.sound.Slew.new(0.0)
+        let error = 0.0
+        let max_step = 0.0
+        let last = 0.0
+        for i in 0..96000 {
+            let pos = (i % 4800).to_f64()
+            let goal = if pos < 1200.0 { pos / 1200.0 }
+                else if pos < 2400.0 { (2400.0-pos) / 1200.0 }
+                else if pos < 3600.0 { 1.0 } else { 0.0 }
+            let v = if mode == 0 { goal } else if mode == 1 {
+                lane.start(.GlassGain, 0.0, goal.to_f32(), 960, .Linear, true)
+                lane.advance(1)
+                lane.value_or(.GlassGain, 0.0).to_f64()
+            } else { track.step(rate, goal, 50.0, 50.0) }
+            if pos < 2400.0 { error += (goal-v)*(goal-v) }
+            max_step = std.f64.max(max_step, std.f64.abs(last-v))
+            last = v
+            let window = std.f64.min(1.0, (95999.0-i.to_f64())/480.0)
+            let x = 0.25 * window * v * std.f64.sin(std.f64.TAU*i.to_f64()/48.0)
+            let at = 2*(mode*96000+i)
+            out.samples[at] = x.to_f32()
+            out.samples[at+1] = x.to_f32()
+        }
+        let rms = std.f64.sqrt(error/48000.0)
+        std.sys.Stdio.write_out(std.bytes.of_str("mode $mode triangle RMS error $rms maximum step $max_step\n"))?
+        if mode == 2 && !(rms == 0.0 && std.f64.abs(max_step-1.0/960.0) < 1.0e-15) { return 1 }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

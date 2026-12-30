@@ -1,0 +1,60 @@
+namespace polybench
+
+// Independent Fourier sum for this fixture. At ratio 31/2 the 15
+// internal resets occur at 2j/31 turns. Summing the geometric series
+// gives a sine term only at multiples of 31. Other orders contribute
+// only cosine, with coefficient -tan(pi*k/31)/(pi*k).
+// All voice frequencies are multiples of 1/8 Hz. A grid of 384000
+// phases therefore needs no interpolation at any of the 96000 frames.
+fn cycle(direct: bool) -> Vec<f64> {
+    let size = if direct { 9600u64 } else { 384000u64 }
+    let last = if direct { 436u64 } else { 256u64 }
+    let wave: Vec<f64> = Vec.filled(size,0.0)
+    let sine: Vec<f64> = Vec.filled(size,0.0)
+    for i in 0..size {
+        sine[i] = std.f64.sin(std.f64.TAU*i.to_f64()/size.to_f64())
+    }
+    for k in 1..(last+1) {
+        let pure = k%31 == 0
+        let scale = if pure { 31.0 } else { std.f64.tan(std.f64.PI*(k%31).to_f64()/31.0) }
+        let taper = if direct { std.f64.min(1.0,(24000.0-55.0*k.to_f64())/1200.0) } else { 1.0 }
+        let weight = -taper*scale/(std.f64.PI*k.to_f64())
+        let p = if pure { 0u64 } else { size/4 }
+        for i in 0..size {
+            wave[i] += weight*sine[p]
+            p += k
+            if p >= size { p -= size }
+        }
+    }
+    wave
+}
+
+// Check before normalization. Readback alone cannot catch a missing
+// voice or a timing error that is also present in the recorded target.
+fn check_take(pass: u64, samples: Vec<f64>, direct: Vec<f64>, table: Vec<f64>)
+    -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let peak = 0.0
+    let at = 0u64
+    for i in 0..96000 {
+        let expected = 0.0
+        if pass == 0 { expected = direct[(11*i)%9600] }
+        else if pass == 1 { expected = table[(440*i)%384000] }
+        else if pass == 2 {
+            for j in 0..32 { expected += table[((440+j)*i)%384000]/32.0 }
+        } else {
+            let u = std.f64.sin(std.f64.PI*i.to_f64()/96000.0)
+            let depth = 16.0*u*u
+            for j in 0..32 {
+                let m = std.f64.PI*((440+j)*i%768000).to_f64()/384000.0
+                expected += std.f64.sin(2.0*m+depth*std.f64.sin(m))/32.0
+            }
+        }
+        let e = std.f64.abs(samples[i]-expected)
+        if !std.f64.is_finite(e) { return false }
+        if e > peak { peak = e; at = i }
+    }
+    let line = "pass $pass max signed-reference error $peak at $at\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    // Only the two bank passes use six-point interpolation.
+    if pass == 1 || pass == 2 { peak < 1.0e-7 } else { peak < 1.0e-10 }
+}

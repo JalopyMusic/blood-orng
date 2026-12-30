@@ -1,0 +1,8 @@
+Package {
+    name: "wire"
+    entry: "wire.main"
+    deps: [
+        Dep { name: "orng.state" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

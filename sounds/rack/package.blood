@@ -1,0 +1,9 @@
+Package {
+    name: "rack"
+    entry: "rack.main"
+    deps: [
+        Dep { name: "orng.state" }
+        Dep { name: "orng.hosting" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

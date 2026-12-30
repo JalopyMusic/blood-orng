@@ -1,0 +1,8 @@
+Package {
+    name: "files"
+    entry: "files.main"
+    deps: [
+        Dep { name: "orng.judge" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

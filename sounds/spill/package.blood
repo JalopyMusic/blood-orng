@@ -1,0 +1,8 @@
+Package {
+    name: "spill"
+    entry: "spill.main"
+    deps: [
+        Dep { name: "orng.sound" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

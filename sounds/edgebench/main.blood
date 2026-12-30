@@ -1,0 +1,61 @@
+namespace edgebench
+
+// Show the transition with a steady edge probe and a slow crossing.
+// At 12 kHz playback the disputed third harmonic is near 6 kHz.
+fn response(master: bool, bin: u64, amount: f64) -> (f64, f64) {
+    let d = if master { orng.sound.Drive.master() } else { orng.sound.Drive.studio() }
+    let a = 0.0
+    let b = 0.0
+    for i in 0..8192 {
+        let x = std.f64.sin(std.f64.TAU * ((i * bin)%4096).to_f64() / 4096.0)
+        let y = d.step(x, amount)
+        if i >= 4096 {
+            let phase = std.f64.TAU * (((i-d.latency()) * bin)%4096).to_f64() / 4096.0
+            a += y * std.f64.sin(phase)
+            b += y * std.f64.sin(3.0 * phase)
+        }
+    }
+    (a / 2048.0, b / 2048.0)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let file = audio.Buffer.silent(12000, 72000)
+    for pass in 0..2 {
+        let master = pass == 1
+        for k in [1u64, 683, 1843, 1857, 1945, 2047] {
+            let (gain, _) = response(master, k, 0.0)
+            let db = 20.0 * std.f64.log10(std.f64.max(1.0e-15, gain.abs()))
+            let line = "pass $pass bin $k dry gain dB $db\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            if k <= 1843 && !(std.f64.abs(db) < 0.01) { return 1 }
+        }
+        let (fund, alias) = response(master, 683, 8.0)
+        let fold = 20.0 * std.f64.log10(std.f64.abs(alias/fund))
+        let d = if master { orng.sound.Drive.master() } else { orng.sound.Drive.studio() }
+        let lag = d.latency()
+        let message = "pass $pass latency $lag folded third dBc $fold\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(message))?
+        if !(fund > 1.0) || (master && !(fold < -85.0)) { return 1 }
+        let phase = 0.0
+        for i in 0..(36000+lag) {
+            let step = if i < 12000 { 683.0 / 4096.0 }
+                else { 0.162 + 0.012 * (i-12000).to_f64() / 24000.0 }
+            let x = if i < 36000 { std.f64.sin(std.f64.TAU * phase) } else { 0.0 }
+            let y = d.step(x, 8.0)
+            phase += step
+            phase -= std.f64.floor(phase)
+            if i >= lag {
+                let j = i-lag
+                let fade = std.f64.min(1.0, std.f64.min(j.to_f64(), (35999-j).to_f64())/480.0)
+                let sample = (0.045 * fade * y).to_f32()
+                file.samples[2*(pass*36000+j)] = sample
+                file.samples[2*(pass*36000+j)+1] = sample
+            }
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(file)?)?
+    0
+}

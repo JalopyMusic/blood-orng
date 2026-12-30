@@ -1,0 +1,64 @@
+namespace splitbench
+
+fn compare(rate: orng.sound.Rate, cutoff: f64) -> (f64, f64) {
+    let fs = rate.hz().to_f64()
+    let a = audio.CytomicSvf.new_at_sr(cutoff.to_f32(), 0.70710677, fs.to_f32())
+    let b = orng.sound.Split.new()
+    let old = 0.0
+    let new = 0.0
+    for i in 0..rate.hz().to_u64() * 2 {
+        let x = std.f64.sin(std.f64.TAU * cutoff * i.to_f64() / fs)
+        let y = a.step(.LowPass, x.to_f32()).to_f64()
+        let z = b.step(rate, x, cutoff, 0.7071067811865476).low
+        if i >= rate.hz().to_u64() {
+            old += y * y
+            new += z * z
+        }
+    }
+    (std.f64.sqrt(2.0 * old / fs), std.f64.sqrt(2.0 * new / fs))
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error, orng.sound.InvalidRate } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    for hz in [44100u32, 48000, 96000] {
+        let rate = orng.sound.Rate.new(hz)?
+        for fc in [1000.0f64, 16000.0, 20000.0] {
+            let (a, b) = compare(rate, fc)
+            let line = "$hz Hz, cutoff $fc Hz, amplitude Blood $a ORNG $b\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+            if !(std.f64.abs(b - 0.7071067811865476) < 1.0e-8) { return 1 }
+        }
+    }
+    // Attack, reattack mid-release, one clock. Same signal, first dry then wet.
+    let rate = orng.sound.Rate.new(48000)?
+    let out = audio.Buffer.silent(48000, 288000)
+    let key = orng.sound.Contour {
+        attack_ms: 4.0, hold_ms: 12.0, decay_ms: 180.0,
+        sustain: 0.5, release_ms: 260.0, curve: .Smooth
+    }
+    for pass in 0..2 {
+        let a = orng.sound.PartialOsc.new(0.0)
+        let f = orng.sound.Split.new()
+        let env = orng.sound.Envelope.new(rate)
+        let fc = orng.sound.Glide.new(250.0)
+        for i in 0..144000 {
+            let pos = i % 24000
+            if pos == 0 {
+                env.on(key, .Continue)
+                fc.to(rate, 8400.0, 20.0, .Octaves)
+            }
+            if pos == 2400 { fc.to(rate, 250.0, 340.0, .Octaves) }
+            if pos == 16800 || i == 130000 { env.off() }
+            let x = 0.12 * env.step() * a.step(rate, 146.832, .Pulse(0.35))
+            let bands = f.step(rate, x, fc.step(), 2.5)
+            let y = if pass == 0 { x } else { bands.low }
+            let frame = 2 * (pass * 144000 + i)
+            out.samples[frame] = y.to_f32()
+            out.samples[frame + 1] = y.to_f32()
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}

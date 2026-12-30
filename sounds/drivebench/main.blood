@@ -1,0 +1,66 @@
+namespace drivebench
+
+fn measure(mode: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let d = if mode == 32 { orng.sound.Drive.studio() } else { orng.sound.Drive.new() }
+    let stock = audio.TapeSaturator4x.new()
+    stock.set_sample_rate(44100.0)
+    let real = 0.0
+    let imag = 0.0
+    let fundamental = 0.0
+    let quadrature = 0.0
+    let start = std.perf.now_ns()
+    for i in 0..48510 {
+        let angle = std.f64.TAU * (i % 147).to_f64() / 147.0
+        let x = std.f64.cos(65.0 * angle)
+        let y = if mode == 0 {
+            let (l, _) = stock.step(x.to_f32(), 0.0, 1.0, 0.5)
+            l.to_f64()
+        } else if mode == 1 { std.f64.tanh(16.0 * x) / std.f64.tanh(16.0) }
+        else { d.step(x, 16.0) }
+        if i >= 4410 {
+            real += y * std.f64.cos(3.0 * angle)
+            imag += y * std.f64.sin(3.0 * angle)
+            fundamental += y * x
+            quadrature += y * std.f64.sin(65.0 * angle)
+        }
+    }
+    let elapsed = std.perf.now_ns() - start
+    let spur = std.f64.hypot(real, imag) / 22050.0
+    let peak = std.f64.hypot(fundamental, quadrature) / 22050.0
+    let relative = 20.0 * std.f64.log10(spur / peak)
+    let line = "mode $mode, carrier $peak, 900 Hz amplitude $spur, dBc $relative, bench ns $elapsed\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    peak > 0.01 && std.f64.is_finite(relative) && (mode != 32 || relative < -80.0)
+}
+
+// Stock has a different transfer function. Only compare like-for-like
+// normalized tanh at 1x, 4x and 32x in the file.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, audio.Error } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let out = audio.Buffer.silent(44100, 264600)
+    for mode in [0u64, 1, 4, 32] {
+        if !measure(mode)? { return 1 }
+        if mode == 0 { continue }
+        let d = if mode == 32 { orng.sound.Drive.studio() } else { orng.sound.Drive.new() }
+        let lag = if mode == 1 { 0u64 } else { d.latency() }
+        let offset = if mode == 1 { 0u64 } else if mode == 4 { 88200u64 } else { 176400u64 }
+        let phase = 0.0
+        for i in 0..(88200 + lag) {
+            let x = if i < 88200 { std.f64.sin(phase) } else { 0.0 }
+            phase += std.f64.TAU * (4500.0 + 15500.0 * i.to_f64() / 88200.0) / 44100.0
+            let y = if mode == 1 { std.f64.tanh(16.0 * x) / std.f64.tanh(16.0) }
+                else { d.step(x, 16.0) }
+            if i >= lag {
+                let j = i - lag
+                let fade = std.f64.min(1.0, std.f64.min(j.to_f64(), (88199 - j).to_f64()) / 882.0)
+                let v = (y * 0.09 * fade).to_f32()
+                out.samples[2 * (offset + j)] = v
+                out.samples[2 * (offset + j) + 1] = v
+            }
+        }
+    }
+    std.sys.Fs.write(args[0], audio.encode_wav_f32(out)?)?
+    0
+}
