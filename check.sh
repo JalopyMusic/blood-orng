@@ -58,6 +58,8 @@ for result in "$logs"/*.result; do
     if test "$(cat "$result")" != ok; then bad=1; tail -n 5 "$logs/$name.log"; fi
 done
 grep 'percent Blood' "$logs/native.log" || true
+# A part can be ok and still have left something out. Say so here, its log is not shown.
+grep -hiE '^Not run|moves to this kit' "$logs"/*.log || true
 if test -n "$mode"; then echo "Intel Mac: NOT TESTED on this machine."; fi
 if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
     echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
