@@ -10,7 +10,7 @@ int v3_load(V3 *v, const uint8_t *data, int size);
 int v3_process(V3 *v, float **in, float **out, int frames, const V3Point *points, int point_count,
                const V3Note *notes, int note_count);
 // What the VST3 host is told about a control: by its place in the list, and a value there and back.
-typedef struct { uint32_t id; int steps; double first; char unit[128]; } V3Knob;
+typedef struct { uint32_t id; int steps; int bypass; double first; char unit[128]; } V3Knob;
 int v3_knob(V3 *v, int place, V3Knob *out);
 double v3_plain(V3 *v, uint32_t id, double normalized);
 double v3_normalized(V3 *v, uint32_t id, double plain);

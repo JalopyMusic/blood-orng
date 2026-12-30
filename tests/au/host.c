@@ -101,9 +101,12 @@ static bool switch_id(AudioUnitParameterID id) {
 }
 // From the knob's position, 0 to 1, to what the host sees: its own unit, -18 for -18 dB.
 static double to_unit(AudioUnitParameterID id, double position) { return switch_id(id) ? position : v3_plain(told, id, position); }
+// The same in percent of the way: 50 is the middle of any knob, -30 on one from -60 to 0 dB.
+static float part(AudioUnitParameterID id, double percent) { return (float)to_unit(id, percent / 100); }
 // What the plug-in makes of a host's value: the knob's position, or 0 or 1 for a switch.
 static double inward(AudioUnitParameterID id, float plain) { return switch_id(id) ? plain >= 0.5f : v3_normalized(told, id, plain); }
 static bool about(double got, double want) { return fabs(got - want) <= 1e-6 * (1 + fabs(want)); }
+static bool stands(Rig *r, AudioUnitParameterID id, double percent) { return about(get(r, id), part(id, percent)); }
 
 // ---- State helpers ----
 static CFDictionaryRef class_info(AudioUnit u) {
@@ -254,8 +257,8 @@ static const int mixed_blocks[] = {1, 7, 64, 512, 3, 256, 100, 511, 2};
 static Score main_score(Edit *edits, Key *keys) {
     Score s = {.edits = edits, .keys = keys, .frames = 6000, .blocks = mixed_blocks, .block_count = 9};
     AudioUnitParameterID a = continuous[0], b = continuous[continuous_count > 1 ? 1 : 0];
-    Edit e[] = {{0, a, 25}, {700, a, 80}, {701, a, 10}, {1500, bypass_id, 1}, {1510, bypass_id, 0},
-                {2600, b, 62.5f}, {3000, bypass_id, 1}, {3500, bypass_id, 0}, {5999, a, 100}};
+    Edit e[] = {{0, a, part(a, 25)}, {700, a, part(a, 80)}, {701, a, part(a, 10)}, {1500, bypass_id, 1}, {1510, bypass_id, 0},
+                {2600, b, part(b, 62.5)}, {3000, bypass_id, 1}, {3500, bypass_id, 0}, {5999, a, part(a, 100)}};
     memcpy(edits, e, sizeof e);
     s.edit_count = 9;
     if (instrument) {
@@ -291,10 +294,12 @@ static void test_parameters(void) {
     AudioUnitParameterValue v;
     CHECK(AudioUnitGetParameter(r->u, 99999, G, 0, &v) == kAudioUnitErr_InvalidParameter, "unknown parameter");
     CHECK(set(r, continuous[0], NAN, 0) == kAudioUnitErr_InvalidParameterValue, "not a number");
-    CHECK(!set(r, continuous[0], 250, 0) && get(r, continuous[0]) == 100, "a value above the range is held at the top");
-    CHECK(!set(r, continuous[0], 37.5f, 0) && get(r, continuous[0]) == 37.5f, "read back at once without a render");
+    AudioUnitParameterID id = continuous[0];
+    double span = to_unit(id, 1) - to_unit(id, 0);
+    CHECK(!set(r, id, (float)(to_unit(id, 1) + span), 0) && get(r, id) == part(id, 100), "a value above the range is held at the top");
+    CHECK(!set(r, id, part(id, 37.5), 0) && stands(r, id, 37.5), "read back at once without a render");
     float l[64], rr[64];
-    CHECK(!rig_render(r, l, rr, 64) && get(r, continuous[0]) == 37.5f, "and after one");
+    CHECK(!rig_render(r, l, rr, 64) && stands(r, id, 37.5), "and after one");
     if (!instrument) {
         UInt32 on = 1, size = sizeof on;
         CHECK(!AudioUnitSetProperty(r->u, P(BypassEffect), G, 0, &on, sizeof on) && get(r, bypass_id) == 1, "bypass property moves the switch");
@@ -483,14 +488,14 @@ static void test_state(void) {
           CFDictionaryGetValue(d, CFSTR(kAUPresetTypeKey)) && CFDictionaryGetValue(d, CFSTR(kAUPresetSubtypeKey)) &&
           CFDictionaryGetValue(d, CFSTR(kAUPresetManufacturerKey)), "Apple's keys are all there");
     // 2. A state saved by the VST3 opens in a fresh Audio Unit.
-    for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? 0 : 0.3 + 0.21 * c;
+    for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? 0 : 0.3 + 0.6 * c / id_count;
     v3_process(v, in, out, 64, points, id_count, NULL, 0);
     nb = v3_save(v, b, sizeof b);
     Rig *fresh = rig_new(48000, 2, 512);
     CFMutableDictionaryRef from_vst3 = with_packet(d, b, nb);
     CHECK(!set_class_info(fresh->u, from_vst3), "the Audio Unit refused the VST3's state");
     for (int c = 0; c < id_count; c++)
-        CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? 0 : to_unit(ids[c], 0.3 + 0.21 * c)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
+        CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? 0 : to_unit(ids[c], 0.3 + 0.6 * c / id_count)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
     CFDictionaryRef again = class_info(fresh->u);
     na = packet_of(again, a, sizeof a);
     CHECK(na == nb && !memcmp(a, b, (size_t)nb), "saved again from the Audio Unit, the bytes changed");
@@ -539,7 +544,10 @@ static void test_state(void) {
 }
 static void test_hostile_state(void) {
     Rig *r = rig_new(48000, 2, 512);
-    set(r, continuous[0], 40, 0);
+    AudioUnitParameterID id = continuous[0];
+    set(r, id, part(id, 40), 0);
+    float held = get(r, id);
+    CHECK(stands(r, id, 40), "the control shows %g", held);
     CFDictionaryRef good = class_info(r->u);
     uint8_t packet[512], bad[512], now[512];
     int n = packet_of(good, packet, sizeof packet);
@@ -556,7 +564,7 @@ static void test_hostile_state(void) {
         int kept = packet_of(after, now, sizeof now); \
         if (!status) taken++; \
         CHECK(status, "hostile state accepted: %s", what); \
-        CHECK(kept == n && !memcmp(now, packet, (size_t)n) && get(r, continuous[0]) == 40, "%s changed the unit", what); \
+        CHECK(kept == n && !memcmp(now, packet, (size_t)n) && get(r, id) == held, "%s changed the unit", what); \
         if (after) CFRelease(after); \
         if (candidate) CFRelease(candidate); \
     } while (0)
@@ -610,13 +618,13 @@ static void test_hostile_state(void) {
     CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), G, 0, &pointer, 4), "a wrong size for the property");
     CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), kAudioUnitScope_Input, 0, &pointer, sizeof pointer), "the wrong scope");
     // A wrong name is only a name: the state itself still loads.
-    set(r, continuous[0], 90, 0);
+    set(r, id, part(id, 90), 0);
     m = CFDictionaryCreateMutableCopy(NULL, 0, good);
     SInt32 seven = 7;
     CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &seven);
     CFDictionarySetValue(m, CFSTR(kAUPresetNameKey), number);
     CFRelease(number);
-    CHECK(!set_class_info(r->u, m) && get(r, continuous[0]) == 40, "a good state with a damaged name must still load");
+    CHECK(!set_class_info(r->u, m) && stands(r, id, 40), "a good state with a damaged name must still load");
     CFRelease(m);
     float l[64], rr[64];
     CHECK(!rig_render(r, l, rr, 64) && isfinite(l[0]), "still renders");
@@ -681,9 +689,9 @@ static void test_blocks(void) {
     float *l = malloc(4 * 4096), *rr = malloc(4 * 4096);
     AudioUnitParameterID id = continuous[0];
     // Nothing happens in an empty block, and an edit waiting for a frame still arrives.
-    set(r, id, 50, 0);
+    set(r, id, part(id, 50), 0);
     rig_render(r, l, rr, 512);
-    set(r, id, 100, 5);
+    set(r, id, part(id, 100), 5);
     CHECK(!rig_render(r, l, rr, 0), "an empty block is not an error");
     CHECK(!rig_render(r, l, rr, 0), "nor a second one");
     CHECK(!rig_render(r, l, rr, 64), "the next real block");
@@ -723,16 +731,16 @@ static void test_blocks(void) {
     max = 4096;
     CHECK(!AudioUnitSetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &max, sizeof max) && !AudioUnitInitialize(r->u), "a larger limit and start");
     CHECK(!rig_render(r, l, rr, 4096) && rig_render(r, l, rr, 4097) == kAudioUnitErr_TooManyFramesToProcess, "the new limit holds");
-    CHECK(get(r, id) == 100, "values survive stop and start");
+    CHECK(stands(r, id, 100), "values survive stop and start");
     rig_free(r);
     free(l); free(rr);
 }
 static void test_two_copies(void) {
-    // Every knob differs between the two copies: the first 10 against 90, the next 15 against 85 and so on.
+    // Every knob differs between the two copies: the first at 10 percent against 90, the next 15 against 85 and so on.
     Edit ea[32], eb[32];
     for (int i = 0; i < continuous_count; i++) {
-        ea[i] = (Edit){0, continuous[i], (float)(10 + 5 * (i % 8))};
-        eb[i] = (Edit){0, continuous[i], (float)(90 - 5 * (i % 8))};
+        ea[i] = (Edit){0, continuous[i], part(continuous[i], 10 + 5 * (i % 8))};
+        eb[i] = (Edit){0, continuous[i], part(continuous[i], 90 - 5 * (i % 8))};
     }
     Key ka[] = {{5, 0x90, 60, 100}}, kb[] = {{5, 0x90, 72, 100}};
     static const int blocks[] = {64};
@@ -755,7 +763,7 @@ static void test_two_copies(void) {
         }
         CHECK(!rig_render(ra, al + at, ar + at, 64) && !rig_render(rb, bl + at, br + at, 64), "render");
     }
-    CHECK(get(ra, continuous[0]) == 10 && get(rb, continuous[0]) == 90, "each copy keeps its own value: %g and %g", get(ra, continuous[0]), get(rb, continuous[0]));
+    CHECK(stands(ra, continuous[0], 10) && stands(rb, continuous[0], 90), "each copy keeps its own value: %g and %g", get(ra, continuous[0]), get(rb, continuous[0]));
     CHECK(first_difference(al, bl, 2048) >= 0, "two copies with different settings sound the same");
     for (int which = 0; which < 2; which++) {
         double held[32];
@@ -768,13 +776,13 @@ static void test_two_copies(void) {
     }
     // A state loaded into one does not reach the other, and closing one leaves the other whole.
     CFDictionaryRef state = class_info(ra->u);
-    CHECK(!set_class_info(rb->u, state) && get(rb, continuous[0]) == 10, "state from the first into the second");
-    set(ra, continuous[0], 55, 0);
-    CHECK(get(rb, continuous[0]) == 10, "an edit on the first moved the second");
+    CHECK(!set_class_info(rb->u, state) && stands(rb, continuous[0], 10), "state from the first into the second");
+    set(ra, continuous[0], part(continuous[0], 55), 0);
+    CHECK(stands(rb, continuous[0], 10), "an edit on the first moved the second");
     CFRelease(state);
     rig_free(ra);
     rb->feed = NULL; // the noise is used up: a constant from here
-    CHECK(!rig_render(rb, bl, br, 64) && get(rb, continuous[0]) == 10, "the second copy after the first closed");
+    CHECK(!rig_render(rb, bl, br, 64) && stands(rb, continuous[0], 10), "the second copy after the first closed");
     if (failures == before) printf("  two copies, rendered in turn: each equals a VST3 alone with its settings\n");
     rig_free(rb);
     free(input);
@@ -833,7 +841,7 @@ static void test_close_during_render(void) {
     }
 }
 // Two control threads against a running render thread. The thread sanitizer is the judge.
-typedef struct { Rig *r; atomic_int stop; atomic_long blocks; int bad; } Race;
+typedef struct { Rig *r; atomic_int stop; atomic_long blocks; int bad; float places[101]; } Race;
 static OSStatus nothing(void *c, AudioUnitRenderActionFlags *f, const AudioTimeStamp *t, UInt32 b, UInt32 n, AudioBufferList *io) {
     (void)c; (void)f; (void)t; (void)b; (void)n; (void)io;
     return noErr;
@@ -848,7 +856,7 @@ static void *race_render(void *context) {
     while (!atomic_load(&x->stop)) {
         OSStatus s = rig_render(x->r, l, rr, 64);
         if (s) x->bad++;
-        for (int i = 0; i < 64; i++) if (!isfinite(l[i]) || fabsf(l[i]) > 4) x->bad++;
+        for (int i = 0; i < 64; i++) if (!isfinite(l[i]) || fabsf(l[i]) > 1000) x->bad++;
         atomic_fetch_add(&x->blocks, 1);
     }
     return NULL;
@@ -857,7 +865,7 @@ static void *race_keys(void *context) {
     Race *x = context;
     for (int i = 0; i < 3000; i++) {
         if (instrument) MusicDeviceMIDIEvent(x->r->u, i & 1 ? 0x90 : 0x80, 60 + i % 12, 100, (UInt32)(i % 64));
-        set(x->r, continuous[0], (float)(i % 101), (UInt32)(i % 64));
+        set(x->r, continuous[0], x->places[i % 101], (UInt32)(i % 64));
         (void)get(x->r, continuous[0]);
     }
     return NULL;
@@ -865,6 +873,8 @@ static void *race_keys(void *context) {
 static void test_threads(void) {
     Rig *r = rig_new(48000, 2, 512);
     Race race = {.r = r};
+    // Asked of the VST3 before the threads start: they share the unit only.
+    for (int i = 0; i <= 100; i++) race.places[i] = part(continuous[0], i);
     r->steady = 0.25f;
     atomic_int heard = 0;
     pthread_t renderer, keys;
@@ -873,12 +883,12 @@ static void test_threads(void) {
     pthread_create(&keys, NULL, race_keys, &race);
     int refused = 0;
     for (int i = 0; i < 1500; i++) {
-        set(r, continuous[0], (float)(i % 100), 0);
+        set(r, continuous[0], race.places[i % 100], 0);
         set(r, bypass_id, (float)(i & 1), 0);
         float v = get(r, continuous[0]);
-        if (!(v >= 0 && v <= 100)) race.bad++;
+        if (!(v >= race.places[0] && v <= race.places[100])) race.bad++;
         AudioUnitParameterEvent e = {.scope = G, .parameter = continuous[0], .eventType = kParameterEvent_Ramped,
-                                     .eventValues.ramp = {i % 64, 200, 0, 100}};
+                                     .eventValues.ramp = {i % 64, 200, race.places[0], race.places[100]}};
         AudioUnitScheduleParameters(r->u, &e, 1);
         CFDictionaryRef d = class_info(r->u);
         if (!d || set_class_info(r->u, d)) refused++;
@@ -996,10 +1006,10 @@ static void test_after_reset(void) {
         AudioUnitParameterID id = continuous[0];
         rig_render(r, l, rr, 512);
         AudioUnitReset(r->u, G, 0);
-        set(r, id, 80, 100);
+        set(r, id, part(id, 80), 100);
         rig_render(r, l, rr, 512);
-        CHECK(get(r, id) == 80.0f, "a change at frame 100 sent after Reset is lost: the control shows %g", get(r, id));
-        if (get(r, id) == 80.0f) printf("  Reset, change at frame 100, block: the control shows 80\n");
+        CHECK(stands(r, id, 80), "a change at frame 100 sent after Reset is lost: the control shows %g", get(r, id));
+        if (stands(r, id, 80)) printf("  Reset, change at frame 100, block: the control shows %g\n", get(r, id));
     }
     rig_free(r);
 }
@@ -1009,22 +1019,22 @@ static void test_preset_order(void) {
     float l[512], rr[512];
     AudioUnitParameterID id = continuous[0];
     Rig *r = rig_new(48000, 2, 512);
-    set(r, id, 30, 0);
+    set(r, id, part(id, 30), 0);
     rig_render(r, l, rr, 512);
     CFDictionaryRef saved = class_info(r->u);
-    set(r, id, 90, 100);
+    set(r, id, part(id, 90), 100);
     CHECK(!set_class_info(r->u, saved), "state refused");
     CFRelease(saved);
     rig_render(r, l, rr, 512);
-    CHECK(get(r, id) == 30.0f, "a waiting change overrides a preset loaded after it: the control shows %g, the preset says 30", get(r, id));
+    CHECK(stands(r, id, 30), "a waiting change overrides a preset loaded after it: the control shows %g, the preset says %g", get(r, id), part(id, 30));
     // The other way round the change wins: it was sent after the preset.
     saved = class_info(r->u);
     set_class_info(r->u, saved);
     CFRelease(saved);
-    set(r, id, 70, 100);
+    set(r, id, part(id, 70), 100);
     rig_render(r, l, rr, 512);
-    CHECK(get(r, id) == 70.0f, "a change sent after a preset is lost: the control shows %g", get(r, id));
-    if (get(r, id) == 70.0f) printf("  change then preset: the preset holds. Preset then change: the change holds\n");
+    CHECK(stands(r, id, 70), "a change sent after a preset is lost: the control shows %g", get(r, id));
+    if (stands(r, id, 70)) printf("  change then preset: the preset holds. Preset then change: the change holds\n");
     rig_free(r);
 }
 // A host that stops says "all notes off". The keys have to let go.
@@ -1146,9 +1156,11 @@ int main(int argc, char **argv) {
         size = sizeof info;
         AudioUnitGetProperty(r->u, P(ParameterInfo), G, ids[i], &info, &size);
         if (info.cfNameString) CFRelease(info.cfNameString);
-        if (info.unit == kAudioUnitParameterUnit_Boolean) { if (!bypass_id) bypass_id = ids[i]; }
-        else continuous[continuous_count++] = ids[i];
+        if (info.unit != kAudioUnitParameterUnit_Boolean) continuous[continuous_count++] = ids[i];
     }
+    // Another switch may stand before the bypass, so the VST3 says which one it is.
+    V3Knob knob;
+    for (int k = 0; v3_knob(told, k, &knob); k++) if (knob.bypass) bypass_id = knob.id;
     // A plain gain shows its first control in the level of a constant input: 50 gives 1, 100 gives 2.
     if (!instrument && continuous_count) {
         float l[64], rr[64], m[64];

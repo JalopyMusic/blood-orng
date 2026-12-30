@@ -99,7 +99,7 @@ int v3_knob(V3 *v, int place, V3Knob *out) {
     Param p;
     if (place < 0 || place >= VT(Controller, v->controller)->count(v->controller) ||
         VT(Controller, v->controller)->info(v->controller, place, &p)) return 0;
-    *out = (V3Knob){.id = p.id, .steps = p.steps, .first = p.value};
+    *out = (V3Knob){.id = p.id, .steps = p.steps, .bypass = (p.flags & 65536) != 0, .first = p.value};
     for (int i = 0; i < 127 && p.unit[i]; i++) out->unit[i] = (char)p.unit[i];
     return 1;
 }

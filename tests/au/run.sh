@@ -6,7 +6,7 @@
 # two copies, stop and close during a render. Then the same under the address
 # and thread sanitizers, and with faults planted on purpose that each have to be
 # caught. Then a plug-in whose knobs speak in dB and Hz, and a product made with
-# new.py. Apple silicon. No window, no audio device, nothing installed.
+# new.py, also with 1, 5, 12 and 30 knobs of other ranges. Apple silicon. No window, no audio device, nothing installed.
 set -eu
 if test "$#" -ne 1; then
     echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
@@ -180,5 +180,33 @@ if (cd "$product" && sh au.sh >"$out/product-au.log" 2>&1) && grep -q '^Same sam
 else
     say "FAIL sh au.sh in a product made with new.py, see $out/product-au.log"; tail -n 5 "$out/product-au.log"; status=1
 fi
+# Most checks turn the first knob, some turn all. It may have any range, also one
+# without 0 to 100 in it, and there may be 2 to 32 controls. In the last product
+# another switch stands before the bypass.
+cp "$product/starter/main.blood" "$out/plain.blood"
+passed=0
+while IFS='|' read -r name knobs switches first; do
+    awk -v knobs="$knobs" -v switches="$switches" -v first="$first" '
+        /Control; 3\]/ { sub(/Control; 3\]/, "Control; " (knobs + switches + 1) "]") }
+        /^    orng\.vst3\.control\(100, / { print "    orng.vst3." first ","; next }
+        /^    orng\.vst3\.control\(101, / {
+            for (i = 2; i <= knobs; i++) printf "    orng.vst3.knob(%d, \"More %d\", -60.0, 0.0, -18.0, \"dB\", 1),\n", 199 + i, i
+            for (i = 1; i <= switches; i++) printf "    orng.vst3.toggle(%d, \"Soft\", false),\n", 300 + i
+            next
+        }
+        { gsub(/p\[1\]/, "p[0]"); print }' "$out/plain.blood" >"$product/starter/main.blood"
+    count=$((knobs + switches + 1))
+    if (cd "$product" && sh au.sh >"$out/product-$knobs.log" 2>&1 </dev/null) && grep -q "with $count controls" "$product"/build/unit.*/host.log; then
+        say "sh au.sh passes with $count controls, the first $name"; passed=$((passed + 1))
+    else
+        say "FAIL with $count controls, the first $name, see $out/product-$knobs.log"; grep -m 3 'FAIL' "$out/product-$knobs.log" || true; status=1
+    fi
+done <<KNOBS
+-60 to 0 dB|1|0|knob(100, "Left", -60.0, 0.0, -18.0, "dB", 1)
+20 to 20000 Hz|5|0|knob_log(100, "Left", 20.0, 20000.0, 1000.0, "Hz", 0)
+200 to 2000 ms|12|0|knob(100, "Left", 200.0, 2000.0, 500.0, "ms", 0)
+-20 to 40 dB|30|1|knob(100, "Left", -20.0, 40.0, 0.0, "dB", 1)
+KNOBS
+if test "$passed" -ne 4; then status=1; fi
 if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
 exit "$status"
