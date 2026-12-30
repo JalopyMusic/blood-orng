@@ -40,6 +40,10 @@ text = main.read_text(encoding="utf-8")
 if text.count("(f.left + f.right) * 0.5") != 1: sys.exit("The line to change is not in the new project.")
 main.write_text(text.replace("(f.left + f.right) * 0.5", "(f.left + f.right) * 0.25"), encoding="utf-8")
 if subprocess.run([*build, "--build-only"], cwd=project).returncode: sys.exit("The quick build failed.")
+if sys.platform == "win32":
+    # A second build must not leave an older copy where the host scans.
+    if subprocess.run([*build, "--build-only"], cwd=project).returncode: sys.exit("The second quick build failed.")
+    subprocess.run([sys.executable, "-I", root / "tests/new/permissions.py", project], check=True)
 if sums(project / "build/fold.vst3") != checked: sys.exit("The quick build changed the checked plug-in.")
 preview = sums(project / "build/preview/fold.vst3")
 # The program that checked the first build now has to hear another sound in the quick one.

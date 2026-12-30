@@ -5,10 +5,10 @@ import filecmp
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
@@ -215,6 +215,14 @@ def move(source, target):
     return source.rename(target)
 
 
+def staging(folder):
+    # A rename keeps the original permissions. A private temporary directory
+    # made by an administrator can leave the DAW unable to load the plug-in.
+    path = folder / ("run." + secrets.token_hex(6))
+    path.mkdir()
+    return path
+
+
 def place(source, target):
     # The host can leave the new bundle readable but locked against renaming.
     # In that case finish a second copy out of sight, then rename it in one go.
@@ -223,14 +231,14 @@ def place(source, target):
     except OSError as error:
         if getattr(error, "winerror", None) not in (5, 32, 33) or not source.is_dir() or target.exists():
             raise
-        copy = Path(tempfile.mkdtemp(dir=source.parent))
+        copy = staging(target.parent)
         shutil.copytree(source, copy, dirs_exist_ok=True)
         move(copy, target)
 
 
 def promote(path, folder=OUT):
     dest = folder / path.name
-    previous = path.parent / ("previous-" + path.name)
+    previous = path.parent / ("previous-" + path.name + ".old")
     if dest.exists():
         move(dest, previous)
     try:
@@ -351,7 +359,7 @@ def main():
     if OUT.resolve() != OUT:
         sys.exit("Use a local build directory, not a junction or symbolic link.")
     OUT.mkdir(exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix="run.", dir=OUT))
+    stage = staging(OUT)
     if args.build_only:
         preview = OUT / "preview"
         if preview.resolve() != preview:
