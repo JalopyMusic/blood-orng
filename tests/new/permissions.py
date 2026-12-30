@@ -2,6 +2,7 @@
 import ctypes as c
 from pathlib import Path
 import secrets
+import shutil
 import sys
 from unittest.mock import patch
 
@@ -32,9 +33,14 @@ def check(bundle):
 out = project / "build"
 checked = out / "fold.vst3"
 preview = out / "preview/fold.vst3"
-found = {p for p in out.rglob("*.vst3") if p.is_dir()}
-if found != {checked, preview}:
-    sys.exit(f"Expected one checked plug-in and one preview. Found: {sorted(str(p.relative_to(out)) for p in found)}")
+def scan():
+    # Bundles, and the module inside each: a DAW may look for either.
+    found = set(out.rglob("*.vst3"))
+    module = Path("Contents/x86_64-win") / checked.name
+    if found != {checked, checked / module, preview, preview / module}:
+        sys.exit(f"Expected one checked plug-in and one preview. Found: {sorted(str(p.relative_to(out)) for p in found)}")
+
+scan()
 copy = project / ("locked-" + secrets.token_hex(3)) / checked.name
 copy.parent.mkdir()
 # Make the first rename report a sharing violation. The second must be real.
@@ -46,5 +52,26 @@ def locked(source, target):
 
 with patch.object(windows, "move", locked):
     windows.place(checked, copy)
+# A build that stops early, and one whose plug-in was held once, leave nothing to scan.
+windows.WORK.clear()
+early = windows.staging(out) / checked.name
+shutil.copytree(checked, early)
+tries = []
+def once(source, target):
+    tries.append(source)
+    if len(tries) == 1:
+        raise c.WinError(32)
+    return move(source, target)
+
+held = windows.staging(out) / checked.name
+shutil.copytree(checked, held)
+placed = copy.parent / "again" / checked.name
+placed.parent.mkdir()
+with patch.object(windows, "move", once):
+    windows.place(held, placed)
+if not held.is_dir() or not placed.is_dir():
+    sys.exit("The held plug-in was not copied into place.")
+windows.put_away()
+scan()
 if not all([check(checked), check(preview), check(copy)]):
     sys.exit("A plug-in lost the access rules of its build folder.")

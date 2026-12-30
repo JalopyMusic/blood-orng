@@ -16,6 +16,7 @@ OUT = ROOT / "build"
 EDGE = ROOT / "pkg/vst3/edge"
 STARTER = "dualgain"
 ENV = os.environ
+WORK = []  # the work folders of this build
 
 
 def run(*command, cwd=ROOT):
@@ -237,7 +238,26 @@ def staging(folder):
     # made by an administrator can leave the DAW unable to load the plug-in.
     path = folder / ("run." + secrets.token_hex(6))
     path.mkdir()
+    WORK.append(path)
     return path
+
+
+def put_away():
+    # A DAW that scans the build folder must find only finished plug-ins. Work
+    # copies stay when a build stops early or something held one of them. The
+    # module inside a bundle ends in .vst3 as well, so it is renamed first.
+    for folder in WORK:
+        held = None
+        for path in sorted(folder.rglob("*.vst3"), key=lambda p: len(p.parts), reverse=True):
+            if held and path in held.parents:
+                continue
+            try:
+                move(path, path.with_name(path.name + ".old"))
+            except OSError:
+                held = path
+                print("Another program still holds", path)
+                print("Close it and delete", folder, "so that no DAW finds this work copy.")
+    WORK.clear()
 
 
 def place(source, target):
@@ -433,7 +453,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        try:
+            main()
+        finally:
+            put_away()
     except subprocess.CalledProcessError as error:
         sys.exit(f"Failed ({error.returncode}): {error.cmd[0]}. See the first error above.")
     except OSError as error:
