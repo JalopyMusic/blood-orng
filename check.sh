@@ -21,7 +21,8 @@ part() {
 }
 part lint blood lint --frozen --db "$logs/lint-db"
 # A busy or slow computer can need more than the 30 seconds a test gets by itself.
-part test env BLOOD_TEST_TIMEOUT_MS=120000 blood test --engine native --offline --frozen --db "$logs/test-db"
+# With --release thousands of events take seconds and not minutes. It stops at a wrong index, an overflow and a division by zero too.
+part test env BLOOD_TEST_TIMEOUT_MS=120000 blood test --release --engine native --offline --frozen --db "$logs/test-db"
 mode=
 if test "$(uname -s)" = Darwin; then mode=--universal; fi
 starter() {
