@@ -2,6 +2,8 @@
 
 Run this from the ORNG checkout, including for a plug-in built elsewhere.
 
+Plug-ins made with JUCE or DPF do not pass our own host yet. That is our fault, not theirs.
+
 ```sh
 sh check.sh --vst3 "/path/to/My Effect.vst3"
 ```
