@@ -37,6 +37,7 @@ part gameinput sh examples/gameinput/check.sh
 part hear python3 -EsB tests/hear/run.py
 part rude sh tests/rude/run.sh "$logs/rude"
 part new python3 -EsB tests/new/run.py
+part git python3 -EsB tests/git/run.py
 part life sh tests/life/run.sh "$logs/life"
 part doc env FAULTS=no sh tests/doc/run.sh "$logs/doc"
 part native python3 -EsB tests/native/run.py
