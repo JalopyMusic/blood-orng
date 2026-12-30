@@ -302,7 +302,7 @@ static Fake *event(NSEventType type,int which){
     Fake *e=[[[Fake alloc] init] autorelease];e->what=type;e->which=which;e->at=[child convertPoint:NSMakePoint(20,20) toView:nil];return e;
 }
 static atomic_int over,heard;
-static int torn,gaps,whole;
+static atomic_int torn,gaps,whole;
 static void *blocks(void *p){
     int next=0,any=1;
     for(int last=0;!last;){
@@ -358,11 +358,16 @@ static int window(void){
     EXPECT(!pthread_create(&sound,NULL,blocks,NULL));
     for(int i=0;i<3000;i++){
         [child rightMouseDown:event(NSEventTypeRightMouseDown,1)];
-        if(i%50==0)while(atomic_load(&heard)<i/50*8){} // now and then the sound catches up
+        if(i%50)continue;
+        while(atomic_load(&heard)<i/50*8){} // now and then the sound catches up
+        // Where both threads share one processor, 50 presses can always come at once: then
+        // there is a gap each time and nothing else. So two presses, which have room, and two blocks.
+        for(int k=0;k<2;k++)[child rightMouseDown:event(NSEventTypeRightMouseDown,1)];
+        for(int was=atomic_load(&heard);atomic_load(&heard)-was<2;){}
     }
     atomic_store(&over,1);pthread_join(sound,NULL);
+    printf("        %d rows heard while hands and blocks ran together, %d times let go, %d out of order\n",whole,gaps,torn);
     EXPECT(!torn && gaps && whole);
-    printf("        %d rows heard while hands and blocks ran together, %d times let go\n",whole,gaps);
     // The window closes under a hand.
     [child mouseDown:event(NSEventTypeLeftMouseDown,0)];
     EXPECT(VT(View,view)->remove(view)==OK && !VT(View,view)->release(view));
