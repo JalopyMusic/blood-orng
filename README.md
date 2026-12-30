@@ -168,7 +168,7 @@ Each has a readme with a small program to start from. To use one in a project ma
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.1.0 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.1.1 --name orng.sound --path pkg/sound
 ```
 
 It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it.
