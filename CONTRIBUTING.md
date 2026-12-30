@@ -7,7 +7,7 @@ You need Git and [Blood 0.0.28](README.md#build-and-reopen-the-vst3-on-apple-sil
 3. On Windows run `.\build.cmd --check` and, for editor changes, the [Windows window test](WINDOWS.md#check-a-change). On Mac or Linux run `sh check.sh` with Python 3.9 or later available as `python3`. It takes one to five minutes, longer on a Mac because it builds for both processors. It needs no network and opens no audio device. For anything in `pkg/vst3/edge` on a Mac, run `sh check.sh --window`. New code is Blood. If something needs C, the check asks for the reason in [reasons.txt](tests/native/reasons.txt).
 4. Open a pull request. Say what you saw before and what you see now, with your system and host.
 
-The repository has no hosted checks yet, so the output of the checks in step 3 on your machine is what we go by. We read it, then run it again on ours before it is merged.
+GitHub runs the same checks on a Mac, Linux and Windows after we have looked at your change and let them start. Send your own output all the same. We read it, then run the checks again on our side before anything is merged.
 
 ## What to expect from us
 

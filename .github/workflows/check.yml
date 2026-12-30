@@ -1,0 +1,66 @@
+# The same checks you run at home, on a Mac, on Linux and on Windows. The machines are new each time, hold no key
+# and are thrown away. The token can only read this public repository. Nothing is cached between runs.
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            file: blood-0.0.28-linux-x86_64.tar.gz
+            sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - os: ubuntu-24.04-arm
+            file: blood-0.0.28-linux-arm64.tar.gz
+            sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+          - os: macos-15
+            file: blood-0.0.28-macos-arm64.tar.gz
+            sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Blood 0.0.28
+        env:
+          FILE: ${{ matrix.file }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.28/$FILE" -o "$RUNNER_TEMP/$FILE"
+          echo "$SHA  $RUNNER_TEMP/$FILE" | shasum -a 256 -c -
+          tar xzf "$RUNNER_TEMP/$FILE" -C "$RUNNER_TEMP/blood"
+          chmod -R go-w "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Linker
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld libc6-dev
+      - run: sh check.sh
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Blood 0.0.28
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') { throw 'wrong sum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $bin = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          $bin.DirectoryName >> $env:GITHUB_PATH
+      - shell: cmd
+        run: build.cmd --check
