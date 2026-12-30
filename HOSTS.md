@@ -8,5 +8,9 @@ Build Dual Gain, put it on a stereo track, set Left to 25%, save the project, qu
 | --- | --- | --- | --- | --- | --- |
 | REAPER 7.86 | macOS 15.7 arm64 | yes, after "Clear cache and re-scan all" | yes | yes | Dual Gain, e55c0b1 |
 | REAPER 7.86 | Linux x86_64 | yes | yes | yes | Dual Gain, e55c0b1 |
+| REAPER 7.86 | macOS 15.7.7 arm64 | yes | yes | yes, both | Glint (own window) and Stairwell (host controls), 914978c |
+| REAPER 7.86 | Linux x86_64 (WSL2) | yes | yes | yes, both | Glint and Stairwell (host controls), 914978c |
+
+For the two examples we dragged the first control, saved, quit and reopened. Each example also played a three-point automation envelope. The stereo samples matched before and after restarting REAPER for both the fixed setting and the automated pass.
 
 A no is as useful as a yes. Write what you saw.
