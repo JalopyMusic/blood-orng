@@ -1,0 +1,11 @@
+name: A question or an idea
+description: Ask how to do something, or tell us what ORNG should do next.
+labels: [question]
+body:
+  - type: textarea
+    id: plugin
+    attributes:
+      label: What are you trying to make?
+      description: The plug-in you have in mind and where you are stuck, or what you would change. Rough is fine.
+    validations:
+      required: true

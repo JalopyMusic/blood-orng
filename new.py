@@ -9,6 +9,8 @@ parser.add_argument("directory", type=Path, help="unused path ending in a lowerc
 parser.add_argument("title", help="display name, e.g. Stereo Level")
 parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
+parser.add_argument("--from", dest="base", choices=("starter", "stairwell"), default="starter",
+                    help="what to copy: the gain effect (default) or the echo in examples/stairwell")
 args = parser.parse_args()
 source = Path(__file__).resolve().parent
 target = args.directory.resolve()
@@ -28,17 +30,22 @@ for label in (args.title, args.vendor):
 # Give the processor and controller independent UUIDs once. The test pins both.
 ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSOR", "CONTROLLER")}
 files = [
-    ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh",
+    ".gitignore", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
-    "pkg/vst3/edge/export.c",
+    "pkg/vst3/edge/bundle.sh", "pkg/vst3/edge/export.c", "pkg/vst3/edge/view.h",
+    "pkg/vst3/edge/child.h", "pkg/vst3/edge/child.m",
 ]
+files += sorted(str(p.relative_to(source)) for p in (source / "pkg/sound").glob("*.blood"))
 for folder, members in [
-    ("exporter", "package core bank render lanes bank_tests bypass_tests"),
+    ("exporter", "package core bank render lanes held gesture bank_tests bypass_tests gesture_tests"),
     ("host", "package automation dials layout load notes profile programs recall tests abi.h bridge.c"),
 ]:
     for member in members.split():
         leaf = member if "." in member else member + ".blood"
         files.append(f"pkg/vst3/{folder}/{leaf}")
+
+base = "starter" if args.base == "starter" else "examples/" + args.base
+old_name, old_title = ("dualgain", "Dual Gain") if args.base == "starter" else (args.base, args.base.title())
 
 def transform(path, text):
     if path in ("starter/main.blood", "check/main.blood"):
@@ -52,14 +59,17 @@ def transform(path, text):
             parser.error("Expected two factory vendor fields.")
         return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
     if path == "workspace.blood":
-        return text.replace('"pkg/state", ', '')
+        return text.replace('"pkg/state", ', '').replace(', "examples/*"', '')
     if path == "build.sh":
         return text.replace("music.jalopy.orng.dualgain", args.identifier).replace("pkg=dualgain", "pkg=" + name)
     if path.startswith("starter/"):
-        return text.replace("dualgain", name).replace('b"Dual Gain"', f'b"{args.title}"')
+        return text.replace(f'b"{old_title}"', f'b"{args.title}"').replace(old_name, name)
     return text
 
-data = {p: transform(p, (source / p).read_text(encoding="utf-8")) for p in files}
+data = {}
+for p in files:
+    origin = p.replace("starter/", base + "/", 1) if p.startswith("starter/") else p
+    data[p] = transform(p, (source / origin).read_text(encoding="utf-8"))
 target.mkdir()
 for path, content in data.items():
     dest = target / path

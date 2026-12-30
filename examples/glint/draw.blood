@@ -1,0 +1,65 @@
+namespace glint
+
+// Fill a top-down 0xRRGGBB buffer in backing pixels. Reads the value, writes
+// only pixels. Change this file to restyle the editor without touching input.
+fn draw(mut rgb: [u32], w: u64, h: u64, value: f64) -> bool {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || rgb.len() != w*h || !(value >= 0.0 && value <= 1.0) { return false }
+    let step_x = WIDTH.to_f64() / w.to_f64()
+    let step_y = HEIGHT.to_f64() / h.to_f64()
+    let turn = (value*270.0 - 135.0) * std.f64.PI / 180.0
+    let face = Face { value, turn, tip_x: turn.sin(), tip_y: -turn.cos(), pixel: step_x.max(step_y) }
+    for row in 0..h {
+        let y = (row.to_f64() + 0.5)*step_y - CENTER_Y
+        for column in 0..w {
+            let x = (column.to_f64() + 0.5)*step_x - CENTER_X
+            rgb[row*w + column] = shade(face, x, y)
+        }
+    }
+    legend(mut rgb, w, h, (value*1000.0).round().to_u64())
+    true
+}
+
+// turn is clockwise from noon in radians. The tip is a unit vector.
+@derive(Copy)
+struct Face { value: f64, turn: f64, tip_x: f64, tip_y: f64, pixel: f64 }
+
+// Points from the center of the knob. Each shape is a signed distance,
+// negative inside, so its edge stays smooth at any backing scale.
+fn shade(f: Face, x: f64, y: f64) -> u32 {
+    let ink = 0x101425u32
+    let r = std.f64.hypot(x, y)
+    if r > 118.0 { return ink }
+    if r < 90.0 {
+        ink = mix(ink, 0x565c80, cover(r - 89.0, f.pixel))
+        let body = mix(0x2b3254, 0x171c33, (y + 87.0) / 174.0)
+        ink = mix(ink, body, cover(r - 87.0, f.pixel))
+        // Glint's moon opens as brightness rises.
+        let shadow = 58.0 - std.f64.hypot(x - 15.0 - 53.0*f.value, y + 16.0)
+        let moon = mix(0xffd98f, 0xc97f4a, (y + 57.0) / 114.0)
+        return mix(ink, moon, cover((r - 57.0).max(shadow), f.pixel))
+    }
+    let limit = 0.75 * std.f64.PI
+    let angle = std.f64.atan2(x, -y)
+    let ring = (r - 108.0).abs() - 3.0
+    ink = mix(ink, 0x343952, cover(ring.max((angle.abs() - limit) * 108.0), f.pixel))
+    let lit = ring.max((-limit - angle) * 108.0).max((angle - f.turn) * 108.0)
+    ink = mix(ink, 0xffc478, cover(lit, f.pixel))
+    let along = (x*f.tip_x + y*f.tip_y).max(93.0).min(108.0)
+    let hand = std.f64.hypot(x - along*f.tip_x, y - along*f.tip_y) - 2.2
+    let tip = std.f64.hypot(x - 108.0*f.tip_x, y - 108.0*f.tip_y) - 6.0
+    mix(ink, 0xfff0ce, cover(hand.min(tip), f.pixel))
+}
+
+fn cover(distance: f64, pixel: f64) -> f64 { (0.5 - distance/pixel).max(0.0).min(1.0) }
+
+fn mix(from: u32, to: u32, amount: f64) -> u32 {
+    if amount <= 0.0 { return from }
+    if amount >= 1.0 { return to }
+    let ink = 0u32
+    for shift in [16u32, 8, 0] {
+        let a = ((from >> shift) & 255).to_f64()
+        let b = ((to >> shift) & 255).to_f64()
+        ink = ink | ((a + (b - a)*amount).round().to_u32() << shift)
+    }
+    ink
+}

@@ -1,0 +1,125 @@
+namespace orng.sound
+
+/// Metres from the low corner in X, Y, Z. Each axis spans 1..100 m.
+/// Keep the source and receivers at least 10 cm from every wall.
+/// Allow one room-size ulp at the far wall for decimal coordinates.
+/// Pressure reflection coefficients are signed in [-1, 1], ordered
+/// X low, X high, Y low, Y high, floor, ceiling.
+pub struct Shoebox {
+    pub size: [f64; 3]
+    pub source: [f64; 3]
+    pub left: [f64; 3]
+    pub right: [f64; 3]
+    pub reflection: [f64; 6]
+}
+
+@derive(Copy, Eq)
+pub enum RoomError { Dimensions, Source, Receiver, Reflection }
+
+@derive(Copy)
+priv struct Path { frames: u64, weight: [f64; 4] }
+
+/// Six first-order image sources per receiver. Wet returns only. Add
+/// direct sound and any late field separately. Static, omnidirectional,
+/// no occlusion, frequency-dependent wall loss or listener head model.
+pub struct Early {
+    priv ring: Vec<f64>
+    priv cursor: u64
+    priv paths: [Path; 12]
+}
+
+priv fn image_distance(room: Shoebox, mic: [f64; 3], wall: u64) -> f64 {
+    let squared = 0.0
+    for axis in 0..3 {
+        let source = room.source[axis]
+        let delta = if axis != wall/2 { source - mic[axis] }
+            else if wall%2 == 0 { source + mic[axis] }
+            else { (room.size[axis] - source) + (room.size[axis] - mic[axis]) }
+        squared += delta*delta
+    }
+    std.f64.sqrt(squared)
+}
+
+priv fn image_path(distance: f64, coefficient: f64, rate: Rate) -> Path {
+    let gain = coefficient / std.f64.max(distance, 1.0)
+    let delay = distance * rate.hz().to_f64() / 343.0
+    let samples = delay.to_u64()
+    let t = delay - samples.to_f64()
+    // Cubic Lagrange interpolation, nodes -1, 0, 1, 2. The shortest
+    // reflected path is 20 cm or over four frames even at 8 kHz.
+    Path { frames: samples-1, weight: [
+        -gain*t*(t-1.0)*(t-2.0)/6.0,
+        gain*(t+1.0)*(t-1.0)*(t-2.0)/2.0,
+        -gain*(t+1.0)*t*(t-2.0)/2.0,
+        gain*(t+1.0)*t*(t-1.0)/6.0
+    ] }
+}
+
+/// Control thread. Rebuild on any layout or rate change. Assume 343 m/s,
+/// gain = wall coefficient / max(1, distance in metres). Fractional times
+/// spread across four samples, so the first nonzero can precede arrival.
+pub fn Early.new(rate: Rate, room: Shoebox) -> Early fails { RoomError } {
+    for axis in 0..3 {
+        let size = room.size[axis]
+        if !(size >= 1.0 && size <= 100.0) { fail .Dimensions }
+        // 2.3 - 0.1 can be one float below a literal 2.2.
+        let end = std.f64.from_bits(size.to_bits()+1) - 0.1
+        if !(room.source[axis] >= 0.1 && room.source[axis] <= end) { fail .Source }
+        for m in [room.left[axis], room.right[axis]] {
+            if !(m >= 0.1 && m <= end) { fail .Receiver }
+        }
+    }
+    let paths = [Path { frames: 0, weight: [0.0; 4] }; 12]
+    let length = 1u64
+    for side in 0..2 {
+        let receiver = if side == 0 { room.left } else { room.right }
+        let distance = [0.0f64; 6]
+        for wall in 0..6 {
+            if !(std.f64.abs(room.reflection[wall]) <= 1.0) { fail .Reflection }
+            distance[wall] = image_distance(room, receiver, wall)
+        }
+        // Sum coincident reflections before rounding the four weights.
+        // Opposite walls can nearly null at a centered receiver.
+        for wall in 0..6 {
+            let d = distance[wall]
+            if d == 0.0 { continue }
+            let sum = 0.0
+            let error = 0.0
+            for j in wall..6 {
+                if distance[j] != d { continue }
+                distance[j] = 0.0
+                let x = room.reflection[j]
+                let next = sum + x
+                let added = next - sum
+                error += (sum-(next-added)) + (x-added)
+                sum = next
+            }
+            if sum + error == 0.0 { continue }
+            let p = image_path(d, sum + error, rate)
+            paths[6*side + wall] = p
+            if p.frames+4 > length { length = p.frames+4 }
+        }
+    }
+    Early { ring: Vec.filled(length, 0.0), cursor: 0, paths }
+}
+
+pub fn Early.clear(mut e: Early) {
+    for i in 0..e.ring.len() { e.ring[i] = 0.0 }
+    e.cursor = 0
+}
+
+/// Mono send, stereo return. Nonfinite input mutes this send sample only.
+/// Input clamps at ±32. Allow headroom when paths coincide.
+pub fn Early.step(mut e: Early, mono: f64) -> (f64, f64) {
+    let n = e.ring.len()
+    e.ring[e.cursor] = bounded(mono, -32.0, 32.0, 0.0)
+    let out = [0.0f64; 2]
+    for i in 0..12 {
+        let path = e.paths[i]
+        if path.frames == 0 { continue }
+        let j = e.cursor + n - path.frames
+        for k in 0..4 { out[i/6] += path.weight[k] * e.ring[(j-k)%n] }
+    }
+    e.cursor = (e.cursor+1)%n
+    (out[0], out[1])
+}

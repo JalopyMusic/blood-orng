@@ -1,0 +1,34 @@
+namespace orng.sound
+
+/// Prepare a hard-sync saw for shared use at fixed ratio. Read with the
+/// signed master frequency. Ratio in [1,16], else TableError.Coefficient.
+/// Same zero-mean ramp as PartialOsc.sync_saw before truncation. The bank
+/// keeps at most 256 harmonics, with the usual group fades and interpolation.
+/// Build on a control thread. Morph between banks for a spectral blend.
+pub fn Bank.sync_saw(ratio: f64) -> Bank fails { TableError } {
+    if !(ratio >= 1.0 && ratio <= 16.0) { fail .Coefficient }
+    let sine = [0.0f64;256]
+    let cosine = [0.0f64;256]
+    let whole = ratio.to_u64()
+    let fraction = ratio-whole.to_f64()
+    for k in 1..257 {
+        let unit = -2.0*std.f64.INV_PI/k.to_f64()
+        if fraction == 0.0 {
+            // Complete slave periods cancel every other coefficient.
+            if k%whole == 0 { sine[k-1] = unit*ratio }
+        } else {
+            // Expand each shifted saw in the master's sine/cosine basis.
+            let a = fraction
+            let b = 0.0
+            for j in 1..(whole+1) {
+                let cycles = (j*k).to_f64()/ratio
+                let (s,c) = std.f64.sin_cos(std.f64.TAU*(cycles-std.f64.round(cycles)))
+                a += c
+                b -= s
+            }
+            sine[k-1] = unit*a
+            cosine[k-1] = unit*b
+        }
+    }
+    Bank.new(sine,cosine)?
+}

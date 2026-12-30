@@ -1,0 +1,162 @@
+namespace orng.sound
+
+/// Independent mono wet return. Linear interpolation is a convex combination
+/// even inside the feedback loop. Each move fades two fixed taps. A second
+/// move waits for that fade and only the last request survives. Continuous
+/// moves can shift pitch. Use defer_time to settle edits before fading.
+pub struct Echo {
+    priv ring: Vec<f64>
+    priv head: u64
+    priv clock: Rate
+    priv limit: f64
+    priv current: f64
+    priv next: f64
+    priv wanted: f64
+    priv fade: u64
+    priv length: u64
+    priv queued: u64
+    priv wait_frames: u64
+}
+
+priv fn capacity(rate: Rate, ms: f64) -> u64 {
+    std.f64.ceil(ms * rate.hz().to_f64() / 1000.0).to_u64() + 2
+}
+
+/// Allocate once on a control thread. Maximum time clamps to 1..8000 ms.
+/// The shortest causal delay is one frame. Times of zero select this minimum.
+pub fn Echo.new(rate: Rate, maximum_ms: f64, initial_ms: f64) -> Echo {
+    let limit = bounded(maximum_ms, 1.0, 8000.0, 1000.0)
+    let t = bounded(initial_ms, 0.0, limit, 0.0)
+    Echo {
+        ring: Vec.filled(capacity(rate, limit), 0.0), head: 0, clock: rate,
+        limit, current: t, next: t, wanted: t, fade: 0, length: 0, queued: 0, wait_frames: 0
+    }
+}
+
+/// Discard old-rate samples off the audio thread. Keep the latest requested time.
+pub fn Echo.prepare(mut d: Echo, rate: Rate) {
+    d.ring = Vec.filled(capacity(rate, d.limit), 0.0)
+    d.clock = rate
+    d.head = 0
+    d.jump(d.wanted)
+}
+
+/// Clear the entire line, including an in-flight crossfade. O(capacity).
+pub fn Echo.clear(mut d: Echo) {
+    for i in 0..d.ring.len() { d.ring[i] = 0.0 }
+    d.head = 0
+    d.jump(d.wanted)
+}
+
+/// Set the time immediately for restore or an intentional splice.
+pub fn Echo.jump(mut d: Echo, ms: f64) {
+    d.current = bounded(ms, 0.0, d.limit, d.wanted)
+    d.next = d.current
+    d.wanted = d.current
+    d.wait_frames = 0
+    d.length = 0
+    d.fade = 0
+}
+
+priv fn start_move(mut d: Echo) {
+    if d.wait_frames > 0 || d.length > 0 { return }
+    if same_tap(d.clock, d.current, d.wanted) {
+        d.current = d.wanted
+        return
+    }
+    if d.queued == 0 { d.jump(d.wanted); return }
+    d.next = d.wanted
+    d.fade = 0
+    d.length = d.queued
+}
+
+/// Queue a crossfade. Invalid times are ignored. Zero fade takes effect
+/// when the current fade completes. To override a fade use jump.
+pub fn Echo.time(mut d: Echo, ms: f64, fade_ms: f64) {
+    if !std.f64.is_finite(ms) || !std.f64.is_finite(fade_ms) { return }
+    d.wanted = bounded(ms, 0.0, d.limit, d.wanted)
+    d.queued = frames(d.clock, fade_ms)
+    d.wait_frames = 0
+    start_move(mut d)
+}
+
+/// Wait quiet_ms milliseconds after the last target change
+/// before starting a single fade. Set quiet_ms above the edit interval.
+/// Sending the same destination again leaves the countdown intact.
+pub fn Echo.defer_time(mut d: Echo, ms: f64, quiet_ms: f64, fade_ms: f64) {
+    if !std.f64.is_finite(ms) || !std.f64.is_finite(quiet_ms) || !std.f64.is_finite(fade_ms) { return }
+    let t = bounded(ms, 0.0, d.limit, d.wanted)
+    if same_tap(d.clock, t, d.wanted) {
+        d.wanted = t
+        d.queued = frames(d.clock, fade_ms)
+        return
+    }
+    d.wanted = t
+    d.queued = frames(d.clock, fade_ms)
+    d.wait_frames = if same_tap(d.clock, t, d.next) {
+        0
+    } else {
+        // A minimum quiet period rounds up. Otherwise 8.4 frames would
+        // expire at an eight-frame edit boundary and let one edit through.
+        std.f64.ceil(d.clock.hz().to_f64() * bounded(quiet_ms, 0.0, 600000.0, 0.0) / 1000.0).to_u64()
+    }
+    start_move(mut d)
+}
+
+pub fn Echo.moving(d: Echo) -> bool { d.length > 0 || d.wait_frames > 0 }
+
+priv fn age_at(rate: Rate, ms: f64) -> f64 {
+    std.f64.max(1.0, ms * rate.hz().to_f64() / 1000.0)
+}
+
+// Equivalent beat ratios can disagree after conversion by a few ulps.
+// Never let those sub-nanoframe differences restart a quiet period.
+priv fn same_tap(rate: Rate, a: f64, b: f64) -> bool {
+    let x = age_at(rate, a)
+    let y = age_at(rate, b)
+    std.f64.abs(x - y) <= 4.0 * std.f64.EPSILON * std.f64.max(x, y)
+}
+
+/// Read another time from the same history before step. No write or advance.
+pub fn Echo.tap(d: Echo, ms: f64) -> f64 {
+    let time = bounded(ms, 0.0, d.limit, d.current)
+    let age = age_at(d.clock, time)
+    let n = age.to_u64()
+    let cap = d.ring.len()
+    let i = (d.head + cap - n) % cap
+    std.f64.lerp(d.ring[i], d.ring[(i + cap - 1) % cap], age - n.to_f64())
+}
+
+/// Return only the delayed signal. Bound input to +/-32 and loop gain to
+/// +/-0.995. NaN and infinity in either become zero on that frame.
+pub fn Echo.step(mut d: Echo, input: f64, feedback: f64) -> f64 {
+    let wet = echo_read(mut d)
+    let x = bounded(input, -32.0, 32.0, 0.0)
+    let gain = bounded(feedback, -0.995, 0.995, 0.0)
+    echo_write(mut d, x + gain * wet)
+    wet
+}
+
+fn echo_read(mut d: Echo) -> f64 {
+    let wet = d.tap(d.current)
+    if d.length > 0 {
+        d.fade += 1
+        let p = d.fade.to_f64() / d.length.to_f64()
+        wet = std.f64.lerp(wet, d.tap(d.next), p * p * (3.0 - 2.0 * p))
+        if d.fade == d.length {
+            d.current = d.next
+            d.length = 0
+            start_move(mut d)
+        }
+    }
+    wet
+}
+
+fn echo_write(mut d: Echo, sample: f64) {
+    d.ring[d.head] = flush(sample)
+    d.head = (d.head + 1) % d.ring.len()
+    if d.wait_frames > 0 {
+        d.wait_frames -= 1
+        start_move(mut d)
+    }
+}

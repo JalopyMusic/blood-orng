@@ -1,0 +1,127 @@
+namespace listen
+
+// Play a tune on Glint, send it through Stairwell and write a WAV.
+//   listen save GLINT STAIRWELL FOLDER   turns the knobs, saves them, plays
+//   listen open GLINT STAIRWELL FOLDER   has only the saved files, plays again
+// The two runs use different block sizes. Their WAVs must be the same bytes.
+const RATE: u32 = 48000
+const BEAT: u64 = 28800 // samples, 100 beats per minute
+
+// Quarter beats from the start, length in quarter beats, pitch, velocity.
+@derive(Copy)
+struct Step { at: u64, long: u64, pitch: i16, loud: f32 }
+fn step(at: u64, long: u64, pitch: i16, loud: f32) -> Step { Step { at, long, pitch, loud } }
+
+fn tune() -> Vec<Step> {
+    [
+        step(0, 3, 57, 0.8), step(3, 1, 64, 0.5), step(4, 2, 69, 0.7), step(7, 3, 67, 0.6),
+        step(11, 1, 64, 0.5), step(12, 3, 60, 0.7),
+        step(16, 3, 53, 0.8), step(19, 1, 60, 0.5), step(20, 2, 69, 0.7), step(23, 2, 72, 0.7),
+        step(26, 1, 71, 0.5), step(27, 4, 67, 0.6),
+        step(32, 3, 50, 0.8), step(35, 1, 57, 0.5), step(36, 2, 65, 0.7), step(39, 3, 64, 0.6),
+        step(43, 1, 60, 0.5), step(44, 3, 62, 0.7),
+        step(48, 6, 57, 0.8), step(55, 1, 76, 0.4)
+    ]
+}
+
+// Note-ons and note-offs that fall inside one block, in time order.
+fn due(steps: [Step], from: u64, to: u64) -> Vec<orng.vst3host.Note> {
+    let notes: Vec<orng.vst3host.Note> = []
+    for t in from..to {
+        if t % 300 != 0 { continue } // every start and end lies on this grid
+        for i in 0..steps.len() {
+            let s = steps[i]
+            let on = s.at*BEAT/4
+            let off = on + s.long*BEAT/4 - 900
+            if t != on && t != off { continue }
+            notes.push(orng.vst3host.Note {
+                offset: (t-from).to_i32(), id: i.to_i32(), channel: 0, pitch: s.pitch, tuning: 0.0
+                velocity: if t == on { s.loud } else { 0.0 }, release: if t == on { 0 } else { 1 }
+            })
+        }
+    }
+    notes
+}
+
+fn knobs(mut fx: orng.vst3host.Instance, edits: [(u32, f64)], file: str)
+    needs { std.sys.Fs, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    for e in edits { fx.edit(e.0, e.1)? }
+    fx.flush()?
+    let data = [0u8; 512]
+    let n = fx.save(mut data)?
+    let packet: Vec<u8> = []
+    packet.push_bytes(data[..n])
+    std.sys.Fs.write(file, packet)?
+}
+
+fn play(mut synth: orng.vst3host.Instance, mut fx: orng.vst3host.Instance, block: u64) -> Vec<f32>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let steps = tune()
+    let sound: Vec<f32> = []
+    let dry = Vec.filled(2*block, 0.0f32)
+    let wet = Vec.filled(2*block, 0.0f32)
+    let at = 0u64
+    while at < 12*RATE.to_u64() {
+        synth.play(due(steps, at, at+block), mut dry)?
+        fx.process(dry, mut wet)?
+        for x in wet { sound.push(x) }
+        at += block
+    }
+    sound
+}
+
+fn wav(sound: [f32]) -> Vec<u8> {
+    let bytes = (2*sound.len()).to_u32()
+    let w: Vec<u8> = []
+    w.push_bytes(b"RIFF")
+    w.push_u32_le(36+bytes)
+    w.push_bytes(b"WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00")
+    w.push_u32_le(RATE)
+    w.push_u32_le(4*RATE)
+    w.push_bytes(b"\x04\x00\x10\x00data")
+    w.push_u32_le(bytes)
+    for x in sound {
+        let v = (x.clamp(-1.0, 1.0)*32767.0).round().to_i32()
+        w.push((v & 255).to_u8())
+        w.push(((v >> 8) & 255).to_u8())
+    }
+    w
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, orng.vst3host.Error } {
+    let a = std.os.args()
+    if a.len() != 4 || (a[0] != "save" && a[0] != "open") { return 2 }
+    let folder = a[3]
+    let synth_file = "$folder/glint.state"
+    let echo_file = "$folder/stairwell.state"
+    provide { orng.vst3host.Bridge } {
+        let glint = orng.vst3host.scan(a[1])?[0].cid
+        let stairwell = orng.vst3host.scan(a[2])?[0].cid
+        let sound: Vec<f32> = []
+        if a[0] == "save" {
+            let synth = orng.vst3host.instrument(a[1], glint, RATE, 480)?
+            defer orng.vst3host.Instance.close(move synth)
+            let fx = orng.vst3host.load(a[2], stairwell, RATE, 480)?
+            defer orng.vst3host.Instance.close(move fx)
+            knobs(mut synth, [(100, 0.6)], synth_file)?
+            knobs(mut fx, [(100, 0.4625), (101, 0.6), (102, 0.5), (103, 0.55)], echo_file)?
+            sound = play(mut synth, mut fx, 480)?
+        } else {
+            let synth = orng.vst3host.resume_instrument(a[1], glint, RATE, 64, std.sys.Fs.read(synth_file)?)?
+            defer orng.vst3host.Instance.close(move synth)
+            let fx = orng.vst3host.resume(a[2], stairwell, RATE, 64, std.sys.Fs.read(echo_file)?)?
+            defer orng.vst3host.Instance.close(move fx)
+            sound = play(mut synth, mut fx, 64)?
+        }
+        let peak = 0.0f32
+        for x in sound { peak = peak.max(x.abs()) }
+        if !(peak > 0.1 && peak < 0.95) {
+            std.sys.Stdio.write_out("Peak is $peak. Expected a level between 0.1 and 0.95.\n")?
+            return 3
+        }
+        let kind = a[0]
+        std.sys.Fs.write("$folder/$kind.wav", wav(sound))?
+    }
+    0
+}

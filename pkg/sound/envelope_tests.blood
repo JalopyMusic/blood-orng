@@ -1,0 +1,56 @@
+namespace orng.sound
+
+test "envelope: frame boundaries and duplicate releases" {
+    let r = Rate.new(8000)?
+    let e = Envelope.new(r)
+    let c = Contour {
+        attack_ms: 0.5, hold_ms: 0.25, decay_ms: 0.25,
+        sustain: 0.5, release_ms: 0.5, curve: .Linear
+    }
+    e.on(c, .Restart)
+    for x in [0.25f64, 0.5, 0.75, 1.0] { assert e.step() == x }
+    assert e.stage() == .Hold
+    assert e.step() == 1.0
+    assert e.step() == 1.0
+    assert e.stage() == .Decay
+    assert e.step() == 0.75
+    assert e.step() == 0.5
+    assert e.stage() == .Sustain
+    e.off()
+    assert e.step() == 0.375
+    e.off()
+    assert e.step() == 0.25
+    e.retime(Rate.new(16000)?)
+    for x in [0.1875f64, 0.125, 0.0625, 0.0] { assert e.step() == x }
+    assert e.stage() == .Idle
+}
+
+test "envelope: zero durations and reset" {
+    let e = Envelope.new(Rate.new(48000)?)
+    let c = Contour {
+        attack_ms: 0.0, hold_ms: 0.0, decay_ms: 0.0,
+        sustain: 0.2, release_ms: 0.0, curve: .Smooth
+    }
+    e.on(c, .Restart)
+    assert e.stage() == .Sustain
+    assert e.step() == 0.2
+    e.off()
+    assert e.stage() == .Idle
+    assert e.step() == 0.0
+    e.on(c, .Continue)
+    e.clear()
+    assert e.step() == 0.0
+}
+
+test "envelope: release from last emitted peak when decay is instantaneous" {
+    let e = Envelope.new(Rate.new(8000)?)
+    let c = Contour {
+        attack_ms: 0.5, hold_ms: 0.0, decay_ms: 0.0,
+        sustain: 0.25, release_ms: 0.5, curve: .Linear
+    }
+    e.on(c, .Restart)
+    for _ in 0..4 { let _ = e.step() }
+    assert e.value() == 1.0
+    e.off()
+    assert e.step() == 0.75
+}

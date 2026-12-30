@@ -1,0 +1,209 @@
+namespace orng.sound
+
+test "partials: pitch and Fourier coefficients across rate changes" {
+    let osc = PartialOsc.new(0.0)
+    for hz in [44100u32, 48000, 88200, 96000, 192000, 384000] {
+        let clock = Rate.new(hz)?
+        for shape in [Wave.Saw, .Triangle, .Pulse(0.25), .Sine] {
+            osc.reset(0.0)
+            for i in 0..256 {
+                let angle = std.f64.TAU * i.to_f64() * 3.0 / 16.0
+                let (s, c) = std.f64.sin_cos(angle)
+                let s2 = std.f64.sin(2.0 * angle)
+                let expected = match shape {
+                    .Sine => s
+                    .Saw => -(2.0 * s + s2) * std.f64.INV_PI
+                    .Pulse(_) => (2.0 * (s + c) + 2.0 * s2) * std.f64.INV_PI
+                    .Triangle => -8.0 * c * std.f64.INV_PI * std.f64.INV_PI
+                }
+                let got = osc.step(clock, hz.to_f64() * 3.0 / 16.0, shape)
+                assert std.f64.abs(got - expected) < 1.0e-11
+            }
+        }
+    }
+}
+
+test "partials: reverse through a clock change, mute illegal inputs, wrap once" {
+    let a = Rate.new(48000)?
+    let b = Rate.new(96000)?
+    let osc = PartialOsc.new(-0.25)
+    assert osc.phase() == 0.75
+    let _ = osc.step(a, 6000.0, .Saw)
+    assert osc.phase() == 0.875
+    let _ = osc.step(b, -12000.0, .Saw)
+    assert osc.phase() == 0.75
+    for hz in [0.0f64, 24000.0, -48000.0, std.f64.NAN, std.f64.MAX] {
+        assert osc.step(a, hz, .Sine) == 0.0
+        assert osc.phase() == 0.75
+        osc.reset(hz)
+        assert osc.phase() == 0.0
+        osc.reset(0.75)
+    }
+    assert (try Rate.new(0)) is .Err(_)
+    assert (try Rate.new(384001)) is .Err(_)
+}
+
+test "partials: pulse null and finite bass" {
+    let clock = Rate.new(96000)?
+    let osc = PartialOsc.new(0.25)
+    for i in 0..512 {
+        assert std.f64.abs(osc.step(clock, 32.0, .Pulse(0.0))) < 1.0e-11
+        assert std.f64.abs(osc.step(clock, -32.0, .Pulse(1.0))) < 1.0e-11
+        assert std.f64.abs(osc.step(clock, 32.0, .Saw)) < 1.3
+    }
+}
+
+test "partials: preserve increments smaller than a phase ulp and exact pulse null" {
+    let r = Rate.new(48000)?
+    let near = std.f64.from_bits(24000.0f64.to_bits() - 1)
+    for hz in [near, -near, 1.0e-12, -1.0e-12] {
+        let osc = PartialOsc.new(0.875)
+        for _ in 0..65536 { let _ = osc.step(r, hz, .Sine) }
+        let delta = if std.f64.abs(hz) > 1.0 {
+            (hz - std.f64.copysign(24000.0, hz)) * 65536.0 / 48000.0
+        } else { hz / 48000.0 * 65536.0 }
+        assert std.f64.abs(osc.phase() - (0.875 + delta)) <= 2.0e-16
+    }
+    let osc = PartialOsc.new(0.0)
+    for _ in 0..2048 { assert osc.step(r, 23.4375, .Pulse(1.0)) == 0.0 }
+}
+
+test "partials: signed division residue and a negative correction at a wrap" {
+    let rate = Rate.new(96000)?
+    let tiny = 1.0 / 36028797018963968.0
+    let a = PartialOsc.new(0.75)
+    let b = PartialOsc.new(0.25)
+    let c = PartialOsc.new(0.125)
+    for _ in 0..32000 {
+        for hz in [-96000.0f64 * tiny, 24000.0, -24000.0] {
+            let _ = a.step(rate, hz, .Sine)
+            let _ = b.step(rate, -hz, .Sine)
+            let _ = c.step(rate, -47999.0, .Sine)
+        }
+    }
+    assert a.phase() == 0.75 - 32000.0 * tiny
+    assert b.phase() == 0.25 + 32000.0 * tiny
+    assert c.phase() == 0.125
+}
+
+test "partials: representable nonzero frequencies do not mute on division underflow" {
+    let rate = Rate.new(48000)?
+    let b = Bank.new([1.0], [0.0])?
+    let o = PartialOsc.new(0.25)
+    for f in [1.0e-319f64, -1.0e-319] {
+        assert o.step(rate, f, .Sine) == 1.0
+        assert o.table(rate, f, b) == 1.0
+        assert o.morph(rate, f, b, b, 0.5) == 1.0
+    }
+    assert o.step(rate, 0.0, .Sine) == 0.0
+}
+
+test "partials: keep a negative reset offset below a wrap ulp" {
+    let rate = Rate.new(96000)?
+    let tiny = 1.0 / 36028797018963968.0
+    let o = PartialOsc.new(-tiny)
+    let _ = o.step(rate, 24000.0, .Sine)
+    assert o.phase() == 0.25 - tiny
+}
+
+test "partials: two adjacent signed inputs around the wrap survive reversals and one period" {
+    let p = Rate.new(48000)?
+    let boundary = (48000.0f64 / 18014398509481984.0).to_bits()
+    for hz in [44100u32, 8001] {
+        let q = Rate.new(hz)?
+        for bits in [boundary - 1, boundary + 1] {
+            let o = PartialOsc.new(0.0)
+            let _ = o.step(p, -std.f64.from_bits(bits), .Sine)
+            let before = o.phase()
+            let _ = o.step(q, -1.0e-12, .Sine)
+            let _ = o.step(q, 1.0e-12, .Sine)
+            assert before == o.phase()
+            for _ in 0..21 { let _ = o.step(q, -hz.to_f64() / 21.0, .Sine) }
+            assert before == o.phase()
+        }
+    }
+}
+
+test "sync saw: integer cycles agree with a faster ordinary saw" {
+    let rate = Rate.new(48000)?
+    for multiplier in [1.0f64, 2.0, 3.0, 9.0, 16.0] {
+        let sync = PartialOsc.new(0.0)
+        let saw = PartialOsc.new(0.0)
+        for _ in 0..2048 {
+            let got = sync.sync_saw(rate, -375.0, multiplier)
+            let reference = saw.step(rate, -375.0*multiplier, .Saw)
+            assert std.f64.abs(got-reference) < 1.0e-11
+        }
+    }
+}
+
+test "sync saw: fractional reset has the predicted phase and no DC" {
+    let r = Rate.new(8000)?
+    let sync = PartialOsc.new(0.0)
+    let dc = 0.0
+    for i in 0..80 {
+        let x = sync.sync_saw(r, 3000.0, 1.5)
+        let t = std.f64.TAU * ((3*i)%8).to_f64() / 8.0
+        assert std.f64.abs(x + std.f64.sqrt(3.0) * std.f64.cos(t) / std.f64.PI) < 1.0e-12
+        dc += x
+    }
+    assert std.f64.abs(dc) < 1.0e-12
+    for ratio in [0.0f64, 0.999, 16.01, std.f64.NAN, std.f64.INFINITY] {
+        assert sync.sync_saw(r, 500.0, ratio) == 0.0 && sync.phase() == 0.0
+    }
+}
+
+test "sync saw: matched truncation on both sides of an integer ratio" {
+    let r = Rate.new(384000)?
+    for k in 2..16 {
+        let a = PartialOsc.new(0.208)
+        let b = a
+        let c = a
+        let x = a.sync_saw(r, 30.0, k.to_f64())
+        let l = b.sync_saw(r, 30.0, k.to_f64() - 1.0e-10)
+        let h = c.sync_saw(r, 30.0, k.to_f64() + 1.0e-10)
+        assert std.f64.abs(x-l) < 1.0e-6 && std.f64.abs(h-x) < 1.0e-6
+    }
+}
+
+test "sync saw: cutoff before rounding the ratio or normalizing pitch" {
+    let a = PartialOsc.new(1.0/28.0)
+    let b = a
+    let r = Rate.new(35000)?
+    let next = std.f64.from_bits(500.0f64.to_bits()+1)
+    assert a.sync_saw(r,-500.0,7.0) == b.sync_saw(r,-next,7.0)
+    let f: f64 = 8000.0/6.0
+    let c = PartialOsc.new(1.0/12.0)
+    let expected = -2.0 * std.f64.INV_PI * 40.0 * std.f64.fma(-3.0,f,4000.0)/8000.0
+    assert std.f64.abs(c.sync_saw(Rate.new(8000)?,f,3.0)-expected) < 1.0e-25
+}
+
+test "phase: include the stored remainder when reading across a wrap or reversal" {
+    let r = Rate.new(48000)?
+    let p = PartialOsc.new(-1.0/18014398509481984.0)
+    let _ = p.step(r, -1.0e-28, .Sine)
+    assert p.phase() == std.f64.from_bits(1.0f64.to_bits()-1)
+    let q = PartialOsc.new(0.533)
+    for hz in [48000u32,44100,8000,384000] {
+        let rate = Rate.new(hz)?
+        let _ = q.step(rate, 440.0, .Sine)
+        let _ = q.step(rate, -440.0, .Sine)
+        assert q.phase() == 0.533
+    }
+}
+
+test "phase: signed reversals across clocks that exceed one exact integer scale" {
+    let clocks = [44100u32,48000,47999,48001,44099,44101,96000]
+    for start in [0.0f64, 0.875, -1.0/18014398509481984.0, 1.0e-28] {
+        let osc = PartialOsc.new(start)
+        let want = osc.phase()
+        for _ in 0..256 {
+            for j in 0..14 {
+                let k = if j < 7 { j } else { 13-j }
+                let hz = if j < 7 { 440.0 } else { -440.0 }
+                let _ = osc.step(Rate.new(clocks[k])?,hz,.Sine)
+            }
+            assert osc.phase() == want
+        }
+    }
+}

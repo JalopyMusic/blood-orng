@@ -1,0 +1,68 @@
+namespace orng.sound
+
+/// Add only the nonlinear change of a selected band to the delayed original.
+/// Per channel, 4×, 32× or 64×. Mix and dry samples share one clock. No crossover,
+/// level compensation, limiter or smoothing. Prepare outside the callback.
+pub struct BandDrive {
+    priv effect: Drive
+    priv dry: [f64; 212]
+    priv mixes: [f64; 212]
+    priv previous: f64
+    priv cursor: u64
+}
+
+pub fn BandDrive.new() -> BandDrive {
+    BandDrive {
+        effect: Drive.new(), dry: [0.0; 212], mixes: [0.0; 212], previous: 0.0, cursor: 0
+    }
+}
+
+pub fn BandDrive.studio() -> BandDrive {
+    BandDrive {
+        effect: Drive.studio(), dry: [0.0; 212], mixes: [0.0; 212], previous: 0.0, cursor: 0
+    }
+}
+
+/// Use the narrower 32× filter on the nonlinear return only.
+pub fn BandDrive.master() -> BandDrive {
+    BandDrive {
+        effect: Drive.master(), dry: [0.0; 212], mixes: [0.0; 212], previous: 0.0, cursor: 0
+    }
+}
+
+pub fn BandDrive.latency(d: BandDrive) -> u64 { d.effect.latency() }
+
+/// 64× nonlinear return, same 212-frame dry and mix delay as Master.
+pub fn BandDrive.offline() -> BandDrive {
+    BandDrive {
+        effect: Drive.offline(), dry: [0.0; 212], mixes: [0.0; 212], previous: 0.0, cursor: 0
+    }
+}
+
+pub fn BandDrive.clear(mut d: BandDrive) {
+    d.effect.clear()
+    d.dry = [0.0; 212]
+    d.mixes = [0.0; 212]
+    d.previous = 0.0
+    d.cursor = 0
+}
+
+/// Feed simultaneous input and selected band, each bounded to +/-32.
+/// For the whole signal pass input twice. Amount 0..16, mix 0..1. Bad
+/// controls hold the last finite target (initially zero), bad audio mutes
+/// that input. Mix zero gives the exact delayed dry signal. The nonlinear
+/// return keeps running and may ring after an amount change. The first
+/// mix primes the history, so FIR pre-ringing matches a padded start. Expect the
+/// same alias constraints as Drive and permit peaks above unity.
+pub fn BandDrive.step(mut d: BandDrive, input: f64, selected: f64, amount: f64, mix: f64) -> f64 {
+    let index = d.cursor
+    let dry = d.dry[index]
+    d.previous = bounded(mix, 0.0, 1.0, d.previous)
+    if !d.effect.primed { d.mixes = [d.previous; 212] }
+    let blend = d.mixes[index]
+    d.dry[index] = bounded(input, -32.0, 32.0, 0.0)
+    d.mixes[index] = d.previous
+    d.cursor = (index + 1) % d.latency()
+    let delta = render_drive(mut d.effect, selected, amount, true)
+    if blend == 0.0 || delta == 0.0 { dry } else { dry + blend * delta }
+}

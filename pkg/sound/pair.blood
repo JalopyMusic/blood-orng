@@ -1,0 +1,136 @@
+namespace orng.sound
+
+/// One sinusoidal phase modulator and one sinusoidal carrier. At fixed
+/// settings, form the spectrum of sin(c + index*sin(m)) directly. Keep
+/// orders -48..48 with signed frequency below Nyquist in magnitude.
+/// Dynamic edits can still generate sidebands. Some phase offsets give DC.
+pub struct PhasePair {
+    priv carrier: PartialOsc
+    priv modulator: PartialOsc
+    priv shape: PhaseDepth
+}
+
+/// Share a single depth trajectory among independent oscillator pairs.
+/// Keep one PartialOsc for each carrier and each modulator.
+pub struct PhaseDepth {
+    priv index: f64
+    priv weight: [f64;49]
+}
+
+/// Phases in turns. Depth in radians.
+pub fn PhasePair.new(carrier: f64, modulator: f64, radians: f64) -> PhasePair {
+    PhasePair {
+        carrier: PartialOsc.new(carrier), modulator: PartialOsc.new(modulator),
+        shape: PhaseDepth.new(radians)
+    }
+}
+
+pub fn PhaseDepth.new(radians: f64) -> PhaseDepth {
+    let p = PhaseDepth { index: -1.0, weight: [0.0;49] }
+    p.set(radians)
+    p
+}
+
+pub fn PhasePair.reset(mut p: PhasePair, carrier: f64, modulator: f64) {
+    p.carrier.reset(carrier)
+    p.modulator.reset(modulator)
+}
+
+/// 0..16 radians. Nonfinite selects zero. Cache the Bessel weights until
+/// the index changes. A change costs one continued fraction and two passes.
+pub fn PhasePair.depth(mut p: PhasePair, radians: f64) {
+    p.shape.set(radians)
+}
+
+/// Update once per sample, then step all voices before the next edit.
+pub fn PhaseDepth.set(mut p: PhaseDepth, radians: f64) {
+    let x = bounded(radians, 0.0, 16.0, 0.0)
+    if x == p.index { return }
+    p.index = x
+    // J(n)/J(n-1) = x/(2n - x*J(n+1)/J(n)). Use ratios only
+    // above x where the denominator cannot cross zero. Take J(pivot)
+    // as unit, then normalize using J(0)+2*sum J(positive even)=1.
+    let pivot = x.to_u64()
+    let ratio = 0.0
+    for i in 0..(64-pivot) {
+        let n = 64-i
+        ratio = x / (2.0*n.to_f64() - x*ratio)
+        if n <= 48 { p.weight[n] = ratio }
+    }
+    p.weight[pivot] = 1.0
+    for n in (pivot+1)..49 { p.weight[n] *= p.weight[n-1] }
+    for i in 0..pivot {
+        let n = pivot-i
+        p.weight[n-1] = (2.0*n.to_f64()/x)*p.weight[n] - p.weight[n+1]
+    }
+    let total = p.weight[0]
+    for k in 1..25 { total += 2.0*p.weight[2*k] }
+    for k in 0..49 { p.weight[k] /= total }
+}
+
+priv fn pass_gain(hz: f64, fs: f64) -> f64 {
+    std.f64.clamp((0.5*fs - std.f64.abs(hz)) * 40.0/fs, 0.0, 1.0)
+}
+
+// Recover the two rounding errors only in the transition band. A small
+// carrier can put a sideband just below Nyquist even if the sum rounds up.
+priv fn line_gain(order: f64, fm: f64, fc: f64, fs: f64) -> f64 {
+    let product = order*fm
+    let line = product + fc
+    let gap = 0.5*fs-std.f64.abs(line)
+    if gap < -0.025*fs { return 0.0 }
+    if gap >= 0.025*fs { return 1.0 }
+    let added = line-product
+    let low = (product-(line-added))+(fc-added)+std.f64.fma(order,fm,-product)
+    let left = if line < 0.0 { gap+low } else { gap-low }
+    std.f64.clamp(left*40.0/fs, 0.0, 1.0)
+}
+
+/// Signed clocks in Hz. A stationary oscillator holds its phase. Nonfinite
+/// or out-of-band frequencies mute both and hold. Taper each line over
+/// the top 5% of the band. Clock changes preserve both phases.
+pub fn PhasePair.step(mut p: PhasePair, rate: Rate, carrier: f64, modulator: f64) -> f64 {
+    p.shape.step(mut p.carrier,mut p.modulator,rate,carrier,modulator)
+}
+
+/// Read the current depth without changing it. Step two distinct clocks
+/// once each. Frequency and mute rules match PhasePair.step.
+pub fn PhaseDepth.step(p: PhaseDepth, mut c_clock: PartialOsc, mut m_clock: PartialOsc,
+    rate: Rate, carrier: f64, modulator: f64) -> f64 {
+    let fs = rate.hz().to_f64()
+    if !(std.f64.abs(carrier) < fs*0.5 && std.f64.abs(modulator) < fs*0.5) { return 0.0 }
+    let (s,c) = std.f64.sin_cos(std.f64.TAU * c_clock.phase())
+    let (u,v) = std.f64.sin_cos(std.f64.TAU * m_clock.phase())
+    if carrier != 0.0 { advance_phase(mut c_clock, carrier, rate) }
+    if modulator != 0.0 { advance_phase(mut m_clock, modulator, rate) }
+    let sum = s * p.weight[0] * pass_gain(carrier, fs)
+    if p.index == 0.0 { return sum }
+    let a = u
+    let b = v
+    // If every order is inside the flat passband, skip all 96 gain
+    // calculations. Preserve the signed sum and the same order cap.
+    if std.f64.abs(carrier)+48.0*std.f64.abs(modulator) < 0.47*fs {
+        for n in 1..49 {
+            let x = if n%2 == 0 { s*b } else { c*a }
+            sum += p.weight[n]*(2.0*x)
+            let next = a*v + b*u
+            b = b*v - a*u
+            a = next
+        }
+        return sum
+    }
+    for n in 1..49 {
+        let up = line_gain(n.to_f64(), modulator, carrier, fs)
+        let down = line_gain(-n.to_f64(), modulator, carrier, fs)
+        if up == 0.0 && down == 0.0 { break }
+        // sin(c +/- n*m), with J(-n) = (-1)^n J(n).
+        let even = s*b
+        let odd = c*a
+        let lower = if n%2 == 0 { even-odd } else { odd-even }
+        sum += p.weight[n] * (up*(even+odd) + down*lower)
+        let next = a*v + b*u
+        b = b*v - a*u
+        a = next
+    }
+    sum
+}

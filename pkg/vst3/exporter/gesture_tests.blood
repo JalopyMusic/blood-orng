@@ -1,0 +1,116 @@
+namespace orng.vst3
+
+test "one key one gesture, shortcuts pass and limits do not write" {
+    let d = Dial {}
+    assert gesture(mut d, 13, 0, 0, 0.125) == 7 && d.value == 0.135
+    assert gesture(mut d, 2, 0, 0, 0.125) == 0
+    assert gesture(mut d, 9, 0, 0, 1.0) == 8
+    assert gesture(mut d, 10, 0, 0, 1.0) == 7 && d.value == 0.0
+}
+
+test "Cocoa characters and host virtual keys make the same edit" {
+    for pair in [(0xf703i32, 13i32), (0xf702, 11), (0xf700, 12), (0xf701, 14), (0xf729, 10), (0xf72b, 9)] {
+        let native = Dial {}
+        let host = Dial {}
+        assert gesture(mut native, -6, pair.0, 0, 0.5) == gesture(mut host, pair.1, 0, 0, 0.5)
+        assert native.value == host.value && native.value != 0.5
+    }
+    let d = Dial {}
+    assert gesture(mut d, -6, 97, 0, 0.5) == 0
+    assert gesture(mut d, -6, 27, 0, 0.5) == 0
+}
+
+test "a drag opens one edit, moves both ways, stops at the ends and closes once" {
+    let d = Dial {}
+    assert gesture(mut d, -2, 0, 45, 0.125) == 0
+    assert gesture(mut d, -1, 0, 195, 0.125) == 1
+    assert gesture(mut d, -2, 0, 195, 0.125) == 8
+    assert gesture(mut d, -2, 0, 45, 0.125) == 2 && d.value == 0.875
+    assert gesture(mut d, 13, 0, 0, 0.875) == 8
+    assert gesture(mut d, 2, 0, 0, 0.875) == 0
+    assert gesture(mut d, -2, 0, std.i32.MIN, 0.875) == 2 && d.value == 1.0
+    assert gesture(mut d, -2, 0, std.i32.MAX, 1.0) == 2 && d.value == 0.0
+    assert gesture(mut d, -3, 0, 45, 0.0) == 4
+    assert gesture(mut d, -3, 0, 45, 0.0) == 0
+    assert gesture(mut d, -4, 0, 0, 0.0) == 0
+}
+
+test "Escape restores the start, also through a rounded echo" {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 100, 0.3) == 1
+    assert gesture(mut d, -2, 0, 73, 0.3) == 2
+    let echo = d.value.to_f32().to_f64()
+    assert echo != d.value
+    assert gesture(mut d, 6, 0, 0, echo) == 6 && d.value == 0.3
+    assert gesture(mut d, -3, 0, 73, 0.3) == 0
+    // An unmoved knob has nothing to write back.
+    assert gesture(mut d, -1, 0, 100, 0.3) == 1
+    assert gesture(mut d, -6, 27, 0, 0.3) == 4
+}
+
+test "from press to release only the hand moves the value" {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 100, 0.5) == 1
+    assert gesture(mut d, -2, 0, 90, 0.5) == 2 && d.value == 0.55
+    // The host's value neither moves the start of the travel nor asks for a call.
+    assert gesture(mut d, -2, 0, 90, 0.25) == 8 && d.value == 0.55
+    assert gesture(mut d, -2, 0, 40, 0.25) == 2 && d.value == 0.8
+    // Escape goes to the press, even if the host is elsewhere.
+    assert gesture(mut d, 6, 0, 0, 0.32) == 6 && d.value == 0.5
+    for close in [-3i32, -4] {
+        assert gesture(mut d, -1, 0, 100, 0.5) == 1
+        assert gesture(mut d, close, 0, 90, 0.32) == 4
+    }
+    // Unmoved here, moved there: Escape still restores the press.
+    assert gesture(mut d, -1, 0, 100, 0.5) == 1
+    assert gesture(mut d, 6, 0, 0, 0.32) == 6 && d.value == 0.5
+}
+
+test "late, coarse and stuck echoes leave the whole travel to the hand" {
+    for late in [0u64, 1, 2, 5] {
+        for coarse in [0i32, 1, 2, 3] { // exact, nearest 1/127, cut to 1/127, stuck
+            for step in [1i32, 2, 4] {
+                let d = Dial {}
+                let sent: Vec<f64> = [0.25]
+                assert gesture(mut d, -1, 0, 200, 0.25) == 1
+                let y = 200i32
+                while y > 100 {
+                    y = y - step
+                    let last = sent.len() - 1
+                    let old = sent[if last > late { last - late } else { 0 }]
+                    let echo = match coarse {
+                        1 => (old * 127.0).round() / 127.0
+                        2 => (old * 127.0).floor() / 127.0
+                        3 => 0.6
+                        _ => old
+                    }
+                    let before = d.value
+                    assert gesture(mut d, -2, 0, y, echo) == 2 && d.value > before
+                    sent.push(d.value)
+                }
+                assert d.value == 0.75
+            }
+        }
+    }
+}
+
+test "the last key is named the same whichever way it came" {
+    let d = Dial {}
+    assert gesture(mut d, -6, 0xf72b, 0, 0.5) == 7 && d.key == 9
+    assert gesture(mut d, 9, 0, 0, 0.5) == 7 && d.key == 9
+    assert gesture(mut d, -6, 97, 0, 0.5) == 0 && d.key == 0
+}
+
+test "a refused or cancelled drag lets go, and a lost release keeps one edit" {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 10, 0.125) == 1
+    assert gesture(mut d, -5, 0, 0, 0.125) == 0
+    assert gesture(mut d, -2, 0, 0, 0.125) == 0
+    assert gesture(mut d, -1, 0, 10, 0.125) == 1
+    assert gesture(mut d, -4, 0, 0, std.f64.NAN) == 4
+    assert gesture(mut d, -2, 0, 0, 0.125) == 0
+    assert gesture(mut d, -1, 0, 100, 0.125) == 1
+    assert gesture(mut d, -1, 0, 150, 0.125) == 8
+    assert gesture(mut d, -2, 0, 100, 0.125) == 2 && d.value == 0.375
+    assert gesture(mut d, -3, 0, 100, 0.375) == 4
+}

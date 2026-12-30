@@ -1,0 +1,105 @@
+namespace orng.sound
+
+@derive(Copy, Eq)
+pub enum TableError { Size, Coefficient }
+
+priv const PERIOD: u64 = 8192
+
+// Fixed groups keep a harmonic's attenuation independent of other partials.
+// Adjacent limits differ by at least 10/9, so two fades never overlap.
+priv const LIMITS: [u64; 16] = [1,2,3,4,6,8,12,16,24,32,48,64,96,128,192,256]
+
+/// Share one immutable bank among voices. At most 16 cycles or 1 MiB.
+pub struct Bank {
+    priv samples: Vec<f64>
+    priv count: u64
+}
+
+/// Off the audio thread. Entry zero is the fundamental. Coefficients multiply
+/// sin and cos respectively, with no DC and no automatic gain normalization.
+/// Supply 1..256 pairs, each coordinate finite in [-32,32].
+pub fn Bank.new(sine: [f64], cosine: [f64]) -> Bank fails { TableError } {
+    let n = sine.len()
+    if n == 0 || n > 256 || n != cosine.len() { fail .Size }
+    for i in 0..n {
+        if !(std.f64.abs(sine[i]) <= 32.0 && std.f64.abs(cosine[i]) <= 32.0) {
+            fail .Coefficient
+        }
+    }
+    while n > 1 && sine[n - 1] == 0.0 && cosine[n - 1] == 0.0 { n -= 1 }
+    let count = 1u64
+    while LIMITS[count - 1] < n { count += 1 }
+    let samples: Vec<f64> = Vec.filled(count * PERIOD, 0.0)
+    for frame in 0..PERIOD {
+        let t = frame.to_f64() * std.f64.TAU / PERIOD.to_f64()
+        let (s, c) = std.f64.sin_cos(t)
+        let sn = s
+        let cs = c
+        let level = 0u64
+        let value = 0.0
+        for j in 0..n {
+            value += sine[j] * sn + cosine[j] * cs
+            if j + 1 == LIMITS[level] || j + 1 == n {
+                samples[level * PERIOD + frame] = value
+                level += 1
+            }
+            let next = sn * c + cs * s
+            cs = cs * c - sn * s
+            sn = next
+        }
+    }
+    Bank { samples, count }
+}
+
+/// Six-point Lagrange interpolation on a periodic grid, with nodes -2..3.
+priv fn read_cycle(b: Bank, level: u64, phase: f64) -> f64 {
+    let p = phase * PERIOD.to_f64()
+    let i = p.to_u64()
+    let u = p - i.to_f64()
+    let base = level * PERIOD
+    let a = u + 2.0
+    let c = u + 1.0
+    let d = u - 1.0
+    let e = u - 2.0
+    let f = u - 3.0
+    let left = -b.samples[base + (i + PERIOD - 2) % PERIOD] * c * u / 120.0 +
+        b.samples[base + (i + PERIOD - 1) % PERIOD] * a * u / 24.0 -
+        b.samples[base + i] * a * c / 12.0
+    let right = b.samples[base + (i + 1) % PERIOD] * e * f / 12.0 -
+        b.samples[base + (i + 2) % PERIOD] * d * f / 24.0 +
+        b.samples[base + (i + 3) % PERIOD] * d * e / 120.0
+    left * d * e * f + right * a * c * u
+}
+
+priv fn sample_bank(b: Bank, t: f64, speed: f64) -> f64 {
+    let level = b.count - 1
+    while level > 0 && LIMITS[level].to_f64() * speed >= 0.5 { level -= 1 }
+    let top = LIMITS[level].to_f64() * speed
+    let upper = read_cycle(b, level, t)
+    if top <= 0.45 { return upper }
+    let lower = if level == 0 { 0.0 } else { read_cycle(b, level - 1, t) }
+    let w = (top - 0.45) * 20.0
+    std.f64.lerp(upper, lower, w * w * (3.0 - 2.0 * w))
+}
+
+/// Read a pitch-selected cycle. Fade toward the next lower table as the
+/// upper edge of a fixed harmonic group crosses 0.45..0.50 cycles/sample.
+/// This can remove some partials early. Interpolation is not alias-free.
+pub fn PartialOsc.table(mut o: PartialOsc, rate: Rate, hz: f64, bank: Bank) -> f64 {
+    let dt = hz / rate.hz().to_f64()
+    let speed = std.f64.abs(dt)
+    if hz == 0.0 || !(speed < 0.5) { return 0.0 }
+    let t = o.phase()
+    advance_phase(mut o, hz, rate)
+    sample_bank(bank, t, speed)
+}
+
+/// Crossfade two spectra at one coherent phase, then advance once.
+pub fn PartialOsc.morph(mut o: PartialOsc, rate: Rate, hz: f64, a: Bank, b: Bank, mix: f64) -> f64 {
+    let dt = hz / rate.hz().to_f64()
+    let speed = std.f64.abs(dt)
+    if hz == 0.0 || !(speed < 0.5) { return 0.0 }
+    let t = o.phase()
+    advance_phase(mut o, hz, rate)
+    std.f64.lerp(sample_bank(a, t, speed), sample_bank(b, t, speed), bounded(mix, 0.0, 1.0, 0.0))
+}

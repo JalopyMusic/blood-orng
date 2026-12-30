@@ -1,0 +1,23 @@
+name: Something does not work
+description: A build that stops, a wrong sound, a plug-in a host will not load.
+labels: [problem]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you run, and what happened?
+      description: The command or the action in your DAW, then the first line that looks wrong. Anyone can read this, so leave out personal paths, projects and recordings.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, Blood version and ORNG commit
+      placeholder: macOS 26.2 on M4, blood 0.0.28, e55c0b1
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: Skip this if it is obvious.

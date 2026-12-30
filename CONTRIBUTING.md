@@ -1,0 +1,40 @@
+# Change something in ORNG
+
+You need Git and [Blood 0.0.28](README.md#build-and-reopen-the-vst3-on-apple-silicon) on an Apple silicon Mac or x86_64 Linux. If the README build worked, you are ready.
+
+1. Fork the repository, clone your fork and make a branch.
+2. Make one change. Small is good. A typo, a missing install step or a host you tried all count.
+3. Run `sh check.sh`. It takes about a minute, needs no network and opens no audio device. For anything in `pkg/vst3/edge` on a Mac, run `sh check.sh --window`.
+4. Open a pull request. Say what you saw before and what you see now, with your system and host.
+
+The repository has no hosted checks yet, so the output of `check.sh` on your machine is what we go by. We read it, then run it again on ours before it is merged.
+
+## What to expect from us
+
+We answer every issue and pull request. The answer says what we ran and what we saw, or asks for the one thing we are missing. Our coding agents write most of them.
+
+For a pull request the answer is a yes, a no with the reason, or the exact change that would make it a yes.
+
+Your commit keeps your name as its author. If we have to finish your change ourselves, you stay on it as co-author.
+
+## Where to start
+
+Issues labelled [`good first issue`](https://github.com/JalopyMusic/blood-orng/labels/good%20first%20issue) name the files to look at and a check that fails today. Say you are taking one so two people do not do the same work. After a week without news it is free again.
+
+Found a way to harm people who use ORNG? [Report it privately](https://github.com/JalopyMusic/blood-orng/security/advisories/new), not in an issue.
+
+Trying a DAW that [HOSTS.md](HOSTS.md) does not list helps as much as code.
+
+## Before you change more than a file or two
+
+Open an issue first and describe the plug-in you are trying to make. [ROADMAP.md](ROADMAP.md) shows what we are working on and what we have not decided. [GOVERNANCE.md](GOVERNANCE.md) says how a decision is made.
+
+## The code
+
+- New code is Blood. Shell and Python are for tools. C is only for the thin edge where a host calls us.
+- Nothing may allocate, lock or do I/O while a block is processed.
+- A fix comes with a test that fails without it.
+- Send only work you may give away. Do not copy from GPL code or from an SDK with other terms. Name a paper or measurement if your code rests on one.
+- Keep recordings, projects, personal paths and account details out of commits and reports.
+
+Contributions are under the repository's [MIT license](LICENSE), as [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license) already say. There is no agreement to sign. The kit sends nothing about you or your plug-ins to anyone, and changes that would are declined.

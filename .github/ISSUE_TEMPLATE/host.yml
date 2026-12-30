@@ -1,0 +1,27 @@
+name: I tried a host
+description: Tell us how a plug-in built with ORNG behaves in your DAW. A yes helps as much as a no.
+labels: [host]
+body:
+  - type: input
+    id: host
+    attributes:
+      label: Host, version and system
+      placeholder: Bitwig Studio 6.0 on Ubuntu 24.04 x86_64
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How far did it get?
+      options:
+        - The host does not find it
+        - It loads but does not play
+        - It plays but the knob is wrong after reopening the project
+        - It plays and the knob returns after reopening the project
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What did you see?
+      description: Which plug-in and commit you built, and anything odd. Leave out personal paths and projects.

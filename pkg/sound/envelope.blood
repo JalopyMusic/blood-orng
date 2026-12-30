@@ -1,0 +1,97 @@
+namespace orng.sound
+
+/// Attack, peak hold, decay, sustain and release. Times in milliseconds.
+/// Release starts at the current level even during attack. Zero-length
+/// stages are traversed at the boundary without consuming a frame.
+@derive(Copy)
+pub struct Contour {
+    pub attack_ms: f64
+    pub hold_ms: f64
+    pub decay_ms: f64
+    pub sustain: f64
+    pub release_ms: f64
+    pub curve: Curve
+}
+
+@derive(Copy, Eq)
+pub enum Stage { Idle, Attack, Hold, Decay, Sustain, Release }
+
+@derive(Copy, Eq)
+pub enum Retrigger { Restart, Continue }
+
+pub struct Envelope {
+    priv rate: Rate
+    priv settings: Contour
+    priv level: Glide
+    priv last: f64
+    priv state: Stage
+}
+
+pub fn Envelope.new(rate: Rate) -> Envelope {
+    Envelope {
+        rate, level: Glide.new(0.0), last: 0.0, state: .Idle,
+        settings: Contour {
+            attack_ms: 0.0, hold_ms: 0.0, decay_ms: 0.0,
+            sustain: 0.0, release_ms: 0.0, curve: .Linear
+        }
+    }
+}
+
+pub fn Envelope.stage(e: Envelope) -> Stage { e.state }
+pub fn Envelope.value(e: Envelope) -> f64 { e.last }
+
+pub fn Envelope.retime(mut e: Envelope, rate: Rate) {
+    e.level.retime(rate)
+    e.rate = rate
+}
+
+priv fn segment(mut e: Envelope, state: Stage, target: f64, ms: f64) {
+    e.state = state
+    begin_segment(mut e.level, e.rate, target, frames(e.rate, ms), e.settings.curve)
+}
+
+priv fn advance(mut e: Envelope) {
+    for _ in 0..3 {
+        if e.level.remaining() > 0 { return }
+        match e.state {
+            .Attack => segment(mut e, .Hold, 1.0, e.settings.hold_ms)
+            .Hold => segment(mut e, .Decay, e.settings.sustain, e.settings.decay_ms)
+            .Decay => e.state = .Sustain
+            .Release => e.state = .Idle
+            .Idle | .Sustain => return
+        }
+    }
+}
+
+/// Restart snaps to zero. Continue attacks from the last level.
+pub fn Envelope.on(mut e: Envelope, settings: Contour, how: Retrigger) {
+    e.settings = settings
+    e.settings.sustain = bounded(settings.sustain, 0.0, 1.0, 0.0)
+    if how == .Restart { e.last = 0.0 }
+    e.level.snap(e.last)
+    segment(mut e, .Attack, 1.0, settings.attack_ms)
+    advance(mut e)
+    e.last = e.level.value()
+}
+
+pub fn Envelope.off(mut e: Envelope) {
+    if e.state == .Idle || e.state == .Release { return }
+    e.level.snap(e.last)
+    segment(mut e, .Release, 0.0, e.settings.release_ms)
+    advance(mut e)
+    e.last = e.level.value()
+}
+
+/// End a stolen note immediately.
+pub fn Envelope.clear(mut e: Envelope) {
+    e.level.snap(0.0)
+    e.last = 0.0
+    e.state = .Idle
+}
+
+pub fn Envelope.step(mut e: Envelope) -> f64 {
+    let x = e.level.step()
+    e.last = x
+    advance(mut e)
+    x
+}

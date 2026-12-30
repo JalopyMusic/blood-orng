@@ -1,0 +1,22 @@
+namespace orng.sound
+
+@derive(Copy, Eq)
+pub struct InvalidRate { pub hz: u32 }
+
+/// Explicit clock shared by value. No default rate or process-wide mutable state.
+@derive(Copy, Eq)
+pub struct Rate { priv hz: u32 }
+
+pub fn Rate.new(hz: u32) -> Rate fails { InvalidRate } {
+    if hz < 8000 || hz > 384000 { fail InvalidRate { hz } }
+    Rate { hz }
+}
+
+pub fn Rate.hz(r: Rate) -> u32 { r.hz }
+
+/// Map invalid automation to the stated fallback before any arithmetic or cast.
+fn bounded(x: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if std.f64.is_finite(x) { std.f64.clamp(x, lo, hi) } else { fallback }
+}
+
+fn flush(x: f64) -> f64 { if std.f64.abs(x) < 1.0e-100 { 0.0 } else { x } }

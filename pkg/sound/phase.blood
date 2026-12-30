@@ -1,0 +1,63 @@
+namespace orng.sound
+
+/// Two complementary outputs. At fixed coefficients they are the notch
+/// and unity-peak band response of Split above its flush threshold. During modulation the all-pass
+/// path preserves signal energy, allowing changes on every sample.
+@derive(Copy)
+pub struct PhaseBands { pub notch: f64, pub band: f64 }
+
+pub fn PhaseBands.allpass(b: PhaseBands) -> f64 { b.notch - b.band }
+
+/// Normalized two-section lattice. No heap, coefficient history or lookahead.
+/// The all-pass output can have peaks above the input. The energy identity
+/// is for samples, not seconds, and does not imply a peak limit.
+@derive(Copy)
+pub struct PhaseSplit { priv inner: f64, priv outer: f64 }
+
+pub fn PhaseSplit.new() -> PhaseSplit { PhaseSplit { inner: 0.0, outer: 0.0 } }
+
+pub fn PhaseSplit.clear(mut f: PhaseSplit) { f = PhaseSplit.new() }
+
+/// For one step, this quantity plus output squared equals its old
+/// value plus sanitized input squared, up to roundoff and subnormal state flush.
+pub fn PhaseSplit.stored_energy(f: PhaseSplit) -> f64 {
+    f.inner*f.inner + f.outer*f.outer
+}
+
+/// Same bounds as Split. Nonfinite input mutes the send, keeping the tail.
+/// Coefficients update immediately. Changes can create sidebands.
+pub fn PhaseSplit.step(mut f: PhaseSplit, rate: Rate, input: f64, cutoff: f64, q: f64) -> PhaseBands {
+    let fs = rate.hz().to_f64()
+    let frequency = bounded(cutoff, 1.0, 0.49*fs, 1000.0)
+    let x = bounded(input, -32.0, 32.0, 0.0)
+    let (s, c) = std.f64.sin_cos(std.f64.TAU * (frequency/fs))
+    let alpha = 0.5 * s / bounded(q, 0.25, 40.0, 0.7071067811865476)
+    let scale = 1.0/(1.0+alpha)
+    let k = (1.0-alpha)*scale
+    let g = 2.0*std.f64.sqrt(alpha)*scale
+    // Outer reflection maps (x,outer) to (allpass,u). k²+g² = 1.
+    // Form both half sums directly to avoid subtraction near a null.
+    let tail = (0.5*g) * f.outer
+    let band = (alpha*scale)*x - tail
+    let notch = scale*x + tail
+    // Where k or |c| approaches one, accumulate only the change.
+    // Multiplying a nearly unchanged state by the same rounded cosine
+    // millions of times otherwise adds a systematic gain error.
+    let u = if alpha < 0.125 { (g*x + (2.0*alpha*scale)*f.outer) - f.outer }
+        else { g*x - k*f.outer }
+    // Inner reflection maps (u,inner) to the two new delayed states.
+    if std.f64.abs(c) > 0.875 {
+        let delta = s*s/(1.0+std.f64.abs(c))
+        let sign = std.f64.copysign(1.0,c)
+        f.outer = phase_state((s*f.inner + sign*delta*u) - sign*u)
+        f.inner = phase_state((s*u - sign*delta*f.inner) + sign*f.inner)
+    } else {
+        f.outer = phase_state(s*f.inner - c*u)
+        f.inner = phase_state(c*f.inner + s*u)
+    }
+    PhaseBands { notch, band }
+}
+
+priv fn phase_state(x: f64) -> f64 {
+    if std.f64.abs(x) < 2.2250738585072014e-308 { 0.0 } else { x }
+}

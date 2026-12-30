@@ -1,0 +1,94 @@
+namespace orng.sound
+
+test "pair: low pitches match the full sine of a sine at both polarities" {
+    let r = Rate.new(48000)?
+    let p = PhasePair.new(0.0, 0.0, 8.0)
+    for i in 0..2048 {
+        let depth = i.to_f64() / 127.0
+        let t = std.f64.TAU * (i%256).to_f64()/256.0
+        p.depth(depth)
+        let y = p.step(r, 937.5, -187.5)
+        let x = std.f64.sin(5.0*t - std.f64.min(depth,16.0)*std.f64.sin(t))
+        assert std.f64.abs(x-y) < 1.0e-13
+    }
+}
+
+test "pair: a stationary phase, reversed clock and rejected edits" {
+    let a = Rate.new(48000)?
+    let b = Rate.new(8000)?
+    let p = PhasePair.new(0.0, 0.25, std.f64.PI/2.0)
+    assert std.f64.abs(p.step(a, 12000.0, 0.0)-1.0) < 1.0e-14
+    assert p.step(b, 4000.0, 120.0) == 0.0
+    assert p.step(b, 2000.0, std.f64.NAN) == 0.0
+    assert std.f64.abs(p.step(b, -2000.0, 0.0)) < 1.0e-14
+    assert std.f64.abs(p.step(a, 0.0, 0.0)-1.0) < 1.0e-14
+    p.reset(0.25, -0.25)
+    p.depth(std.f64.NAN)
+    assert p.step(a, 0.0, -12000.0) == 1.0
+}
+
+test "pair: keep DC but drop the line at Nyquist" {
+    let r = Rate.new(48000)?
+    let p = PhasePair.new(0.25, 0.0, 1.0)
+    // 12 kHz +/- 12 kHz gives a constant term and a discarded edge.
+    // At phase zero the first term is -J1. The second-order lower line
+    // has frequency -12 kHz and adds J2 to the carrier at this phase.
+    let y = p.step(r, 12000.0, 12000.0)
+    let expected = 0.7651976865579666 - 0.4400505857449335 + 0.1149034849319005
+    assert std.f64.abs(y-expected) < 1.0e-14
+}
+
+test "pair: preserve a sideband halfway between adjacent edge frequencies" {
+    let r = Rate.new(48000)?
+    let m = std.f64.from_bits(24000.0f64.to_bits()-1)
+    let gap = 24000.0-m
+    let p = PhasePair.new(0.125, 0.125, 2.404825557695773)
+    let full = p.step(r, 0.0, m)
+    p.reset(0.125,0.125)
+    let half = p.step(r, gap*0.5, m)
+    p.reset(0.125,0.125)
+    let edge = p.step(r, gap, m)
+    assert full-edge > 1.0e-15
+    assert std.f64.abs(half-0.5*(full+edge)) < 1.0e-28
+}
+
+test "pair: stationary phases keep the same sample at every clock" {
+    let p = PhasePair.new(0.0, 0.533, 16.0)
+    let first = p.step(Rate.new(48000)?,0.0,0.0)
+    for hz in [48000u32,44100,8000,384000] {
+        assert p.step(Rate.new(hz)?,0.0,0.0) == first
+    }
+}
+
+test "shared depth: stable voices and independent reversed clocks" {
+    let indices = PhaseDepth.new(1.0)
+    let a = PartialOsc.new(0.17)
+    let b = PartialOsc.new(-0.35)
+    let r = Rate.new(48000)?
+    let s = Rate.new(44100)?
+    let single = PhasePair.new(0.17,-0.35,1.0)
+    for i in 0..4096 {
+        let clock = if i%5 == 0 { r } else { s }
+        let x = if i%7 == 1 { std.f64.NAN } else { (i%1024).to_f64()/60.0 }
+        let hz = if i%27 == 0 { 30000.0 } else { -90.0 }
+        let fm = if i%3 == 0 { 0.0 } else { i.to_f64()-500.0 }
+        indices.set(x)
+        single.depth(x)
+        let value = indices.step(mut a,mut b,clock,hz,fm)
+        assert value == single.step(clock,hz,fm)
+    }
+}
+
+test "shared depth: low band optimization matches full signed recurrence at boundary" {
+    let r = Rate.new(48000)?
+    let index = PhaseDepth.new(15.75)
+    let a = PartialOsc.new(0.375)
+    let b = PartialOsc.new(0.141)
+    let c = a
+    let d = b
+    let lo = index.step(mut a,mut b,r,480.0,-459.999)
+    let hi = index.step(mut c,mut d,r,480.0,-460.001)
+    let expected = std.f64.sin(std.f64.TAU*0.375+15.75*std.f64.sin(std.f64.TAU*0.141))
+    assert std.f64.abs(lo-expected) < 1.0e-13
+    assert std.f64.abs(hi-expected) < 1.0e-13
+}

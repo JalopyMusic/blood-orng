@@ -1,0 +1,122 @@
+namespace orng.sound
+
+@derive(Copy, Eq)
+pub enum TimingError { Capacity, Tempo, Division, Fade }
+
+/// Two independent beat divisions, a signed feedback matrix, damping and
+/// a separate ducking key. Only the wet outputs are ducked.
+pub struct Dub {
+    priv left: Echo
+    priv right: Echo
+    priv rate: Rate
+    priv limit: f64
+    priv feedback: f64
+    priv cross: f64
+    priv pole: f64
+    priv cutoff: f64
+    priv low_l: f64
+    priv low_r: f64
+    priv attack: f64
+    priv release: f64
+    priv key_level: f64
+    priv depth: f64
+}
+
+priv fn checked_times(limit: f64, bpm: f64, a: f64, b: f64) -> (f64, f64) fails { TimingError } {
+    if !(bpm >= 1.0 && bpm <= 1000.0) { fail .Tempo }
+    let left = 60000.0 * a / bpm
+    let right = 60000.0 * b / bpm
+    let eps = 4.0 * std.f64.EPSILON
+    if !(left >= 0.125 * (1.0 - eps) && right >= 0.125 * (1.0 - eps) &&
+        std.f64.is_finite(left) && std.f64.is_finite(right)) {
+        fail .Division
+    }
+    if left > limit * (1.0 + eps) || right > limit * (1.0 + eps) { fail .Capacity }
+    (std.f64.clamp(left, 0.125, limit), std.f64.clamp(right, 0.125, limit))
+}
+
+/// Allocate off the audio thread. Divisions are in quarter notes.
+/// Both taps must fit [0.125 ms, maximum_ms], even at the lowest clock.
+pub fn Dub.new(rate: Rate, maximum_ms: f64, bpm: f64, a: f64, b: f64) -> Dub fails { TimingError } {
+    if !(maximum_ms >= 1.0 && maximum_ms <= 8000.0) { fail .Capacity }
+    let (l, r) = checked_times(maximum_ms, bpm, a, b)?
+    let d = Dub {
+        left: Echo.new(rate, maximum_ms, l), right: Echo.new(rate, maximum_ms, r),
+        rate, limit: maximum_ms, feedback: 0.0, cross: 0.0, pole: 0.0, cutoff: 0.0,
+        low_l: 0.0, low_r: 0.0, attack: 0.0, release: 0.0, key_level: 0.0, depth: 0.0
+    }
+    update_clock(mut d)
+    d
+}
+
+priv fn update_clock(mut d: Dub) {
+    let fs = d.rate.hz().to_f64()
+    d.attack = std.f64.exp(-1.0 / (fs * 0.003))
+    d.release = std.f64.exp(-1.0 / (fs * 0.20))
+    d.pole = if d.cutoff == 0.0 { 0.0 } else { std.f64.exp(-std.f64.TAU * d.cutoff / fs) }
+}
+
+/// Validate both taps before touching either one. For ramps set quiet_ms
+/// longer than the edit cadence. Zero quiet time follows isolated changes.
+pub fn Dub.sync(mut d: Dub, bpm: f64, a: f64, b: f64, quiet_ms: f64, fade_ms: f64)
+    fails { TimingError } {
+    let (l, r) = checked_times(d.limit, bpm, a, b)?
+    if !(quiet_ms >= 0.0 && quiet_ms <= 600000.0 && fade_ms >= 0.0 && fade_ms <= 600000.0) {
+        fail .Fade
+    }
+    d.left.defer_time(l, quiet_ms, fade_ms)
+    d.right.defer_time(r, quiet_ms, fade_ms)
+}
+
+/// Cross 0..1 blends self and opposite feedback. Zero cutoff bypasses
+/// the loop low-pass. The convex matrix keeps either channel below the
+/// same absolute gain bound even during automation.
+pub fn Dub.route(mut d: Dub, feedback: f64, cross: f64, cutoff: f64) {
+    d.feedback = bounded(feedback, -0.995, 0.995, d.feedback)
+    d.cross = bounded(cross, 0.0, 1.0, d.cross)
+    d.cutoff = bounded(cutoff, 0.0, 192000.0, d.cutoff)
+    update_clock(mut d)
+}
+
+/// Depth 0..1. A sustained full-scale key attenuates by depth, with
+/// 3 ms attack and 200 ms release time constants.
+pub fn Dub.duck(mut d: Dub, depth: f64) {
+    d.depth = bounded(depth, 0.0, 1.0, d.depth)
+}
+
+priv fn reset_dub(mut d: Dub) {
+    d.key_level = 0.0
+    d.low_l = 0.0
+    d.low_r = 0.0
+}
+
+/// Control thread. Clear both histories, preserving routing and latest times.
+pub fn Dub.prepare(mut d: Dub, rate: Rate) {
+    d.left.prepare(rate)
+    d.right.prepare(rate)
+    d.rate = rate
+    reset_dub(mut d)
+    update_clock(mut d)
+}
+
+pub fn Dub.clear(mut d: Dub) {
+    d.left.clear()
+    d.right.clear()
+    reset_dub(mut d)
+}
+
+pub fn Dub.step(mut d: Dub, left: f64, right: f64, key: f64) -> (f64, f64) {
+    let l = echo_read(mut d.left)
+    let r = echo_read(mut d.right)
+    d.low_l = flush(std.f64.lerp(l, d.low_l, d.pole))
+    d.low_r = flush(std.f64.lerp(r, d.low_r, d.pole))
+    let a = std.f64.lerp(d.low_l, d.low_r, d.cross)
+    let b = std.f64.lerp(d.low_r, d.low_l, d.cross)
+    echo_write(mut d.left, bounded(left, -32.0, 32.0, 0.0) + a * d.feedback)
+    echo_write(mut d.right, bounded(right, -32.0, 32.0, 0.0) + b * d.feedback)
+    let target = bounded(std.f64.abs(key), 0.0, 1.0, 0.0)
+    let pole = if target > d.key_level { d.attack } else { d.release }
+    d.key_level = flush(std.f64.lerp(target, d.key_level, pole))
+    let gain = 1.0 - d.depth * d.key_level
+    (l * gain, r * gain)
+}

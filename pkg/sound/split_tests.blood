@@ -1,0 +1,52 @@
+namespace orng.sound
+
+test "split: unity centre, notch null and all-pass phase inversion" {
+    let r = Rate.new(48000)?
+    let f = Split.new()
+    for i in 0..12000 {
+        let x = std.f64.sin(std.f64.TAU * i.to_f64() / 8.0)
+        let y = f.step(r, x, 6000.0, 16.0)
+        if i >= 6000 {
+            assert std.f64.abs(y.band - x) < 1.0e-10
+            assert std.f64.abs(y.notch()) < 1.0e-10
+            assert std.f64.abs(y.allpass() + x) < 1.0e-10
+            assert y.morph(-1.0) == y.low
+            assert y.morph(1.0) == y.high
+            assert y.morph(0.0) == y.band
+            assert std.f64.abs(y.morph(-0.5) - (y.low + y.band) * 0.5) < 1.0e-12
+            assert std.f64.abs(y.morph(0.5) - (y.high + y.band) * 0.5) < 1.0e-12
+        }
+    }
+}
+
+test "split: 250k abrupt changes, state decay, invalid data and reset" {
+    let a = Rate.new(44100)?
+    let b = Rate.new(96000)?
+    let f = Split.new()
+    for i in 0..250000 {
+        let r = if i % 3 == 0 { a } else { b }
+        let q = if i % 7 == 0 { 0.25 } else { 40.0 }
+        let x = if i % 5 == 0 { -1.0 } else { 0.5 }
+        let fc = if i % 2 == 0 { 1.0 } else { 50000.0 }
+        let z = f.step(r, x, fc, q)
+        assert std.f64.abs(z.low + z.band + z.high - x) < 1.0e-10
+        assert std.f64.abs(z.low) < 128.0 && std.f64.abs(z.high) < 128.0
+    }
+    for _ in 0..4800 { let _ = f.step(a, 0.0, 800.0, 0.7) }
+    assert f.step(a, std.f64.NAN, std.f64.INFINITY, std.f64.NAN).low == 0.0
+    let _ = f.step(b, std.f64.MAX, 3000.0, 20.0)
+    f.clear()
+    assert f.step(a, 0.0, 500.0, 12.0).low == 0.0
+}
+
+test "split: alternating quarter-rate pump must not build stored energy" {
+    let f = Split.new()
+    let r = Rate.new(48000)?
+    for i in 0..32768 {
+        let x = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let a = f.step(r, x, 23520.0, 40.0)
+        let b = f.step(r, 0.0, 480.0, 40.0)
+        assert std.f64.abs(a.low) < 2.0 && std.f64.abs(b.low) < 2.0
+        assert std.f64.abs(a.high) < 2.0 && std.f64.abs(b.high) < 2.0
+    }
+}

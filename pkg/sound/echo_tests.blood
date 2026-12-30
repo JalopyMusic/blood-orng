@@ -1,0 +1,94 @@
+namespace orng.sound
+
+test "echo: requested milliseconds, signed feedback, no stale data after prepare" {
+    for fs in [8000u32, 44100, 48000, 96000, 192000, 384000] {
+        let r = Rate.new(fs)?
+        let d = Echo.new(r, 100.0, 100.0)
+        let lag = fs.to_u64() / 10
+        for i in 0..(lag * 3 + 1) {
+            let x = d.step(if i == 0 { 1.0 } else { 0.0 }, -0.5)
+            if i == lag { assert x == 1.0 }
+            else if i == lag * 2 { assert x == -0.5 }
+            else if i == lag * 3 { assert x == 0.25 }
+            else { assert x == 0.0 }
+        }
+        d.prepare(Rate.new(44100)?)
+        for _ in 0..5000 { assert d.step(0.0, 0.99) == 0.0 }
+    }
+}
+
+test "echo: fixed read heads during fade, last queued edit wins" {
+    let r = Rate.new(8000)?
+    let d = Echo.new(r, 4.0, 1.0)
+    for i in 0..32 { let _ = d.step(i.to_f64(), 0.0) }
+    assert d.tap(1.0) == 24.0
+    assert d.tap(2.0) == 16.0
+    d.time(2.0, 0.5)
+    assert d.step(0.0, 0.0) == 22.75
+    d.time(3.0, 100.0)
+    assert d.step(0.0, 0.0) == 21.0
+    d.time(4.0, 0.25)
+    for _ in 0..2 { let _ = d.step(0.0, 0.0) }
+    assert d.moving()
+    let _ = d.step(0.0, 0.0)
+    assert d.step(0.0, 0.0) == 5.0
+    assert !d.moving()
+    d.clear()
+    assert d.tap(1.0) == 0.0
+}
+
+test "echo: one frame minimum, invalid controls and bounded feedback" {
+    let d = Echo.new(Rate.new(8000)?, 20.0, 0.0)
+    assert d.step(1.0, std.f64.NAN) == 0.0
+    assert d.step(std.f64.INFINITY, 0.0) == 1.0
+    for i in 0..50000 {
+        if i % 5 == 0 { d.time((i % 23).to_f64(), 3.0) }
+        let y = d.step(1.0, 1.25)
+        assert y >= 0.0 && y <= 200.000001
+    }
+}
+
+test "echo: equivalent taps must not reserve a fade or lose the requested time" {
+    let d = Echo.new(Rate.new(48000)?, 50.0, 0.0)
+    d.time(0.015625, 100.0)
+    assert !d.moving()
+    d.prepare(Rate.new(192000)?)
+    assert d.step(1.0, 0.0) == 0.0
+    assert d.step(0.0, 0.0) == 0.0
+    assert d.step(0.0, 0.0) == 0.0
+    assert d.step(0.0, 0.0) == 1.0
+}
+
+test "echo: equivalent sub-frame requests do not starve a waiting edit" {
+    let d = Echo.new(Rate.new(48000)?, 10.0, 8.0)
+    for i in 0..480 {
+        d.defer_time(if i % 2 == 0 { 0.0 } else { 0.01 }, 5.0, 5.0)
+        let _ = d.step(0.0, 0.0)
+    }
+    assert !d.moving()
+}
+
+test "echo: a quiet interval longer than the edit cadence never starts early" {
+    let d = Echo.new(Rate.new(8000)?, 10.0, 1.0)
+    for i in 0..80 { let _ = d.step(i.to_f64() / 128.0, 0.0) }
+    for i in 0..32 {
+        if i % 8 == 0 { d.defer_time(2.0 + (i / 8).to_f64(), 1.05, 0.5) }
+        let x = (80.0 + i.to_f64()) / 128.0
+        assert d.step(x, 0.0) == x - 8.0 / 128.0
+    }
+}
+
+test "echo: long history wraps at physical capacity with no misplaced repeats" {
+    let line = Echo.new(Rate.new(8000)?, 1750.0, 1125.0)
+    for i in 0..36001 {
+        let y = line.step(if i == 0 { 1.0 } else { 0.0 }, -0.5)
+        let expected = match i {
+            9000 => 1.0
+            18000 => -0.5
+            27000 => 0.25
+            36000 => -0.125
+            _ => 0.0
+        }
+        assert y == expected
+    }
+}

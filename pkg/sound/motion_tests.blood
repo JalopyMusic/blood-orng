@@ -1,0 +1,71 @@
+namespace orng.sound
+
+priv fn point(ticks: u32, value: f64) -> Knot {
+    Knot { ticks, value, curve: .Linear }
+}
+
+test "motion: exact middle knot and a tempo edit within a tiny fraction of one tick" {
+    let m = Motion.new([point(7, 1.0), point(1, -1.0), point(1, 0.0)], 2, .Some(0))?
+    m.on(.Restart)
+    let r = Rate.new(48000)?
+    for _ in 0..200 { let _ = m.step(r, 105.0) }
+    assert m.value() == 1.0
+    m.off()
+    let slow = Rate.new(8000)?
+    assert m.step(slow, 250.0) == 0.5
+    assert m.step(slow, 249.99999997) > 0.0
+    assert m.active()
+    assert m.step(slow, 250.0) == 0.0
+    assert !m.active()
+}
+
+test "motion: preserve subframe overrun through nine long boundaries" {
+    let r = Rate.new(8000)?
+    let ks = [point(235001, 1.0); 11]
+    ks[0] = point(1, 1.0)
+    ks[10] = point(234991, 0.0)
+    let m = Motion.new(ks, 1, .None)?
+    m.on(.Restart)
+    for _ in 0..2 { let _ = m.step(r, 470.0) }
+    m.off()
+    for _ in 0..2499999 { let _ = m.step(r, 470.0) }
+    assert m.active()
+    assert m.step(r, 470.0) == 0.0
+    assert !m.active()
+}
+
+test "motion: validate knots, pause, hold and retrigger" {
+    assert (try Motion.new([], 0, .None)) is .Err(.Length)
+    assert (try Motion.new([point(1, 1.0), point(1, 0.0)], 1, .Some(1))) is .Err(.Index)
+    assert (try Motion.new([point(0, 1.0), point(1, 0.0)], 1, .None)) is .Err(.Duration)
+    assert (try Motion.new([point(1, std.f64.NAN), point(1, 0.0)], 1, .None)) is .Err(.Level)
+    assert (try Motion.new([point(1, 1.0), point(1, 1.0)], 1, .None)) is .Err(.End)
+    let m = Motion.new([point(1, -1.0), point(1, 0.0)], 1, .None)?
+    let r = Rate.new(8000)?
+    m.on(.Restart)
+    assert m.step(r, 250.0) == -0.5
+    assert m.step(r, 0.0) == -0.5
+    assert m.step(r, std.f64.NAN) == -0.5
+    assert m.step(r, 250.0) == -1.0
+    assert m.step(r, 250.0) == -1.0
+    m.off()
+    assert m.step(r, 250.0) == -0.5
+    m.on(.Continue)
+    assert m.step(r, 250.0) == -0.75
+    m.clear()
+    assert !m.active()
+}
+
+test "motion: release at a loop zero takes the linear fallback" {
+    let r = Rate.new(44100)?
+    let m = Motion.new([
+        point(480, 1.0), point(480, 0.0),
+        Knot { ticks: 480, value: 1.0, curve: .Octaves }, point(480, 0.0)
+    ], 2, .Some(0))?
+    m.on(.Restart)
+    for _ in 0..29400 { let _ = m.step(r, 90.0) }
+    assert m.value() == 0.0
+    m.off()
+    for _ in 0..7350 { let _ = m.step(r, 90.0) }
+    assert m.value() == 0.5
+}

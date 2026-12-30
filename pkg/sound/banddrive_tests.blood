@@ -1,0 +1,61 @@
+namespace orng.sound
+
+test "band drive: timed mix matches two separate FIR paths even through a bypass" {
+    for mode in 0..4 {
+        let sum = if mode == 3 { BandDrive.offline() } else if mode == 2 { BandDrive.master() } else if mode == 1 { BandDrive.studio() } else { BandDrive.new() }
+        let wet = if mode == 3 { Drive.offline() } else if mode == 2 { Drive.master() } else if mode == 1 { Drive.studio() } else { Drive.new() }
+        let reference = if mode == 3 { Drive.offline() } else if mode == 2 { Drive.master() } else if mode == 1 { Drive.studio() } else { Drive.new() }
+        let lag = sum.latency()
+        assert lag == wet.latency()
+        let dry = [0.0f64; 212]
+        let level = [0.0f64; 212]
+        for i in 0..6000 {
+            let index = i % lag
+            let x = std.f64.sin(0.6 * i.to_f64())
+            let band = 0.3 * std.f64.cos(0.3 * i.to_f64())
+            let drive = if i % 193 < 13 { 0.0 } else { (i % 17).to_f64() }
+            let mix = if i % 400 < 231 { 0.0 } else { (i % 13).to_f64() / 12.0 }
+            let actual = sum.step(x, band, drive, mix)
+            let delta = wet.step(band, drive) - reference.step(band, 0.0)
+            let goal = dry[index] + level[index] * delta
+            assert std.f64.abs(goal - actual) < 1.0e-12
+            if level[index] == 0.0 { assert actual == dry[index] }
+            dry[index] = x
+            level[index] = mix
+        }
+    }
+}
+
+test "band drive: exact null at zero amount and reset in all modes" {
+    for mode in 0..4 {
+        let d = if mode == 3 { BandDrive.offline() } else if mode == 2 { BandDrive.master() } else if mode == 1 { BandDrive.studio() } else { BandDrive.new() }
+        let lag = d.latency()
+        for i in 0..4096 {
+            let x = if i % 2 == 0 { 0.25f64 } else { -0.25 }
+            assert d.step(x, -x, 0.0, 1.0) == (if i >= lag { x } else { 0.0 })
+        }
+        let _ = d.step(1.0, -1.0, 16.0, 0.5)
+        d.clear()
+        for _ in 0..512 {
+            assert d.step(std.f64.NAN, std.f64.INFINITY, std.f64.INFINITY, std.f64.NAN) == 0.0
+        }
+        for i in 0..512 {
+            assert d.step(100.0, 0.25, 8.0, std.f64.NAN) == (if i >= lag { 32.0 } else { 0.0 })
+        }
+    }
+}
+
+test "band drive: cold and cleared start match padded silence including FIR pre-ring" {
+    for mode in 0..4 {
+        let fresh = if mode == 3 { BandDrive.offline() } else if mode == 2 { BandDrive.master() } else if mode == 1 { BandDrive.studio() } else { BandDrive.new() }
+        let pad = if mode == 3 { BandDrive.offline() } else if mode == 2 { BandDrive.master() } else if mode == 1 { BandDrive.studio() } else { BandDrive.new() }
+        for pass in 0..2 {
+            if pass == 1 { fresh.clear(); pad.clear() }
+            for _ in 0..256 { let _ = pad.step(0.0, 0.0, 16.0, 0.9) }
+            for i in 0..512 {
+                let x: f64 = if i == 0 { 0.5 } else { 0.0 }
+                assert fresh.step(x, x, 16.0, 0.9) == pad.step(x, x, 16.0, 0.9)
+            }
+        }
+    }
+}

@@ -1,0 +1,23 @@
+namespace orng.sound
+
+test "sync bank: restart either direction with only two legal harmonics" {
+    let bank = Bank.sync_saw(1.5)?
+    let rate = Rate.new(48000)?
+    let voice = PartialOsc.new(0.0)
+    // At a 9 kHz master the third harmonic would fold onto 21 kHz.
+    // The 3:2 reset leaves only the first two cosine terms in band.
+    for hz in [9000.0f64, -9000.0] {
+        voice.reset(0.123)
+        for i in 0..257 {
+            let t = std.f64.TAU*(0.123+hz*(i%16).to_f64()/48000.0)
+            let ideal = std.f64.sqrt(3.0)/std.f64.PI*(0.5*std.f64.cos(2.0*t)-std.f64.cos(t))
+            assert std.f64.abs(voice.table(rate,hz,bank)-ideal) < 1.0e-12
+        }
+    }
+}
+
+test "sync bank: invalid ratios refuse construction" {
+    for ratio in [0.99f64,16.01,std.f64.NAN,std.f64.INFINITY] {
+        assert (try Bank.sync_saw(ratio)) is .Err(.Coefficient)
+    }
+}

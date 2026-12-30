@@ -1,0 +1,133 @@
+namespace orng.sound
+
+/// Stereo wet return. Eight delay lines, orthogonal scattering and a
+/// frequency-dependent loss per round trip. Hold shuts the inputs and
+/// removes loss. No global clock, dry path, predelay or hidden limiter.
+pub struct Chamber {
+    priv clock: Rate
+    priv memory: Vec<f64>
+    priv size: [u64; 8]
+    priv at: [u64; 8]
+    priv gain: [f64; 8]
+    priv tone: [f64; 8]
+    priv seconds: f64
+    priv color: f64
+    priv pole: f64
+    priv coupling: f64
+    priv held: bool
+}
+
+/// Incommensurate target times, rounded independently to the current clock.
+priv fn lengths(rate: Rate) -> [u64; 8] {
+    let ms = [17.23f64, 19.49, 23.17, 26.59, 29.87, 32.63, 37.21, 41.39]
+    let sizes = [0u64; 8]
+    for j in 0..8 { sizes[j] = frames(rate, ms[j]) }
+    sizes
+}
+
+/// Control thread. Allocation is under a third of a second of mono f64.
+pub fn Chamber.new(rate: Rate, seconds: f64, damping: f64) -> Chamber {
+    let size = lengths(rate)
+    let capacity = 0u64
+    for j in 0..8 { capacity += size[j] }
+    let room = Chamber {
+        clock: rate, size, memory: Vec.filled(capacity, 0.0),
+        at: [0; 8], gain: [0.0; 8], tone: [0.0; 8],
+        seconds: 1.5, color: 0.0, pole: 0.0, coupling: 0.0, held: false
+    }
+    room.decay(seconds, damping)
+    room
+}
+
+/// Low-frequency T60 from 0.1 to 30 s. Zero damping gives a flat
+/// feedback path. Match the 4 kHz one-pole loss of the 48 kHz design at
+/// every clock. At 48 kHz full damping uses a 1 kHz pole.
+pub fn Chamber.decay(mut c: Chamber, seconds: f64, damping: f64) {
+    c.seconds = bounded(seconds, 0.1, 30.0, c.seconds)
+    c.color = bounded(damping, 0.0, 1.0, c.color)
+    let fs = c.clock.hz().to_f64()
+    // |H|^-2 = 1 + 4 p sin²(pi f / fs) / (1-p)². Solve for the new
+    // pole using the smaller root, rationalized for nearly dry filters.
+    let p = c.color * std.f64.exp(-std.f64.TAU * 1000.0 / 48000.0)
+    let ratio = std.f64.sin(std.f64.PI / 12.0) / std.f64.sin(std.f64.PI * 4000.0 / fs)
+    let k = p * ratio * ratio / ((1.0 - p) * (1.0 - p))
+    c.pole = (2.0 * k) / (2.0 * k + 1.0 + std.f64.sqrt(1.0 + 4.0 * k))
+    c.coupling = std.f64.sqrt(c.pole * (1.0 - c.pole))
+    for j in 0..8 {
+        c.gain[j] = std.f64.exp(-6.907755278982137 * c.size[j].to_f64() / (fs * c.seconds))
+    }
+}
+
+/// Reallocate off the audio thread. Preserve decay and damping, release
+/// hold, and discard all previous delay history.
+pub fn Chamber.prepare(mut c: Chamber, rate: Rate) {
+    let fresh = Chamber.new(rate, c.seconds, c.color)
+    c.memory = move fresh.memory
+    c.clock = rate
+    c.size = fresh.size
+    c.gain = fresh.gain
+    c.pole = fresh.pole
+    c.coupling = fresh.coupling
+    c.at = [0; 8]
+    c.tone = [0.0; 8]
+    c.held = false
+}
+
+pub fn Chamber.clear(mut c: Chamber) {
+    for i in 0..c.memory.len() { c.memory[i] = 0.0 }
+    c.at = [0; 8]
+    c.tone = [0.0; 8]
+    c.held = false
+}
+
+pub fn Chamber.hold(mut c: Chamber, enabled: bool) { c.held = enabled }
+
+priv const NORM: f64 = 0.3535533905932738
+
+/// Three orthogonal butterfly stages, normalized at the end.
+priv fn scatter(mut x: [f64; 8]) {
+    for gap in [1u64, 2, 4] {
+        for j in 0..8 {
+            if (j & gap) == 0 {
+                let a = x[j]
+                let b = x[j + gap]
+                x[j] = a + b
+                x[j + gap] = a - b
+            }
+        }
+    }
+    for j in 0..8 { x[j] *= NORM }
+}
+
+/// Feed a stereo send. Input bounds +/-32. Mute nonfinite channels independently.
+pub fn Chamber.step(mut c: Chamber, left: f64, right: f64) -> (f64, f64) {
+    let l = if c.held { 0.0 } else { bounded(left, -32.0, 32.0, 0.0) }
+    let r = if c.held { 0.0 } else { bounded(right, -32.0, 32.0, 0.0) }
+    let a = [0.0f64; 8]
+    let base = 0u64
+    let out_l = 0.0
+    let out_r = 0.0
+    for j in 0..8 {
+        let v = c.memory[base + c.at[j]]
+        out_l += if (j & 1) == 0 { v } else { -v }
+        out_r += if (j & 2) == 0 { v } else { -v }
+        // During hold the pole is out of circuit. Do not seed it with a
+        // full-amplitude frozen tap that would replay a second time on thaw.
+        // [1-p, sqrt(p(1-p)); sqrt(p(1-p)), p] is a projection.
+        // The second coordinate stores energy, not the previous output.
+        // Changing damping cannot turn an old peak into extra loop energy.
+        let filtered = (1.0 - c.pole) * v + c.coupling * c.tone[j]
+        c.tone[j] = if c.held { 0.0 } else { flush(c.coupling * v + c.pole * c.tone[j]) }
+        a[j] = if c.held { v } else { filtered * c.gain[j] }
+        base += c.size[j]
+    }
+    scatter(mut a)
+    base = 0
+    for j in 0..8 {
+        let send = if j < 4 { l + r } else { l - r }
+        c.memory[base + c.at[j]] = flush(a[j] + send * NORM)
+        c.at[j] = (c.at[j] + 1) % c.size[j]
+        base += c.size[j]
+    }
+    (out_l * NORM, out_r * NORM)
+}

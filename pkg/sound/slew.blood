@@ -1,0 +1,82 @@
+namespace orng.sound
+
+/// Constant slope for dense edits. Give the value in the domain you want
+/// to constrain, e.g. log2 Hz for octaves per second or dB for dB/s.
+/// Rounds to f64 on output. Carries fractional movement between steps.
+@derive(Copy)
+pub struct Slew { priv current: f64, priv rest: f64, priv clock: f64 }
+
+/// Bound finite values to ±1e12. Start at zero for invalid input.
+pub fn Slew.new(value: f64) -> Slew {
+    Slew { current: bounded(value, -1.0e12, 1.0e12, 0.0), rest: 0.0, clock: 1.0 }
+}
+
+pub fn Slew.value(s: Slew) -> f64 { s.current }
+
+/// Set a new origin on recall. Ignore nonfinite values.
+pub fn Slew.snap(mut s: Slew, value: f64) {
+    if std.f64.is_finite(value) { s = Slew.new(value) }
+}
+
+/// Move up to rise or fall units per second toward the latest target.
+/// An invalid target, or a nonpositive or nonfinite speed in the selected
+/// direction, freezes the state. Speeds above 1e18 clamp to 1e18.
+/// Pass the new clock directly. A target reached at f64 precision settles.
+pub fn Slew.step(mut s: Slew, rate: Rate, target: f64, rise: f64, fall: f64) -> f64 {
+    if !std.f64.is_finite(target) { return s.current }
+    let goal = std.f64.clamp(target, -1.0e12, 1.0e12)
+    if goal == s.current { s.rest = 0.0; return goal }
+    let up = goal > s.current
+    let speed = bounded(if up { rise } else { fall }, 0.0, 1.0e18, 0.0)
+    if speed == 0.0 { return s.current }
+    let fs = rate.hz().to_f64()
+    let amount = if up { speed } else { -speed }
+    // Account in value*Hz units. A one-second move of one unit at
+    // 48 kHz now adds 1 exactly 48000 times, even across zero.
+    let carry = if s.clock == fs { s.rest } else { s.rest * fs / s.clock }
+    s.clock = fs
+    let next = s.current + (amount + carry) / fs
+    // Close to zero the rounded quotient can swamp the result. Recenter
+    // once using the part of the move we did not actually make.
+    if std.f64.abs(next) < 0.5 * std.f64.abs(s.current) {
+        let (miss, tail) = unpaid(s.current, next, fs, amount, carry)
+        next += (miss + tail) / fs
+    }
+    let (miss, tail) = unpaid(s.current, next, fs, amount, carry)
+    s.rest = miss + tail
+    if miss != 0.0 || tail != 0.0 {
+        let positive = s.rest > 0.0
+        let bits = next.to_bits()
+        let near = if next == 0.0 { std.f64.copysign(std.f64.from_bits(1), s.rest) }
+            else if positive == (next > 0.0) { std.f64.from_bits(bits + 1) }
+            else { std.f64.from_bits(bits - 1) }
+        // Compare in scaled units so even half of a subnormal counts.
+        let gap = near - next
+        let beyond = std.f64.fma(-gap, fs, 2.0 * miss) + 2.0 * tail
+        if (if positive { beyond > 0.0 } else { beyond < 0.0 }) ||
+            (beyond == 0.0 && bits % 2 == 1) {
+            next = near
+            s.rest = std.f64.fma(-gap, fs, miss) + tail
+        }
+    }
+    if (up && next >= goal) || (!up && next <= goal) {
+        s.current = goal
+        s.rest = 0.0
+    } else { s.current = next }
+    s.current
+}
+
+priv fn unpaid(before: f64, after: f64, fs: f64, amount: f64, carry: f64) -> (f64, f64) {
+    let delta = after - before
+    let offset = delta - after
+    let lost = (after - (delta - offset)) - (before + offset)
+    let rest = std.f64.fma(-delta, fs, amount)
+    // Keep the sign of the last bit when x is exactly half a step.
+    let scaled = -lost * fs
+    let x = rest + scaled
+    let part = x - rest
+    let small = (rest - (x - part)) + (scaled - part) + std.f64.fma(-lost, fs, -scaled)
+    let total = x + carry
+    let add = total - x
+    (total, (x - (total - add)) + (carry - add) + small)
+}

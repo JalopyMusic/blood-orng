@@ -1,0 +1,137 @@
+namespace orng.sound
+
+test "drive: latency, dry impulse symmetry, unity gain and reset" {
+    for quality in 0..4 {
+        let d = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        let lag = d.latency()
+        assert lag == (if quality == 0 { 108 } else if quality == 1 { 116 } else { 212 })
+        let ir = [0.0f64; 512]
+        let sum = 0.0
+        for i in 0..512 {
+            ir[i] = d.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+            sum += ir[i]
+        }
+        assert std.f64.abs(sum - 1.0) < 1.0e-10
+        assert ir[lag] > (if quality >= 2 { 0.93 } else { 0.95 })
+        for i in 0..lag { assert std.f64.abs(ir[i] - ir[2 * lag - i]) < 1.0e-12 }
+        let _ = d.step(1.0, 16.0)
+        d.clear()
+        for _ in 0..512 { assert d.step(std.f64.NAN, std.f64.INFINITY) == 0.0 }
+    }
+}
+
+test "drive: 20 kHz at 44.1 kHz, gain within 0.01 dB after latency compensation" {
+    for quality in 0..4 {
+        let d = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        let lag = d.latency()
+        let sum = 0.0
+        let quadrature = 0.0
+        for i in 0..882 {
+            let t = std.f64.TAU * 200.0 / 441.0
+            let y = d.step(std.f64.cos(t * i.to_f64()), 0.0)
+            if i >= 441 {
+                let p = (i - lag).to_f64() * t
+                sum += y * std.f64.cos(p)
+                quadrature += y * std.f64.sin(p)
+            }
+        }
+        assert std.f64.abs(sum / 220.5 - 1.0) < 0.001
+        assert std.f64.abs(quadrature) < 1.0e-8
+    }
+}
+
+test "drive: an amount change travels with the input" {
+    for quality in 0..4 {
+        let d = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        let mid = 661 + d.latency()
+        let observed = 0.0
+        for i in 0..950 {
+            let p = std.f64.clamp((i.to_f64() - 440.0) / 442.0, 0.0, 1.0)
+            let y = d.step(0.1, 2.0 - 2.0 * std.f64.cos(std.f64.PI * p))
+            if i == mid { observed = y }
+        }
+        assert std.f64.abs(observed - std.f64.tanh(0.2) / std.f64.tanh(2.0)) < 0.001
+    }
+}
+
+test "drive: first amount primes the whole interpolator" {
+    for quality in 0..4 {
+        let d = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        let warm = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        for _ in 0..512 { let _ = warm.step(0.0, 16.0) }
+        for i in 0..512 {
+            let x = if i == 0 { 1.0 } else { 0.0 }
+            assert d.step(x, 16.0) == warm.step(x, 16.0)
+        }
+    }
+}
+
+test "drive: automation centroid has the same delay as the signal" {
+    for quality in 0..4 {
+        let d = if quality == 0 { Drive.new() } else if quality == 1 { Drive.studio() } else if quality == 2 { Drive.master() } else { Drive.offline() }
+        let sum = 0.0
+        let moment = 0.0
+        for i in 0..1200 {
+            let y = d.step(0.125, if i == 590 { 16.0 } else { 0.0 })
+            if i > 465 {
+                sum += y - 0.125
+                moment += (y - 0.125) * (i.to_f64() - 590.0)
+            }
+        }
+        assert sum > 0.8
+        assert std.f64.abs(moment / sum - d.latency().to_f64()) < 0.001
+    }
+}
+
+test "drive: narrow transition rejects the first folded bin above Nyquist" {
+    let d = Drive.master()
+    let phase = std.f64.TAU / 4096.0
+    let fund = 0.0
+    let sine = 0.0
+    let cosine = 0.0
+    for i in 0..8192 {
+        let x = std.f64.sin(phase * ((i * 683)%4096).to_f64())
+        let y = d.step(x, 8.0)
+        if i >= 4096 {
+            let t = phase * ((i - d.latency())%4096).to_f64()
+            fund += y * std.f64.sin(683.0*t)
+            sine += y * std.f64.sin(2047.0*t)
+            cosine += y * std.f64.cos(2047.0*t)
+        }
+    }
+    assert fund > 2000.0
+    assert (sine*sine + cosine*cosine) < 1.0e-11 * fund * fund
+}
+
+test "drive: protect the zero crossings of a 16 over 37 cosine at high drive" {
+    for peak in [2.0f64, 8.0, 32.0] {
+        let d = Drive.offline()
+        let band = BandDrive.offline()
+        let a = [0.0f64; 37]
+        let b = [0.0f64; 37]
+        for i in 0..(37*16) {
+            let t = std.f64.TAU*((i*16)%37).to_f64()/37.0
+            let x = peak*std.f64.cos(t)
+            let j = (i+37*6-d.latency())%37
+            a[j] = d.step(x,16.0)
+            b[j] = band.step(x,x,16.0,1.0)
+        }
+        for samples in [a,b] {
+            let s = 0.0
+            let c = 0.0
+            for j in 0..37 {
+                let t = std.f64.TAU*((j*16)%37).to_f64()/37.0
+                s += samples[j]*std.f64.sin(t)/18.5
+                c += samples[j]*std.f64.cos(t)/18.5
+            }
+            let error = 0.0
+            for j in 0..37 {
+                let t = std.f64.TAU*((j*16)%37).to_f64()/37.0
+                let v = samples[j] - c*std.f64.cos(t) - s*std.f64.sin(t)
+                error += v*v
+            }
+            assert c > 1.2 && std.f64.abs(s) < 1.0e-8
+            assert error/(18.5*c*c) < 1.0e-12
+        }
+    }
+}

@@ -1,0 +1,80 @@
+namespace orng.sound
+
+test "chamber: freeze does not charge the damping pole on release" {
+    let c = Chamber.new(Rate.new(96000)?, 1.0, 1.0)
+    let lag = 1654u64
+    for i in 0..(2 * lag + 2) {
+        if i == 1 { c.hold(true) }
+        if i == lag + 1 { c.hold(false) }
+        let (l, r) = c.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        if i == 2 * lag { assert std.f64.abs(l) > 0.04 }
+        if i == 2 * lag + 1 { assert l == 0.0 && r == 0.0 }
+    }
+}
+
+test "chamber: hold rejects new sends, clear discards every line" {
+    let rate = Rate.new(44100)?
+    let a = Chamber.new(rate, 1.0, 0.4)
+    let b = Chamber.new(rate, 1.0, 0.4)
+    for i in 0..44100 {
+        if i == 4000 {
+            a.hold(true)
+            b.hold(true)
+        }
+        let x = if i == 0 { 0.75 } else { 0.0 }
+        let (l, r) = a.step(x, 0.0)
+        let (z, t) = b.step(x, if i >= 4000 { 1.0 } else { 0.0 })
+        assert l == z && r == t
+    }
+    a.clear()
+    for _ in 0..44100 {
+        let (l, r) = a.step(std.f64.NAN, std.f64.INFINITY)
+        assert l == 0.0 && r == 0.0
+    }
+}
+
+test "chamber: same damping colour for a 4 kHz burst across playback rates" {
+    let lo = 0.0
+    let hi = -1000.0
+    for hz in [44100u32, 96000, 192000, 384000] {
+        let c = Chamber.new(Rate.new(hz)?, 1.0, 0.5)
+        let early = 0.0
+        let late = 0.0
+        for i in 0..(hz.to_u64() * 6 / 10) {
+            let t = i.to_f64() / hz.to_f64()
+            let x = if t < 0.02 {
+                std.f64.sin(std.f64.TAU * 4000.0 * t) * (0.5 - 0.5 * std.f64.cos(std.f64.TAU * 50.0 * t))
+            } else { 0.0 }
+            let (l, r) = c.step(x, 0.0)
+            if t < 0.1 { early += l*l + r*r }
+            if t >= 0.5 { late += l*l + r*r }
+        }
+        let db = 10.0 * std.f64.log10(late / early)
+        lo = std.f64.min(lo, db)
+        hi = std.f64.max(hi, db)
+    }
+    assert hi - lo < 2.0
+}
+
+test "chamber: first line stereo projection and gain" {
+    let c = Chamber.new(Rate.new(8000)?, 1.0, 0.5)
+    for i in 0..139 {
+        let (l, r) = c.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        let expected = if i == 138 { 0.125 } else { 0.0 }
+        assert std.f64.abs(l - expected) < 1.0e-12
+        assert std.f64.abs(r - expected) < 1.0e-12
+    }
+}
+
+test "chamber: a frozen impulse neither fades nor grows after twelve seconds" {
+    let c = Chamber.new(Rate.new(8000)?, 1.0, 0.5)
+    let early = 0.0
+    let late = 0.0
+    for i in 0..96000 {
+        if i == 1 { c.hold(true) }
+        let (l, r) = c.step(if i == 0 { 1.0 } else { 0.0 }, 0.0)
+        if i < 8000 { early += l*l + r*r }
+        if i >= 88000 { late += l*l + r*r }
+    }
+    assert early > 0.1 && late > early * 0.5 && late < early * 2.0
+}

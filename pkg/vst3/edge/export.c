@@ -15,12 +15,18 @@ static int ready;
 enum { MAX_CONTROLS=32, PRIVATE_WORDS=256, MIN_POINTS=4096, WORDS=259 };
 static Param controls[MAX_CONTROLS];
 static I control_count,bypass_slot;
+#if ORNG_GESTURE
+static I knob,knobs; // the editor needs exactly one continuous control
+#endif
 
 static void describe(void){
     if(!orng_describe((Byte *)&desc,sizeof desc) || desc.kind==2)return;
     control_count=orng_controls((Byte *)controls,sizeof controls);
     if(control_count<2 || control_count>MAX_CONTROLS)return;
     bypass_slot=-1;
+#if ORNG_GESTURE
+    for(I i=0;i<control_count;i++)if(!controls[i].steps){knob=i;knobs++;}
+#endif
     for(I i=0;i<control_count;i++){
         if(controls[i].flags&65536){
             if(bypass_slot>=0)return;
@@ -47,6 +53,15 @@ typedef struct { uint64_t serial; double values[MAX_CONTROLS]; } Preset;
 typedef struct { Preset slots[3]; I front,back; _Atomic I middle; } Mailbox;
 struct Unit {
     Face main,audio,context,mapping;
+#if ORNG_GESTURE
+    void *handler;
+    void *next;          // replaces handler once the running edit has ended
+    struct Panel *panel; // borrowed; the view owns a controller reference
+    bool swap,calling;   // next is waiting; a host edit call is running
+#endif
+#if ORNG_MEMORY
+    uint64_t memory;     // the plug-in's own Blood value, alive while active
+#endif
     _Atomic U refs;
     int initialized,rendered,enabled[2][2],keyed;
     Layout layout,key_layout;
@@ -62,10 +77,22 @@ struct Unit {
 
 static Unit *unit(void *p){return ((Face *)p)->unit;}
 static U retain(void *p){return atomic_fetch_add(&unit(p)->refs,1)+1;}
+#if ORNG_GESTURE
+static void reap(Unit *);
+#endif
 static U release(void *p){
     Unit *u=unit(p);
+#if ORNG_GESTURE
+    reap(u); // a view waiting for the main thread may hold the other reference
+#endif
     U n=atomic_fetch_sub(&u->refs,1)-1;
     if(!n){
+#if ORNG_GESTURE
+        if(u->handler)VT(Unknown,u->handler)->release(u->handler);
+#endif
+#if ORNG_MEMORY
+        if(u->memory)orng_close(u->memory);
+#endif
         free(u->io);free(u);
     }
     return n;
@@ -86,7 +113,14 @@ static I init(void *p,void *host){
     if(unit(p)->initialized)return NO;
     unit(p)->initialized=1;return OK;
 }
+#if ORNG_GESTURE
+static I retire(Unit *);
+static void redraw(Unit *);
+#endif
 static I term(void *p){
+#if ORNG_GESTURE
+    if(unit(p)->main.vt==&controller)return retire(unit(p));
+#endif
     unit(p)->initialized=0;return OK;
 }
 static I controller_id(void *p,Byte *id){
@@ -114,13 +148,20 @@ static I activate(void *p,I media,I dir,I i,Byte on){
     if(i==1){unit(p)->keyed=on;return OK;}
     unit(p)->enabled[media][dir]=on;return OK;
 }
+static void rest(Unit *u){
+    u->rendered=0;
+    memset(u->state+control_count+1,0,sizeof(double)*PRIVATE_WORDS);
+    u->state[control_count]=u->state[bypass_slot]>=0.5;
+}
+// Main thread, between setup and processing. The only place that may allocate
+// the plug-in's own memory.
 static I active(void *p,Byte on){
     Unit *u=unit(p);
-    if(!on){
-        u->rendered=0;
-        memset(u->state+control_count+1,0,sizeof(double)*PRIVATE_WORDS);
-        u->state[control_count]=u->state[bypass_slot]>=0.5;
-    }
+    if(!on)rest(u);
+#if ORNG_MEMORY
+    if(u->memory){orng_close(u->memory);u->memory=0;}
+    if(on && !(u->memory=orng_open(u->setup.rate)))return NO;
+#endif
     return OK;
 }
 
@@ -181,6 +222,9 @@ static I transfer(void *p,void *s,int save){
         memcpy(u->restored.values,values,control_count*sizeof(double));
         post(&u->pending,values,++u->restored.serial);
         if(u->main.vt==&controller)apply_pending(u);
+#if ORNG_GESTURE
+        redraw(u);
+#endif
     }
     return OK;
 }
@@ -204,7 +248,11 @@ static U latency(void *p){
     (void)p;return 0;
 }
 static U tail(void *p){
+#if ORNG_TAIL
+    return orng_tail(unit(p)->setup.rate);
+#else
     return desc.kind==1?(U)ceil(unit(p)->setup.rate*0.15):0;
+#endif
 }
 static I setup(void *p,Setup *s){
     if(!s || supports(p,s->bits) || s->max<1 || s->max>1048576 ||
@@ -221,7 +269,17 @@ static I setup(void *p,Setup *s){
     u->notes=u->points+slots;u->note_capacity=notes;
     return OK;
 }
-static I start(void *p,Byte on){return active(p,on);}
+// The audio thread may call this. Forget the sound, keep the memory.
+static I start(void *p,Byte on){
+    Unit *u=unit(p);
+    if(!on){
+        rest(u);
+#if ORNG_MEMORY
+        if(u->memory)orng_clear(u->memory);
+#endif
+    }
+    return OK;
+}
 static I process(void *p,Block *d){
     Unit *u=unit(p);
     if(!d || d->n<0 || d->n>u->setup.max || d->ni<0 || d->no<0)return INVALID;
@@ -289,8 +347,13 @@ static I process(void *p,Block *d){
     }
     apply_pending(u);
     double before=u->state[control_count];
+#if ORNG_MEMORY
+    if(!orng_process_held(u->memory,u->state+control_count,PRIVATE_WORDS+1,u->io,2*n,u->setup.rate,
+                          u->state,control_count,lanes,3*control_count,u->points,used,u->notes,nn))return NO;
+#else
     if(!orng_process_many(u->state+control_count,PRIVATE_WORDS+1,u->io,2*n,u->setup.rate,
                           u->state,control_count,lanes,3*control_count,u->points,used,u->notes,nn))return NO;
+#endif
     publish(u);
     if(n)u->rendered=1;
     else if(u->rendered)u->state[control_count]=before;
@@ -349,11 +412,18 @@ static double get(void *p,U id){I j=slot(id);return j<0?0:unit(p)->state[j];}
 static I set(void *p,U id,double v){
     I j=slot(id);
     if(j<0 || !(v>=0 && v<=1))return INVALID;
-    unit(p)->state[j]=controls[j].steps?(v>=0.5):v;publish(unit(p));return OK;
+    unit(p)->state[j]=controls[j].steps?(v>=0.5):v;publish(unit(p));
+#if ORNG_GESTURE
+    redraw(unit(p));
+#endif
+    return OK;
 }
-// Host controls. A custom editor would bind the handler and create its view here.
+#if ORNG_GESTURE
+#include "view.h"
+#else // The host draws the controls.
 static I handler(void *p,void *h){(void)p;(void)h;return OK;}
 static void *view(void *p,const char *name){(void)p;(void)name;return NULL;}
+#endif
 static I no_state(void *p,void *s){(void)p;(void)s;return UNIMPL;}
 static const Component component={query,retain,release,init,term,controller_id,mode,count,bus,route,activate,active,load,save};
 static const Processor processor={query,retain,release,layout,arrangement,supports,latency,setup,start,process,tail};

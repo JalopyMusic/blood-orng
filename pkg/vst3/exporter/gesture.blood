@@ -1,0 +1,97 @@
+namespace orng.vst3
+
+/// One knob's drag. Zero once per view. Never put it in a preset or packet.
+@repr(C) @derive(Copy)
+pub struct Dial {
+    pub value: f64 = 0.0  // last value requested
+    priv start: f64 = 0.0 // Escape goes back here
+    priv base: f64 = 0.0  // value when the pointer was at anchor
+    priv anchor: i32 = 0
+    priv dragging: u32 = 0
+    pub key: i32 = 0      // last key asked about, as an IPlugView virtual key
+}
+
+pub fn Dial.new() -> Dial { Dial {} }
+
+// Events below zero come from the native child, with x and y in points.
+// Events above zero are unmodified IPlugView virtual keys. Match edge/child.h.
+pub const PRESS: i32 = -1     // after your hit test
+pub const DRAG: i32 = -2
+pub const RELEASE: i32 = -3
+pub const CANCEL: i32 = -4    // lost focus or removal
+pub const REFUSED: i32 = -5   // the host refused the edit
+pub const CHARACTER: i32 = -6 // one unmodified Cocoa character in x
+priv const ESCAPE: i32 = 6
+
+/// Return the requested host calls in order: 1 begin, 2 perform(value), 4 end.
+/// 8 consumes the event without a call. 0 leaves it to the host.
+/// `current` is the host's value. A drag reads it at the press only: from there
+/// to the end the hand owns the knob, whatever echo or automation arrives.
+pub fn gesture(mut dial: Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    let dragging = dial.dragging != 0
+    if event == RELEASE || event == CANCEL || event == REFUSED {
+        dial.dragging = 0
+        return if dragging && event != REFUSED { 4 } else { 0 }
+    }
+    if !unit(current) { return 0 }
+    let action = if event == CHARACTER { cocoa_key(x) } else { event }
+    if event == CHARACTER || event > 0 { dial.key = action }
+    if dragging { return steer(mut dial, action, y, current) }
+    if action == PRESS {
+        dial.value = current
+        dial.start = current
+        dial.base = current
+        dial.anchor = y
+        dial.dragging = 1
+        return 1
+    }
+    dial.value = match action {
+        9 => 1.0
+        10 => 0.0
+        12 | 13 => (current + 0.01).min(1.0)
+        11 | 14 => (current - 0.01).max(0.0)
+        _ => { return 0 }
+    }
+    if dial.value == current { 8 } else { 7 }
+}
+
+// 200 points of travel cover the whole range.
+priv fn steer(mut dial: Dial, action: i32, y: i32, current: f64) -> u32 {
+    match action {
+        DRAG => {
+            let travel = (dial.anchor.to_f64() - y.to_f64()) / 200.0
+            let next = (dial.base + travel).max(0.0).min(1.0)
+            if next == dial.value { return 8 }
+            dial.value = next
+            2
+        }
+        PRESS => { // The release was lost. Keep the one open edit.
+            dial.base = dial.value
+            dial.anchor = y
+            8
+        }
+        ESCAPE => {
+            let there = dial.value == dial.start && current == dial.start
+            dial.dragging = 0
+            if there { return 4 }
+            dial.value = dial.start
+            6
+        }
+        9 | 10 | 11 | 12 | 13 | 14 => 8 // The hand owns the knob.
+        _ => 0
+    }
+}
+
+// charactersIgnoringModifiers to IPlugView virtual keys.
+priv fn cocoa_key(character: i32) -> i32 {
+    match character {
+        27 => ESCAPE      // Escape
+        0xf72b => 9  // End
+        0xf729 => 10 // Home
+        0xf702 => 11 // Left
+        0xf700 => 12 // Up
+        0xf703 => 13 // Right
+        0xf701 => 14 // Down
+        _ => 0
+    }
+}

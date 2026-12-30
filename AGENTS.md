@@ -8,4 +8,8 @@ Read [README.md](README.md) and `blood guide style`. Use the whole Blood 0.0.28 
 4. Rebuild with `sh build.sh`. Check that the saved controls survive a fresh process at 96 kHz. The first knob is set to 25% and the second, when present, to 75%. This comparison is independent of the gain curve. Report a recall failure separately from a change in expected sound.
 5. For a DSP test run `sh build.sh --test`. It checks the samples in `check/sound.blood` after the build. Set the expected values from the intended DSP. For a negative control in a spare copy of Dual Gain, route Right through `p[0]`. The regular build should pass and the optional test should flag the first Left edit. Repeat with the correct mapping.
 
+6. For memory beyond 256 numbers follow `examples/stairwell/main.blood`: allocate in `orng_open`, never in the callback. For a window follow `examples/glint`. After editing `pkg/vst3/edge` or either example, run `sh examples/listen.sh` and, on a Mac, `sh tests/window/run.sh` with an absolute path to a new folder.
+
+7. For a change to this repository read [CONTRIBUTING.md](CONTRIBUTING.md) and run `sh check.sh`. Put its real output in the pull request. Say what you did not run.
+
 Only run trusted bundles. Offline tests cover no DAW project or visible editor. Report which platforms and hosts you actually checked. Review every public change for contributor credit, notices and unintended personal paths, logs or generated files. Use synthetic inputs in reports.

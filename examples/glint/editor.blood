@@ -1,0 +1,31 @@
+namespace glint
+
+// One knob in a fixed window. All positions are points from the top left.
+const WIDTH: i32 = 320
+const HEIGHT: i32 = 344
+const CENTER_X: f64 = 160.0
+const CENTER_Y: f64 = 152.0
+
+@export("orng_editor_size")
+pub fn size(mut points: [i32]) -> i32 {
+    if points.len() != 2 { return 0 }
+    points[0] = WIDTH
+    points[1] = HEIGHT
+    1
+}
+
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    if event == orng.vst3.PRESS && !on_knob(x, y) { return 0 }
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}
+
+// The arc and the hand belong to the knob, so a press there turns it too.
+fn on_knob(x: i32, y: i32) -> bool {
+    std.f64.hypot(x.to_f64() - CENTER_X, y.to_f64() - CENTER_Y) <= 116.0
+}
+
+@export("orng_paint")
+pub fn paint(mut rgb: [u32], width: u32, height: u32, value: f64) -> i32 {
+    if draw(mut rgb, width.to_u64(), height.to_u64(), value) { 1 } else { 0 }
+}

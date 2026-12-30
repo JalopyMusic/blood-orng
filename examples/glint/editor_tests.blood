@@ -1,0 +1,51 @@
+namespace glint
+
+test "the fixed window size is stated once" {
+    let points = [0i32; 2]
+    assert size(mut points) == 1 && points == [320, 344]
+    assert size(mut points[..1]) == 0
+}
+
+test "a press must land on the knob, a drag may leave it" {
+    let d = orng.vst3.Dial.new()
+    assert input(mut d, -1, 1, 1, 0.125) == 0
+    assert input(mut d, -1, 160, 300, 0.125) == 0
+    assert input(mut d, -1, std.i32.MIN, std.i32.MAX, 0.125) == 0
+    assert input(mut d, -1, 160, 195, 0.125) == 1
+    assert input(mut d, -2, -900, 45, 0.125) == 2 && d.value == 0.875
+    assert input(mut d, -6, 27, 0, 0.875) == 6 && d.value == 0.125
+    assert input(mut d, -6, 0xf703, 0, 0.125) == 7 && d.value == 0.135
+}
+
+test "the picture follows the value at one and two pixels per point" {
+    for scale in [1u64, 2] {
+        let w = 320 * scale
+        let h = 344 * scale
+        let low: Vec<u32> = [0u32 for _ in 0..w*h]
+        let high = low.clone()
+        assert draw(mut low[..], w, h, 0.25)
+        assert draw(mut high[..], w, h, 0.75)
+        // Noon on the arc is lit only past the middle. The corner never moves.
+        let noon = 44*scale*w + 160*scale
+        assert low[noon] == 0x343952 && high[noon] == 0xffc478
+        assert low[0] == 0x101425 && high[0] == 0x101425
+        // Percentage and moon change. The name below them does not.
+        let changed = [0u64; 3]
+        for i in 0..w*h {
+            if low[i] == high[i] { continue }
+            let y = i / w / scale
+            let part = if y < 266 { 0u64 } else if y < 300 { 1 } else { 2 }
+            changed[part] = changed[part] + 1
+        }
+        assert changed[0] > 1000 && changed[1] > 50 && changed[2] == 0
+    }
+}
+
+test "a wrong buffer or value paints nothing" {
+    let rgb = [7u32; 80]
+    assert paint(mut rgb, 8, 11, 0.5) == 0
+    assert paint(mut rgb, 0, 0, 0.5) == 0
+    assert paint(mut rgb, 8, 10, 2.0) == 0
+    assert paint(mut rgb, 8, 10, std.f64.NAN) == 0
+    assert rgb == [7u32; 80]
+}

@@ -1,0 +1,78 @@
+namespace orng.sound
+
+test "slew: no cumulative drift across slow faders and clock changes" {
+    let s = Slew.new(1.0e11)
+    for hz in [8000u32, 44100, 48000, 96000, 384000] {
+        let r = Rate.new(hz)?
+        for _ in 0..hz.to_u64() { let _ = s.step(r, 1.0e12, 0.125, 0.0) }
+    }
+    assert s.value() == 1.0e11 + 0.625
+}
+
+test "slew: live reversal, recall and one-sided freezes" {
+    let s = Slew.new(std.f64.NAN)
+    let r = Rate.new(48000)?
+    for _ in 0..48 { let _ = s.step(r, 2.0, 500.0, 0.0) }
+    assert s.value() == 0.5
+    for speed in [-2.0f64, 0.0, std.f64.NAN, std.f64.INFINITY] {
+        assert s.step(r, -1.0, 1000.0, speed) == 0.5
+        assert s.step(r, 1.0, speed, 1000.0) == 0.5
+    }
+    assert s.step(r, std.f64.NAN, 48000.0, 48000.0) == 0.5
+    assert s.step(r, -0.125, 0.0, 48000.0) == -0.125
+    s.snap(std.f64.NAN)
+    assert s.value() == -0.125
+    s.snap(1.0e20)
+    assert s.value() == 1.0e12
+    assert s.step(r, -1.0e20, 0.0, std.f64.MAX) == -1.0e12
+}
+
+test "slew: fast irregular automation remains monotone toward each new target" {
+    let s = Slew.new(0.0)
+    let a = Rate.new(8001)?
+    let b = Rate.new(384000)?
+    for i in 0..50000 {
+        let clock = if i % 7 == 0 { a } else { b }
+        let goal = std.f64.sin(i.to_f64()*0.001)
+        let last = s.value()
+        let v = s.step(clock, goal, 400.0, 125.0)
+        assert v >= std.f64.min(last, goal) && v <= std.f64.max(last, goal)
+        assert v - last <= 400.0 / clock.hz().to_f64() + 2.3e-16
+        assert last - v <= 125.0 / clock.hz().to_f64() + 2.3e-16
+    }
+}
+
+test "slew: exact one-second zero crossing and motion beyond a half ulp" {
+    let s = Slew.new(1.0)
+    let r = Rate.new(48000)?
+    for _ in 0..48000 { let _ = s.step(r, -1.0, 2.0, 1.0) }
+    assert s.value() == 0.0
+    let half = 1.0 / 9007199254740992.0
+    s.snap(1.0)
+    let _ = s.step(r, 2.0, 48000.0 * half * half, 1.0)
+    assert s.step(r, 2.0, 48000.0 * half, 1.0) == 1.0 + 2.0 * half
+}
+
+test "slew: an increment smaller than the least subnormal accumulates" {
+    let r = Rate.new(8000)?
+    let s = Slew.new(0.0)
+    let tiny = std.f64.from_bits(1)
+    for _ in 0..8000 { let _ = s.step(r, 1.0, tiny, 1.0) }
+    assert s.value() == tiny
+}
+
+test "slew: round a third once and settle on the third sample" {
+    let r = Rate.new(48000)?
+    let third = 1.0 / 3.0
+    let s = Slew.new(third / 36028797018963968.0)
+    assert s.step(r, 1.0, 16000.0, 1.0) == third
+    s.snap(-1.0)
+    for _ in 0..3 { let _ = s.step(r, 0.0, 16000.0, 1.0) }
+    assert s.value() == 0.0
+    let base = 6.0e11
+    s.snap(base)
+    for _ in 0..25 { let _ = s.step(r, base + 1.0, 0.1171875, 0.0) }
+    assert s.value() == base
+    for _ in 0..50 { let _ = s.step(r, base + 1.0, 0.1171875, 0.0) }
+    assert s.value() == base + 2.0/8192.0
+}

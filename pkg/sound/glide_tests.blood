@@ -1,0 +1,81 @@
+namespace orng.sound
+
+test "glide: repeated edits, mid-glide reversal, bad targets and restore" {
+    let r = Rate.new(48000)?
+    let g = Glide.new(1.0)
+    g.to(r, 5.0, 10.0, .Linear)
+    for _ in 0..120 {
+        g.to(r, 5.0, 10.0, .Linear)
+        let _ = g.step()
+    }
+    assert g.value() == 2.0
+    g.to(r, std.f64.NAN, 0.0, .Smooth)
+    assert g.remaining() == 360
+    g.to(r, -2.0, 10.0, .Octaves)
+    for _ in 0..240 { let _ = g.step() }
+    assert g.value() == 0.0
+    g.snap(3.0)
+    assert g.remaining() == 0
+    assert g.step() == 3.0
+}
+
+test "glide: retain absolute curve position on clock change" {
+    let a = Rate.new(44100)?
+    let b = Rate.new(96000)?
+    for mode in [Curve.EaseIn, .Linear, .EaseOut, .Octaves, .Smooth] {
+        let g = Glide.new(100.0)
+        let h = Glide.new(100.0)
+        g.to(a, 1600.0, 100.0, mode)
+        h.to(b, 1600.0, 100.0, mode)
+        for _ in 0..441 { let _ = g.step() }
+        for _ in 0..960 { let _ = h.step() }
+        g.retime(b)
+        assert g.remaining() == 8640
+        for _ in 0..8640 { assert std.f64.abs(g.step() - h.step()) < 1.0e-8 }
+        assert g.value() == 1600.0
+    }
+}
+
+test "glide: do not repeatedly round fractional frames on clock switches" {
+    let a = Rate.new(48000)?
+    let b = Rate.new(96000)?
+    let g = Glide.new(0.0)
+    g.to(a, 1.0, 1.0, .Linear)
+    for _ in 0..96 {
+        g.retime(b)
+        let _ = g.step()
+        g.retime(a)
+    }
+    assert g.value() == 1.0
+    assert g.remaining() == 0
+}
+
+test "glide: adjacent pitches, re-published zero duration and cancellation" {
+    let r = Rate.new(48000)?
+    let g = Glide.new(440.0)
+    g.to(r, 439.99999999999994, 10.0, .Octaves)
+    g.to(r, 439.99999999999994, std.f64.NAN, .Octaves)
+    assert g.remaining() == 480
+    assert g.step() <= 440.0
+    g.to(r, 100.0, 10.0, .Octaves)
+    let here = g.step()
+    g.to(r, here, 10.0, .Octaves)
+    assert g.step() == here
+    assert g.remaining() == 0
+}
+
+test "glide: two paths to the same half frame round together" {
+    let r = Rate.new(48000)?
+    let a = Glide.new(0.0)
+    a.to(r, 1.0, 0.27, .Linear)
+    let b = a
+    a.retime(Rate.new(32000)?)
+    b.retime(Rate.new(96000)?)
+    for _ in 0..7 { let _ = a.step() }
+    for _ in 0..21 { let _ = b.step() }
+    a.retime(r)
+    b.retime(r)
+    assert a.remaining() == 3
+    assert b.remaining() == 3
+    for _ in 0..3 { assert std.f64.abs(a.step() - b.step()) < 1.0e-14 }
+}

@@ -1,0 +1,70 @@
+#!/bin/sh
+# sh pkg/vst3/edge/bundle.sh PACKAGE BUNDLE_ID NEW_FOLDER
+# Build one plug-in package of this workspace as NEW_FOLDER/PACKAGE.vst3.
+# Run from the workspace root. build.sh and examples/listen.sh check the tools first.
+set -eu
+if test "$#" -ne 3; then
+    echo "Usage: sh pkg/vst3/edge/bundle.sh PACKAGE BUNDLE_ID NEW_FOLDER" >&2
+    exit 2
+fi
+pkg=$1
+bundle_id=$2
+edge=$(dirname "$0")
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) bin=MacOS ;;
+    Linux-x86_64) bin=x86_64-linux ;;
+    *) echo "Use Apple silicon on macOS 15 or later, or x86_64 Linux." >&2; exit 2 ;;
+esac
+stage=$3
+mkdir "$stage"
+dist=$(dirname "$(command -v blood)")
+root="$stage/$pkg.vst3/Contents"
+licenses="$root/Resources/Licenses"
+mkdir -p "$root/$bin" "$licenses/Blood"
+cp LICENSE STEINBERG-LICENSE.txt "$licenses/"
+cp "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.md" "$dist/UNICODE-LICENSE.txt" "$licenses/Blood/"
+chmod 644 "$licenses/"*.txt "$licenses/LICENSE" "$licenses/Blood/"*
+blood build "$pkg" --release --emit staticlib --offline --frozen --db "${ENGINE_DB:-$stage/db}" \
+    --emit-header "$stage/native.h" -o "$stage/engine.a"
+
+# The header lists what the plug-in exports. Turn on only what it asks for.
+has() { grep -q " $1(" "$stage/native.h"; }
+all() { # package needs every one of these, or none
+    for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
+}
+set --
+if has orng_open; then all orng_clear orng_close orng_process_held; set -- "$@" -DORNG_MEMORY=1; fi
+if has orng_tail; then set -- "$@" -DORNG_TAIL=1; fi
+if has orng_gesture; then
+    all orng_editor_size orng_paint
+    if test "$bin" = MacOS; then
+        # Two plug-ins in one host must not register the same Objective-C class.
+        build=$(cat "$stage/engine.a" "$edge/export.c" "$edge/view.h" "$edge/child.h" "$edge/child.m" | shasum -a 256 | cut -c1-16)
+        set -- "$@" -DORNG_GESTURE=1 "-DORNG_CHILD=OrngEditor_${pkg}_$build" "$edge/child.m" -framework AppKit
+    else
+        echo "The window of $pkg needs a Mac so far. Here the host shows its own controls." >&2
+    fi
+fi
+if test "$bin" = x86_64-linux; then
+    clang -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -I"$stage" -I"$edge/../host" "$@" \
+        "$edge/export.c" "$stage/engine.a" -Wl,--exclude-libs,ALL -Wl,-z,defs \
+        -pthread -ldl -lm -o "$root/$bin/$pkg.so"
+    exit
+fi
+clang -std=c11 -O2 -Wall -Wextra -Werror -bundle -I"$stage" -I"$edge/../host" "$@" \
+    "$edge/export.c" "$stage/engine.a" -Wl,-exported_symbol,_bundleEntry \
+    -Wl,-exported_symbol,_bundleExit -Wl,-exported_symbol,_GetPluginFactory \
+    -o "$root/MacOS/$pkg"
+cat > "$root/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>$pkg</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleName</key><string>$pkg</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+PLIST
+codesign --force --sign - "$stage/$pkg.vst3"
+codesign --verify --strict --verbose=2 "$stage/$pkg.vst3"

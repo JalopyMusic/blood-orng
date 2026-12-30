@@ -1,0 +1,125 @@
+namespace orng.sound
+
+@derive(Copy, Eq)
+pub struct SpanError { pub radius: u32 }
+
+/// Phase-aligned bands of one delayed dry sample.
+@derive(Copy)
+pub struct Divided { pub low: f64, pub high: f64, pub dry: f64 }
+
+/// Scale just the low band. Exact delayed dry at unity, including
+/// signed zero. Nonfinite gains select unity, finite gains clamp to ±32.
+pub fn Divided.low_gain(d: Divided, gain: f64) -> f64 {
+    let v = bounded(gain, -32.0, 32.0, 1.0)
+    if v == 1.0 { d.dry } else { std.f64.fma(v, d.low, d.high) }
+}
+
+/// Movable two-way FIR crossover. A symmetric kernel at each output,
+/// with common linear phase for fixed cutoff. No recursive audio state.
+/// Varying the cutoff can generate sidebands and expose pre-ringing.
+pub struct Crossover {
+    priv rate: Rate
+    priv radius: u64
+    priv audio: Vec<f64>
+    priv controls: Vec<f64>
+    priv taps: Vec<f64>
+    priv window: Vec<f64>
+    priv head: u64
+    priv edit: u64
+    priv previous: f64
+    priv tuned: f64
+    priv scale: f64
+}
+
+/// Choose 16..4096 frames of latency. Larger radii allow narrower
+/// transitions and lower split frequencies. Allocate before rendering.
+/// Large radii at high rates can exceed real time even for a single voice.
+pub fn Crossover.new(rate: Rate, radius: u32) -> Crossover fails { SpanError } {
+    if radius < 16 || radius > 4096 { fail SpanError { radius } }
+    let r = radius.to_u64()
+    let w: Vec<f64> = Vec.filled(r+1, 0.0)
+    for j in 1..(r+1) {
+        let x = std.f64.PI * j.to_f64()
+        let t = x / r.to_f64()
+        w[j] = (0.35875 + 0.48829 * std.f64.cos(t) + 0.14128 * std.f64.cos(2.0*t) +
+            0.01168 * std.f64.cos(3.0*t)) / x
+    }
+    Crossover {
+        rate, radius: r, audio: Vec.filled(4*r+2, 0.0), controls: Vec.filled(r, 0.0),
+        taps: Vec.filled(r+1, 0.0), window: move w, head: 0, edit: 0,
+        previous: 1000.0, tuned: 0.0, scale: 1.0
+    }
+}
+
+pub fn Crossover.latency(f: Crossover) -> u64 { f.radius }
+
+/// Allow space for the window transition at both ends. For an 80 Hz
+/// split at 48 kHz use at least 1200 frames. Step clamps to this range.
+pub fn Crossover.range(f: Crossover) -> (f64, f64) {
+    let fs = f.rate.hz().to_f64()
+    let margin = 2.0 * fs / f.radius.to_f64()
+    (margin, fs*0.5 - margin)
+}
+
+/// Drop the previous rate's history and pending edits. No resizing.
+pub fn Crossover.prepare(mut f: Crossover, rate: Rate) {
+    f.rate = rate
+    f.clear()
+}
+
+pub fn Crossover.clear(mut f: Crossover) {
+    for i in 0..f.audio.len() { f.audio[i] = 0.0 }
+    f.head = 0
+    f.edit = 0
+    f.previous = 1000.0
+    f.tuned = 0.0
+}
+
+priv fn tune_split(mut f: Crossover, hz: f64) {
+    f.tuned = hz
+    let frequency = hz / f.rate.hz().to_f64()
+    let (s, c) = std.f64.sin_cos(std.f64.TAU * frequency)
+    let sn = s
+    let cs = c
+    f.taps[0] = 2.0 * frequency
+    let total = f.taps[0]
+    for j in 1..(f.radius+1) {
+        let v = f.window[j] * sn
+        f.taps[j] = v
+        total += 2.0 * v
+        let next = sn*c + cs*s
+        cs = cs*c - sn*s
+        sn = next
+    }
+    f.scale = 1.0 / total
+}
+
+/// Delay cutoff with the input. The first edit primes the history.
+/// Ignore nonfinite controls (initially 1 kHz), mute nonfinite input.
+/// Bound finite audio to ±1e150 for arithmetic headroom even in cascades.
+/// O(radius) per sample, including when every frame changes frequency.
+pub fn Crossover.step(mut f: Crossover, input: f64, hz: f64) -> Divided {
+    let (lo, hi) = f.range()
+    let requested = std.f64.clamp(bounded(hz, lo, hi, f.previous), lo, hi)
+    if f.tuned == 0.0 {
+        for i in 0..f.radius { f.controls[i] = requested }
+    }
+    let now = f.controls[f.edit]
+    f.controls[f.edit] = requested
+    f.previous = requested
+    f.edit = (f.edit + 1) % f.radius
+    if now != f.tuned { tune_split(mut f, now) }
+    let x = bounded(input, -1.0e150, 1.0e150, 0.0)
+    let n = 2*f.radius+1
+    f.audio[f.head] = x
+    f.audio[f.head+n] = x
+    let mid = f.head + f.radius + 1
+    f.head = (f.head + 1) % n
+    let dry = f.audio[mid]
+    let low = f.taps[0] * dry
+    for j in 1..(f.radius+1) {
+        low += f.taps[j] * (f.audio[mid-j] + f.audio[mid+j])
+    }
+    low *= f.scale
+    Divided { dry, low, high: dry-low }
+}

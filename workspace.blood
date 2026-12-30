@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/state", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check"]
+    members: ["pkg/state", "pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check", "examples/*"]
     toolchain: "0.0.28"
 }

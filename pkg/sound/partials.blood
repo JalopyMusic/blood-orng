@@ -1,0 +1,222 @@
+namespace orng.sound
+
+/// Pulse is bipolar with the DC term removed. Triangle starts at its trough.
+@derive(Copy)
+pub enum Wave {
+    Sine
+    Saw
+    Pulse(f64)
+    Triangle
+}
+
+/// Additive reference oscillator. At most 512 partials, so bass notes at high
+/// rates can sound darker. A steady tone has no partial at or above Nyquist.
+/// FM, pulse-width modulation and discontinuous edits can still make sidebands.
+@derive(Copy)
+pub struct PartialOsc {
+    priv position: f64, priv residue: f64, priv tail: f64,
+    priv scale: f64, priv stride: f64, priv clock: u64
+}
+
+pub fn PartialOsc.new(phase: f64) -> PartialOsc {
+    let o = PartialOsc { position: 0.0, residue: 0.0, tail: 0.0, scale: 1.0, stride: 1.0, clock: 0 }
+    o.reset(phase)
+    o
+}
+
+/// Phase in turns, with negative and multi-turn offsets accepted.
+pub fn PartialOsc.reset(mut o: PartialOsc, phase: f64) {
+    let x = if std.f64.is_finite(phase) { phase } else { 0.0 }
+    o.position = x - std.f64.round(x)
+    o.residue = 0.0
+    o.scale = 1.0
+    o.tail = 0.0
+    o.stride = 1.0
+    o.clock = 0
+}
+
+/// Read a circular phase, rounded to f64. A rounded full turn reads zero.
+/// Compare by circular distance, never by equality to detect a crossing.
+pub fn PartialOsc.phase(o: PartialOsc) -> f64 {
+    let p = o.position / o.scale
+    if p >= 0.0 && o.residue == 0.0 && o.tail == 0.0 { return p }
+    // Evaluate the rounding boundary in the accumulator's own units.
+    // Dividing and then adding one can otherwise round a second time,
+    // even when a pair of opposite advances cancels exactly.
+    let base = if o.position < 0.0 { 1.0 } else { 0.0 }
+    let q = base + p
+    let high = std.f64.fma(base-q, o.scale, o.position)
+    let delta = high + o.residue + o.tail
+    if delta == 0.0 { return if q == 1.0 { 0.0 } else { q } }
+    if q == 0.0 && delta < 0.0 { return 0.0 }
+    let bits = q.to_bits()
+    let near = std.f64.from_bits(if delta < 0.0 { bits-1 } else { bits+1 })
+    let edge = (high - (near-q)*(0.5*o.scale)) + o.residue + o.tail
+    let past = if delta < 0.0 { edge < 0.0 } else { edge > 0.0 }
+    let rounded = if past || (edge == 0.0 && bits%2 == 1) { near } else { q }
+    if rounded == 1.0 { 0.0 } else { rounded }
+}
+
+/// Read before advancing. Signed frequency reverses motion. Hold phase and
+/// return silence for zero, nonfinite or out-of-band fundamentals.
+pub fn PartialOsc.step(mut o: PartialOsc, rate: Rate, hz: f64, wave: Wave) -> f64 {
+    let fs = rate.hz().to_f64()
+    if hz == 0.0 || !(std.f64.abs(hz) < 0.5 * fs) { return 0.0 }
+    let t = o.phase()
+    advance_phase(mut o, hz, rate)
+    partial_sum(t, std.f64.abs(hz), fs, 1.0, wave, 512)
+}
+
+/// Zero-mean saw with hard oscillator sync. Hz is the signed master clock.
+/// Ratio is the number of slave cycles per master turn, 1 through 16.
+/// Invalid inputs mute and hold. Constant settings preserve only the first
+/// 512 master harmonics below Nyquist. Ratio edits can create sidebands.
+/// Fractional ratios cost up to 16 saw sums. Read before advancing.
+pub fn PartialOsc.sync_saw(mut o: PartialOsc, rate: Rate, hz: f64, ratio: f64) -> f64 {
+    let fs = rate.hz().to_f64()
+    if hz == 0.0 || !(std.f64.abs(hz) < 0.5 * fs && ratio >= 1.0 && ratio <= 16.0) { return 0.0 }
+    let t = o.phase()
+    advance_phase(mut o, hz, rate)
+    let whole = std.f64.floor(ratio)
+    let fraction = ratio - whole
+    if fraction == 0.0 {
+        let angle = ratio * t
+        return partial_sum(angle - std.f64.floor(angle), std.f64.abs(hz), fs, ratio, .Saw, 512 / whole.to_u64())
+    }
+    // Each complete slave wrap contributes a unit saw edge. The master
+    // reset adds the fractional edge at zero. The sum has slope 2*ratio,
+    // jumps at exactly j/ratio and zero DC. Truncate in the master basis.
+    let y = fraction * partial_sum(t, std.f64.abs(hz), fs, 1.0, .Saw, 512)
+    for j in 1..(whole.to_u64()+1) {
+        y += partial_sum(t - j.to_f64()/ratio, std.f64.abs(hz), fs, 1.0, .Saw, 512)
+    }
+    y
+}
+
+// Retain an exact integer relationship between clocks while their least
+// common multiple fits 53 bits. The binary scale also keeps the smallest
+// nonzero input step normal at every supported rate.
+priv const CLOCK_UNIT: f64 = 18446744073709551616.0
+
+priv fn two_terms(a: f64, b: f64) -> (f64,f64) {
+    let s = a+b
+    let d = s-a
+    (s, (a-(s-d))+(b-d))
+}
+
+// Keep a third term for reversals that expose a rounding tie after
+// cancelling nearly a full turn. Each pair is normalized on cancellation.
+priv fn add_phase(mut o: PartialOsc, x: f64) {
+    let (sum, err) = two_terms(o.position,x)
+    let a = if sum >= 0.5*o.scale { sum-o.scale }
+        else if sum < -0.5*o.scale { sum+o.scale } else { sum }
+    if err == 0.0 && o.residue == 0.0 && o.tail == 0.0 {
+        o.position = a
+        return
+    }
+    let (b, rest) = two_terms(o.residue,err)
+    let (mid, low) = two_terms(b,rest+o.tail)
+    let (high, next) = two_terms(a,mid)
+    let (small, end) = two_terms(next,low)
+    let (pos, residue) = two_terms(high,small)
+    o.position = pos
+    o.residue = residue
+    o.tail = end
+}
+
+priv fn change_clock(mut o: PartialOsc, rate: Rate) {
+    let hz = rate.hz().to_u64()
+    let old = if o.clock == 0 { 1u64 } else { (o.scale/CLOCK_UNIT).to_u64() }
+    let a = old
+    let b = hz
+    while b != 0 {
+        let r = a%b
+        a = b
+        b = r
+    }
+    let factor = hz/a
+    if old <= 9007199254740992/factor {
+        let common = old*factor
+        let multiplier = if o.clock == 0 { common.to_f64()*CLOCK_UNIT } else { factor.to_f64() }
+        o.scale = common.to_f64()*CLOCK_UNIT
+        o.stride = (common/hz).to_f64()*CLOCK_UNIT
+        if multiplier != 1.0 {
+            let p = o.position * multiplier
+            let q = o.residue * multiplier
+            let r = std.f64.fma(o.position,multiplier,-p)
+            let s = std.f64.fma(o.residue,multiplier,-q)
+            o.position = p
+            o.residue = q
+            o.tail = o.tail*multiplier+s
+            add_phase(mut o,r)
+        }
+    } else {
+        // Many unrelated rates. Preserve the history and convert only
+        // the incoming increment, so opposite steps still cancel.
+        o.stride = 0.0
+    }
+    o.clock = hz
+}
+
+fn advance_phase(mut o: PartialOsc, hz: f64, rate: Rate) {
+    if o.clock != rate.hz().to_u64() { change_clock(mut o,rate) }
+    if o.stride == 0.0 {
+        let fs = rate.hz().to_f64()
+        let top = hz*o.scale
+        let q = top/fs
+        let rest = std.f64.fma(-q,fs,top)+std.f64.fma(hz,o.scale,-top)
+        add_phase(mut o,q)
+        add_phase(mut o,rest/fs)
+        return
+    }
+    let x = hz*o.stride
+    let extra = std.f64.fma(hz,o.stride,-x)
+    add_phase(mut o,x)
+    if extra != 0.0 { add_phase(mut o,extra) }
+}
+
+priv fn partial_sum(t: f64, freq: f64, fs: f64, multiple: f64, wave: Wave, limit: u64) -> f64 {
+    let (s, c) = std.f64.sin_cos(std.f64.TAU * t)
+    if wave is .Sine { return s }
+    // A pulse is the difference between a pair of phase-offset saws.
+    let shifted = if wave is .Pulse(width) {
+        let duty = bounded(width, 0.0, 1.0, 0.5)
+        if duty == 0.0 || duty == 1.0 { return 0.0 }
+        t - duty
+    } else { t }
+    let cos_shift = if wave is .Pulse(_) { std.f64.cos(std.f64.TAU * shifted) } else { 0.0 }
+    let a = 0.0
+    let b = s
+    let d = 0.0
+    let e = if wave is .Pulse(_) { std.f64.sin(std.f64.TAU * shifted) } else { 0.0 }
+    let prev_cos = 1.0
+    let cos_n = c
+    let sum = 0.0
+    for n in 1..(limit+1) {
+        let k = n.to_f64()
+        // Taper the top 5%. At the cutoff, a rounded normalized
+        // frequency can put a harmonic on the wrong side of Nyquist.
+        let headroom = std.f64.fma(-k * multiple, freq, 0.5 * fs)
+        if headroom <= 0.0 { break }
+        let gain = if headroom < 0.025 * fs { 40.0 * headroom / fs } else { 1.0 }
+        let partial = match wave {
+            .Saw => -2.0 * std.f64.INV_PI * b / k
+            .Pulse(_) => 2.0 * std.f64.INV_PI * (b - e) / k
+            .Triangle => if n % 2 == 1 {
+                -8.0 * std.f64.INV_PI * std.f64.INV_PI * cos_n / (k * k)
+            } else { 0.0 }
+            .Sine => 0.0
+        }
+        sum += gain * partial
+        let next = 2.0 * c * b - a
+        a = b
+        b = next
+        let shifted_next = 2.0 * cos_shift * e - d
+        d = e
+        e = shifted_next
+        let next_cos = 2.0 * c * cos_n - prev_cos
+        prev_cos = cos_n
+        cos_n = next_cos
+    }
+    sum
+}

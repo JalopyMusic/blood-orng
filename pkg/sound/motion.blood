@@ -1,0 +1,114 @@
+namespace orng.sound
+
+/// A bipolar modulation destination and its travel time. 960 ticks per beat.
+@derive(Copy)
+pub struct Knot { pub ticks: u32, pub value: f64, pub curve: Curve }
+
+@derive(Copy, Eq)
+pub enum MotionError { Length, Index, Duration, Level, End }
+
+/// One voice of a beat-clocked envelope with optional repeating held section.
+/// Supply a live rate and tempo per sample. Construction copies the knots.
+/// Rendering and retrigger do not resize or allocate.
+pub struct Motion {
+    priv points: Vec<Knot>
+    priv release: u64
+    priv repeat: Option<u64>
+    priv index: u64
+    priv origin: f64
+    priv current: f64
+    priv elapsed: f64
+    priv correction: f64
+    priv holding: bool
+}
+
+/// 2..64 knots, each 1..245760 ticks (256 beats), values -1..1. Final
+/// target must be zero. Held part is [0,release), loop [repeat,release).
+pub fn Motion.new(knots: [Knot], release: u64, repeat: Option<u64>) -> Motion fails { MotionError } {
+    let n = knots.len()
+    if n < 2 || n > 64 { fail .Length }
+    if release == 0 || release >= n { fail .Index }
+    if repeat is .Some(i) { if i >= release { fail .Index } }
+    let points: Vec<Knot> = []
+    for k in knots {
+        if k.ticks == 0 || k.ticks > 245760 { fail .Duration }
+        if !(std.f64.abs(k.value) <= 1.0) { fail .Level }
+        points.push(k)
+    }
+    if knots[n - 1].value != 0.0 { fail .End }
+    Motion {
+        points, release, repeat, index: n, origin: 0.0, current: 0.0,
+        elapsed: 0.0, correction: 0.0, holding: false
+    }
+}
+
+pub fn Motion.active(m: Motion) -> bool { m.index < m.points.len() }
+pub fn Motion.value(m: Motion) -> f64 { m.current }
+
+priv fn start_motion(mut m: Motion, at: u64) {
+    m.index = at
+    m.origin = m.current
+    m.elapsed = 0.0
+    m.correction = 0.0
+    m.holding = false
+}
+
+pub fn Motion.on(mut m: Motion, how: Retrigger) {
+    if how == .Restart { m.current = 0.0 }
+    start_motion(mut m, 0)
+}
+
+/// Leave a loop immediately from the last audible level.
+pub fn Motion.off(mut m: Motion) {
+    if m.index < m.release { start_motion(mut m, m.release) }
+}
+
+pub fn Motion.clear(mut m: Motion) {
+    m.current = 0.0
+    start_motion(mut m, m.points.len())
+}
+
+/// Advance before reading. Zero, nonfinite or out-of-range BPM pauses
+/// motion, including release. At 1..480 BPM and 8..384 kHz the step is
+/// at most 0.96 ticks, so only one boundary can occur per frame.
+pub fn Motion.step(mut m: Motion, rate: Rate, bpm: f64) -> f64 {
+    if m.holding || !m.active() || !(bpm >= 1.0 && bpm <= 480.0) { return m.current }
+    let k = m.points[m.index]
+    let duration = k.ticks.to_f64()
+    // Carry both division and addition remainders. A rounded tick step
+    // alone can delay an exact boundary by one frame on a long release.
+    let fs = rate.hz().to_f64()
+    let scaled = 16.0 * bpm
+    let increment = scaled / fs
+    let extra = std.f64.fma(-increment, fs, scaled) / fs
+    let sum = m.elapsed + increment
+    let added = sum - m.elapsed
+    let error = (m.elapsed - (sum - added)) + (increment - added)
+    let tail = (error + m.correction) + extra
+    m.elapsed = sum + tail
+    m.correction = tail - (m.elapsed - sum)
+    let beyond = (m.elapsed - duration) + m.correction
+    if beyond < -1.0e-18 {
+        m.current = curve_at(k.curve, m.origin, m.current, k.value, m.elapsed / duration)
+        return m.current
+    }
+    m.current = k.value
+    m.origin = k.value
+    if std.f64.abs(beyond) <= 1.0e-18 {
+        m.elapsed = 0.0
+        m.correction = 0.0
+    } else {
+        let overshoot = m.elapsed - duration
+        m.elapsed = beyond
+        m.correction -= beyond - overshoot
+    }
+    if m.index + 1 == m.release {
+        if m.repeat is .Some(i) { m.index = i }
+        else { m.holding = true }
+    } else { m.index += 1 }
+    if m.active() && !m.holding && m.elapsed > 0.0 {
+        let next = m.points[m.index]
+        m.current = curve_at(next.curve, m.origin, m.current, next.value, m.elapsed / next.ticks.to_f64())
+    }
+    m.current
+}

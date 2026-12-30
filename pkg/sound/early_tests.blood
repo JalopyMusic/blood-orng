@@ -1,0 +1,103 @@
+namespace orng.sound
+
+priv fn box() -> Shoebox {
+    Shoebox { size: [7.0, 8.0, 9.0], source: [1.0, 2.0, 3.0], left: [1.0, 2.0, 3.0],
+        right: [1.0, 2.0, 3.0], reflection: [0.0; 6] }
+}
+
+test "early: each face in isolation has its signed gain and fractional time" {
+    let distances = [2.0f64, 12.0, 4.0, 12.0, 6.0, 12.0]
+    for hz in [8000u32, 44100, 48001, 96000, 384000] {
+        for index in 0..6 {
+            let config = box()
+            config.reflection[index] = -0.61
+            let distance = distances[index]
+            let rate = Rate.new(hz)?
+            let e = Early.new(rate, config)?
+            let energy = 0.0
+            let moment = 0.0
+            let total = 0.0
+            let delay = hz.to_f64()*distance/343.0
+            for i in 0..(hz.to_u64()/20) {
+                let (l, r) = e.step(if i == 0 { 1.0 } else { 0.0 })
+                assert l == r
+                if std.f64.abs(i.to_f64()-delay) >= 2.0 { assert l == 0.0 }
+                total += l
+                energy += l*l
+                moment += l*i.to_f64()
+            }
+            assert energy > 0.0 && std.f64.abs(total*distance+0.61) < 1.0e-14
+            assert std.f64.abs(moment/total-delay) < 1.0e-10
+        }
+    }
+}
+
+test "early: clear silence, muted sends and shortest causal path" {
+    let p = [0.1f64; 3]
+    let room = Shoebox { size: [1.0; 3], source: p, left: p, right: p,
+        reflection: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+    let e = Early.new(Rate.new(8000)?, room)?
+    let _ = e.step(1.0)
+    e.clear()
+    for _ in 0..80 {
+        let (l, r) = e.step(std.f64.NAN)
+        assert l == 0.0 && r == 0.0
+    }
+    let total = 0.0
+    for i in 0..200 {
+        let (l, r) = e.step(if i == 0 { 99.0 } else { 0.0 })
+        assert l == r
+        if i < 3 || i > 6 { assert l == 0.0 }
+        total += l
+    }
+    assert std.f64.abs(total-32.0) < 1.0e-13
+}
+
+test "early: reject invalid dimensions, emitter, either receiver and material" {
+    let r = Rate.new(48000)?
+    let c = box()
+    c.size[0] = std.f64.NAN
+    assert (try Early.new(r,c)) is .Err(.Dimensions)
+    c = box()
+    c.source[1] = 0.0
+    assert (try Early.new(r,c)) is .Err(.Source)
+    c = box()
+    c.left[2] = std.f64.INFINITY
+    assert (try Early.new(r,c)) is .Err(.Receiver)
+    c = box()
+    c.right[0] = 6.91
+    assert (try Early.new(r,c)) is .Err(.Receiver)
+    c = box()
+    c.reflection[5] = -1.001
+    assert (try Early.new(r,c)) is .Err(.Reflection)
+}
+
+test "early: accept decimal coordinates with exactly 10 cm high-wall clearance" {
+    let c = box()
+    c.size = [2.3, 4.1, 9.0]
+    c.source[0] = 2.2
+    c.right[1] = 4.0
+    let r = Rate.new(48000)?
+    let _ = Early.new(r,c)?
+    c.right[1] = 4.000000000001
+    assert (try Early.new(r,c)) is .Err(.Receiver)
+}
+
+test "early: combine equal distances before interpolation, preserving cancellation residue" {
+    let c = box()
+    c.size = [1.0; 3]
+    c.source = [0.5; 3]
+    c.left = c.source
+    c.right = c.source
+    c.reflection = [1.0, 1.0e-17, -1.0, 0.0, 0.0, 0.0]
+    let e = Early.new(Rate.new(8328)?, c)?
+    let area = 0.0
+    let moment = 0.0
+    for i in 0..28 {
+        let (l, _) = e.step(if i == 0 { 1.0 } else { 0.0 })
+        area += l
+        moment += l*i.to_f64()
+    }
+    assert std.f64.abs(area-1.0e-17) < 1.0e-31
+    assert std.f64.abs(moment/area-8328.0/343.0) < 1.0e-12
+}

@@ -1,0 +1,37 @@
+# Where ORNG stands and where it goes
+
+No dates here. A line moves up when it works on a real machine.
+
+## Works now
+
+- Effects and small instruments as VST3 on Apple silicon and x86_64 Linux. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
+- Controls, automation, bypass and saved state, checked in a second process.
+- A sound library, with echoes, rooms, filters, oscillators and a drive stage.
+- A window of your own on the Mac, for plug-ins with one knob.
+
+## Being built
+
+- **Windows.** Not supported yet. You cannot build a Windows plug-in from this repository today. It goes on the list above when one builds and reopens in a DAW on a real Windows PC.
+- **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
+- **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
+- **More than one knob in a window.** In progress.
+- **MIDI, FM and more of the offline host.** Written and tested. They are the next parts to be published.
+
+## Not started
+
+- A window on Linux.
+- Linux on arm64.
+- Intel Macs.
+- Signing and notarizing a plug-in for other people's Macs.
+- CLAP and AAX.
+
+## Questions we want answered
+
+Tell us in an [issue](https://github.com/JalopyMusic/blood-orng/issues/new/choose), best with the plug-in you have in mind.
+
+1. **What stopped you?** If you tried the README and gave up, the line where it happened is worth more to us than anything else here.
+2. **Which DAW on Windows should work first?** We will test that one before the others.
+3. **How should a knob get its own range?** Today every knob runs from 0 to 100 and your code turns that into milliseconds or hertz. Would you rather declare the range, the curve and the unit beside the name?
+4. **What should happen to one bad automation value?** Today a value outside 0 to 1 makes the plug-in refuse the whole block. It could be clamped instead, which hides the host's mistake but keeps the sound going.
+5. **How do you want to draw?** Glint paints its pixels one by one. Is that what you want, or shapes and text to place, or a finished set of knobs?
+6. **What happens to old projects when you add a knob?** Today you write that step yourself. Should the kit fill in the new knob's default?

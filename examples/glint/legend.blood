@@ -1,0 +1,46 @@
+namespace glint
+
+// The percentage to one decimal, then the parameter name. Each glyph is seven
+// rows of five bits. The host still gets the value at full precision.
+fn legend(mut rgb: [u32], w: u64, h: u64, tenths: u64) {
+    let digits: [[u8; 7]; 10] = [
+        [14,17,17,17,17,17,14], [4,12,4,4,4,4,14], [14,17,1,2,4,8,31],
+        [30,1,1,14,1,1,30], [2,6,10,18,31,2,2], [31,16,16,30,1,1,30],
+        [14,16,16,30,17,17,14], [31,1,2,4,8,8,8], [14,17,17,14,17,17,14],
+        [14,17,17,15,1,1,14]
+    ]
+    let ink = 0xfff4dau32
+    let x = if tenths >= 1000 { 109u64 } else if tenths >= 100 { 118 } else { 127 }
+    for place in [1000u64, 100, 10, 1] {
+        if tenths < place && place > 10 { continue }
+        if place == 1 {
+            glyph(mut rgb, w, h, x, 267, 3, [0,0,0,0,0,0,16], ink)
+            x = x + 6
+        }
+        glyph(mut rgb, w, h, x, 267, 3, digits[tenths/place%10], ink)
+        x = x + 18
+    }
+    glyph(mut rgb, w, h, x + 4, 267, 3, [25,26,2,4,8,11,19], ink)
+    let name: [[u8; 7]; 10] = [
+        [30,17,17,30,17,17,30], [30,17,17,30,20,18,17], [14,4,4,4,4,4,14],
+        [14,17,16,23,17,17,14], [17,17,17,31,17,17,17], [31,4,4,4,4,4,4],
+        [17,25,25,21,19,19,17], [31,16,16,30,16,16,31], [15,16,16,14,1,1,30],
+        [15,16,16,14,1,1,30]
+    ]
+    for i in 0..10 { glyph(mut rgb, w, h, 92 + i*14, 304, 2, name[i], 0xbdc6e5) }
+}
+
+fn glyph(mut rgb: [u32], w: u64, h: u64, left: u64, top: u64, size: u64, rows: [u8; 7], ink: u32) {
+    let across = WIDTH.to_u64()
+    let down = HEIGHT.to_u64()
+    for row in 0..7 {
+        for column in 0..5 {
+            if (rows[row] & (16u8 >> column.to_u8())) == 0 { continue }
+            for y in (top + row*size)*h/down..(top + (row + 1)*size)*h/down {
+                for x in (left + column*size)*w/across..(left + (column + 1)*size)*w/across {
+                    rgb[y*w + x] = ink
+                }
+            }
+        }
+    }
+}

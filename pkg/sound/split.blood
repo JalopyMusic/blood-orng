@@ -1,0 +1,66 @@
+namespace orng.sound
+
+/// Three complementary outputs of one state update. Band is unity at cutoff.
+/// Sum all three for the input, or subtract band from notch for all-pass.
+@derive(Copy)
+pub struct Bands { pub low: f64, pub band: f64, pub high: f64 }
+
+pub fn Bands.notch(b: Bands) -> f64 { b.low + b.high }
+pub fn Bands.allpass(b: Bands) -> f64 { b.notch() - b.band }
+
+/// Continuous low -> band -> high. A linear blend, not a constant-power pan.
+pub fn Bands.morph(b: Bands, position: f64) -> f64 {
+    let p = bounded(position, -1.0, 1.0, 0.0)
+    if p < 0.0 { std.f64.lerp(b.band, b.low, -p) }
+    else { std.f64.lerp(b.band, b.high, p) }
+}
+
+/// Trapezoidal state-variable split. Integrator state remains in the same
+/// coordinates when cutoff, Q or rate change. Prewarp with tan at audio rate.
+@derive(Copy)
+pub struct Split {
+    priv velocity: f64
+    priv position: f64
+    priv frequency: f64
+    priv movement: f64
+}
+
+pub fn Split.new() -> Split {
+    Split { velocity: 0.0, position: 0.0, frequency: 0.0, movement: 0.0 }
+}
+
+pub fn Split.clear(mut f: Split) {
+    f.velocity = 0.0
+    f.position = 0.0
+    f.frequency = 0.0
+    f.movement = 0.0
+}
+
+
+/// Accept up to +/-32 full scale, 1 Hz to 0.49 rate, Q 0.25 to 40.
+/// A nonfinite input becomes silence. Bad controls select 1 kHz and Q 0.707.
+/// Repeated jumps damp the stored state, halving its amplitude on consecutive
+/// quarter-rate jumps. High Q still produces resonant gain. Allow headroom.
+pub fn Split.step(mut f: Split, rate: Rate, input: f64, cutoff: f64, q: f64) -> Bands {
+    let fs = rate.hz().to_f64()
+    let x = bounded(input, -32.0, 32.0, 0.0)
+    let frequency = bounded(cutoff, 1.0, fs * 0.49, 1000.0) / fs
+    let g = std.f64.tan(std.f64.PI * frequency)
+    let k = 1.0 / bounded(q, 0.25, 40.0, 0.7071067811865476)
+    // Alternating near zero and Nyquist can coherently pump the delay states
+    // at one quarter of the sample rate. A fixed cutoff gets no extra loss.
+    let jump = if f.frequency == 0.0 { 0.0 } else { 4.0 * std.f64.abs(frequency - f.frequency) }
+    let retain = 1.0 / (1.0 + jump * f.movement)
+    f.frequency = frequency
+    f.movement = flush(std.f64.max(jump, 0.875 * f.movement))
+    f.velocity *= retain
+    f.position *= retain
+    // Solve v = velocity + g * high, low = position + g * v,
+    // high = x - k * v - low simultaneously before updating either state.
+    let v = (f.velocity + g * (x - f.position)) / (1.0 + g * (k + g))
+    let low = f.position + g * v
+    let band = k * v
+    f.velocity = flush(2.0 * v - f.velocity)
+    f.position = flush(2.0 * low - f.position)
+    Bands { low, band, high: x - band - low }
+}

@@ -1,0 +1,100 @@
+namespace stairwell
+
+// An echo that crosses from side to side, darker each time, in a stairwell.
+// Both come from orng.sound. This file says how they are wired.
+const PROCESSOR: [u8; 16] = b"\xe1\x73\x05\x9b\x3e\x5e\x44\x0f\xb6\xdd\xb4\x86\x06\xe8\xf1\x5d"
+const CONTROLLER: [u8; 16] = b"\x0f\x6e\xb5\xbb\xe4\x29\x43\x19\x83\x86\xd8\xac\xee\x7b\xd8\xad"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+
+const CONTROLS: [orng.vst3.Control; 5] = [
+    orng.vst3.control(100, "Time", 0.4),
+    orng.vst3.control(101, "Repeats", 0.45),
+    orng.vst3.control(102, "Stairs", 0.35),
+    orng.vst3.control(103, "Mix", 0.35),
+    orng.vst3.toggle(110, "Bypass", true)
+]
+
+struct Sound { echo: orng.sound.Dub, room: orng.sound.Chamber, ms: f64, repeats: f64 }
+
+// Time runs from 60 to 900 ms. Beats at 60 per minute are seconds.
+fn milliseconds(time: f64) -> f64 { 60.0 + 840.0*time }
+
+fn build(rate: f64) -> Sound fails { orng.sound.InvalidRate, orng.sound.TimingError } {
+    // Above 384 kHz the clock stays there and every time gets shorter.
+    let clock = orng.sound.Rate.new(rate.round().clamp(8000.0, 384000.0).to_u32())?
+    let ms = milliseconds(CONTROLS[0].initial)
+    Sound {
+        echo: orng.sound.Dub.new(clock, 1000.0, 60.0, ms/1000.0, ms/1000.0)?
+        room: orng.sound.Chamber.new(clock, 2.8, 0.45)
+        ms, repeats: -1.0
+    }
+}
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    // Wait until the hand rests, then fade to the new time without a pitch bend.
+    let ms = milliseconds(p[0])
+    if ms != s.ms {
+        s.ms = ms
+        // Every time from 60 to 900 ms fits, so this cannot be refused.
+        if (try s.echo.sync(60.0, ms/1000.0, ms/1000.0, 40.0, 60.0)) is .Err(_) {
+            return orng.vst3.Stereo { left: f.left, right: f.right }
+        }
+    }
+    if p[1] != s.repeats {
+        s.repeats = p[1]
+        s.echo.route(0.9*p[1], 1.0, 3200.0)
+    }
+    // Feed the left side only, so the first repeat has somewhere to go.
+    let (left, right) = s.echo.step(0.5*(f.left+f.right), 0.0, 0.0)
+    let (room_l, room_r) = s.room.step(0.5*f.left + 0.7*left, 0.5*f.right + 0.7*right)
+    let wet = p[3]
+    let dry = 1.0 - 0.5*wet
+    orng.vst3.Stereo {
+        left: dry*f.left + wet*(left + p[2]*room_l)
+        right: dry*f.right + wet*(right + p[2]*room_r)
+    }
+}
+
+@export("orng_open")
+pub fn open(rate: f64) -> u64 {
+    let built: Option<Sound> = try build(rate)
+    if built is .Some(sound) { return orng.vst3.hold<Sound>(move sound) }
+    0
+}
+
+@export("orng_clear")
+pub fn clear(memory: u64) {
+    orng.vst3.change<Sound>(memory, |mut s| { s.echo.clear(); s.room.clear() })
+}
+
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+
+// Repeats can last for minutes. Tell the host to wait for silence itself.
+@export("orng_tail")
+pub fn tail(_rate: f64) -> u32 { 0xffffffff }
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Effect, b"Stairwell", b"Time", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.parameter_text(DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}

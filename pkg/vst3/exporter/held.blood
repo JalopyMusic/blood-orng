@@ -1,0 +1,41 @@
+namespace orng.vst3
+
+// Memory for a plug-in that needs more than the 256 numbers it gets anyway,
+// such as a delay line. The edge holds only the number returned by hold. It
+// calls orng_open on the main thread, orng_clear when playback stops and
+// orng_close when the host is done.
+
+/// Main thread. Keep any owned Blood value until let_go. Zero means it failed.
+pub fn hold<T: std.Portable + std.Storable>(move sound: T) -> u64 {
+    match std.hot.try_box_new_shared<T>(move sound) {
+        .Ok(memory) => memory
+        .Err(_) => 0
+    }
+}
+
+pub fn let_go<T: std.Storable>(memory: u64) { let _ = std.hot.try_box_drop<T>(memory) }
+
+/// Change the value outside a block, for example to clear a delay line.
+pub fn change<T: std.Storable>(memory: u64, work: |mut T|) {
+    let _ = std.hot.try_with_box_mut<T, u8>(memory, |mut sound| { work(mut sound); 1u8 })
+}
+
+/// render_many with the plug-in's own memory in place of the 256 numbers.
+/// A stopped host may send new control values before it has asked for memory.
+pub fn render_held<T: std.Storable>(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+                   ranges: [u32], points: [f64], notes: [f64],
+                   tick: |mut T, Frame, [f64], [f64]| -> Stereo) -> i32 {
+    if io.len() == 0 {
+        return render_many(mut state, mut io, rate, mut values, ranges, points, notes,
+            |mut _state, f, _p, _notes| Stereo { left: f.left, right: f.right })
+    }
+    // Borrow it for one block. Taking and returning move a few words, no heap.
+    let taken = std.hot.try_box_take<T>(memory)
+    if taken is .Some(sound) {
+        let done = render_many(mut state, mut io, rate, mut values, ranges, points, notes,
+            |mut _state, f, p, events| tick(mut sound, f, p, events))
+        let _ = std.hot.try_box_put<T>(memory, move sound)
+        return done
+    }
+    0
+}

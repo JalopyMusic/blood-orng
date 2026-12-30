@@ -1,0 +1,123 @@
+namespace orng.sound
+
+/// Finite length curves. Octaves needs strictly positive endpoints, otherwise linear.
+@derive(Copy, Eq)
+pub enum Curve { Linear, Octaves, EaseIn, EaseOut, Smooth }
+
+/// Milliseconds round to nearest frame. Cap ten minutes to bound conversion.
+fn frames(rate: Rate, ms: f64) -> u64 {
+    std.f64.round(rate.hz().to_f64() * bounded(ms, 0.0, 600000.0, 0.0) / 1000.0).to_u64()
+}
+
+/// Exact endpoint smoother, sampled after advancing. Start and end are bounded
+/// to +/- 1e12. No accumulation of a small increment into a large value.
+@derive(Copy)
+pub struct Glide {
+    priv current: f64
+    priv start: f64
+    priv target: f64
+    priv curve: Curve
+    priv elapsed: u32
+    priv total: u32
+    priv span: f64
+    priv remainder: f64
+    priv clock: u32
+    priv offset: f64
+}
+
+pub fn Glide.new(value: f64) -> Glide {
+    let x = bounded(value, -1.0e12, 1.0e12, 0.0)
+    Glide {
+        current: x, start: x, target: x, curve: .Linear,
+        elapsed: 0, total: 0, span: 0.0, remainder: 0.0, clock: 0, offset: 0.0
+    }
+}
+
+pub fn Glide.value(g: Glide) -> f64 { g.current }
+pub fn Glide.remaining(g: Glide) -> u64 { (g.total - g.elapsed).to_u64() }
+
+/// Prime on restore. An invalid value holds the last finite level.
+pub fn Glide.snap(mut g: Glide, value: f64) {
+    g.current = bounded(value, -1.0e12, 1.0e12, g.current)
+    g.target = g.current
+    g.total = 0
+    g.elapsed = 0
+    g.offset = 0.0
+}
+
+priv fn position(g: Glide) -> f64 {
+    g.offset + (1.0 - g.offset) * (g.elapsed.to_f64() / g.span)
+}
+
+/// Preserve position on the original curve. Round remaining wall time to
+/// the nearest frame at the new rate, with at least one step if still moving.
+pub fn Glide.retime(mut g: Glide, rate: Rate) {
+    if g.clock == rate.hz() || g.remaining() == 0 { return }
+    // Preserve sub-ulp timing through a chain of rate conversions. A single
+    // rounded division can put equivalent paths on opposite sides of 0.5.
+    let old = g.clock.to_f64()
+    let new = rate.hz().to_f64()
+    let frames_left = g.span - g.elapsed.to_f64()
+    let residual = g.remainder + ((g.span - frames_left) - g.elapsed.to_f64())
+    let product = frames_left * new
+    let rest = std.f64.fma(frames_left, new, -product) + residual * new
+    let left = product / old
+    let low = (std.f64.fma(-left, old, product) + rest) / old
+    g.offset = position(g)
+    g.span = left + low
+    g.remainder = low - (g.span - left)
+    g.total = std.f64.max(1.0, std.f64.round(g.span)).to_u32()
+    g.elapsed = 0
+    g.clock = rate.hz()
+}
+
+/// Repeating the same target does not restart an active glide. Use snap for
+/// immediate recall. A changed target starts from the last emitted sample.
+pub fn Glide.to(mut g: Glide, rate: Rate, target: f64, ms: f64, curve: Curve) {
+    g.retime(rate)
+    if !std.f64.is_finite(target) { return }
+    let x = bounded(target, -1.0e12, 1.0e12, g.current)
+    if x == g.target { return }
+    if x == g.current { g.snap(x); return }
+    begin_segment(mut g, rate, x, frames(rate, ms), curve)
+}
+
+fn begin_segment(mut g: Glide, rate: Rate, x: f64, length: u64, curve: Curve) {
+    if length == 0 { g.snap(x); return }
+    g.start = g.current
+    g.target = x
+    g.curve = curve
+    // Ten minutes at 384 kHz fits in u32.
+    g.total = length.to_u32()
+    g.span = length.to_f64()
+    g.remainder = 0.0
+    g.elapsed = 0
+    g.offset = 0.0
+    g.clock = rate.hz()
+}
+
+pub fn Glide.step(mut g: Glide) -> f64 {
+    if g.elapsed == g.total { return g.current }
+    g.elapsed += 1
+    if g.elapsed == g.total {
+        g.current = g.target
+        return g.current
+    }
+    g.current = curve_at(g.curve, g.start, g.current, g.target, position(g))
+    g.current
+}
+
+fn curve_at(curve: Curve, start: f64, last: f64, target: f64, t: f64) -> f64 {
+    let x = if curve == .Octaves && start > 0.0 && target > 0.0 {
+        std.f64.exp2(std.f64.lerp(std.f64.log2(start), std.f64.log2(target), t))
+    } else {
+        let w = match curve {
+            .Linear | .Octaves => t
+            .EaseIn => t * t
+            .EaseOut => t * (2.0 - t)
+            .Smooth => t * t * (3.0 - 2.0 * t)
+        }
+        std.f64.lerp(start, target, w)
+    }
+    std.f64.clamp(x, std.f64.min(last, target), std.f64.max(last, target))
+}

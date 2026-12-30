@@ -1,0 +1,81 @@
+namespace orng.sound
+
+// Outer stage with a transition band on the input side of Nyquist.
+// A 385-point symmetric FIR at double rate, split into two phases.
+// Each phase keeps only its left wing and (for even) its centre tap.
+struct EdgeFilter {
+    even: [f64; 97]
+    odd: [f64; 96]
+    source: [f64; 256]
+    a: [f64; 256]
+    b: [f64; 256]
+    head: u64
+}
+
+fn EdgeFilter.new() -> EdgeFilter {
+    let h = EdgeFilter {
+        even: [0.0; 97], odd: [0.0; 96], source: [0.0; 256],
+        a: [0.0; 256], b: [0.0; 256], head: 0
+    }
+    // Cutoff .475 cycles per base sample = .2375 at double rate.
+    // The four-term Blackman-Harris window trades transition width for
+    // rejection. Normalizing each phase gives constant interpolation of DC.
+    let sum_a = 0.0
+    let sum_b = 0.0
+    for j in 0..193 {
+        let n = (192-j).to_f64()
+        let w = std.f64.PI * n / 192.0
+        let win = 0.35875 + 0.48829 * std.f64.cos(w) +
+            0.14128 * std.f64.cos(2.0*w) + 0.01168 * std.f64.cos(3.0*w)
+        let v = if j == 192 { 0.475 } else {
+            win * std.f64.sin(0.475 * std.f64.PI * n) / (std.f64.PI * n)
+        }
+        if j % 2 == 0 {
+            h.even[j/2] = v
+            sum_a += if j == 192 { v } else { 2.0 * v }
+        } else {
+            h.odd[j/2] = v
+            sum_b += 2.0 * v
+        }
+    }
+    for j in 0..97 { h.even[j] /= sum_a }
+    for j in 0..96 { h.odd[j] /= sum_b }
+    h
+}
+
+fn EdgeFilter.clear(mut h: EdgeFilter) {
+    h.source = [0.0; 256]
+    h.a = [0.0; 256]
+    h.b = [0.0; 256]
+    h.head = 0
+}
+
+priv fn even_phase(h: EdgeFilter, x: [f64], head: u64) -> f64 {
+    let y = h.even[96] * x[(head + 160) % 256]
+    for j in 0..96 {
+        y += h.even[j] * (x[(head+256-j)%256] + x[(head+64+j)%256])
+    }
+    y
+}
+
+priv fn odd_phase(h: EdgeFilter, x: [f64], head: u64) -> f64 {
+    let y = 0.0
+    for j in 0..96 {
+        y += h.odd[j] * (x[(head+256-j)%256] + x[(head+65+j)%256])
+    }
+    y
+}
+
+fn EdgeFilter.up(mut h: EdgeFilter, x: f64) -> (f64, f64) {
+    h.source[h.head] = x
+    (even_phase(h, h.source, h.head), odd_phase(h, h.source, h.head))
+}
+
+fn EdgeFilter.down(mut h: EdgeFilter, a: f64, b: f64) -> f64 {
+    let i = h.head
+    h.a[i] = a
+    h.b[i] = b
+    h.head = (i + 1) % 256
+    // Odd tap 1 sees the previous pair's second sample.
+    (even_phase(h, h.a, i) + odd_phase(h, h.b, (i + 255) % 256)) * 0.5
+}

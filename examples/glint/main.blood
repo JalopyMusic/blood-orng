@@ -1,0 +1,65 @@
+namespace glint
+
+// One bright or dark voice with its own window. editor.blood is the window.
+const PROCESSOR: [u8; 16] = b"\x65\x6f\x72\xe2\x9e\x44\x4c\x06\x8d\xae\x7d\x3c\xb5\x5a\x1e\xdb"
+const CONTROLLER: [u8; 16] = b"\x7e\x3c\xfa\x57\x28\x35\x4d\x96\xbe\xc1\xda\xb6\x18\x72\x8a\xad"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+const CONTROLS: [orng.vst3.Control; 2] = [
+    orng.vst3.control(100, "Brightness", 0.5),
+    orng.vst3.toggle(101, "Bypass", true)
+]
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Instrument, b"Glint", b"Brightness", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.parameter_text(DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, sing)
+}
+
+// Last note wins. Phase, increment, level, target, pitch, channel, note ID.
+fn sing(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    let i = 0u64
+    while i < notes.len() {
+        let pitch = notes[i+2]
+        if notes[i+1] < 0.0 {
+            if s[4] == pitch && s[5] == notes[i+3] && s[6] == notes[i+4] { s[3] = 0.0 }
+        } else {
+            if s[2] == 0.0 { s[0] = 0.0 }
+            s[1] = 440.0 * ((pitch + notes[i+5] / 100.0 - 69.0) / 12.0).exp2() / f.rate
+            s[3] = notes[i+1]
+            s[4] = pitch
+            s[5] = notes[i+3]
+            s[6] = notes[i+4]
+        }
+        i = i + 6
+    }
+    let speed = if s[3] > s[2] { 480.0 } else { 80.0 }
+    s[2] = s[2] + (s[3] - s[2]) * (speed / f.rate).min(1.0)
+    if s[3] == 0.0 && s[2] < 0.000001 { s[2] = 0.0 }
+    s[0] = (s[0] + s[1]).fract()
+    let x = std.f64.TAU * s[0]
+    let tone = if s[1] < 0.5 { x.sin() } else { 0.0 }
+    if s[1] * 2.0 < 0.5 { tone = tone + 0.55 * p[0] * (2.0*x).sin() }
+    if s[1] * 5.0 < 0.5 { tone = tone + 0.32 * p[0] * p[0] * (5.0*x).sin() }
+    let out = 0.25 * s[2] * tone
+    orng.vst3.Stereo { left: out, right: out }
+}

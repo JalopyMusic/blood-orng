@@ -2,7 +2,7 @@
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
-[Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md)
+[Build script](build.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 ## Build and reopen the VST3 on Apple silicon
 
@@ -69,16 +69,51 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
+Add `--from stairwell` to start from the echo below instead of the gain effect.
+
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.
 - The offline check edits every writable continuous control, skipping switches. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
-- [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL so the host can provide controls. A custom editor would connect through `handler` and `view`.
+- [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL unless the plug-in draws its own window, so the host provides the controls.
 - The [offline host library](pkg/vst3/host) uses explicit FFI with CoreFoundation on Mac and `dlopen` on Linux. The [ABI declarations](pkg/vst3/host/abi.h) are shared by the host and factory. No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
 ### Make a one-knob gain effect
 
 In a fresh copy, change the length of `CONTROLS` from 3 to 2. Remove the Right control, rename Left to Gain in the control list and `describe`, and use `p[0]` for both channels in `stereo`. Keep Bypass. Run `sh build.sh`. The host now saves one control at 25% and checks it after reopening. If you use `--test`, adapt the two-channel test to your single knob first.
+
+## Hear two plug-ins together
+
+```sh
+sh examples/listen.sh
+```
+
+This builds two more plug-ins, plays a tune through both and writes `build/listen/open.wav`, twelve seconds long. No audio device is opened. The bundles are beside the WAV.
+
+- [Glint](examples/glint) is a small synthesizer with one Brightness knob. On a Mac it draws its own window.
+- [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
+- [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
+
+The first process turns the knobs, saves them and plays in blocks of 480 samples. The second has only the saved files and plays in blocks of 64. The script fails unless both WAVs hold the same bytes.
+
+## Use the sound library
+
+[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage, a resampler and a voice allocator. List it with `blood map --sig pkg/sound`. New projects made with `new.py` include it. Add `Dep { name: "orng.sound" }` to `deps` in `starter/package.blood`.
+
+A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. That is enough for a filter. An echo needs more, and Stairwell shows how to keep it.
+
+1. Put your sound objects in one struct.
+2. Export `orng_open`, which builds the struct and returns `orng.vst3.hold(...)`. The host calls it before playback, never during a block, so it may allocate.
+3. Export `orng_clear` to silence the struct when playback stops and `orng_close` to free it.
+4. Export `orng_process_held` in place of `orng_process_many`. It calls `orng.vst3.render_held` with your function, which receives the struct.
+
+Export `orng_tail` as well if the sound rings on after the input ends.
+
+## Draw your own window on a Mac
+
+[`examples/glint/editor.blood`](examples/glint/editor.blood) sets the window size, decides where a press turns the knob and paints the pixels. The rest is shared. To give a one-knob effect a window, copy `editor.blood`, `draw.blood` and `legend.blood` from there into `starter/`, change their first line to your package's namespace and add `orng_editor_size`, `orng_gesture` and `orng_paint` to `symbols` in `starter/package.blood`. The word under the number is drawn as dots in `legend.blood`, so replace BRIGHTNESS there. This works for plug-ins with exactly one knob besides switches. With more knobs, or on Linux, the host shows its own controls.
+
+`sh tests/window/run.sh /absolute/new/folder` checks the window with a scripted host. It presses, drags, closes the window in the middle of a drag, and repeats that with faults planted on purpose. It needs Apple silicon and about a minute.
 
 ## Check the workspace
 
@@ -110,9 +145,9 @@ Use a nonzero schema and sample rate, and assign 32 revision bytes that identify
 
 The checksum detects accidental damage. It does not authenticate data. Keep serialization and validation outside the audio callback.
 
-## Contributing
+## Take part
 
-Reproduce the behavior with a small caller and include the Blood version and operating system. Use synthetic input. Keep private projects, recordings, personal paths and account details out of public reports and commits.
+[CONTRIBUTING.md](CONTRIBUTING.md) takes five minutes. [ROADMAP.md](ROADMAP.md) says what works, what does not and what we would like you to decide. [HOSTS.md](HOSTS.md) lists the DAWs people have tried.
 
 ## Licenses
 

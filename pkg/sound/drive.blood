@@ -1,0 +1,254 @@
+namespace orng.sound
+
+/// Fixed-latency, linear-phase 4x, 32x or 64x oversampled symmetric drive. One channel.
+/// Prepare outside the audio loop. Dry (amount zero) traverses the same FIRs.
+pub struct Drive {
+    priv outer: Half
+    priv inner: Half
+    priv detail: Vec<Half>
+    priv edge: Vec<EdgeFilter>
+    priv control: [f64; 106]
+    priv cursor: u64
+    priv primed: bool
+    priv requested: f64
+    priv amount: f64
+    priv scale: f64
+}
+
+/// A half-band sinc has only the centre tap on the even branch. Store
+/// normalized odd coefficients and three circular histories. For decimation
+/// the first odd term is one high-rate sample *before* the current pair.
+priv struct Half {
+    taps: [f64; 96]
+    count: u64
+    input: [f64; 96]
+    even: [f64; 96]
+    odd: [f64; 96]
+    head: u64
+}
+
+// Kaiser beta 17. The common I0(beta) normalization cancels when
+// the complete phase is normalized. Only evaluated during preparation.
+priv fn kaiser(x: f64) -> f64 {
+    let z = 0.25 * 17.0 * 17.0 * (1.0-x*x)
+    let term = 1.0
+    let sum = 1.0
+    for j in 1..48 {
+        term *= z / (j*j).to_f64()
+        sum += term
+    }
+    sum
+}
+
+priv fn halfband(count: u64, precise: bool) -> Half {
+    let h = Half {
+        taps: [0.0; 96], count, head: 0,
+        input: [0.0; 96], even: [0.0; 96], odd: [0.0; 96]
+    }
+    let sum = 0.0
+    for j in 0..count {
+        let n = (2 * j + 1).to_f64() - count.to_f64()
+        let w = std.f64.PI * n / count.to_f64()
+        // Blackman for 4× and 32×. Stronger image rejection at 64×
+        // keeps the steep transfer from amplifying zero-crossing errors.
+        let window = if precise { kaiser(n/count.to_f64()) }
+            else { 0.42 + 0.5 * std.f64.cos(w) + 0.08 * std.f64.cos(2.0 * w) }
+        h.taps[j] = window * std.f64.sin(std.f64.HALF_PI * n) / (std.f64.PI * n)
+        sum += h.taps[j]
+    }
+    for j in 0..count { h.taps[j] /= sum }
+    h
+}
+
+priv fn convolve(h: Half, history: [f64], first: u64) -> f64 {
+    let acc = 0.0
+    let n = h.count
+    for j in 0..n / 2 {
+        let a = (first + n - j) % n
+        let b = (first + j + 1) % n
+        acc += h.taps[j] * (history[a] + history[b])
+    }
+    acc
+}
+
+priv fn up(mut h: Half, x: f64) -> (f64, f64) {
+    h.input[h.head] = x
+    (h.input[(h.head + h.count / 2) % h.count], convolve(h, h.input, h.head))
+}
+
+priv fn down(mut h: Half, a: f64, b: f64) -> f64 {
+    let n = h.count
+    h.even[h.head] = a
+    let center = h.even[(h.head + n / 2) % n]
+    let other = convolve(h, h.odd, (h.head + n - 1) % n)
+    h.odd[h.head] = b
+    h.head = (h.head + 1) % n
+    (center + other) * 0.5
+}
+
+priv fn base_drive(precise: bool) -> Drive {
+    Drive {
+        outer: halfband(96, false), inner: halfband(24, precise), detail: [], edge: [],
+        control: [0.0; 106], cursor: 0, primed: false, requested: 0.0, amount: 0.0, scale: 1.0
+    }
+}
+
+pub fn Drive.new() -> Drive { base_drive(false) }
+
+/// Extra rejection for high drive at the cost of 32 shape evaluations per
+/// frame and eight additional frames of latency. Allocate on a control thread.
+pub fn Drive.studio() -> Drive {
+    let d = Drive.new()
+    d.detail.push(halfband(16, false))
+    d.detail.push(halfband(16, false))
+    d.detail.push(halfband(32, false))
+    d
+}
+
+/// 32× with a narrower passband and 212 frames of latency. Filters both
+/// sides of the nonlinearity to reduce folds just over base Nyquist.
+/// Target input below 0.45 cycles per sample. Prepare outside rendering.
+pub fn Drive.master() -> Drive {
+    let d = Drive.studio()
+    d.edge.push(EdgeFilter.new())
+    d
+}
+
+/// For hot renders. Same outer filter and latency as Master, 64 shape
+/// evaluations per sample. Allocate before rendering. Allow CPU headroom.
+pub fn Drive.offline() -> Drive {
+    let d = base_drive(true)
+    d.edge.push(EdgeFilter.new())
+    for _ in 0..3 { d.detail.push(halfband(16, true)) }
+    d.detail.push(halfband(32, true))
+    d
+}
+
+pub fn Drive.factor(d: Drive) -> u64 {
+    if d.detail.len() == 0 { 4 } else if d.detail.len() == 3 { 32 } else { 64 }
+}
+
+/// 108 base-rate frames (96 + 24/2), or 116 with 16/4 + 16/8 + 32/16.
+/// Master substitutes an outer stage with a round trip of 192 frames.
+/// Offline splits the final 32/16 into 16/16 + 32/32 for the same total.
+pub fn Drive.latency(d: Drive) -> u64 {
+    let first = if d.edge.len() == 0 { d.outer.count } else { 192 }
+    first + d.inner.count / 2 + (if d.detail.len() == 0 { 0 } else { 8 })
+}
+
+priv fn empty_half(mut h: Half) {
+    h.head = 0
+    h.input = [0.0; 96]
+    h.odd = [0.0; 96]
+    h.even = [0.0; 96]
+}
+
+/// Zero the history on reset or sample-rate change. Kernels are normalized
+/// to the clock and do not need recomputing.
+pub fn Drive.clear(mut d: Drive) {
+    empty_half(mut d.outer)
+    empty_half(mut d.inner)
+    for j in 0..d.detail.len() { empty_half(mut d.detail[j]) }
+    if d.edge.len() != 0 { d.edge[0].clear() }
+    d.control = [0.0; 106]
+    d.cursor = 0
+    d.primed = false
+    d.amount = 0.0
+    d.requested = 0.0
+    d.scale = 1.0
+}
+
+priv fn shape(x: f64, amount: f64, scale: f64) -> f64 {
+    if amount == 0.0 { x } else { std.f64.tanh(amount * x) * scale }
+}
+
+@derive(Copy)
+priv struct Transfer {
+    delta: bool
+    a: f64
+    gain_a: f64
+    b: f64
+    gain_b: f64
+}
+
+// Interpolate between transfer functions at adjacent control frames.
+// The triangular weights are symmetric even for a one-frame automation pulse.
+priv fn apply_curve(t: Transfer, x: f64, fraction: f64) -> f64 {
+    let y = shape(x, t.a, t.gain_a)
+    let wet = if t.a == t.b || fraction == 0.0 { y }
+        else { std.f64.lerp(y, shape(x, t.b, t.gain_b), fraction) }
+    if t.delta { wet - x } else { wet }
+}
+
+priv fn detail_sample(mut stages: Vec<Half>, x: f64, t: Transfer, phase: f64) -> f64 {
+    if stages.len() == 0 { return apply_curve(t, x, phase) }
+    let (a, b) = up(mut stages[0], x)
+    let pair = [a, b]
+    let result = [0.0f64; 2]
+    for i in 0..2 {
+        let (c, d) = up(mut stages[1], pair[i])
+        let u = phase + i.to_f64() / 8.0
+        let y = inner_pass(mut stages, c, t, u)
+        let z = inner_pass(mut stages, d, t, u + 0.0625)
+        result[i] = down(mut stages[1], y, z)
+    }
+    down(mut stages[0], result[0], result[1])
+}
+
+priv fn inner_pass(mut stages: Vec<Half>, x: f64, t: Transfer, phase: f64) -> f64 {
+    let (a, b) = up(mut stages[2], x)
+    if stages.len() == 3 {
+        return down(mut stages[2], apply_curve(t, a, phase), apply_curve(t, b, phase + 0.03125))
+    }
+    let y = offline_pair(mut stages[3], a, t, phase)
+    let z = offline_pair(mut stages[3], b, t, phase + 0.03125)
+    down(mut stages[2], y, z)
+}
+
+priv fn offline_pair(mut h: Half, x: f64, t: Transfer, phase: f64) -> f64 {
+    let (a, b) = up(mut h, x)
+    down(mut h, apply_curve(t, a, phase), apply_curve(t, b, phase + 0.015625))
+}
+
+priv fn inner_pair(mut h: Half, mut stages: Vec<Half>, x: f64, t: Transfer, phase: f64) -> f64 {
+    let (a, b) = up(mut h, x)
+    let y = detail_sample(mut stages, a, t, phase)
+    let z = detail_sample(mut stages, b, t, phase + 0.25)
+    down(mut h, y, z)
+}
+
+/// Amount 0..16. Static transfer maps +/-1 to +/-1 before filtering.
+/// Peaks can exceed unity. Smooth automation at the caller. The curve is odd,
+/// but aliased harmonics can land at DC, particularly in 4x mode.
+/// First call primes the control. Target normalized input and content below
+/// 0.45 cycles/sample. Hard clipping, hot input and Nyquist-band content
+/// can still fold even at 32x. The dry path rolls off near Nyquist.
+pub fn Drive.step(mut d: Drive, input: f64, amount: f64) -> f64 {
+    render_drive(mut d, input, amount, false)
+}
+
+fn render_drive(mut d: Drive, input: f64, amount: f64, delta: bool) -> f64 {
+    let x = bounded(input, -32.0, 32.0, 0.0)
+    // Delay the control by the upsampling group delay to meet its input.
+    d.requested = bounded(amount, 0.0, 16.0, d.requested)
+    if !d.primed {
+        d.control = [d.requested; 106]
+        d.primed = true
+    }
+    let a = d.control[d.cursor]
+    d.control[d.cursor] = d.requested
+    d.cursor = (d.cursor + 1) % (d.latency() / 2)
+    let drive = if a < 1.0e-7 { 0.0 } else { a }
+    if drive != d.amount {
+        d.amount = drive
+        d.scale = if drive == 0.0 { 1.0 } else { 1.0 / std.f64.tanh(drive) }
+    }
+    let next = d.control[d.cursor]
+    let b = if next < 1.0e-7 { 0.0 } else { next }
+    let gain = if b == drive { d.scale } else if b == 0.0 { 1.0 } else { 1.0 / std.f64.tanh(b) }
+    let curve = Transfer { a: drive, gain_a: d.scale, b, gain_b: gain, delta }
+    let (even, odd) = if d.edge.len() == 0 { up(mut d.outer, x) } else { d.edge[0].up(x) }
+    let y0 = inner_pair(mut d.inner, mut d.detail, even, curve, 0.0)
+    let y1 = inner_pair(mut d.inner, mut d.detail, odd, curve, 0.5)
+    if d.edge.len() == 0 { down(mut d.outer, y0, y1) } else { d.edge[0].down(y0, y1) }
+}

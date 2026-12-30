@@ -1,0 +1,52 @@
+namespace orng.sound
+
+test "dub: input validation is atomic and cross feedback uses both previous taps" {
+    let r = Rate.new(8000)?
+    let d = Dub.new(r, 200.0, 120.0, 0.002, 0.002)?
+    assert (try d.sync(120.0, 0.01, 2.0, 0.0, 0.0)) is .Err(.Capacity)
+    assert (try d.sync(std.f64.NAN, 0.2, 0.2, 1.0, 1.0)) is .Err(.Tempo)
+    assert (try d.sync(120.0, 0.1, -1.0, 0.0, 0.0)) is .Err(.Division)
+    assert (try d.sync(120.0, 0.1, 0.1, 0.0, -1.0)) is .Err(.Fade)
+    d.route(-0.5, 1.0, 0.0)
+    for i in 0..25 {
+        let (l, b) = d.step(if i == 0 { 1.0 } else { 0.0 }, if i == 0 { -0.25 } else { 0.0 }, 0.0)
+        if i == 8 { assert l == 1.0 && b == -0.25 }
+        else if i == 16 { assert l == 0.125 && b == -0.5 }
+        else if i == 24 { assert l == 0.25 && b == -0.0625 }
+        else { assert l == 0.0 && b == 0.0 }
+    }
+}
+
+test "dub: key ducks only the return and prepare installs the last edit" {
+    let r = Rate.new(48000)?
+    let d = Dub.new(r, 1000.0, 120.0, 0.25, 0.25)?
+    d.duck(0.75)
+    d.route(0.5, 0.0, 0.0)
+    let first = 0.0
+    for i in 0..12001 {
+        if i == 12000 { d.duck(0.0) }
+        let (x, _) = d.step(if i == 0 { 1.0 } else { 0.0 }, 0.0, -1.0)
+        if i == 6000 { first = x }
+        if i == 12000 { assert x == 0.5 }
+    }
+    assert std.f64.abs(first - 0.25) < 1.0e-10
+    d.sync(120.0, 1.0, 0.5, 500.0, 100.0)?
+    d.prepare(Rate.new(96000)?)
+    for i in 0..48001 {
+        let (l, b) = d.step(if i == 0 { 1.0 } else { 0.0 }, 0.0, 0.0)
+        assert b == 0.0
+        assert l == (if i == 48000 { 1.0 } else { 0.0 })
+    }
+}
+
+test "dub: equivalent beat divisions settle once and accept a capacity boundary" {
+    let r = Rate.new(48000)?
+    let d = Dub.new(r, 200.0, 120.0, 0.2, 0.2)?
+    for i in 0..4800 {
+        if i % 2 == 0 { d.sync(60.0, 0.034, 0.034, 2.0, 1.0)? }
+        else { d.sync(90.0, 0.051000000000000004, 0.051000000000000004, 2.0, 1.0)? }
+        let (l, _) = d.step(if i == 480 { 1.0 } else { 0.0 }, 0.0, 0.0)
+        if i == 2112 { assert std.f64.abs(l - 1.0) < 1.0e-10 }
+    }
+    let _ = Dub.new(r, 134.0, 60.0, 0.134, 0.134)?
+}
