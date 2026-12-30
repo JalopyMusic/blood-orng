@@ -9,8 +9,8 @@ parser.add_argument("directory", type=Path, help="unused path ending in a lowerc
 parser.add_argument("title", help="display name, e.g. Stereo Level")
 parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
-parser.add_argument("--from", dest="base", choices=("starter", "stairwell"), default="starter",
-                    help="what to copy: the gain effect (default) or the echo in examples/stairwell")
+parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell"), default="starter",
+                    help="what to copy: the gain effect (default), an effect with one Mix knob, or the echo in examples/stairwell")
 args = parser.parse_args()
 source = Path(__file__).resolve().parent
 target = args.directory.resolve()
@@ -39,8 +39,18 @@ for folder in ("pkg/sound", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
-base = "starter" if args.base == "starter" else "examples/" + args.base
-old_name, old_title = ("dualgain", "Dual Gain") if args.base == "starter" else (args.base, args.base.title())
+base = "examples/stairwell" if args.base == "stairwell" else "starter"
+old_name, old_title = ("stairwell", "Stairwell") if args.base == "stairwell" else ("dualgain", "Dual Gain")
+
+def section(text, start, end, replacement):
+    if text.count(start) != 1 or text.count(end) != 1 or text.index(start) >= text.index(end):
+        parser.error(f"Expected one part from {start} to {end}.")
+    return text[:text.index(start)] + replacement + text[text.index(end):]
+
+def once(text, old, new):
+    if text.count(old) != 1:
+        parser.error(f"Expected {old} once.")
+    return text.replace(old, new)
 
 def transform(path, text):
     if path in ("starter/main.blood", "check/main.blood"):
@@ -56,9 +66,19 @@ def transform(path, text):
     if path == "workspace.blood":
         return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check"]', text)
     if path == "windows.py":
-        return text.replace('STARTER = "dualgain"', f'STARTER = "{name}"')
+        return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
-        return text.replace("music.jalopy.orng.dualgain", args.identifier).replace("pkg=dualgain", "pkg=" + name)
+        return once(once(text, "pkg=dualgain", "pkg=" + name), "music.jalopy.orng.dualgain", args.identifier)
+    if args.base == "one-knob" and path == "starter/main.blood":
+        example = (source / "starter/one-knob.blood.in").read_text(encoding="utf-8")
+        text = section(text, "const CONTROLS:", '@export("orng_describe")', example + "\n")
+        text = once(text, 'b"Left", PROCESSOR', 'b"Mix", PROCESSOR')
+    if args.base == "one-knob" and path == "check/sound.blood":
+        text = section(text, "const LEFT:", "fn matches(",
+                       "const MIXED: [f32; 4] = [0.625, -0.125, -0.421875, 0.046875]\n\n")
+        text = section(text, '    if !matches(mut fx, "Left at 25%"', "    let restored =",
+                       '    if !matches(mut fx, "Mix at 25%", MIXED)? { return 6 }\n')
+        return once(text, "two-knob test", "Mix test").replace("BOTH", "MIXED")
     if path.startswith("starter/"):
         return text.replace(f'b"{old_title}"', f'b"{args.title}"').replace(old_name, name)
     return text

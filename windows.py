@@ -131,8 +131,8 @@ def move(source, target):
     return source.rename(target)
 
 
-def promote(path):
-    dest = OUT / path.name
+def promote(path, folder=OUT):
+    dest = folder / path.name
     previous = path.parent / ("previous-" + path.name)
     if dest.exists():
         move(dest, previous)
@@ -201,6 +201,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--test", action="store_true", help="test the starter's exact samples")
+    group.add_argument("--build-only", action="store_true", help="skip the recall check and write to build/preview")
     parser.set_defaults(listen=False, check=False)
     if (ROOT / "examples/listen").is_dir():
         group.add_argument("--listen", action="store_true", help="build Glint and Stairwell and render audio")
@@ -211,6 +212,20 @@ def main():
         sys.exit("Use a local build directory, not a junction or symbolic link.")
     OUT.mkdir(exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="run.", dir=OUT))
+    if args.build_only:
+        preview = OUT / "preview"
+        if preview.resolve() != preview:
+            sys.exit("Use a local preview directory, not a junction or symbolic link.")
+        preview.mkdir(exist_ok=True)
+        made = bundle(stage, dist, STARTER)
+        # A copy of it keeps this mark.
+        (made / "Contents/Resources/NOT-CHECKED.txt").write_text(
+            "Built with --build-only. Nobody checked that its controls survive saving.\n", encoding="ascii")
+        promote(made, preview)
+        print("Built without the recall check.")
+        if (OUT / made.name).exists():
+            print(OUT / made.name, "is still the last checked one.")
+        return
     run("blood.exe", "check", "--offline", "--frozen", "--db", stage / "check-db")
     if args.check:
         run(sys.executable, "-I", "tests/native/run.py")

@@ -34,7 +34,7 @@ In an existing clone just run `.\build.cmd --listen`. It checks the tools, build
 - Add the full path of `build\listen` to your DAW's VST3 scan folders. Rescan. Insert **Glint** on an instrument track, send it MIDI and add **Stairwell** after it. Hold a note and drag Brightness up. The moon fills as the sound gets brighter.
 - For a host with fixed scan folders, copy the complete `glint.vst3` and `stairwell.vst3` folders to `%LOCALAPPDATA%\Programs\Common\VST3` if the host supports the per-user location. Keep each folder name and its Contents directory intact. The file under `x86_64-win` needs its own `Resources\engine.dll`.
 
-For the stereo starter, run `.\build.cmd`. It writes `build\dualgain.vst3` after checking save and recall in separate processes. Add `--test` for the expected sound. The same commands work in a new effect made with `new.py`.
+For the stereo starter, run `.\build.cmd`. It writes `build\dualgain.vst3` after checking save and recall in separate processes. Add `--test` for the expected sound, or use `--build-only` for a quick build without the check, in `build\preview`. The same commands work in a new effect made with `new.py`.
 
 ## Open Glint in Helio
 

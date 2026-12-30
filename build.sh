@@ -1,11 +1,12 @@
 #!/bin/sh
 # Build a new bundle, check it in two processes and only then replace the last result.
+# --build-only leaves out the check and writes to build/preview instead.
 set -eu
 cd "$(dirname "$0")"
 mode=native
 if test "${1:-}" = --universal; then mode=universal; shift; fi
-if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --test; }; then
-    echo "Usage: sh build.sh [--universal] [--test]" >&2
+if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --test && test "$1" != --build-only; }; then
+    echo "Usage: sh build.sh [--universal] [--test | --build-only]" >&2
     exit 2
 fi
 pkg=dualgain
@@ -13,8 +14,23 @@ bundle_id=music.jalopy.orng.dualgain
 . ./tools.sh
 stage=$(mktemp -d "$out/run.XXXXXX")
 bundle="$stage/bundle/$pkg.vst3"
-blood check --offline --frozen --db "$out/check-db"
+if test "${1:-}" != --build-only; then blood check --offline --frozen --db "$out/check-db"; fi
 ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle" "$mode"
+place() { # The one before stays in this run's folder.
+    if test -e "$1/$pkg.vst3" || test -L "$1/$pkg.vst3"; then mv "$1/$pkg.vst3" "$stage/previous.vst3"; fi
+    mv "$bundle" "$1/$pkg.vst3"
+}
+if test "${1:-}" = --build-only; then
+    if test -L "$out/preview"; then echo "Use a local preview directory, not a symbolic link." >&2; exit 2; fi
+    mkdir -p "$out/preview"
+    # A copy of it keeps this mark. The Mac signature has to cover the file.
+    echo "Built with --build-only. Nobody checked that its controls survive saving." > "$bundle/Contents/Resources/NOT-CHECKED.txt"
+    if test "$(uname -s)" = Darwin; then codesign --force --sign - "$bundle"; fi
+    place "$out/preview"
+    echo "Built without the recall check: $out/preview/$pkg.vst3"
+    if test -e "$out/$pkg.vst3"; then echo "$out/$pkg.vst3 is still the last checked one."; fi
+    exit
+fi
 blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
 verify() {
     "$stage/recall" "$1" "$bundle" "$stage/settings.bin" || {
@@ -36,10 +52,7 @@ verify() {
 verify save
 verify open
 echo 'Reopened at 96 kHz. Controls and saved bytes match.'
-if test -e "$out/$pkg.vst3" || test -L "$out/$pkg.vst3"; then
-    mv "$out/$pkg.vst3" "$stage/previous.vst3"
-fi
-mv "$bundle" "$out/$pkg.vst3"
+place "$out"
 echo "Built $out/$pkg.vst3"
 if test "$#" -eq 1; then
     bundle="$out/$pkg.vst3"

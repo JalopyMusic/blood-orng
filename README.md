@@ -112,7 +112,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from stairwell` to start from the echo below instead of the gain effect.
+Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below.
 
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
@@ -121,9 +121,19 @@ Add `--from stairwell` to start from the echo below instead of the gain effect.
 - [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL unless the plug-in draws its own window, so the host provides the controls.
 - The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac, `LoadLibraryExW` on Windows and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The factory has its own [ABI declarations](pkg/vst3/edge/abi.h). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
-### Make a one-knob gain effect
+### Start with one knob
 
-In a fresh copy, change the length of `CONTROLS` from 3 to 2. Remove the Right control, rename Left to Gain in the control list and `describe`, and use `p[0]` for both channels in `stereo`. Keep Bypass. Run `sh build.sh`. The host now saves one control at 25% and checks it after reopening. If you use `--test`, adapt the two-channel test to your single knob first.
+```sh
+python3 new.py ../fold "Fold" "Example Audio" com.example.fold --from one-knob
+cd ../fold
+sh build.sh --test
+```
+
+**Mix** goes from the untouched stereo sound at 0% to mono at 100%, so you hear what disappears when the two channels are added. To try your own effect, replace `wet` in `starter/main.blood` and set `MIXED` in `check/sound.blood` to what you expect at 25%. For example, return the two channels in reverse order and expect `[0.5, 0.0, -0.34375, -0.03125]`. If your effect delays the sound, delay the untouched signal by the same amount.
+
+### Build quickly while you try things
+
+`sh build.sh --build-only`, or `.\build.cmd --build-only` on Windows, builds the plug-in and does not check that its controls survive saving. It writes to `build/preview`, so the last checked plug-in in `build` stays as it is. The quick one carries a file `NOT-CHECKED.txt` inside. Before you give a plug-in to anybody, run the build without that option.
 
 ## Hear two plug-ins together
 

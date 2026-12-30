@@ -1,0 +1,21 @@
+const CONTROLS: [orng.vst3.Control; 2] = [
+    orng.vst3.control(100, "Mix", 0.0),
+    orng.vst3.toggle(102, "Bypass", true)
+]
+
+// Replace this example with the fully processed signal for your effect.
+fn wet(f: orng.vst3.Frame) -> orng.vst3.Stereo {
+    let mono = (f.left + f.right) * 0.5
+    orng.vst3.Stereo { left: mono, right: mono }
+}
+
+fn stereo(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    let effect = wet(f)
+    let mix = p[0]
+    if mix == 0.0 { return orng.vst3.Stereo { left: f.left, right: f.right } }
+    if mix == 1.0 { return effect }
+    orng.vst3.Stereo {
+        left: f.left * (1.0 - mix) + effect.left * mix,
+        right: f.right * (1.0 - mix) + effect.right * mix
+    }
+}
