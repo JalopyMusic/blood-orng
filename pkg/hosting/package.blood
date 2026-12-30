@@ -1,1 +1,1 @@
-Package { name: "orng.hosting", version: "0.2.2", caps: [] }
+Package { name: "orng.hosting", version: "0.3.0", caps: [] }

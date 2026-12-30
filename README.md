@@ -13,7 +13,7 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
 
 ```sh
-git clone --branch v0.2.2 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+git clone --branch v0.3.0 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
 sh get.sh
 python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
@@ -310,7 +310,7 @@ python3 new.py ../mypatch "My Patch" "Your Name" com.yourname.mypatch --from pat
 cd ../mypatch && sh build.sh && sh look.sh
 ```
 
-Every box and every cable is a parameter of the music program, so they are saved with the song, and undo and automation work on them. [`orng.pane`](pkg/pane) does that. A plug-in has at most 256 parameters; four boxes with all their cables and three knobs take 19. In REAPER 7.86 on a Mac a script moved a box, pulled a cable, deleted it and turned a knob with made-up mouse and key events. One undo took each back, and the saved song opened again with the same 19 values. Not tried: a real hand, a screen reader, automation in a music program.
+Every box and every cable is a parameter of the music program, so they are saved with the song, and undo and automation work on them. [`orng.pane`](pkg/pane) does that. A plug-in has at most 256 parameters; four boxes with all their cables and three knobs take 19. In REAPER 7.86 on a Mac a script moved a box, pulled a cable, deleted it and turned a knob with made-up mouse and key events. One undo took each back, and the saved song opened again with the same 19 values. A drawn line of automation turned a knob. Not tried: a real hand, a screen reader, another music program.
 
 ### A curve you pull, and a loop
 
@@ -327,10 +327,10 @@ A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape com
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.2.2 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.3.0 --name orng.sound --path pkg/sound
 ```
 
-It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` and `orng.hands` come with version 0.3.0: write `@v0.3.0` and add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
+It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
 
 ## Draw your own window on Mac or Windows
 

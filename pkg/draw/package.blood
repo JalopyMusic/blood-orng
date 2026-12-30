@@ -1,1 +1,1 @@
-Package { name: "orng.draw", version: "0.1.0", caps: [], deps: [Dep { name: "orng.hands" }] }
+Package { name: "orng.draw", version: "0.3.0", caps: [], deps: [Dep { name: "orng.hands" }] }

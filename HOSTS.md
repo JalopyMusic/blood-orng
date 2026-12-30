@@ -10,6 +10,9 @@ Build Dual Gain, put it on a stereo track, set Left to 25%, save the project, qu
 | REAPER 7.86 | Linux x86_64 | yes | yes | yes | Dual Gain, e55c0b1 |
 | REAPER 7.86 | macOS 15.7.7 arm64 | yes | yes | yes, both | Glint (own window) and Stairwell (host controls), 914978c |
 | REAPER 7.86 | Linux x86_64 (WSL2) | yes | yes | yes, both | Glint and Stairwell (host controls), 914978c |
+| REAPER 7.86 | macOS 15.7.7 arm64 | yes | yes | yes, all four | The drums, `new.py --from pads` (own window; eight pads, on-screen keyboard and MIDI item), worked by a script, built before 0.3.0 from the same files |
+| REAPER 7.86 | macOS 15.7.7 arm64 | yes | yes | yes, all five | The compressor in the look cream, `new.py --look cream` (own window), worked by a script, built before 0.3.0 from the same files |
+| REAPER 7.86 | macOS 15.7.7 arm64 | yes | yes | yes, all 19 numbers of boxes, cables and knobs | The patch page, `new.py --from patchbay` (own window), worked by a script, built before 0.3.0 from the same files |
 | REAPER 7.86, as Audio Units | macOS 15.7 arm64 | yes | yes, the same samples as the VST3 for Glint and Stairwell | yes | Dual Gain, Glint and Stairwell from `sh pkg/au/edge/component.sh`, the commit that added `au.sh` |
 
 For the two examples we dragged the first control, saved, quit and reopened. Each example also played a three-point automation envelope. The stereo samples matched before and after restarting REAPER for both the fixed setting and the automated pass.

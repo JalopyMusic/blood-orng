@@ -1,6 +1,6 @@
 Package {
     name: "orng.au.edge"
-    version: "0.2.2"
+    version: "0.3.0"
     caps: []
     deps: [Dep { name: "orng.native", allow_ffi: true }, Dep { name: "orng.au", allow_ffi: true }]
     ffi: Ffi { symbols: ["CF*", "__CFStringMakeConstantString", "kCFType*", "AudioUnit*", "orng_au_*", "getenv", "confstr", "getpid", "strlen", "fopen", "fwrite", "fclose", "@indirect"] }
