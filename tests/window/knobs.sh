@@ -16,7 +16,7 @@ EDGE_CHECK=address sh pkg/vst3/edge/bundle.sh duet org.example.duet "$work/duet"
 sh pkg/vst3/edge/bundle.sh duet org.example.duet "$work/plain" & plain=$!
 # One that names too small a part of the picture. It shows that only the part is painted.
 mkdir "$work/small" "$work/moving"
-cp -R LICENSE STEINBERG-LICENSE.txt workspace.blood package.lock tools.sh pkg starter check examples checks "$work/small/"
+cp -R LICENSE STEINBERG-LICENSE.txt workspace.blood package.lock tools.sh pkg starter check hear examples checks "$work/small/"
 cp -R "$work/small/." "$work/moving/"
 sed 's/out\[2\] = center + 92/out[2] = center + 20/' examples/duet/editor.blood > "$work/small/examples/duet/editor.blood"
 if cmp -s examples/duet/editor.blood "$work/small/examples/duet/editor.blood"; then echo "Nothing to plant in" >&2; exit 1; fi
