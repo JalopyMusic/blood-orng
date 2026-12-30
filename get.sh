@@ -28,14 +28,13 @@ else
     if test -e "$kit"; then echo "$kit exists but is not a whole Blood 0.0.28. Move it away and run this again." >&2; exit 2; fi
     new="$wait/blood-$part"
     mkdir -p "$new"
-    echo "Fetching Blood 0.0.28 from its release page on GitHub, about 150 MB, into your home folder ..."
+    echo "Fetching Blood 0.0.28 from its release page on GitHub, about 150 MB and 250 MB unpacked, into your home folder ..."
     curl -fsSL --retry 4 "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$part.tar.gz" -o "$new/blood.tar.gz"
     if command -v sha256sum >/dev/null; then got=$(sha256sum "$new/blood.tar.gz"); else got=$(shasum -a 256 "$new/blood.tar.gz"); fi
     if test "${got%% *}" != "$sum"; then echo "The download is not the file we expect. It stays unused in $new. Run sh get.sh again, it fetches a new one." >&2; exit 1; fi
     tar xzf "$new/blood.tar.gz" -C "$new"
     chmod -R go-w "$new" # Blood does not read its guide from a folder that others may change
-    # The archive itself stays behind in the waiting folder.
-    mv "$new/blood.tar.gz" "$wait/blood-0.0.28.tar.gz"
+    rm "$new/blood.tar.gz" # unpacked and checked, nobody needs it again
     mv "$new" "$kit"
     echo "Blood 0.0.28 is in $kit"
 fi
