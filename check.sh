@@ -15,7 +15,10 @@ part() {
 }
 part lint blood lint --frozen --db "$logs/lint-db"
 part test blood test --engine native --offline --frozen --db "$logs/test-db"
-part build sh build.sh --test
+starter() {
+    sh build.sh --test && python3 -EsB tests/unload/run.py build/dualgain.vst3
+}
+part build starter
 part listen sh examples/listen.sh
 if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
 wait

@@ -46,8 +46,12 @@ if has orng_gesture; then
     fi
 fi
 if test "$bin" = x86_64-linux; then
+    # Blood 0.0.28 registers a pthread key whose exit callback lives in this
+    # image. blood_thread_leave() flushes the caller but does not revoke the
+    # key. A host may close the module before any of its scan or audio threads
+    # exit. Keep the code mapped until process exit, even after dlclose.
     clang -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -I"$stage" -I"$edge/../host" "$@" \
-        "$edge/export.c" "$stage/engine.a" -Wl,--exclude-libs,ALL -Wl,-z,defs \
+        "$edge/export.c" "$stage/engine.a" -Wl,--exclude-libs,ALL -Wl,-z,defs -Wl,-z,nodelete \
         -pthread -ldl -lm -o "$root/$bin/$pkg.so"
     exit
 fi
