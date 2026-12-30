@@ -2,7 +2,7 @@ Package {
     name: "stairwell"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "orng.vst3" }, Dep { name: "orng.sound" }]
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.sound" }]
     ffi: Ffi { symbols: [
         "orng_describe", "orng_controls", "orng_text", "orng_packet", "orng_tail",
         "orng_open", "orng_clear", "orng_close", "orng_process_held"

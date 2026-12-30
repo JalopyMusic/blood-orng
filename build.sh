@@ -2,8 +2,10 @@
 # Build a new bundle, check it in two processes and only then replace the last result.
 set -eu
 cd "$(dirname "$0")"
+mode=native
+if test "${1:-}" = --universal; then mode=universal; shift; fi
 if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --test; }; then
-    echo "Usage: sh build.sh [--test]" >&2
+    echo "Usage: sh build.sh [--universal] [--test]" >&2
     exit 2
 fi
 pkg=dualgain
@@ -12,7 +14,7 @@ bundle_id=music.jalopy.orng.dualgain
 stage=$(mktemp -d "$out/run.XXXXXX")
 bundle="$stage/bundle/$pkg.vst3"
 blood check --offline --frozen --db "$out/check-db"
-ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle"
+ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle" "$mode"
 blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
 verify() {
     "$stage/recall" "$1" "$bundle" "$stage/settings.bin" || {

@@ -39,7 +39,26 @@ Reopened at 96 kHz. Controls and saved bytes match.
 
 The offline host scans the factory, loads the effect and moves one control at a time at 48 kHz. It saves the component state to `build/run.*/settings.bin` and exits. A second process loads that file at 96 kHz, checks both values **before and after** processing and saves the same bytes again. Only load trusted bundles. The host runs native code in its own process.
 
-This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build. Windows and Intel Mac plug-in builds are unsupported here.
+This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build. Windows plug-in builds are unsupported here.
+
+### Build for Intel and Apple silicon
+
+On the same Apple silicon build machine, run:
+
+```sh
+sh build.sh --universal --test
+sh examples/listen.sh --universal
+```
+
+Each VST3 contains both architectures. Copy the entire bundle, including the engine in `Contents/Frameworks`. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the engine first, then the bundle.
+
+A project made with an earlier `new.py` stops with a message about `allow_ffi`. Write `Dep { name: "orng.vst3", allow_ffi: true }` in its `starter/package.blood`.
+
+The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 14.8.7 and 26.6.2. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
+
+One real-time limitation remains. On both architectures, the first call to Blood on a fresh audio thread allocated 1,712 bytes for thread-local storage. We measured no heap calls in the next 10,000 blocks at 64 or 128 frames. A DAW can change threads.
+
+On Apple silicon, `sh check.sh` builds universal plug-ins and prints a transfer folder. Copy that folder to an Intel Mac you trust and run `sh run.sh` inside it. Copy the resulting `x86_64` folder back into the original transfer folder and run `sh run.sh` there. This compares the state packets and WAV files in both directions. The check uses no network. It reports Intel as untested until you run the Intel step.
 
 ## Build and reopen the VST3 on Linux
 

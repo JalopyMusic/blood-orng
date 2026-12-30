@@ -1,5 +1,5 @@
 #!/bin/sh
-# sh check.sh            Everything a pull request has to pass, side by side. A minute or two.
+# sh check.sh            Everything a pull request has to pass, side by side. One to five minutes.
 # sh check.sh --window   Also the Mac window with its planted faults.
 # sh check.sh --vst3 PATH   Check one trusted bundle, including REAPER if installed.
 set -eu
@@ -20,16 +20,23 @@ part() {
 }
 part lint blood lint --frozen --db "$logs/lint-db"
 part test blood test --engine native --offline --frozen --db "$logs/test-db"
+mode=
+if test "$(uname -s)" = Darwin; then mode=--universal; fi
 starter() {
-    sh build.sh --test && python3 -EsB tests/unload/run.py build/dualgain.vst3
+    sh build.sh ${mode:+"$mode"} --test && python3 -EsB tests/unload/run.py build/dualgain.vst3
 }
 part build starter
-part listen sh examples/listen.sh
-part checks sh checks/run.sh
+part listen sh examples/listen.sh ${mode:+"$mode"}
+wait
 part gameinput sh examples/gameinput/check.sh
 part rude sh tests/rude/run.sh "$logs/rude"
 part native python3 -EsB tests/native/run.py
 if test "$#" -eq 1; then part window sh tests/window/run.sh "$logs/window"; fi
+if test -n "$mode" && test "$(cat "$logs/build.result")" = ok && test "$(cat "$logs/listen.result")" = ok; then
+    part mac sh tests/mac/prepare.sh "$logs/transfer"
+fi
+wait
+part checks sh checks/run.sh
 wait
 bad=0
 for result in "$logs"/*.result; do
@@ -38,4 +45,8 @@ for result in "$logs"/*.result; do
     if test "$(cat "$result")" != ok; then bad=1; tail -n 5 "$logs/$name.log"; fi
 done
 grep 'percent Blood' "$logs/native.log" || true
+echo "Intel Mac: NOT TESTED on this machine."
+if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
+    echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
+fi
 exit "$bad"

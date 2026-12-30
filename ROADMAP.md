@@ -4,13 +4,15 @@ No dates here. A line moves up when it works on a real machine.
 
 ## Works now
 
-- Effects and small instruments as VST3 on Apple silicon and Linux. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
+- Effects and small instruments as VST3 on Apple silicon, Intel Macs and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
 - A window of your own on the Mac, for plug-ins with one knob.
 - MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
 
 ## Being built
+
+- **Older Macs.** Both Mac slices target macOS 13. The oldest system tested is 14.8.7 on Apple silicon. Testing on 13 and removing a first-call allocation on new audio threads remain open.
 
 - **Windows.** Not supported yet. You cannot build a Windows plug-in from this repository today. It goes on the list above when one builds and reopens in a DAW on a real Windows PC.
 - **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
@@ -22,7 +24,6 @@ No dates here. A line moves up when it works on a real machine.
 ## Not started
 
 - A window on Linux.
-- Intel Macs.
 - Signing and notarizing a plug-in for other people's Macs.
 - CLAP and AAX.
 

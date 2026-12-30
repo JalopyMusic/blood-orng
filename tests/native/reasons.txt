@@ -7,3 +7,4 @@ pkg/vst3/edge/view.h     349  The window's face to a DAW, with export.c
 pkg/vst3/edge/child.h     22  What view.h and child.m share
 pkg/vst3/edge/child.m    126  The Mac window itself
 pkg/vst3/host/calls.c     37  Blood does not let a downloaded package call through a pointer yet (Blood issue 3764)
+pkg/vst3/exporter/wait.c 121  Waiting on macOS 13. Blood 0.0.28 calls Apple functions that begin with 14.4

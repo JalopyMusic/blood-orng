@@ -1,5 +1,5 @@
 Package {
     name: "recall"
     entry: "recall.main"
-    deps: [Dep { name: "orng.vst3host", allow_ffi: true }]
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.vst3host", allow_ffi: true }]
 }

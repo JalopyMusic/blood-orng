@@ -9,8 +9,8 @@ cd "$sdk"
 mkdir "$work" "$work/bin"
 check='-fsanitize=address,undefined -fno-sanitize-recover=undefined -g -O1'
 
-# bundle.sh takes clang from PATH. Give it one that adds the sanitizers.
-printf '#!/bin/sh\nexec "%s" "$@" %s\n' "$(command -v clang)" "$check" > "$work/bin/clang"
+# Blood also invokes this compiler. Put flags before its end-of-options marker.
+printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$(command -v clang)" "$check" > "$work/bin/clang"
 chmod +x "$work/bin/clang"
 # shellcheck disable=SC2086
 clang -std=gnu11 -Wall -Wextra -Werror $check "$sdk/tests/window/lifetime.m" \
