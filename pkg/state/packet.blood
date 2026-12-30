@@ -1,0 +1,58 @@
+namespace orng.state
+
+/// Identify a payload schema and the exact engine that can resume it.
+@derive(Copy, Eq)
+pub struct Key {
+    pub schema: u32
+    pub rate: u32
+    pub revision: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidKey, Size, Format, Damage, Schema, Rate, Revision }
+
+priv fn validate(key: Key) fails { Error } {
+    if key.schema == 0 || key.rate == 0 || key.revision == [0u8; 32] {
+        fail Error.InvalidKey
+    }
+}
+
+/// Control thread only. A v1 packet contains magic, schema, rate, revision,
+/// payload size, payload and CRC-32C. All integers are little endian.
+pub fn seal(key: Key, payload: [u8]) -> Vec<u8> fails { Error } {
+    validate(key)?
+    if payload.len() > 0xffff_ffff { fail Error.Size }
+    let w = Vec.with_capacity<u8>(52 + payload.len())
+    w.push_bytes(b"ORV1")
+    w.push_u32_le(key.schema)
+    w.push_u32_le(key.rate)
+    w.push_bytes(key.revision)
+    w.push_u32_le(payload.len().to_u32())
+    w.push_bytes(payload)
+    let sum = std.hash.crc32c(w.view_of())
+    w.push_u32_le(sum)
+    w
+}
+
+/// Borrow validated bytes. Decode into a candidate, validate its meaning,
+/// then replace live state. A checksum only detects accidental corruption.
+pub fn open(key: Key, packet: [u8]) -> [u8] fails { Error } {
+    validate(key)?
+    if packet.len() < 52 { fail Error.Size }
+    if std.bytes.cmp(packet[..4], b"ORV1") != .Equal { fail Error.Format }
+    let header = std.bytes.Reader.new(packet[4..48])
+    let schema = header.u32_le() ?? 0
+    let rate = header.u32_le() ?? 0
+    let revision = packet[12..44]
+    let size = std.bytes.Reader.new(packet[44..48])
+    let n = size.u32_le() ?? 0
+    if n.to_u64() != packet.len() - 52 { fail Error.Size }
+    let end = packet.len() - 4
+    let trailer = std.bytes.Reader.new(packet[end..])
+    let sum = trailer.u32_le() ?? 0
+    if std.hash.crc32c(packet[..end]) != sum { fail Error.Damage }
+    if key.schema != schema { fail Error.Schema }
+    if key.rate != rate { fail Error.Rate }
+    if std.bytes.cmp(key.revision, revision) != .Equal { fail Error.Revision }
+    packet[48..end]
+}

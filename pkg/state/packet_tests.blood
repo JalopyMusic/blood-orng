@@ -1,0 +1,87 @@
+namespace orng.state
+
+priv fn fixture() -> Key {
+    Key { schema: 1, rate: 44100, revision: [42; 32] }
+}
+
+priv fn rejection(key: Key, packet: [u8]) -> Option<Error> {
+    try {
+        let _ = open(key, packet)?
+        .None
+    } catch { e => .Some(e) }
+}
+
+test "open borrows just the body, including an empty body" {
+    let key = fixture()
+    let empty = seal(key, [])?
+    assert empty.len() == 52
+    assert open(key, empty)?.len() == 0
+    let data = seal(key, [0, 128, 255, 0])?
+    assert data.len() == 56
+    assert std.bytes.cmp(open(key, data)?, [0, 128, 255, 0]) == .Equal
+}
+
+test "refuse every truncation, trailing byte and single bit change" {
+    let key = fixture()
+    let data = seal(key, b"undo redo")?
+    for i in 0..data.len() {
+        assert rejection(key, data[..i]) is .Some(_)
+        for bit in 0..8 {
+            let bad = data.clone()
+            bad[i] = bad[i] ^ (1u8 << bit.to_u8())
+            assert rejection(key, bad) is .Some(_)
+        }
+    }
+    assert rejection(key, data) is .None
+    data.push(0)
+    assert rejection(key, data) == .Some(.Size)
+}
+
+test "a clean packet still needs its exact kind, rate and revision" {
+    let k = fixture()
+    let data = seal(k, [1])?
+    let other = k
+    other.revision[31] = 99
+    assert rejection(other, data) == .Some(.Revision)
+    assert rejection(Key { rate: 48000, ..k }, data) == .Some(.Rate)
+    assert rejection(Key { schema: 2, ..k }, data) == .Some(.Schema)
+    assert rejection(Key { revision: [0; 32], ..k }, data) == .Some(.InvalidKey)
+    assert rejection(Key { rate: 0, ..k }, data) == .Some(.InvalidKey)
+    assert rejection(Key { schema: 0, ..k }, data) == .Some(.InvalidKey)
+}
+
+test "unknown engine cannot save" {
+    let bad = Key { revision: [0; 32], ..fixture() }
+    let result = try seal(bad, [0])
+    assert result is .Err(.InvalidKey)
+}
+
+test "a failed reopen leaves the previously playing value alone" {
+    let key = fixture()
+    let packet = seal(key, [71])?
+    let live = 4u8
+    let wrong = Key { revision: [11; 32], ..key }
+    for k in [wrong, key] {
+        match (try open(k, packet)) {
+            .Ok(bytes) => {
+                assert bytes.len() == 1 && bytes[0] < 128
+                live = bytes[0]
+            },
+            .Err(e) => { assert e == .Revision },
+        }
+        if k == wrong { assert live == 4 }
+    }
+    assert live == 71
+}
+
+test "v1 wire bytes stay readable across releases" {
+    // Independent bitwise Castagnoli reference, checked against 123456789.
+    let expected: Vec<u8> = [
+        79, 82, 86, 49, 1, 0, 0, 0, 68, 172, 0, 0,
+        42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+        42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+        3, 0, 0, 0, 97, 98, 99, 204, 206, 167, 90
+    ]
+    assert seal(fixture(), b"abc")? == expected
+    assert std.bytes.cmp(open(fixture(), expected)?, b"abc") == .Equal
+}
