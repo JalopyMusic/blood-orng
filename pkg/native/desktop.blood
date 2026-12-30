@@ -1,0 +1,73 @@
+namespace orng.native
+
+// One set of names for the window on Mac and Windows. window.blood and
+// win32.blood say how each is done. On Linux there is none yet.
+
+/// A child in no window yet, or zero. The caller owns it until child_close.
+/// Sizes are in the plug-in's points, `scale` is how many pixels Windows wants
+/// for one. A Mac knows that by itself.
+pub fn child_open(name: u64, w: i32, h: i32, scale: f64, panel: u64, calls: Calls) -> u64
+    needs { std.Unsafe, Native, Mac, MacMethods } {
+    match std.os.target() {
+        .MacOs => window_open(name, w, h, panel, calls)
+        .Windows => win_open(w, h, scale, panel, calls)
+        _ => 0
+    }
+}
+/// Into the host's NSView or HWND. False if it did not stay there.
+pub fn child_place(child: u64, parent: u64) -> bool needs { std.Unsafe, Native, Mac, MacMethods, Win, WinMethods } {
+    match std.os.target() { .MacOs => window_place(child, parent), .Windows => win_place(child, parent), _ => false }
+}
+pub fn child_close(child: u64) needs { std.Unsafe, Native, Mac, Win } {
+    match std.os.target() { .MacOs => window_close(child), .Windows => win_close(child), _ => () }
+}
+pub fn child_scale(child: u64, scale: f64) -> bool needs { std.Unsafe, Win } {
+    match std.os.target() { .Windows => win_scale(child, scale), _ => true }
+}
+pub fn child_redraw(child: u64) needs { std.Unsafe, Mac, Win } {
+    match std.os.target() { .MacOs => window_redraw(child), .Windows => win_redraw(child), _ => () }
+}
+pub fn child_damage(child: u64, left: i32, top: i32, right: i32, bottom: i32) needs { std.Unsafe, Mac, Win } {
+    match std.os.target() {
+        .MacOs => window_damage(child, left, top, right, bottom)
+        .Windows => win_damage(child, left, top, right, bottom)
+        _ => ()
+    }
+}
+/// Nanoseconds since the computer started, on the clock of its events.
+pub fn uptime() -> u64 needs { Mac, Win } {
+    match std.os.target() { .MacOs => window_uptime(), .Windows => win_uptime(), _ => 0 }
+}
+/// Time of the key press that is being delivered now.
+pub fn key_time() -> Option<u64> needs { std.Unsafe, Mac, Win } {
+    match std.os.target() { .MacOs => window_key_time(), .Windows => .Some(win_message_time()), _ => .None }
+}
+
+/// Something any thread can ask the editor's thread to call, on its next turn:
+/// `f` with `panel`. Zero if there is none. Make it and end it on that thread.
+pub fn turn_new(f: u64, panel: u64) -> u64 needs { std.Unsafe, Native, Mac, Win, WinMethods } {
+    match std.os.target() {
+        .MacOs => {
+            let context = [0u64, panel, 0, 0, 0, 0, 0, 0, 0, f]
+            let it = Mac.source_new(0, 0, mut context)
+            if it != 0 { Mac.source_add(Mac.main_loop(), it, Mac.common_modes().read()) }
+            it
+        }
+        .Windows => win_turn_new(f, panel)
+        _ => 0
+    }
+}
+pub fn turn_ask(it: u64) needs { Mac, Win } {
+    match std.os.target() {
+        .MacOs => { Mac.source_signal(it); Mac.wake(Mac.main_loop()) }
+        .Windows => { let _ = Win.post(it, WM_WAKE_UP, 0, 0) }
+        _ => ()
+    }
+}
+/// No more calls after this.
+pub fn turn_end(it: u64) needs { Mac, Win } {
+    match std.os.target() { .MacOs => Mac.source_end(it), .Windows => { let _ = Win.destroy(it) }, _ => () }
+}
+/// On a Mac its memory lives until the last holder lets go, on any thread.
+pub fn turn_hold(it: u64) needs { Mac } { if std.os.target() is .MacOs { let _ = Mac.cf_retain(it) } }
+pub fn turn_let_go(it: u64) needs { Mac } { if std.os.target() is .MacOs { Mac.cf_release(it) } }

@@ -37,7 +37,7 @@ mac = sys.platform == "darwin"
 
 
 def method(obj, slot, *args):
-    # Factory and Controller layout from pkg/vst3/edge/abi.h.
+    # Factory and Controller layout from tests/abi.h.
     table = c.cast(obj, c.POINTER(c.POINTER(ptr)))[0]
     return c.CFUNCTYPE(c.c_int32, ptr, *args)(table[slot])
 
@@ -109,10 +109,7 @@ def scan(path):
         entry = lib.dlsym(handle, b"bundleEntry" if mac else b"ModuleEntry")
         leave = lib.dlsym(handle, b"bundleExit" if mac else b"ModuleExit")
         address = lib.dlsym(handle, b"GetPluginFactory")
-        # On macOS the factory is in a thin bundle that may unload. Blood's
-        # thread destructor lives with orng_describe in the engine dylib.
-        runtime = lib.dlsym(handle, b"orng_describe") if mac else address
-        if not (entry and leave and address and runtime):
+        if not (entry and leave and address):
             raise ValueError("missing VST3 entry point")
         # ORNG ignores the entry argument. Only use this with the starter.
         if not c.CFUNCTYPE(c.c_bool, ptr)(entry)(None if mac else handle):
@@ -133,7 +130,7 @@ def scan(path):
             raise ValueError("dlclose failed")
     # With this Blood version the exit callback is still due. Detect a lost
     # image before returning from the worker would jump into unmapped code.
-    if not lib.dladdr(runtime, (ptr * 4)()):
+    if not lib.dladdr(address, (ptr * 4)()):
         os.write(2, b"image unloaded before thread exit\n")
         os._exit(3)
 

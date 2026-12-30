@@ -7,7 +7,7 @@ No dates here. A line moves up when it works on a real machine.
 - Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
-- A window of your own on Mac and Windows, for plug-ins with one knob.
+- A window of your own on Mac and Windows, with knobs and switches, and VoiceOver for them.
 - MIDI, FM, a sample-by-sample comparison and the arithmetic of an offline host, as libraries. No real MIDI device has been tried.
 
 ## Being built
@@ -17,7 +17,7 @@ No dates here. A line moves up when it works on a real machine.
 - **Windows desktop hosts.** Glint’s knob returned after restarting Helio. We still need playback reports and tests in other Windows DAWs.
 - **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
 - **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
-- **More than one knob in a window.** In progress.
+- **Meters in a window.** In progress.
 - **More of the offline host.** Presets, tempo, side-chain and latency. Written, and next to be published.
 - **Linux on arm64.** It builds and passes `sh check.sh` on Ubuntu 24.04 in a virtual machine. Nobody has tried a Raspberry Pi or a DAW there yet. [Be the first](https://github.com/JalopyMusic/blood-orng/issues/7).
 

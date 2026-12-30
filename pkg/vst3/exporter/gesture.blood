@@ -1,58 +1,173 @@
 namespace orng.vst3
 
+// Modifier bits on the event, independent of keyboard layout.
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 2
+pub const OPTION: u32 = 4
+pub const COMMAND: u32 = 8
+
 /// One knob's drag. Zero once per view. Never put it in a preset or packet.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Dial {
-    pub value: f64 = 0.0  // last value requested
-    priv start: f64 = 0.0 // Escape goes back here
+    // Metadata of the current call. Keyboard uses pointer 0, the mouse 1.
+    pub time_ns: u64 = 0
+    pub modifiers: u32 = 0
+    pub pointer_id: u32 = 0
+    pub cancelled: u32 = 0
+    priv captured: u32 = 0
+    pub value: f64 = 0.0  // where the hand is, and what a perform asks for
+    pub asked: f64 = 0.0  // the newest request, only while one is remembered
+    priv start: f64 = 0.0 // Escape and the host's undo go back here
     priv base: f64 = 0.0  // value when the pointer was at anchor
     priv anchor: i32 = 0
     priv dragging: u32 = 0
     pub key: i32 = 0      // last key asked about, as an IPlugView virtual key
+    // What was asked for, to know its echoes. The newest 64 are kept, also
+    // from an earlier edit as long as its answers are still on their way.
+    priv sent: [f64; 64] = [0.0; 64]
+    priv again: [u8; 64] = [0; 64] // came back a second time
+    priv made: u64 = 0    // requests so far
+    priv heard: u64 = 0   // requests up to the newest one that came back
+    priv host: f64 = 0.0  // last value that was the host's own
 }
 
 pub fn Dial.new() -> Dial { Dial {} }
 
 // Events below zero come from the native child, with x and y in points.
-// Events above zero are unmodified IPlugView virtual keys. Match edge/child.h.
+// Events above zero are unmodified IPlugView virtual keys. edge/view.blood
+// has the same numbers.
 pub const PRESS: i32 = -1     // after your hit test
 pub const DRAG: i32 = -2
 pub const RELEASE: i32 = -3
 pub const CANCEL: i32 = -4    // lost focus or removal
 pub const REFUSED: i32 = -5   // the host refused the edit
 pub const CHARACTER: i32 = -6 // one unmodified Cocoa character in x
+pub const ECHO: i32 = -7      // the host set `current`, x is 1 while an edit is open
+pub const SETTLED: i32 = -8   // too much time has passed for an answer to come
+pub const SET_VALUE: i32 = -9 // direct accessibility setting, x in millionths of the range
+pub const TOGGLE: i32 = -10   // for a switch, in place of a press. No drag follows
 priv const ESCAPE: i32 = 6
+priv const TAB: i32 = 2
 
 /// Return the requested host calls in order: 1 begin, 2 perform(value), 4 end.
 /// 8 consumes the event without a call. 0 leaves it to the host.
+/// For ECHO, 0 means the host set a value of its own and 8 that it repeated one
+/// of ours. 10 is the answer to the newest request: the host ends on `asked`.
 /// `current` is the host's value. A drag reads it at the press only: from there
 /// to the end the hand owns the knob, whatever echo or automation arrives.
 pub fn gesture(mut dial: Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    dial.cancelled = if event == CANCEL { 1 } else { 0 }
     let dragging = dial.dragging != 0
+    let pointer = event == PRESS || event == DRAG || event == RELEASE || event == CANCEL
+    if dragging && pointer && dial.pointer_id != dial.captured { return 0 }
     if event == RELEASE || event == CANCEL || event == REFUSED {
         dial.dragging = 0
+        if event == REFUSED { forget(mut dial, dial.host) }
         return if dragging && event != REFUSED { 4 } else { 0 }
     }
+    if event == SETTLED {
+        dial.heard = dial.made
+        return 0
+    }
     if !unit(current) { return 0 }
+    if event == ECHO { return echo(mut dial, x != 0, current) }
     let action = if event == CHARACTER { cocoa_key(x) } else { event }
     if event == CHARACTER || event > 0 { dial.key = action }
-    if dragging { return steer(mut dial, action, y, current) }
+    if dragging {
+        let calls = steer(mut dial, action, y, current)
+        if (calls & 2) != 0 { remember(mut dial) }
+        return calls
+    }
     if action == PRESS {
         dial.value = current
         dial.start = current
         dial.base = current
         dial.anchor = y
+        dial.captured = dial.pointer_id
         dial.dragging = 1
+        if dial.heard == dial.made { forget(mut dial, current) }
         return 1
     }
-    dial.value = match action {
+    let next = match action {
+        SET_VALUE => {
+            if x < 0 || x > 1000000 { return 0 }
+            x.to_f64()/1000000.0
+        }
+        TOGGLE => if current >= 0.5 { 0.0 } else { 1.0 }
         9 => 1.0
         10 => 0.0
         12 | 13 => (current + 0.01).min(1.0)
         11 | 14 => (current - 0.01).max(0.0)
         _ => { return 0 }
     }
-    if dial.value == current { 8 } else { 7 }
+    if next == current { return 8 }
+    dial.value = next
+    dial.start = current
+    if dial.heard == dial.made { forget(mut dial, current) }
+    remember(mut dial)
+    7
+}
+
+// Many hosts repeat every request through setParamNormalized, some of them
+// late, twice or in single precision. A repeat that is still on its way at the
+// release must not pull the knob back, nor the next press or key.
+// Hosts answer in order, so the next request that has no answer yet comes
+// first, whatever its value. Out of turn these are the host's own and no echo:
+// a value it set by itself before, the value at the press, a third repeat, and
+// anything we did not ask for. After the end only a request newer than every
+// one that came back is expected, and a host that has answered nothing yet has
+// to begin with the first.
+priv fn echo(mut dial: Dial, open: bool, value: f64) -> u32 {
+    let kept = 64u64
+    let newest = dial.made > 0 && same(dial.asked, value)
+    let answer = if newest { 10u32 } else { 8 }
+    let oldest = if dial.made > kept { dial.made - kept } else { 0 }
+    let i = if dial.heard > oldest { dial.heard } else { oldest }
+    if i < dial.made && same(dial.sent[i % kept], value) {
+        dial.heard = i + 1
+        return answer
+    }
+    if newest {
+        dial.heard = dial.made
+        return answer
+    }
+    if !same(dial.host, value) && !same(dial.start, value) {
+        while i < dial.made && (open || dial.heard > 0) {
+            if same(dial.sent[i % kept], value) {
+                dial.heard = i + 1
+                return answer
+            }
+            i = i + 1
+        }
+        i = oldest
+        while i < dial.heard && open {
+            if dial.again[i % kept] == 0 && same(dial.sent[i % kept], value) {
+                dial.again[i % kept] = 1
+                return answer
+            }
+            i = i + 1
+        }
+    }
+    dial.host = value
+    if !open { forget(mut dial, value) }
+    0
+}
+
+// Equal after a trip through a 32-bit float.
+priv fn same(a: f64, b: f64) -> bool { (a - b).abs() <= 0.00000012 }
+
+priv fn forget(mut dial: Dial, host: f64) {
+    dial.made = 0
+    dial.heard = 0
+    dial.host = host
+}
+
+priv fn remember(mut dial: Dial) {
+    let at = dial.made % 64
+    dial.asked = dial.value
+    dial.sent[at] = dial.value
+    dial.again[at] = 0
+    dial.made = dial.made + 1
 }
 
 // 200 points of travel cover the whole range.
@@ -82,10 +197,25 @@ priv fn steer(mut dial: Dial, action: i32, y: i32, current: f64) -> u32 {
     }
 }
 
+/// The knob an event is for in an editor whose knobs are the first `count`
+/// controls. Tab goes on from `now` and Shift-Tab back. Past either end the
+/// answer is -1, so that the host can move its own focus.
+pub fn tab(event: i32, x: i32, now: i32, count: i32) -> i32 {
+    let next = if event == TAB || (event == CHARACTER && x == 9) {
+        now + 1
+    } else if event == CHARACTER && x == 25 {
+        now - 1
+    } else {
+        return now
+    }
+    if next >= 0 && next < count { next } else { -1 }
+}
+
 // charactersIgnoringModifiers to IPlugView virtual keys.
 priv fn cocoa_key(character: i32) -> i32 {
     match character {
         27 => ESCAPE      // Escape
+        9 | 25 => TAB     // Tab, Shift-Tab
         0xf72b => 9  // End
         0xf729 => 10 // Home
         0xf702 => 11 // Left

@@ -28,3 +28,20 @@ Helio displayed the editor at 320 × 344 and 480 × 516 pixels. At 150% the floa
 - Steinberg's validator passed Glint, Stairwell and Dual Gain. The [Windows editor check](WINDOWS.md#check-a-change) uses a hidden host.
 
 A no is as useful as a yes. Write what you saw.
+
+## What a DAW does with a knob in your window
+
+We put a plug-in that logs every call into REAPER 7.86 on an Intel Mac (macOS 26.6.2), with a script doing the undo and the playback.
+
+| You do | REAPER does |
+| --- | --- |
+| Drag a knob, or press an arrow key | Takes begin, the values and end. It never sends a value back |
+| Undo or redo | Restores the whole state, 28 to 58 ms later |
+| Load a preset | The same, 47 to 58 ms later |
+| Undo while the hand still holds the knob | Restores the state in the middle of the drag. The hand goes on, and its last value stays |
+| Play automation | Sets the value about every 17 ms, in single precision |
+| Drag while automation plays | Sends one more value right after begin, then none until the end. The next one came 37 to 56 ms after it |
+
+Other hosts may send every value back, late or rounded. The window copes with both. `tests/window/caller.c` plays the sequence above as `E-reaper` and the other kinds of answers beside it.
+
+A project saved right after a knob has moved holds the new value, also from a script that sets and saves in one turn, stopped or playing.

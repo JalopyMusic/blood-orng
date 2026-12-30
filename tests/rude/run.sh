@@ -16,7 +16,7 @@ Darwin) at=MacOS name=rude; set -- -bundle ;;
 esac
 bundle="$work/rude.vst3/Contents"
 mkdir -p "$bundle/$at" "$work/say" "$work/kit/pkg/vst3"
-clang -O1 -g -Wall -Wextra -Werror -std=gnu11 -fvisibility=hidden -I pkg/vst3/edge tests/rude/guest.c "$@" -o "$bundle/$at/$name"
+clang -O1 -g -Wall -Wextra -Werror -std=gnu11 -fvisibility=hidden -I tests tests/rude/guest.c "$@" -o "$bundle/$at/$name"
 cat > "$bundle/Info.plist" <<'P'
 <?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>rude</string>
 <key>CFBundleIdentifier</key><string>com.bloodorng.rude</string><key>CFBundlePackageType</key><string>BNDL</string></dict></plist>

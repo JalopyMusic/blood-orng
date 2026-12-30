@@ -1,0 +1,300 @@
+namespace orng.native
+
+// The editor's window on Windows: a child of the host's window whose messages
+// come here. It translates them and keeps the picture, the edge decides what
+// both mean. Everything runs on the thread that made the window. The records
+// and the picture are those of window.blood.
+
+@target(os: "windows")
+pub extern service Win {
+    priv fn create(ex: u32, @ptr class: [u16], title: u64, style: u32, x: i32, y: i32, w: i32, h: i32,
+                   parent: u64, menu: u64, module: u64, extra: u64) -> u64 = "CreateWindowExW"
+    priv fn destroy(w: u64) -> i32 = "DestroyWindow"
+    priv fn take(w: u64, f: u64, id: u64, data: u64) -> i32 = "SetWindowSubclass"
+    priv fn untake(w: u64, f: u64, id: u64) -> i32 = "RemoveWindowSubclass"
+    priv fn usual(w: u64, message: u32, a: u64, b: u64) -> u64 = "DefSubclassProc"
+    priv fn show(w: u64, how: i32) -> i32 = "ShowWindow"
+    priv fn place(w: u64, after: u64, x: i32, y: i32, width: i32, height: i32, how: u32) -> i32 = "SetWindowPos"
+    priv fn visible(w: u64) -> i32 = "IsWindowVisible"
+    priv fn thread_of(w: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
+    priv fn thread() -> u32 = "GetCurrentThreadId"
+    priv fn post(w: u64, message: u32, a: u64, b: u64) -> i32 = "PostMessageW"
+    priv fn stale(w: u64, area: u64, erase: i32) -> i32 = "InvalidateRect"
+    priv fn stale_part(w: u64, @ptr area: [i32], erase: i32) -> i32 = "InvalidateRect"
+    priv fn begin(w: u64, @ptr mut paint: [u64]) -> u64 = "BeginPaint"
+    priv fn end(w: u64, @ptr paint: [u64]) -> i32 = "EndPaint"
+    priv fn give(dc: u64, x: i32, y: i32, w: u32, h: u32, from_x: i32, from_y: i32, first: u32, rows: u32,
+                 bits: u64, @ptr info: [u32], colors: u32) -> i32 = "SetDIBitsToDevice"
+    priv fn capture(w: u64) -> u64 = "SetCapture"
+    priv fn captured() -> u64 = "GetCapture"
+    priv fn uncapture() -> i32 = "ReleaseCapture"
+    priv fn focus(w: u64) -> u64 = "SetFocus"
+    priv fn key_state(key: i32) -> i16 = "GetKeyState"
+    priv fn message_time() -> i32 = "GetMessageTime"
+    priv fn clock(w: u64, id: u64, milliseconds: u32, f: u64) -> u64 = "SetTimer"
+    priv fn ticks() -> u64 = "GetTickCount64"
+    @indirect priv fn turn(f: u64, panel: u64)
+}
+@target(os: "windows")
+pub extern service WinMethods {
+    @c_symbol("onx_message") priv fn message() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
+    @c_symbol("onx_wake") priv fn wake() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
+}
+
+// What a child keeps after the fields it shares with the Mac.
+priv const HANDLE: u64 = 640   // the HWND, zero before and after
+priv const SCALE: u64 = 648    // pixels for one of the plug-in's points
+priv const HOLDS: u64 = 656    // the edge, the window and each message that is running
+priv const CHILD_BYTES: u64 = 664
+
+priv const STATIC_CLASS: [u16; 7] = [83, 84, 65, 84, 73, 67, 0]
+
+// Messages.
+priv const WM_DESTROYED: u32 = 0x82
+priv const WM_PAINT: u32 = 0x0f
+priv const WM_PRINT: u32 = 0x318
+priv const WM_ERASE: u32 = 0x14
+priv const WM_MOVED: u32 = 0x200
+priv const WM_DOWN: u32 = 0x201
+priv const WM_UP: u32 = 0x202
+priv const WM_DOWN_TWICE: u32 = 0x203 // the second press of two quick ones
+priv const WM_KEY: u32 = 0x100
+priv const WM_TIMER: u32 = 0x113
+priv const WM_LOST_FOCUS: u32 = 0x08
+priv const WM_LOST_CAPTURE: u32 = 0x215
+priv const WM_CANCELLED: u32 = 0x1f
+priv const WM_WAKE_UP: u32 = 0x8000
+
+priv fn child_hold(k: u64) needs { std.Unsafe } { put<u32>(k + HOLDS, get<u32>(k + HOLDS) + 1) }
+priv fn child_drop(k: u64) needs { std.Unsafe, Native } {
+    let left = get<u32>(k + HOLDS) - 1
+    put<u32>(k + HOLDS, left)
+    if left != 0 { return }
+    Native.free(get<u64>(k + PIXELS))
+    Native.free(k)
+}
+fn win_open(w: i32, h: i32, scale: f64, panel: u64, calls: Calls) -> u64 needs { std.Unsafe, Native } {
+    let k = Native.calloc(1, CHILD_BYTES)
+    if k == 0 { return 0 }
+    put<u64>(k + PANEL, panel)
+    put<Calls>(k + CALLS, calls)
+    put<Size>(k + DESIGN, Size { w: w.to_f64(), h: h.to_f64() })
+    put<f64>(k + SCALE, scale)
+    put<u32>(k + HOLDS, 1)
+    k
+}
+priv fn win_size(k: u64) -> (u32, u32) needs { std.Unsafe } {
+    let design = get<Size>(k + DESIGN)
+    let scale = get<f64>(k + SCALE)
+    ((design.w*scale + 0.5).floor().to_u32(), (design.h*scale + 0.5).floor().to_u32())
+}
+priv fn win_refresh(k: u64) -> i32 needs { std.Unsafe, Native, Win } {
+    let (w, h) = win_size(k)
+    refresh(k, w, h, win_uptime())
+}
+/// The host's window has to belong to this thread. Its own code runs in here,
+/// and may close the child or the whole editor.
+fn win_place(k: u64, parent: u64) -> bool needs { std.Unsafe, Native, Win, WinMethods } {
+    if Win.thread_of(parent, 0) != Win.thread() || win_refresh(k) == 0 { return false }
+    child_hold(k)
+    defer child_drop(k)
+    let (w, h) = win_size(k)
+    // A child that tells of clicks.
+    let it = Win.create(0, STATIC_CLASS, 0, 0x40000100, 0, 0, w.to_i32(), h.to_i32(), parent, 0, 0, 0)
+    if it == 0 { return false }
+    if get<u64>(k + PANEL) == 0 || Win.take(it, WinMethods.message().raw(), 1, k) == 0 {
+        let _ = Win.destroy(it)
+        return false
+    }
+    child_hold(k) // until the window is destroyed
+    put<u64>(k + HANDLE, it)
+    let _ = Win.show(it, 4) // without taking the focus
+    if get<u64>(k + HANDLE) != it { return false }
+    if calls(k).tick != 0 { let _ = Win.clock(it, 1, 15, 0) }
+    true
+}
+fn win_close(k: u64) needs { std.Unsafe, Native, Win } {
+    let it = get<u64>(k + HANDLE)
+    put<u64>(k + PANEL, 0)
+    put<u64>(k + HANDLE, 0)
+    if it != 0 { let _ = Win.destroy(it) }
+    child_drop(k)
+}
+/// A new scale, and the window made to fit.
+fn win_scale(k: u64, scale: f64) -> bool needs { std.Unsafe, Win } {
+    put<f64>(k + SCALE, scale)
+    let it = get<u64>(k + HANDLE)
+    let (w, h) = win_size(k)
+    if it == 0 { return true }
+    if Win.place(it, 0, 0, 0, w.to_i32(), h.to_i32(), 0x16) == 0 { return false }
+    let _ = Win.stale(it, 0, 0)
+    true
+}
+fn win_redraw(k: u64) needs { std.Unsafe, Win } {
+    put<u32>(k + WHOLE, 1)
+    let it = get<u64>(k + HANDLE)
+    if it != 0 { let _ = Win.stale(it, 0, 0) }
+}
+fn win_damage(k: u64, left: i32, top: i32, right: i32, bottom: i32) needs { std.Unsafe, Win } {
+    let it = get<u64>(k + HANDLE)
+    if it == 0 || !note_part(k, left, top, right, bottom) { win_redraw(k); return }
+    let (w, h) = win_size(k)
+    let a = part_pixels(k, w, h, [left, top, right, bottom])
+    let _ = Win.stale_part(it, [a.l.to_i32(), a.t.to_i32(), a.r.to_i32(), a.b.to_i32()], 0)
+}
+
+fn win_uptime() -> u64 needs { Win } { Win.ticks()*1000000 }
+/// When the message that is running now was sent. The same message always
+/// gives the same number, on the clock of win_uptime.
+fn win_message_time() -> u64 needs { Win } {
+    let now = Win.ticks()
+    let ago = ((now & 0xffffffff) + 0x100000000 - (Win.message_time().to_i64() & 0xffffffff).to_u64()) & 0xffffffff
+    // One from the future is one whose clock moved on since `now` was read.
+    (if ago > 0x7fffffff { now + (0x100000000 - ago) } else if ago < now { now - ago } else { 0 })*1000000
+}
+
+priv fn win_send(k: u64, event: i32, x: i32, y: i32) -> bool needs { std.Unsafe, Native, Win } {
+    let panel = get<u64>(k + PANEL)
+    if panel == 0 { return false }
+    Native.input(calls(k).input, panel, event, x, y, win_message_time(), win_held(), if event > 0 || event == CHARACTER { 0 } else { 1 },
+                 if event == CANCEL { 1 } else { 0 }) != 0
+}
+// 1 shift, 2 control, 4 alt, 8 Windows.
+priv fn win_held() -> u32 needs { Win } {
+    let all = 0u32
+    if Win.key_state(16) < 0 { all = all | 1 }
+    if Win.key_state(17) < 0 { all = all | 2 }
+    if Win.key_state(18) < 0 { all = all | 4 }
+    if Win.key_state(91) < 0 || Win.key_state(92) < 0 { all = all | 8 }
+    all
+}
+// The key's number in VST3. Everything with control or alt is a shortcut.
+priv fn win_key(key: u64, held: u32) -> i32 {
+    if held == 1 && key == 9 { return CHARACTER } // Shift-Tab has a letter of its own, 25
+    if held != 0 { return 0 }
+    match key { 9 => 2, 13 => 4, 27 => 6, 32 => 7, 35 => 9, 36 => 10, 37 => 11, 38 => 12, 39 => 13, 40 => 14, _ => 0 }
+}
+
+// Give one part of the picture to a device context.
+priv fn win_give(k: u64, dc: u64, part: [i32; 4]) needs { std.Unsafe, Win } {
+    let w = get<u32>(k + WIDTH).to_i32()
+    let h = get<u32>(k + HEIGHT).to_i32()
+    let l = std.num.max(part[0], 0)
+    let t = std.num.max(part[1], 0)
+    let r = std.num.min(part[2], w)
+    let b = std.num.min(part[3], h)
+    if dc == 0 || r <= l || b <= t { return }
+    // Rows from the top: a negative height. The rows above the part stay out.
+    let rows = (b - t).to_u32()
+    let info = [40u32, w.to_u32(), 0u32.wrapping_sub(rows), 0x200001, 0, 0, 0, 0, 0, 0, 0]
+    let bits = get<u64>(k + PIXELS) + 4*w.to_u64()*t.to_u64()
+    let _ = Win.give(dc, l, t, (r - l).to_u32(), rows, l, 0, 0, rows, bits, info, 0)
+}
+priv fn win_paint(k: u64, it: u64) needs { std.Unsafe, Native, Win } {
+    let paint = [0u64; 9] // the context, erase, then the area
+    let dc = Win.begin(it, mut paint)
+    let done = if get<u64>(k + HANDLE) == it { win_refresh(k) } else { 0 }
+    if done != 0 {
+        let low = paint[1]
+        let area = [(low >> 32).to_u32(), (paint[2] & 0xffffffff).to_u32(), (paint[2] >> 32).to_u32(), (paint[3] & 0xffffffff).to_u32()]
+        win_give(k, dc, [area[0].to_i32(), area[1].to_i32(), area[2].to_i32(), area[3].to_i32()])
+    }
+    let _ = Win.end(it, paint)
+    // More than what was asked for is new.
+    if done == 2 && get<u64>(k + HANDLE) == it { let _ = Win.stale(it, 0, 0) }
+}
+priv fn win_mouse(k: u64, it: u64, message: u32, at: u64) -> bool needs { std.Unsafe, Native, Win } {
+    let press = message == WM_DOWN || message == WM_DOWN_TWICE
+    if !press && Win.captured() != it { return false }
+    let scale = get<f64>(k + SCALE)
+    let x = (signed(at)/scale).floor().to_i32()
+    let y = (signed(at >> 16)/scale).floor().to_i32()
+    if press {
+        let _ = Win.focus(it)
+        if get<u64>(k + HANDLE) != it { return true }
+    }
+    let used = win_send(k, if press { PRESS } else if message == WM_MOVED { DRAG } else { RELEASE }, x, y)
+    if press && used && get<u64>(k + HANDLE) == it { let _ = Win.capture(it) }
+    if message == WM_UP && Win.captured() == it { let _ = Win.uncapture() }
+    used
+}
+// The lower 16 bits as a coordinate, which can be left of or above the window.
+priv fn signed(word: u64) -> f64 {
+    let n = (word & 0xffff).to_i64()
+    (if n > 32767 { n - 65536 } else { n }).to_f64()
+}
+priv fn win_event(k: u64, it: u64, message: u32, a: u64, b: u64) -> bool needs { std.Unsafe, Native, Win } {
+    match message {
+        WM_PAINT => { win_paint(k, it); true }
+        WM_PRINT => { if win_refresh(k) != 0 { win_give(k, a, [0, 0, 65536, 65536]) }; true }
+        WM_ERASE => true
+        WM_DOWN | WM_DOWN_TWICE | WM_MOVED | WM_UP => win_mouse(k, it, message, b)
+        WM_KEY => {
+            let key = win_key(a, win_held())
+            let used = key != 0 && win_send(k, key, if key == CHARACTER { 25 } else { 0 }, 0)
+            if key == 6 && Win.captured() == it { let _ = Win.uncapture() }
+            used
+        }
+        WM_TIMER => {
+            let c = calls(k)
+            if a != 1 || c.tick == 0 { return false }
+            let area = [0i32; 4]
+            if Win.visible(it) != 0 && get<u64>(k + PANEL) != 0 && Native.tick(c.tick, get<u64>(k + PANEL), win_uptime(), mut area) == 1 {
+                win_damage(k, area[0], area[1], area[2], area[3])
+            }
+            true
+        }
+        WM_LOST_FOCUS | WM_LOST_CAPTURE | WM_CANCELLED => {
+            let _ = win_send(k, CANCEL, 0, 0)
+            if Win.captured() == it { let _ = Win.uncapture() }
+            false
+        }
+        _ => false
+    }
+}
+@target(os: "windows") @c_fn("onx_message")
+pub fn on_message(it: u64, message: u32, a: u64, b: u64, _id: u64, k: u64) -> u64 {
+    provide { std.Unsafe, Native, Win, WinMethods } {
+        if message == WM_DESTROYED {
+            let _ = Win.untake(it, WinMethods.message().raw(), 1)
+            if get<u64>(k + HANDLE) == it { // the host destroyed its window first
+                put<u64>(k + HANDLE, 0)
+                let _ = win_send(k, CANCEL, 0, 0)
+            }
+            child_drop(k)
+            return Win.usual(it, message, a, b)
+        }
+        if get<u64>(k + HANDLE) != it { return Win.usual(it, message, a, b) }
+        // A call into the host can close the editor and let go of everything.
+        child_hold(k)
+        let used = win_event(k, it, message, a, b)
+        let gone = get<u64>(k + HANDLE) != it
+        child_drop(k)
+        if used || gone { 0 } else { Win.usual(it, message, a, b) }
+    }
+}
+
+// The next turn of the editor's thread, asked for by any thread: a window with
+// no place on the screen that only gets messages.
+fn win_turn_new(f: u64, panel: u64) -> u64 needs { std.Unsafe, Native, Win, WinMethods } {
+    let what = Native.calloc(2, 8)
+    if what == 0 { return 0 }
+    put<u64>(what, f)
+    put<u64>(what + 8, panel)
+    let it = Win.create(0, STATIC_CLASS, 0, 0, 0, 0, 0, 0, 0xfffffffffffffffd, 0, 0, 0)
+    if it != 0 && Win.take(it, WinMethods.wake().raw(), 1, what) != 0 { return it }
+    if it != 0 { let _ = Win.destroy(it) }
+    Native.free(what)
+    0
+}
+@target(os: "windows") @c_fn("onx_wake")
+pub fn on_wake(it: u64, message: u32, a: u64, b: u64, _id: u64, what: u64) -> u64 {
+    provide { std.Unsafe, Native, Win, WinMethods } {
+        if message == WM_WAKE_UP { Win.turn(get<u64>(what), get<u64>(what + 8)); return 0 }
+        if message == WM_DESTROYED {
+            let _ = Win.untake(it, WinMethods.wake().raw(), 1)
+            Native.free(what)
+        }
+        Win.usual(it, message, a, b)
+    }
+}

@@ -9,72 +9,13 @@ stop() { echo "STOP: $*" >&2; exit 3; }
 cd "$sdk"
 . ./tools.sh
 mkdir "$work"
-GESTURE_CLANG=$(command -v clang)
-export GESTURE_CLANG
 mkdir "$work/bin" "$work/results"
-# bundle.sh finds this clang first. It adds the sanitizers for one extra build
-# of the unmodified edge.
-cat > "$work/bin/clang" <<'CLANG'
-#!/bin/sh
-set -eu
-case "${GESTURE_BUILD:-}" in
-sanitized) exec "$GESTURE_CLANG" -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -fno-omit-frame-pointer -g "$@" ;;
-*) exec "$GESTURE_CLANG" "$@" ;;
-esac
-CLANG
-# Faults at the edge's host seam: every call the edge makes on a host object
-# goes through VT, and its thread test through pthread_main_np. Both are caught
-# at the end of a copied abi.h. No line of the edge is matched or edited, so a
-# rewrite of view.h cannot turn a fault into a silent no-op. A fault that never
-# fires stops the run below.
+# Faults where the edge meets the host, in a copy of the kit.
 mkdir "$work/faulty"
-cp -R "$sdk/pkg/vst3/edge" "$work/faulty/"
-cat >> "$work/faulty/edge/abi.h" <<'SEAM'
-#pragma clang system_header
-#include <pthread.h>
-#include <stdlib.h>
-#include <unistd.h>
-#define SEAM_REAL(p) (*(const EditHandler *const *)(p))
-static I seam_refused;
-static int seam(char fault){const char *s=getenv("SEAM_FAULT");return s && *s==fault;}
-static int seam_fired(void){return write(2,"seam fault fired\n",17)==17;}
-static int seam_handler(void *p){
-    void *found=NULL;
-    if(SEAM_REAL(p)->query(p,handlerID,&found)!=OK)return 0;
-    SEAM_REAL(found)->release(found);
-    return 1;
-}
-static I seam_query(void *p,ID id,void **out){return SEAM_REAL(p)->query(p,id,out);}
-static U seam_retain(void *p){
-    // r: handler never retained. f: frame never retained.
-    if((seam('r') && seam_handler(p)) || (seam('f') && !seam_handler(p))){seam_fired();return 1;}
-    return SEAM_REAL(p)->retain(p);
-}
-static U seam_release(void *p){
-    // l: first handler release forgotten.
-    static int leaked;
-    if(seam('l') && !leaked && seam_handler(p)){leaked=1;seam_fired();return 1;}
-    return SEAM_REAL(p)->release(p);
-}
-static I seam_begin(void *p,U id){return SEAM_REAL(p)->begin(p,id);}
-static I seam_perform(void *p,U id,double v){return seam_refused=SEAM_REAL(p)->perform(p,id,v);}
-static I seam_end(void *p,U id){
-    // e: no end after a refused perform.
-    if(seam('e') && seam_refused!=OK){seam_fired();return OK;}
-    return SEAM_REAL(p)->end(p,id);
-}
-static I seam_restart(void *p,I flags){return SEAM_REAL(p)->restart(p,flags);}
-static const EditHandler seam_methods={seam_query,seam_retain,seam_release,seam_begin,seam_perform,seam_end,seam_restart};
-static const void *seam_table(const char *type,const void *real){
-    return !strcmp(type,"EditHandler") || !strcmp(type,"Unknown")?&seam_methods:real;
-}
-// t: every thread passes for the main thread.
-static int seam_main(void){return pthread_main_np() || (seam('t') && seam_fired());}
-#undef VT
-#define VT(T,p) ((const T *)seam_table(#T,*(const void *const *)(p)))
-#define pthread_main_np seam_main
-SEAM
+{ tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$work/folders"
+while read -r folder; do cp -R "$folder" "$work/faulty/"; done <"$work/folders"
+cp workspace.blood package.lock LICENSE STEINBERG-LICENSE.txt "$work/faulty/"
+python3 -EsB tests/window/seam.py "$work/faulty"
 # One caller process: variant, case, fault. The result lands in a file, so a
 # case that never ran cannot pass for one that did.
 cat > "$work/bin/one" <<'ONE'
@@ -96,25 +37,25 @@ rc=0
 "$caller" "$bundle" "$name" ${fault:+"$fault"} >"$at.log" 2>&1 || rc=$?
 echo "$rc" >"$at.rc"
 ONE
-chmod +x "$work/bin/clang" "$work/bin/one"
-export PATH="$work/bin:$PATH"
+chmod +x "$work/bin/one"
 for flags in "" "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"; do
     # shellcheck disable=SC2086
     clang $flags -std=c11 -Wall -Wextra -Werror "$sdk/tests/window/caller.c" \
         "$sdk/tests/window/child.m" -framework AppKit -framework CoreFoundation \
         -o "$work/caller${flags:+-sanitized}"
 done
-bundle() { # package, output folder, edge folder, extra build
-    GESTURE_BUILD=${4:-} sh "$3/bundle.sh" "$1" "org.example.$1" "$work/$2" >"$work/$2.build.log" 2>&1 || {
+bundle() { # package, output folder, kit, sanitizer
+    (cd "$3" && EDGE_CHECK=${4:-} sh pkg/vst3/edge/bundle.sh "$1" "org.example.$1" "$work/$2") >"$work/$2.build.log" 2>&1 || {
         cat "$work/$2.build.log" >&2; stop "building $1 as $2 failed"; }
     codesign --verify --strict "$work/$2/$1.vst3"
 }
-bundle glint good pkg/vst3/edge
-bundle stairwell plain pkg/vst3/edge
-bundle glint sanitized pkg/vst3/edge sanitized
-bundle glint seam "$work/faulty/edge"
-otool -L "$work/sanitized/glint.vst3/Contents/MacOS/glint" | grep -q libclang_rt.asan ||
-    stop "the sanitized bundle has no sanitizer, bundle.sh no longer finds clang through PATH"
+bundle glint good "$sdk" & good=$!
+bundle stairwell plain "$sdk" & plain=$!
+bundle glint sanitized "$sdk" address & checked=$!
+bundle glint seam "$work/faulty" & seam=$!
+wait $good && wait $plain && wait $checked && wait $seam || stop "a build failed"
+otool -L "$work/sanitized/glint.vst3/Contents/MacOS/glint" | grep -q libclang_rt.asan || stop "the sanitized bundle has no sanitizer"
+nm "$work/sanitized/engine.a" 2>/dev/null | grep -q __asan_report || stop "the Blood code has no address checks"
 
 native="C1-support-size C2-attach-paint C3-worker-retry C4-remove-drag C4-remove-in-perform
     C5-reopen-restore C6-release C6-worker-release C7-fixed-size C8-focus-escape C9-native-right"
@@ -128,7 +69,10 @@ mouse="M-clear-begin M-clear-perform M-clear-end M-clear-drag
     M-replace-begin M-replace-perform M-replace-end M-replace-drag
     M-terminate-begin M-terminate-perform M-terminate-end M-terminate-drag
     M-close-begin M-close-perform M-close-end M-close-drag M-close-refuse"
-cases="keys stub-C2 $native $host $value $life $mouse"
+# E: how a host repeats the drag, and what must survive it.
+echo="E-late E-missing E-single E-rounded E-undo E-preset E-flat
+    E-wiggle E-between E-limit E-keys E-again E-beside E-quiet E-reaper E-random"
+cases="keys stub-C2 $native $host $value $life $mouse $echo"
 {
     echo plain,plain,
     for name in $cases; do echo "good,$name,"; echo "sanitized,$name,"; done
@@ -168,7 +112,7 @@ caught() { # variant.case.fault, exit, line that names the reason
     fi
     cat "$log" >&2
     [ $fired = yes ] ||
-        stop "planted fault $1 never fired: the edge no longer reaches the host through VT or pthread_main_np. Move the seam in tests/window/run.sh"
+        stop "planted fault $1 never fired: move its place in tests/window/seam.py"
     stop "planted fault $1: exit $(result "$1"), expected $2 with: $3"
 }
 for name in keys $life; do
@@ -214,5 +158,11 @@ echo "Cases: $(echo $cases | wc -w | tr -d ' '), each plain and sanitized. Faile
 [ "$broken" = 0 ] || exit 1
 test "$failed" = 0
 
-# A second host calls back in while the editor opens and closes.
-sh "$sdk/tests/window/lifetime.sh" "$work/lifetime"
+# A second host calls back in while the editor opens and closes. A third turns
+# two knobs and a switch in one window. The last takes the window by itself.
+sh "$sdk/tests/window/lifetime.sh" "$work/lifetime" & second=$!
+sh "$sdk/tests/window/knobs.sh" "$work/knobs" & third=$!
+wait $second || failed=1
+wait $third || failed=1
+sh "$sdk/tests/window/look.sh" "$work/look" || failed=1
+test "$failed" = 0

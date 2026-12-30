@@ -53,7 +53,7 @@ clang=$(clang -dumpversion 2>/dev/null || true)
     done
     # Where, but only in files that every project has
     for file in starter/main.blood starter/package.blood check/main.blood check/sound.blood hear/main.blood hear/files.blood hear/tune.blood \
-        pkg/vst3/edge/export.c pkg/vst3/exporter/bank.blood pkg/vst3/exporter/knob.blood pkg/vst3/exporter/render.blood; do
+        pkg/vst3/edge/controller.blood pkg/vst3/edge/view.blood pkg/vst3/exporter/bank.blood pkg/vst3/exporter/knob.blood pkg/vst3/exporter/render.blood; do
         for line in $(printf '%s\n' "$said" | grep -oE "(^|[ /])$file:[0-9]{1,5}" | grep -oE '[0-9]+$' | sort -nu | head -5); do
             echo "- It points at $file, line $line."
         done

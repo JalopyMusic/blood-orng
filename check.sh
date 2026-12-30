@@ -36,6 +36,7 @@ part gameinput sh examples/gameinput/check.sh
 part hear python3 -EsB tests/hear/run.py
 part rude sh tests/rude/run.sh "$logs/rude"
 part new python3 -EsB tests/new/run.py
+part life sh tests/life/run.sh "$logs/life"
 part native python3 -EsB tests/native/run.py
 if test "$(uname -s)-$(uname -m)" = Linux-x86_64; then
     part cpu python3 -EsB tests/cpu/run.py build/dualgain.vst3 build/listen/glint.vst3 build/listen/stairwell.vst3

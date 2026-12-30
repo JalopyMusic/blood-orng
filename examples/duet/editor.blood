@@ -1,0 +1,73 @@
+namespace duet
+
+// Two knobs and a switch in a fixed window. All positions are points from the top left.
+// Left is control 0, Right 1 and Swap 2, in the order of CONTROLS.
+const WIDTH: i32 = 440
+const HEIGHT: i32 = 268
+const SHOWN: i32 = 3
+const LEFT_X: f64 = 124.0
+const RIGHT_X: f64 = 316.0
+const KNOB_Y: f64 = 112.0
+const SWAP_X: f64 = 220.0
+const SWAP_Y: f64 = 203.0
+
+@export("orng_editor_size")
+pub fn size(mut points: [i32]) -> i32 {
+    if points.len() != 2 { return 0 }
+    points[0] = WIDTH
+    points[1] = HEIGHT
+    1
+}
+
+// The control this event is for, or -1. `now` is the knob the keys go to.
+@export("orng_focus")
+pub fn focus(event: i32, x: i32, y: i32, now: i32) -> i32 {
+    if event != orng.vst3.PRESS { return orng.vst3.tab(event, x, now, SHOWN) }
+    if on_knob(LEFT_X, x, y) { 0 } else if on_knob(RIGHT_X, x, y) { 1 } else if on_swap(x, y) { 2 } else { -1 }
+}
+
+// The ring of dots belongs to the knob, so a press there turns it too.
+fn on_knob(center: f64, x: i32, y: i32) -> bool {
+    std.f64.hypot(x.to_f64() - center, y.to_f64() - KNOB_Y) <= 82.0
+}
+
+// The name under the switch belongs to it.
+fn on_swap(x: i32, y: i32) -> bool { x >= 198 && x < 242 && y >= 190 && y < 232 }
+
+// One Dial for each control. Only one of them has an open edit at a time.
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}
+
+@export("orng_paint_many")
+pub fn paint(mut rgb: [u32], width: u32, height: u32, values: [f64], focus: i32) -> i32 {
+    paint_region(mut rgb, width, height, 0, 0, width, height, 0, values, focus)
+}
+
+// Damage in points includes the shadow, caption and focus stroke. Bypass
+// affects everything, so leave that to the full painter.
+@export("orng_bounds")
+pub fn bounds(index: i32, mut out: [i32]) -> i32 {
+    if out.len() != 4 || index < 0 || index >= SHOWN { return 0 }
+    if index == 2 {
+        out[0] = 192
+        out[1] = 188
+        out[2] = 248
+        out[3] = 249
+        return 1
+    }
+    let center = if index == 0 { LEFT_X.to_i32() } else { RIGHT_X.to_i32() }
+    out[0] = center - 92
+    out[1] = 20
+    out[2] = center + 92
+    out[3] = 249
+    1
+}
+
+@export("orng_paint_region")
+pub fn paint_region(mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32,
+                    bottom: u32, _now_ns: u64, values: [f64], focus: i32) -> i32 {
+    let clip = Clip { l: left.to_u64(), t: top.to_u64(), r: right.to_u64(), b: bottom.to_u64() }
+    if draw(mut rgb, width.to_u64(), height.to_u64(), clip, values, focus) { 1 } else { 0 }
+}

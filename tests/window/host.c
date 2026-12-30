@@ -1,7 +1,7 @@
 // Test only: the part of a VST3 host that caller.c needs on a Mac. It opens a
 // bundle, makes the first class and its controller, and closes. Kept in C and
 // apart from pkg/vst3/host, so that two hosts written differently try the edge.
-#include "../../pkg/vst3/edge/abi.h"
+#include "../abi.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdbool.h>
 #include <stdlib.h>

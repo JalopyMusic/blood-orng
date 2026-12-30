@@ -1,0 +1,99 @@
+namespace songs
+
+// Open a song that an older version saved.
+//   save PLUGIN FILE [bypassed]   as an old version did it
+//   open PLUGIN FILE [bypassed]   every value before the first block, then a
+//                                 block, then the same bytes when saved again
+// Both print a checksum of what is heard. tests/save/old holds the saves of the
+// first public version. A FILE that ends in .hex is hex text, two letters for a byte.
+
+// None of them has an exact binary fraction, so a rounded one shows.
+fn target(i: u64) -> f64 { [0.1f64, 0.7123456789012345, 0.3333333333333333, 0.9][i % 4] }
+
+fn settings(fx: orng.vst3host.Instance, bypassed: bool) -> Vec<(u32, f64)>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let all: Vec<(u32, f64)> = []
+    let i = 0u64
+    for p in fx.parameters()? {
+        if p.read_only { continue }
+        if p.bypass { all.push((p.id, if bypassed { 1.0 } else { 0.0 })); continue }
+        all.push((p.id, target(i)))
+        i += 1
+    }
+    all
+}
+fn hear(mut fx: orng.vst3host.Instance, synth: bool) -> u32 needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let sum: Vec<u8> = []
+    let noise = 1u32
+    for i in 0..64 {
+        let input = [0.0f32; 256]
+        for j in 0..256 {
+            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223)
+            input[j] = (noise >> 9).to_f32()/8388608.0 - 0.5
+        }
+        let out = [0.0f32; 256]
+        if synth {
+            let none: Vec<orng.vst3host.Note> = []
+            if i == 0 { none.push(orng.vst3host.Note { offset: 0, id: 1, channel: 0, pitch: 45, tuning: 0.0, velocity: 0.8, release: 0 }) }
+            fx.play(none[..], mut out)?
+        } else { fx.process(input, mut out)? }
+        for x in out { let b = x.to_bits(); for k in 0u32..4 { sum.push(((b >> (8*k)) & 255).to_u8()) } }
+    }
+    std.hash.crc32c(sum[..])
+}
+fn is_synth(path: str, id: [u8; 16]) -> bool needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    orng.vst3host.profile(path, id)?.is_instrument()
+}
+fn save(path: str, bypassed: bool) -> Vec<u8> needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let id = orng.vst3host.scan(path)?[0].cid
+    let fx = if is_synth(path, id)? { orng.vst3host.instrument(path, id, 48000, 128)? }
+        else { orng.vst3host.load(path, id, 48000, 128)? }
+    defer orng.vst3host.Instance.close(move fx)
+    for (id, v) in settings(fx, bypassed)? { fx.edit(id, v)? }
+    fx.flush()?
+    let packet = [0u8; 512]
+    let n = fx.save(mut packet)?
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(packet[..n])
+    bytes
+}
+fn open(path: str, song: [u8], bypassed: bool) -> str needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let id = orng.vst3host.scan(path)?[0].cid
+    let synth = is_synth(path, id)?
+    let fx = if synth { orng.vst3host.resume_instrument(path, id, 48000, 128, song)? }
+        else { orng.vst3host.resume(path, id, 48000, 128, song)? }
+    defer orng.vst3host.Instance.close(move fx)
+    let want = settings(fx, bypassed)?
+    if want.len() < 2 { return "WRONG: has no controls" }
+    for (id, v) in want {
+        let is = fx.controller_value(id)?
+        if is != v { return "WRONG: control $id opens at $is instead of $v" }
+    }
+    let packet = [0u8; 512]
+    let n = fx.save_now(mut packet)?
+    if std.bytes.cmp(packet[..n], song) != .Equal { return "WRONG: saved again it is another song" }
+    let heard = hear(mut fx, synth)?
+    n = fx.save_now(mut packet)?
+    if std.bytes.cmp(packet[..n], song) != .Equal { return "WRONG: saved after playing it is another song" }
+    "${want.len()} controls, sound $heard"
+}
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let a = std.os.args()
+    if a.len() < 3 || a.len() > 4 || (a[0] != "save" && a[0] != "open") { return 2 }
+    let bypassed = a.len() == 4
+    let hex = std.text.ends_with(a[2], ".hex")
+    provide { orng.vst3host.Bridge } {
+        if a[0] == "save" {
+            match try save(a[1], bypassed) {
+                .Ok(song) => if hex { std.sys.Fs.write(a[2], std.bytes.of_str("${std.enc.hex_str(song[..])}\n"))? }
+                    else { std.sys.Fs.write(a[2], song)? }
+                .Err(e) => { std.sys.Stdio.write_out("WRONG: does not save: $e\n")?; return 1 }
+            }
+        }
+        let song = if hex { std.text.from_hex(std.text.trim(std.sys.Fs.read_text(a[2])?))? }
+            else { std.sys.Fs.read(a[2])? }
+        let said = match try open(a[1], song[..], bypassed) { .Ok(s) => s, .Err(e) => "WRONG: does not open: $e" }
+        std.sys.Stdio.write_out("$said\n")?
+        if std.text.starts_with(said, "WRONG") { 1 } else { 0 }
+    }
+}

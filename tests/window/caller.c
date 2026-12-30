@@ -396,8 +396,21 @@ static void host_acts(void){
     // itself can keep it for the matching end.
     drop(scene.old);
 }
+// A host that answers from one queue, first in and first out. `held` is the
+// value it ends on: our last request or its own later change.
+static struct {bool on,open; int head,tail; double held,line[8192];} queue;
+static void queued(double v){
+    queue.held=v;
+    if(queue.tail<8192)queue.line[queue.tail++]=v;else scene.wrong=1;
+}
 static I peer_call(Peer *h,U id,char what){
     if(!h->refs)h->late++;
+    if(queue.on){
+        if((what=='B')==queue.open)scene.wrong=1; // begin twice, or a call outside
+        if(what!='P')queue.open=what=='B';
+        if(what=='P')queued(h->value);
+        return OK;
+    }
     if(!pthread_main_np() || id!=100 || h->n>=sizeof h->calls-1)scene.wrong=1;
     else{h->calls[h->n++]=what;h->calls[h->n]=0;}
     if(what=='E' && scene.edit){
@@ -451,6 +464,205 @@ static void *worker_handler(void *h){
         frame.refs,context.refs,scene.answer,scene.edit?scene.c->get(scene.edit,100):-1); \
     return 44; \
 }}while(0)
+// A host that answers each perform through its setter, `late` performs behind.
+// Requests are 0.25 plus 0.05 each. The answers after the release follow in order.
+static double answer(int how,double value){
+    return how=='f'?(float)value:how=='r'?round(value*127)/127:value;
+}
+static double requested[8];
+static int slide(int late,int how,double flat){
+    Peer *h=scene.old;
+    h->n=0;h->calls[0]=0;
+    scene.c->set(scene.edit,100,0.25);
+    mouse_input(scene.child,'D',160,200);
+    for(int i=0;i<8;i++){
+        if(flat>0)scene.c->set(scene.edit,100,flat);
+        mouse_input(scene.child,'M',160,190-10*i);
+        requested[i]=h->value;
+        if(fabs(h->value-0.3-0.05*i)>1e-9)return 0;
+        if(i>=late)scene.c->set(scene.edit,100,answer(how,requested[i-late]));
+    }
+    return 1;
+}
+static double lift(void){
+    mouse_input(scene.child,'U',160,120);
+    if(scene.deaf)scene.c->set(scene.edit,100,0.9); // a self-test, no case expects this
+    return scene.c->get(scene.edit,100);
+}
+// Deliver until `behind` answers are left.
+static void answer_to(int behind,int how){
+    while(queue.tail-queue.head>behind)scene.c->set(scene.edit,100,answer(how,queue.line[queue.head++]));
+}
+static void start_queue(double v){
+    scene.c->set(scene.edit,100,v);
+    queue.on=true;queue.open=false;queue.head=queue.tail=0;queue.held=v;
+}
+static double shown(void){
+    if(scene.deaf)scene.c->set(scene.edit,100,0.9); // a self-test, no case expects this
+    return scene.c->get(scene.edit,100);
+}
+static bool agrees(void){return fabs(shown()-queue.held)<2e-7;}
+static void grab(void){mouse_input(scene.child,'D',160,152);}
+static void move(int up){mouse_input(scene.child,'M',160,152-up);}
+static void let(void){mouse_input(scene.child,'U',160,152);}
+static void tap(int16_t key){VT(PlugView,scene.view)->down(scene.view,0,key,0);}
+static uint64_t dice;
+static int roll(int n){dice^=dice<<13;dice^=dice>>7;dice^=dice<<17;return (int)((dice>>11)%(uint64_t)n);}
+// NULL or what went wrong. Once every answer is in, the knob shows what the host holds.
+static I load_default(void *f);
+static const char *queue_case(const char *name,void *f){
+    enum { HOME=10,LEFT=11,RIGHT=13 };
+    if(CASE("E-wiggle")){ // the hand passes the value at the press
+        for(int late=0;late<4;late++){
+            start_queue(0.5);grab();
+            for(int i=0;i<3;i++){move((const int[]){1,0,-1}[i]);answer_to(late,0);}
+            answer_to(0,0);let();
+            if(!agrees() || fabs(queue.held-0.495)>1e-9)return "the knob stayed on the value at the press";
+        }
+    }else if(CASE("E-between")){ // the host sets its own value between two requests
+        start_queue(0.25);grab();move(10);queued(0.8);move(20);answer_to(0,0);let();
+        if(!agrees() || fabs(queue.held-0.35)>1e-9)return "a value the host had already left came back";
+        grab();move(1);let();answer_to(0,0);
+        if(!agrees() || fabs(queue.held-0.355)>1e-9)return "the next drag started from a value the host does not hold";
+        start_queue(0.25);grab();move(10);queued(0.8);move(20);answer_to(1,0);let();
+        grab();answer_to(0,0);let(); // pressed on 0.8, then the newest answer comes
+        if(!agrees() || fabs(queue.held-0.35)>1e-9)return "a press hid the newest answer";
+        start_queue(0.25);grab();
+        for(int i=1;i<=20;i++){queued(0.8-i*0.01);move(i);answer_to(1,0);}
+        answer_to(0,0);let();
+        if(!agrees())return "automation the host had already left came back";
+    }else if(CASE("E-limit")){ // a key at its limit asks for nothing
+        start_queue(1);tap(HOME);grab();move(3);move(7);answer_to(1,0);
+        VT(PlugView,scene.view)->focus(scene.view,0);
+        tap(LEFT);answer_to(0,0);
+        if(!agrees())return "a key at its limit hid the newest answer";
+        start_queue(0);queued(0.02);answer_to(0,0);
+        grab();move(-10);let();tap(LEFT);tap(HOME);answer_to(0,0);
+        if(!agrees() || queue.held!=0)return "a key at its limit moved the knob";
+    }else if(CASE("E-keys")){
+        for(int late=0;late<=4;late++)for(int how=0;how<=1;how++){
+            start_queue(0.5);
+            for(int i=0;i<10;i++){
+                tap(RIGHT);answer_to(late,how?'f':0);
+                if(!agrees())return "a late answer took back a key";
+            }
+            if(fabs(queue.held-0.6)>1e-9)return "ten keys were not ten steps";
+            for(int i=0;i<12;i++){ // back and forth over the same values
+                tap(i%3==1?RIGHT:LEFT);answer_to(late,how?'f':0);
+                if(!agrees())return "a late answer took back a key over the same values";
+            }
+            if(fabs(queue.held-0.56)>1e-9)return "keys back and forth lost a step";
+            queue.head=queue.tail; // the rest never comes
+            if(!agrees())return "missing answers took back a key";
+        }
+    }else if(CASE("E-again")){ // a second press before the first drag is answered
+        start_queue(0.25);grab();
+        for(int i=1;i<=100;i++){move(i);answer_to(3,0);}
+        let();grab();answer_to(1,0);let();
+        if(!agrees() || fabs(queue.held-0.75)>1e-9)return "a second press fell back to a late answer";
+        grab();move(1);let();
+        if(!agrees() || fabs(queue.held-0.755)>1e-9)return "the second press started from a late answer";
+        queue.head=queue.tail;
+        if(!agrees())return "the second drag was lost with its answers";
+    }else if(CASE("E-beside")){ // the release was lost, then a press on the paper
+        start_queue(0.25);grab();move(20);answer_to(0,0);
+        mouse_input(scene.child,'D',5,5);
+        if(queue.open)return "a press beside the knob left the lost edit open";
+        mouse_input(scene.child,'M',5,4);mouse_input(scene.child,'U',5,4);
+        if(!agrees() || fabs(queue.held-0.35)>1e-9)return "a press beside the knob moved it";
+        grab();move(1);let();answer_to(0,0);
+        if(!agrees() || fabs(queue.held-0.355)>1e-9)return "the knob did not turn after that";
+    }else if(CASE("E-quiet")){ // a host that never answers, and undo after a pause
+        start_queue(0.5);tap(RIGHT);tap(RIGHT);
+        queue.head=queue.tail;
+        usleep(700000);
+        queued(0.51);answer_to(0,0);
+        if(!agrees())return "undo was taken for an answer that never came";
+        tap(RIGHT);
+        if(!agrees() || fabs(queue.held-0.52)>1e-9)return "the next key did not start from the undo";
+    }else if(CASE("E-reaper")){
+        // What REAPER 7.86 did, recorded with a plug-in that logs its calls. No
+        // answer to a perform, ever. Undo, redo and presets come as a state 28
+        // to 58 ms after the edit. Automation comes in single precision about
+        // every 17 ms and rests while a hand holds the knob, but for one value
+        // that arrives just after begin.
+        static const double line[]={0.460945100,0.429832727,0.414276540,0.389819741,0.393302709,0.395044208,
+            0.398527205,0.400268704,0.402010202,0.405493200,0.407234699,0.410717696,0.412459195,0.415942162};
+        const int n=sizeof line/sizeof *line;
+        start_queue(0.5);
+        for(int round=0;round<2;round++){ // a drag, then ten keys
+            if(round)for(int i=0;i<10;i++)tap(LEFT);
+            else{grab();for(int i=1;i<=25;i++)move(i);let();}
+            if(!near(shown(),round?0.4:0.625))return "the edit does not show without an answer";
+            usleep(28000);
+            if(load_default(f)!=OK || shown()!=0.5)return "undo soon after the edit did not show";
+        }
+        grab();for(int i=1;i<=36;i++)move(i); // undo while the hand holds the knob
+        if(load_default(f)!=OK)return "no state";
+        for(int i=37;i<=100;i++)move(i);
+        let();
+        if(!near(shown(),1))return "undo during the drag took the knob from the hand";
+        if(load_default(f)!=OK)return "no state";
+        grab(); // while automation plays
+        scene.c->set(scene.edit,100,(float)0.280105442);
+        for(int i=1;i<=25;i++)move(-i);
+        let();
+        if(!near(shown(),0.375))return "automation just after begin took the knob from the hand";
+        for(int i=0;i<n;i++){
+            scene.c->set(scene.edit,100,(float)line[i]);
+            if(shown()!=(float)line[i])return "automation after the drag was taken for an answer";
+        }
+    }else if(CASE("E-random")){
+        for(int seed=1;seed<=120;seed++){
+            dice=0x9E3779B97F4A7C15ull*(uint64_t)seed;
+            int late=roll(12),how=roll(2)?'f':0;
+            bool own=seed%2; // even seeds: the hand alone
+            start_queue(0.25);
+            for(int step=0;step<25;step++){
+                int kind=roll(4),up=0;
+                if(kind<2){
+                    grab();
+                    for(int i=roll(90);i>0;i--){
+                        up+=roll(9)-3;move(up);answer_to(roll(late+1),how);
+                        if(own && !roll(40))queued(roll(1000)/1000.0+0.0003);
+                        if(!roll(60))tap((int16_t)(9+roll(6)));
+                        if(!roll(80))tap(6);
+                        if(!roll(90))VT(PlugView,scene.view)->focus(scene.view,0);
+                    }
+                    if(roll(12))let(); // else the release is lost
+                }else if(kind==2){
+                    for(int i=roll(8);i>0;i--){tap((int16_t)(9+roll(6)));answer_to(roll(late+1),how);}
+                }else if(own)queued(roll(1000)/1000.0+0.0003);
+                if(roll(3))continue;
+                VT(PlugView,scene.view)->focus(scene.view,0);
+                answer_to(0,how);
+                if(!agrees()){
+                    fprintf(stderr,"seed %d step %d: shows %.4f, the host holds %.4f\n",seed,step,shown(),queue.held);
+                    return "the knob and the host disagree with every answer in";
+                }
+                queue.head=queue.tail=0;
+            }
+            VT(PlugView,scene.view)->focus(scene.view,0);
+        }
+    }else return "unknown case";
+    if(queue.open)return "an edit was left open";
+    return NULL;
+}
+static I load_default(void *f){ // Glint's own saved state, 0.5
+    Class k;
+    void *made=NULL;
+    Byte data[64];
+    Memory s={.vt=&stream,.input=data,.output=data,.limit=sizeof data};
+    if(VT(Factory,f)->get(f,0,&k)!=OK || VT(Factory,f)->create(f,k.cid,componentID,&made)!=OK)return NO;
+    const Component *unit=VT(Component,made);
+    I rc=unit->init(made,&app);
+    if(rc==OK)rc=unit->save(made,&s);
+    s.at=0;
+    if(rc==OK)rc=scene.c->sync(scene.edit,&s);
+    unit->term(made);drop(made);
+    return rc;
+}
+
 static int lifetime_case(Token token,const char *name){
     static const struct {const char *word; char act;} acts[]={
         {"clear-",'C'},{"replace-",'R'},{"terminate-",'T'},{"close-",'X'}};
@@ -470,7 +682,7 @@ static int lifetime_case(Token token,const char *name){
     scene.view=v=c->view(edit,"editor");
     CHECK(v && VT(PlugView,v)->frame(v,&frame)==OK);
     char kind=name[0];
-    if(kind=='M'){
+    if(kind=='M' || kind=='E'){
         parent=new_parent();
         CHECK(parent);
         I rc=VT(PlugView,v)->attach(v,parent,"NSView");
@@ -504,6 +716,45 @@ static int lifetime_case(Token token,const char *name){
             if(CASE("S-refuse"))WANT(rc!=OK && c->get(edit,100)==0.5,
                                      "a refused perform did not leave the value the host set in begin");
             if(CASE("S-limit"))WANT(c->get(edit,100)==1,"Right lowered the limit the host set in begin");
+        }
+    }else if(kind=='E' && !strstr("E-late E-missing E-single E-rounded E-undo E-preset E-flat",name)){
+        const char *why=queue_case(name,f);
+        queue.on=false;
+        WANT(!why,why);
+    }else if(kind=='E'){
+        const int lates[]={0,1,2,5};
+        for(int i=0;i<4;i++){
+            int late=lates[i];
+            const double last=0.65;
+            CHECK(slide(late,CASE("E-single")?'f':CASE("E-rounded")?'r':0,CASE("E-flat")?0.45:0));
+            if(CASE("E-late")){
+                WANT(near(lift(),last),"a late answer moved the knob at the release");
+                for(int k=8-late;k<8;k++){
+                    c->set(edit,100,requested[k]);
+                    WANT(near(c->get(edit,100),last),"a late answer moved the knob after the release");
+                }
+                // The same values again are automation that plays the drag back.
+                for(int k=0;late && k<8;k++){
+                    c->set(edit,100,requested[k]);
+                    WANT(c->get(edit,100)==requested[k],"the played back drag was taken for answers");
+                }
+            }else if(CASE("E-missing"))WANT(near(lift(),last),"a missing answer moved the knob");
+            else if(CASE("E-single"))WANT(lift()==requested[7],"single precision answers changed the value");
+            else if(CASE("E-rounded"))WANT(lift()==answer('r',requested[7-late]),"the host's rounded value is not shown");
+            else if(CASE("E-flat")){
+                c->set(edit,100,0.45);
+                WANT(lift()==0.45,"flat automation lost against the hand");
+            }else if(CASE("E-undo") || CASE("E-preset")){
+                bool undo=CASE("E-undo");
+                // A host that answers in order sends its own change after the
+                // answers to all earlier requests, never before one of them.
+                for(int k=8-late;k<8;k++)c->set(edit,100,requested[k]);
+                if(undo)c->set(edit,100,0.25);else CHECK(load_default(f)==OK);
+                WANT(lift()==(undo?0.25:0.5),"the host's own change during the drag was lost");
+                if(undo)c->set(edit,100,0.25);else CHECK(load_default(f)==OK);
+                WANT(c->get(edit,100)==(undo?0.25:0.5),"the host's own change after the drag was lost");
+            }else return 2;
+            WANT(!strcmp(old.calls,"BPPPPPPPPE"),"the drag was not one whole edit");
         }
     }else if(scene.act){
         CHECK(freed(v,false) && freed(edit,false));

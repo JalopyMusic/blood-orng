@@ -1,0 +1,208 @@
+namespace orng.vst3edge
+
+// IUnknown and IPluginBase, the same for processor and controller.
+@c_fn("oe3_query")
+pub fn query(this: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if out == 0 { return invalid() }
+        let u = unit(this)
+        let edit = get<u32>(u + IS_CONTROLLER) != 0
+        let face = if matches(id, UNKNOWN) || matches(id, BASE)
+                || matches(id, if edit { CONTROLLER } else { COMPONENT }) { u }
+            else if !edit && matches(id, PROCESSOR) { u + AUDIO_FACE }
+            else if !edit && matches(id, CONTEXT) { u + CONTEXT_FACE }
+            else if matches(id, CONNECTION) { u + LINK_FACE }
+            else { 0 }
+        put<u64>(out, face)
+        if face == 0 { return no_interface() }
+        let _ = unit_hold(u)
+        OK
+    }
+}
+@c_fn("oe3_hold")
+pub fn hold(this: u64) -> u32 { provide { std.Unsafe, orng.native.Native } { unit_hold(unit(this)) } }
+@c_fn("oe3_drop")
+pub fn drop(this: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } { unit_drop(unit(this)) }
+}
+@c_fn("oe3_init")
+pub fn init(this: u64, host: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = unit(this)
+        if get<u32>(u + INITIALIZED) != 0 { return NO }
+        if std.os.target() is .Windows {
+            orng.native.Native.store_8(u + UI_THREAD, orng.native.Native.thread(), 5)
+        }
+        put<u32>(u + INITIALIZED, 1)
+        made(u, host)
+        OK
+    }
+}
+@c_fn("oe3_term")
+pub fn term(this: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = unit(this)
+        let windowed = get<u32>(u + IS_CONTROLLER) != 0 && get<u32>(card(u) + HAS_EDITOR) != 0
+        if windowed { claim_ui(u); if !on_ui(u) { return NO } }
+        unlink(u)
+        if (std.os.target() is .MacOs || std.os.target() is .Windows) && windowed { return retire(u) }
+        gone(u)
+        put<u32>(u + INITIALIZED, 0)
+        OK
+    }
+}
+
+// IComponent.
+@c_fn("oe3_controller_id")
+pub fn controller_id(this: u64, id: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if id == 0 { return invalid() }
+        let _ = orng.native.Native.copy(id, card(unit(this)) + DESCRIPTION + 16, 16)
+        OK
+    }
+}
+@c_fn("oe3_mode")
+pub fn mode(_this: u64, mode: i32) -> i32 { if mode >= 0 && mode <= 2 { OK } else { NO } }
+
+fn buses(c: u64, media: i32, direction: i32) -> i32 needs { std.Unsafe } {
+    let instrument = get<u8>(c + KIND) == INSTRUMENT
+    if media == AUDIO && direction == OUTPUT { return 1 }
+    if media == AUDIO && direction == INPUT && !instrument { return 1 }
+    if media == EVENTS && direction == INPUT && instrument { 1 } else { 0 }
+}
+fn has_bus(c: u64, media: i32, direction: i32, i: i32) -> bool needs { std.Unsafe } {
+    i >= 0 && i < buses(c, media, direction)
+}
+@c_fn("oe3_buses")
+pub fn bus_count(this: u64, media: i32, direction: i32) -> i32 {
+    provide { std.Unsafe } { buses(card(unit(this)), media, direction) }
+}
+@c_fn("oe3_bus")
+pub fn bus(this: u64, media: i32, direction: i32, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        let u = unit(this)
+        if to == 0 || !has_bus(card(u), media, direction, i) { return invalid() }
+        let _ = orng.native.Native.fill(to, 0, BUS_BYTES)
+        put<i32>(to, media)
+        put<i32>(to + 4, direction)
+        put<i32>(to + 8, if media == EVENTS { 16 } else if get<u64>(u + LAYOUT) == MONO { 1 } else { 2 })
+        put<u32>(to + BUS_FLAGS, 1)
+        let name: [u8] = if media == EVENTS { b"Notes" } else if direction == OUTPUT { b"Out" } else { b"In" }
+        orng.native.write_wide(to + BUS_NAME, name, 128)
+        OK
+    }
+}
+@c_fn("oe3_route")
+pub fn route(_this: u64, _from: u64, _to: u64) -> i32 { unimplemented() }
+@c_fn("oe3_activate")
+pub fn activate(this: u64, media: i32, direction: i32, i: i32, on: u8) -> i32 {
+    provide { std.Unsafe } {
+        let u = unit(this)
+        if !has_bus(card(u), media, direction, i) { return invalid() }
+        put<u32>(u + ENABLED + (8*media + 4*direction).to_u64(), on.to_u32())
+        OK
+    }
+}
+/// Main thread, between setup and processing. The only place that may ask for
+/// the plug-in's own memory.
+@c_fn("oe3_active")
+pub fn active(this: u64, on: u8) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = unit(this)
+        if on == 0 { rest(u); rest_meters(u) }
+        if get<u32>(card(u) + HAS_MEMORY) == 0 { return OK }
+        let old = get<u64>(u + MEMORY)
+        put<u64>(u + MEMORY, 0)
+        if old != 0 { orng.native.Plugin.close(old) }
+        if on == 0 { return OK }
+        let memory = orng.native.Plugin.open(get<f64>(u + RATE))
+        put<u64>(u + MEMORY, memory)
+        if memory != 0 { OK } else { NO }
+    }
+}
+@c_fn("oe3_save")
+pub fn save(this: u64, stream: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } { transfer(unit(this), stream, true) }
+}
+@c_fn("oe3_load")
+pub fn load(this: u64, stream: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } { transfer(unit(this), stream, false) }
+}
+
+// IAudioProcessor, except for the block itself, which is in process.blood.
+@c_fn("oe3_layout")
+pub fn layout(this: u64, from: u64, inputs: i32, to: u64, outputs: i32) -> i32 {
+    provide { std.Unsafe } {
+        let u = unit(this)
+        if inputs != buses(card(u), AUDIO, INPUT) || outputs != 1 || to == 0 { return NO }
+        let speakers = get<u64>(to)
+        if inputs != 0 && (from == 0 || get<u64>(from) != speakers) { return NO }
+        if speakers != MONO && speakers != STEREO { return NO }
+        put<u64>(u + LAYOUT, speakers)
+        OK
+    }
+}
+@c_fn("oe3_arrangement")
+pub fn arrangement(this: u64, direction: i32, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe } {
+        let u = unit(this)
+        if to == 0 || !has_bus(card(u), AUDIO, direction, i) { return invalid() }
+        put<u64>(to, get<u64>(u + LAYOUT))
+        OK
+    }
+}
+@c_fn("oe3_supports")
+pub fn supports(_this: u64, bits: i32) -> i32 { if bits == 0 || bits == 1 { OK } else { NO } }
+@c_fn("oe3_latency")
+pub fn latency(_this: u64) -> u32 { 0 }
+@c_fn("oe3_tail")
+pub fn tail(this: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        let u = unit(this)
+        let rate = get<f64>(u + RATE)
+        if get<u32>(card(u) + HAS_TAIL) != 0 { return orng.native.Plugin.tail(rate) }
+        if get<u8>(card(u) + KIND) == INSTRUMENT { (rate*0.15).ceil().to_u32() } else { 0 }
+    }
+}
+@c_fn("oe3_setup")
+pub fn setup(this: u64, from: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if from == 0 { return invalid() }
+        let s = get<Setup>(from)
+        if s.bits < 0 || s.bits > 1 || s.max < 1 || s.max > 1048576 { return invalid() }
+        if !(s.rate > 0.0 && s.rate <= 10000000.0) { return invalid() }
+        let u = unit(this)
+        let c = card(u)
+        let capacity = if s.max > MIN_POINTS { s.max } else { MIN_POINTS }
+        let slots = get<i32>(c + COUNT)*2*capacity
+        let notes = if get<u8>(c + KIND) != INSTRUMENT { 0 } else if capacity > 65536 { capacity } else { 65536 }
+        let sound = 2*s.max.to_u64()
+        let io = orng.native.Native.calloc(sound + slots.to_u64() + 6*notes.to_u64(), 8)
+        if io == 0 { return broken() }
+        orng.native.Native.free(get<u64>(u + IO))
+        put<Setup>(u + SETUP, s)
+        put<u64>(u + IO, io)
+        put<u64>(u + POINTS, io + 8*sound)
+        put<u64>(u + NOTES, io + 8*(sound + slots.to_u64()))
+        put<i32>(u + CAPACITY, capacity)
+        put<i32>(u + SLOTS, slots)
+        put<i32>(u + NOTE_CAPACITY, notes)
+        OK
+    }
+}
+/// The audio thread may call this. Forget the sound, keep the memory.
+@c_fn("oe3_start")
+pub fn start(this: u64, on: u8) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = unit(this)
+        if on != 0 { return OK }
+        rest(u)
+        rest_meters(u)
+        let memory = get<u64>(u + MEMORY)
+        if memory != 0 { orng.native.Plugin.clear(memory) }
+        OK
+    }
+}
+/// IProcessContextRequirements: the sound asks for no tempo or position.
+@c_fn("oe3_requested")
+pub fn requested(_this: u64) -> u32 { 0 }

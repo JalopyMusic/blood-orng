@@ -1,0 +1,52 @@
+namespace orng.vst3edge
+
+// A Windows host supplies an HWND, in physical pixels when DPI aware. Its
+// IPlugViewContentScaleSupport sets the scale. Gestures use logical points.
+// Steinberg VST 3.8 interface IDs. Keep STEINBERG-LICENSE.txt with this file.
+const SCALE_ID: [u8; 16] = b"\x65\xed\x96\x90\x8a\xc4\x45\x25\x8a\xad\xef\x7a\x72\xea\x70\x3f"
+
+@target(os: "windows")
+extern service Win {
+    @indirect fn resize(f: u64, frame: u64, view: u64, @ptr mut size: [i32]) -> i32
+    @c_symbol("oe3_win_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_win_hold") fn hold() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_win_drop") fn drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_win_scale") fn scale() -> std.ffi.CFn<fn(u64, f32) -> i32>
+}
+
+@target(os: "windows") @c_fn("oe3_win_query")
+pub fn win_query(face: u64, id: u64, out: u64) -> i32 { view_query(face - SCALE_FACE, id, out) }
+@target(os: "windows") @c_fn("oe3_win_hold")
+pub fn win_hold(face: u64) -> u32 { view_hold_one(face - SCALE_FACE) }
+@target(os: "windows") @c_fn("oe3_win_drop")
+pub fn win_drop(face: u64) -> u32 { view_drop_one(face - SCALE_FACE) }
+@target(os: "windows") @c_fn("oe3_win_scale")
+pub fn win_scale(face: u64, scale: f32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, Win } {
+        let v = face - SCALE_FACE
+        let u = get<u64>(v + OWNER)
+        if !on_ui(u) || get<u64>(u + PANEL) != v || !(scale > 0.0 && scale <= 8.0) { return NO }
+        let old = get<f64>(v + SCALE_FACTOR)
+        if scale.to_f64() == old { return OK }
+        let frame = get<u64>(v + FRAME)
+        if frame == 0 && get<u64>(v + CHILD) != 0 { return NO }
+        put<f64>(v + SCALE_FACTOR, scale.to_f64())
+        let .Some((w, h)) = extent(v) else { put<f64>(v + SCALE_FACTOR, old); return NO }
+        if frame == 0 { return OK }
+        // The frame can synchronously remove the child and drop both objects.
+        let _ = view_hold(v)
+        orng.native.hold(frame)
+        let size = [0i32, 0, w, h]
+        let rc = Win.resize(orng.native.method(frame, 3), frame, v, mut size)
+        if rc != OK && get<f64>(v + SCALE_FACTOR) == scale.to_f64() { put<f64>(v + SCALE_FACTOR, old) }
+        orng.native.let_go(frame)
+        let _ = view_drop(v)
+        rc
+    }
+}
+
+fn scale_table(v: u64) needs { std.Unsafe, orng.native.Native, Win } {
+    let table = [Win.query().raw(), Win.hold().raw(), Win.drop().raw(), Win.scale().raw()]
+    let _ = orng.native.Native.write_words(v + SCALE_TABLE, table, 32)
+    put<u64>(v + SCALE_FACE, v + SCALE_TABLE)
+}

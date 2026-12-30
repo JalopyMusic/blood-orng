@@ -1,0 +1,127 @@
+namespace teller
+
+// An effect that tells the test around it what the edge told it. The test
+// program exports probe_made and the like, and this looks them up.
+const PROCESSOR: [u8; 16] = b"\x1c\x35\x86\x53\x3c\x71\x59\x99\x82\x75\x54\x40\x70\x4f\x7a\x01"
+const CONTROLLER: [u8; 16] = b"\x14\x33\xc3\x3e\xd3\x07\x68\xf6\xd7\x54\xe7\xc6\x31\x52\xd6\x02"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+// The last two only speak. Each in its own unit, and neither in first place.
+const CONTROLS: [orng.vst3.Control; 4] = [
+    orng.vst3.control(700, "Gain", 0.5), orng.vst3.toggle(701, "Bypass", true),
+    orng.vst3.knob(702, "Level", -60.0, 0.0, -18.0, "dB", 1), orng.vst3.knob_log(703, "Tone", 20.0, 20000.0, 200.0, "Hz", 0)
+]
+
+priv extern service Test {
+    @target(os: "windows") fn host(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os: "windows") fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn made(f: u64, host: [u8]) -> u64
+    @indirect fn gone(f: u64, made: u64)
+    @indirect fn left(f: u64, made: u64, control: u32, value: f64)
+    @indirect fn meters(f: u64, mut out: [f64]) -> i32
+    @indirect fn painted(f: u64, left: u32, right: u32, meters: [f64])
+}
+priv fn probe(name: std.ffi.CStr) -> u64 needs { Test } {
+    match std.os.target() {
+        .Windows => Test.symbol(Test.host(0), name)
+        .MacOs => Test.find(-2, name)
+        _ => Test.find(0, name)
+    }
+}
+
+@export("orng_made")
+pub fn made(host: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Test } {
+        let f = probe(c"probe_made")
+        if f == 0 { 0 } else { Test.made(f, host) }
+    } }
+}
+@export("orng_gone")
+pub fn gone(made: u64) {
+    provide { std.Unsafe } { provide { Test } {
+        let f = probe(c"probe_gone")
+        if f != 0 { Test.gone(f, made) }
+    } }
+}
+@export("orng_let_go")
+pub fn left(made: u64, control: u32, value: f64) {
+    provide { std.Unsafe } { provide { Test } {
+        let f = probe(c"probe_left")
+        if f != 0 { Test.left(f, made, control, value) }
+    } }
+}
+
+fn gain(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    orng.vst3.Stereo { left: f.left * (2.0 * p[0]), right: f.right * (2.0 * p[0]) }
+}
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Teller", b"Gain", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, gain)
+}
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}
+
+// Eight points for each meter, and the knob below them.
+@export("orng_meters")
+pub fn meters(_memory: u64, _state: [f64], mut out: [f64]) -> i32 {
+    provide { std.Unsafe } { provide { Test } {
+        let f = probe(c"probe_meters")
+        if f == 0 { 0 } else { Test.meters(f, mut out) }
+    } }
+}
+@export("orng_editor_size")
+pub fn size(mut points: [i32]) -> i32 {
+    if points.len() != 2 { return 0 }
+    points[0] = 256
+    points[1] = 64
+    1
+}
+@export("orng_focus")
+pub fn focus(event: i32, x: i32, _y: i32, now: i32) -> i32 {
+    if event == orng.vst3.PRESS { 0 } else { orng.vst3.tab(event, x, now, 1) }
+}
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}
+@export("orng_bounds")
+pub fn bounds(index: i32, mut out: [i32]) -> i32 {
+    if out.len() != 4 || index < -32 || index > 0 { return 0 }
+    out[0] = if index == 0 { 0 } else { 8*(-1 - index) }
+    out[1] = if index == 0 { 16 } else { 0 }
+    out[2] = if index == 0 { 256 } else { out[0] + 8 }
+    out[3] = if index == 0 { 64 } else { 16 }
+    1
+}
+@export("orng_paint_many")
+pub fn paint(mut rgb: [u32], width: u32, height: u32, values: [f64], focus: i32) -> i32 {
+    paint_region(mut rgb, width, height, 0, 0, width, height, 0, values, focus)
+}
+@export("orng_paint_region")
+pub fn paint_region(mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32,
+                    bottom: u32, now: u64, values: [f64], focus: i32) -> i32 {
+    paint_meters(mut rgb, width, height, left, top, right, bottom, now, values, focus, [])
+}
+@export("orng_paint_meters")
+pub fn paint_meters(mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, _now: u64,
+                    values: [f64], _focus: i32, meters: [f64]) -> i32 {
+    if rgb.len() != width.to_u64()*height.to_u64() || values.len() != CONTROLS.len() { return 0 }
+    for y in top..bottom {
+        for x in left..right { rgb[y.to_u64()*width.to_u64() + x.to_u64()] = 0x203040 }
+    }
+    provide { std.Unsafe } { provide { Test } {
+        let f = probe(c"probe_painted")
+        if f != 0 { Test.painted(f, 256*left/width, 256*right/width, meters) }
+    } }
+    1
+}

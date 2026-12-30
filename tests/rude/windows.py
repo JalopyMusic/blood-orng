@@ -20,7 +20,7 @@ shutil.copytree(here / "driver", kit / "rude")
 (kit / "workspace.blood").write_text(
     'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.28" }\n', encoding="ascii")
 subprocess.run(["clang.exe", "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-shared",
-                "-D_CRT_SECURE_NO_WARNINGS", "-I", root / "pkg/vst3/edge", here / "guest.c",
+                "-D_CRT_SECURE_NO_WARNINGS", "-I", root / "tests", here / "guest.c",
                 "-o", module], check=True, cwd=work)
 subprocess.run(["blood.exe", "pkg", "lock", "--offline"], cwd=kit, check=True)
 subprocess.run(["blood.exe", "build", "rude.main", "--offline", "--release", "--frozen",

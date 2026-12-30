@@ -1,7 +1,10 @@
 #!/bin/sh
 # sh pkg/vst3/edge/bundle.sh PACKAGE BUNDLE_ID NEW_FOLDER [native|universal]
 # Build one plug-in package of this workspace as NEW_FOLDER/PACKAGE.vst3.
+# universal is one file for Apple silicon and Intel Macs, from macOS 13.
 # Run from the workspace root. build.sh and examples/listen.sh check the tools first.
+# EDGE_CHECK=address or thread adds that sanitizer. Only a host that has the
+# same one can load the result.
 set -eu
 if test "$#" -lt 3 || test "$#" -gt 4; then
     echo "Usage: sh pkg/vst3/edge/bundle.sh PACKAGE BUNDLE_ID NEW_FOLDER [native|universal]" >&2
@@ -11,18 +14,24 @@ pkg=$1
 bundle_id=$2
 edge=$(dirname "$0")
 case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) bin=MacOS ;;
-    Linux-x86_64) bin=x86_64-linux ;;
-    Linux-aarch64) bin=aarch64-linux ;;
+    Darwin-arm64) bin=MacOS entry=bundleEntry leave=bundleExit ;;
+    Linux-x86_64) bin=x86_64-linux entry=ModuleEntry leave=ModuleExit ;;
+    Linux-aarch64) bin=aarch64-linux entry=ModuleEntry leave=ModuleExit ;;
     *) echo "Use Apple silicon on macOS 15 or later, or Linux on x86_64 or arm64." >&2; exit 2 ;;
 esac
-mode=${4-native}
-case "$bin/$mode" in
-    MacOS/universal|*/native) ;;
-    *) echo "Use native, or universal on an Apple silicon Mac." >&2; exit 2 ;;
+case "${EDGE_CHECK:-}" in
+    "") blood_check= clang_check= ;;
+    address) blood_check=--asan clang_check=-fsanitize=address ;;
+    thread) blood_check=--tsan clang_check=-fsanitize=thread ;;
+    *) echo "EDGE_CHECK is address or thread." >&2; exit 2 ;;
 esac
-stage=$3
-mkdir "$stage"
+mode=${4-native}
+case "$bin/$mode/${EDGE_CHECK:-}" in
+    */native/*|MacOS/universal/) ;;
+    *) echo "Use native, or universal on an Apple silicon Mac and without EDGE_CHECK." >&2; exit 2 ;;
+esac
+mkdir "$3"
+stage=$(cd "$3" && pwd)
 dist=$(dirname "$(command -v blood)")
 root="$stage/$pkg.vst3/Contents"
 licenses="$root/Resources/Licenses"
@@ -30,73 +39,155 @@ mkdir -p "$root/$bin" "$licenses/Blood"
 cp LICENSE STEINBERG-LICENSE.txt "$licenses/"
 cp "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.md" "$dist/UNICODE-LICENSE.txt" "$licenses/Blood/"
 chmod 644 "$licenses/"*.txt "$licenses/LICENSE" "$licenses/Blood/"*
-set --
 # Blood would use what newer processors add. A plug-in also goes to older ones.
 export BLOOD_CPU=generic
-if test "$bin" = MacOS; then
-    # Blood has no Intel Mac static archive. Keep both engines together and
-    # link relative to this bundle, even after a move or a project rename.
-    export MACOSX_DEPLOYMENT_TARGET=13.0
-    archs=arm64
-    if test "$mode" = universal; then archs="arm64 x86_64"; fi
-    mkdir "$root/Frameworks"
-    for arch in $archs; do
-        slice="$stage/$arch"
-        mkdir "$slice"
-        blood build "$pkg" --release --target "$arch-apple-darwin" --emit cdylib --offline --frozen \
-            --db "${ENGINE_DB:-$stage/db}-$arch" --emit-header "$slice/native.h" -o "$slice/$pkg-engine.dylib"
-        sh "$edge/target.sh" "$slice/$pkg-engine.dylib" "$slice/engine"
-        set -- "$@" "$slice/engine"
-    done
-    cp "$stage/arm64/native.h" "$stage/native.h"
-    engine="$root/Frameworks/$pkg-engine.dylib"
-    if test "$mode" = universal; then
-        cmp "$stage/arm64/native.h" "$stage/x86_64/native.h"
-        lipo -create "$@" -output "$engine"
-        set -- -arch arm64 -arch x86_64
-    else
-        cp "$stage/arm64/engine" "$engine"
-        set -- -arch arm64
-    fi
-    install_name_tool -id "@loader_path/../Frameworks/$pkg-engine.dylib" "$engine"
-    codesign --force --sign - "$engine"
-else
-    engine="$stage/engine.a"
-    blood build "$pkg" --release --emit staticlib --offline --frozen --db "${ENGINE_DB:-$stage/db}" \
-        --emit-header "$stage/native.h" -o "$engine"
-fi
-
-# The header lists what the plug-in exports. Turn on only what it asks for.
+if test "$bin" = MacOS; then export MACOSX_DEPLOYMENT_TARGET=13.0; fi
+# A quick build only for its header, which lists what the plug-in exports.
+blood build "$pkg" --dev --emit staticlib --offline --frozen --db "${ENGINE_DB:-$stage/db}" \
+    --emit-header "$stage/native.h" -o "$stage/look.a"
 has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
-if has orng_open; then all orng_clear orng_close orng_process_held; set -- "$@" -DORNG_MEMORY=1; fi
-if has orng_tail; then set -- "$@" -DORNG_TAIL=1; fi
+memory=false tail=false life=false touch=false meters=false
+editor=false many=false part=false meter_paint=false tick=false
+if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
+if has orng_tail; then tail=true; fi
+if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
+if has orng_let_go; then all orng_made; touch=true; fi
+if has orng_meters; then meters=true; fi
 if has orng_gesture; then
-    all orng_editor_size orng_paint
-    if test "$bin" = MacOS; then
-        # Two plug-ins in one host must not register the same Objective-C class.
-        build=$(cat "$engine" "$edge/export.c" "$edge/view.h" "$edge/child.h" "$edge/child.m" | shasum -a 256 | cut -c1-16)
-        set -- "$@" -DORNG_GESTURE=1 "-DORNG_CHILD=OrngEditor_${pkg}_$build" "$edge/child.m" -framework AppKit
-    else
-        echo "The window of $pkg needs a Mac so far. Here the host shows its own controls." >&2
-    fi
+    all orng_editor_size
+    if has orng_paint_many; then all orng_focus; many=true; else all orng_paint; fi
+    if has orng_paint_region; then all orng_bounds; part=true; fi
+    if has orng_paint_meters; then all orng_meters orng_paint_region; meter_paint=true; fi
+    if has orng_tick; then all orng_paint_region; tick=true; fi
+    if test "$bin" = MacOS; then editor=true
+    else echo "The window of $pkg needs a Mac so far. Here the host shows its own controls." >&2; fi
 fi
+
+# The plug-in, the edge and one small package that joins them are built as one
+# program, so there is one Blood runtime in it. Blood takes no links to
+# packages, so this is a copy of the workspace.
+work="$stage/work"
+mkdir "$work"
+{ tr '\n' ' ' < workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\(.*\)".*/\1/p' > "$stage/members"
+while read -r member; do
+    for folder in $member; do # a member may be a pattern such as examples/*
+        test -d "$folder" || continue
+        mkdir -p "$work/$(dirname "$folder")"
+        cp -R "$folder" "$work/$folder"
+    done
+done < "$stage/members"
+sed 's/members: \[/members: ["orng_wrap", /' workspace.blood > "$work/workspace.blood"
+if test -e package.lock; then cp package.lock "$work/"; fi
+mkdir "$work/orng_wrap"
+stub() { # NAME "PARAMETERS" "-> RESULT { VALUE }"   for what the plug-in leaves out
+    has "$1" || printf '@c_fn("%s") pub fn %s(%s) %s\n' "$1" "$1" "$2" "$3" >> "$work/orng_wrap/wrap.blood"
+}
+# Two plug-ins in one host must not register the same Objective-C class.
+build=
+if $editor; then build=$(cat "$stage/look.a" "$edge"/*.blood | shasum -a 256 | cut -c1-16); fi
+cat > "$work/orng_wrap/wrap.blood" <<WRAP
+// Made by bundle.sh. The entry of $pkg and a stand-in for each function it does not have.
+namespace orng_wrap
+@export("GetPluginFactory") pub fn factory() -> u64 {
+    provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
+        orng.vst3edge.factory(orng.native.Features {
+            memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
+            part: $part, meter_paint: $meter_paint, tick: $tick, window: c"OrngEditor_${pkg}_$build"
+        })
+    } }
+}
+@export("$entry") pub fn enter(_module: u64) -> bool { true }
+@export("$leave") pub fn leave() -> bool { true }
+WRAP
+sound='_a: u64, _b: u64, _c: u64, _d: u64, _e: f64, _f: u64, _g: u64, _h: u64, _i: u64, _j: u64, _k: u64, _l: u64, _m: u64'
+stub orng_process_many "$sound" '-> i32 { 0 }'
+stub orng_process_held "_memory: u64, $sound" '-> i32 { 0 }'
+stub orng_open '_rate: f64' '-> u64 { 0 }'
+stub orng_clear '_memory: u64' '{ }'
+stub orng_close '_memory: u64' '{ }'
+stub orng_tail '_rate: f64' '-> u32 { 0 }'
+stub orng_made '_host: u64, _n: u64' '-> u64 { 0 }'
+stub orng_gone '_made: u64' '{ }'
+stub orng_let_go '_made: u64, _control: u32, _value: f64' '{ }'
+stub orng_meters '_memory: u64, _state: u64, _state_n: u64, _to: u64, _to_n: u64' '-> i32 { 0 }'
+stub orng_paint_meters '_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32, _meters: u64, _meters_n: u64' '-> i32 { 0 }'
+stub orng_gesture '_dial: u64, _event: i32, _x: i32, _y: i32, _now: f64' '-> u32 { 0 }'
+stub orng_editor_size '_size: u64, _n: u64' '-> i32 { 0 }'
+stub orng_focus '_event: i32, _x: i32, _y: i32, _now: i32' '-> i32 { -1 }'
+stub orng_paint_many '_rgb: u64, _n: u64, _w: u32, _h: u32, _values: u64, _values_n: u64, _focus: i32' '-> i32 { 0 }'
+stub orng_bounds '_index: i32, _points: u64, _n: u64' '-> i32 { 0 }'
+stub orng_paint_region '_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32' '-> i32 { 0 }'
+stub orng_tick '_now: u64, _points: u64, _n: u64' '-> i32 { 0 }'
+stub orng_paint '_rgb: u64, _n: u64, _width: u32, _height: u32, _value: f64' '-> i32 { 0 }'
+link='macos: Link { frameworks: ["AppKit"] }'
+if test -n "$blood_check"; then link=; fi # a static library cannot carry it
+cat > "$work/orng_wrap/package.blood" <<WRAP
+Package {
+    name: "orng_wrap"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "$pkg", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }
+        Dep { name: "orng.vst3edge", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["orng_*", "GetPluginFactory", "$entry", "$leave"]
+        $link
+    }
+}
+WRAP
+(cd "$work" && blood pkg lock --offline >/dev/null)
+build() { # TARGET-OPTIONS KIND OUTPUT DB
+    # shellcheck disable=SC2086
+    (cd "$work" && blood build orng_wrap --release $1 $blood_check --emit "$2" --offline --frozen --db "$4" -o "$3")
+}
+
 if test "$bin" != MacOS; then
+    build "" staticlib "$stage/engine.a" "$stage/db-wrap"
     # Blood 0.0.28 registers a pthread key whose exit callback lives in this
     # image. blood_thread_leave() flushes the caller but does not revoke the
     # key. A host may close the module before any of its scan or audio threads
     # exit. Keep the code mapped until process exit, even after dlclose.
-    clang -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -I"$stage" "$@" \
-        "$edge/export.c" "$engine" -Wl,--exclude-libs,ALL -Wl,-z,defs -Wl,-z,nodelete \
-        -pthread -ldl -lm -o "$root/$bin/$pkg.so"
+    # Take the atomics from the archive, so nobody has to install a library.
+    echo '{ global: GetPluginFactory; ModuleEntry; ModuleExit; local: *; };' > "$stage/exports"
+    clang $clang_check -shared -Wl,-u,GetPluginFactory -Wl,-u,ModuleEntry -Wl,-u,ModuleExit "$stage/engine.a" \
+        -Wl,--exclude-libs,libatomic.a -Wl,-z,defs -Wl,-z,nodelete -Wl,--version-script="$stage/exports" \
+        -Wl,--push-state,-Bstatic -latomic -Wl,--pop-state -pthread -ldl -lm -o "$root/$bin/$pkg.so"
     exit
 fi
-clang -std=c11 -O2 -Wall -Wextra -Werror -bundle -I"$stage" "$@" \
-    "$edge/export.c" "$engine" -Wl,-exported_symbol,_bundleEntry \
-    -Wl,-exported_symbol,_bundleExit -Wl,-exported_symbol,_GetPluginFactory \
-    -o "$root/MacOS/$pkg"
+engine="$root/MacOS/$pkg"
+if test -n "$blood_check"; then
+    # Only for our tests, on this Mac. Clang brings the sanitizer.
+    build "" staticlib "$stage/engine.a" "$stage/db-wrap"
+    clang $clang_check -bundle "$stage/engine.a" -framework AppKit -Wl,-dead_strip -Wl,-exported_symbol,_bundleEntry \
+        -Wl,-exported_symbol,_bundleExit -Wl,-exported_symbol,_GetPluginFactory \
+        -Wl,-u,_GetPluginFactory -Wl,-u,_bundleEntry -Wl,-u,_bundleExit -o "$engine"
+else
+    # Blood makes no static library for Intel Macs. So its dynamic library is
+    # the plug-in, one for each processor, joined in one file.
+    archs=arm64
+    if test "$mode" = universal; then archs="arm64 x86_64"; fi
+    set --
+    for arch in $archs; do
+        { build "--target $arch-apple-darwin" cdylib "$stage/$arch.dylib" "$stage/db-$arch" &&
+            sh "$edge/target.sh" "$stage/$arch.dylib" "$stage/$arch.13" && touch "$stage/$arch.ok"; } &
+        set -- "$@" "$stage/$arch.13"
+    done
+    wait
+    for arch in $archs; do test -e "$stage/$arch.ok" || { echo "The $arch build failed." >&2; exit 1; }; done
+    lipo -create "$@" -output "$engine"
+    install_name_tool -id "$pkg" "$engine" # not the path it was built in
+    for arch in $archs; do
+        floor=$(otool -arch "$arch" -l "$engine" | awk '/minos/ {print $2}')
+        test "$floor" = "$MACOSX_DEPLOYMENT_TARGET" || {
+            echo "$engine ($arch) targets macOS $floor, expected $MACOSX_DEPLOYMENT_TARGET" >&2
+            exit 1
+        }
+    done
+fi
 cat > "$root/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -109,20 +200,4 @@ cat > "$root/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$stage/$pkg.vst3"
-if test "$bin" = MacOS; then
-    for image in "$root/MacOS/$pkg" "$engine"; do
-        case "$mode/$(lipo -archs "$image")" in
-            "universal/x86_64 arm64"|"universal/arm64 x86_64"|native/arm64) ;;
-            *) echo "Unexpected architecture in $image" >&2; exit 1 ;;
-        esac
-        for arch in $archs; do
-            floor=$(otool -arch "$arch" -l "$image" | awk '/minos/ {print $2}')
-            test "$floor" = "$MACOSX_DEPLOYMENT_TARGET" || {
-                echo "$image ($arch) targets macOS $floor, expected $MACOSX_DEPLOYMENT_TARGET" >&2
-                exit 1
-            }
-        done
-    done
-    codesign --verify --all-architectures --strict "$engine"
-fi
 codesign --verify --all-architectures --strict --verbose=2 "$stage/$pkg.vst3"

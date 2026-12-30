@@ -1,0 +1,239 @@
+namespace orng.vst3edge
+
+priv const VENDOR: [u8] = b"Jalopy Music"
+priv const VERSION: [u8] = b"0.1.0"
+priv const SDK: [u8] = b"VST 3.8.0"
+
+/// The addresses of our own functions, to put in the tables a host calls.
+pub extern service Table {
+    @c_symbol("oe3_factory_query") fn factory_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_factory_hold") fn factory_hold() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_factory_drop") fn factory_drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_factory_info") fn factory_info() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_factory_count") fn factory_count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("oe3_factory_class") fn factory_class() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("oe3_factory_class_2") fn factory_class_2() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("oe3_factory_make") fn factory_make() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("oe3_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_hold") fn hold() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_drop") fn drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_init") fn init() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_term") fn term() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("oe3_controller_id") fn controller_id() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_mode") fn mode() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("oe3_buses") fn buses() -> std.ffi.CFn<fn(u64, i32, i32) -> i32>
+    @c_symbol("oe3_bus") fn bus() -> std.ffi.CFn<fn(u64, i32, i32, i32, u64) -> i32>
+    @c_symbol("oe3_route") fn route() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_activate") fn activate() -> std.ffi.CFn<fn(u64, i32, i32, i32, u8) -> i32>
+    @c_symbol("oe3_active") fn active() -> std.ffi.CFn<fn(u64, u8) -> i32>
+    @c_symbol("oe3_load") fn load() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_save") fn save() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_layout") fn layout() -> std.ffi.CFn<fn(u64, u64, i32, u64, i32) -> i32>
+    @c_symbol("oe3_arrangement") fn arrangement() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> i32>
+    @c_symbol("oe3_supports") fn supports() -> std.ffi.CFn<fn(u64, i32) -> i32>
+    @c_symbol("oe3_latency") fn latency() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_setup") fn setup() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_start") fn start() -> std.ffi.CFn<fn(u64, u8) -> i32>
+    @c_symbol("oe3_process") fn process() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_tail") fn tail() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_requested") fn requested() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_no_state") fn no_state() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_params") fn params() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("oe3_param") fn param() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("oe3_format") fn format() -> std.ffi.CFn<fn(u64, u32, f64, u64) -> i32>
+    @c_symbol("oe3_parse") fn parse() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i32>
+    @c_symbol("oe3_plain") fn plain() -> std.ffi.CFn<fn(u64, u32, f64) -> f64>
+    @c_symbol("oe3_normalized") fn normalized() -> std.ffi.CFn<fn(u64, u32, f64) -> f64>
+    @c_symbol("oe3_value") fn value() -> std.ffi.CFn<fn(u64, u32) -> f64>
+    @c_symbol("oe3_change") fn change() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
+    @c_symbol("oe3_link_connect") fn link_connect() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_link_part") fn link_part() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_link_notify") fn link_notify() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_note_query") fn note_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_note_hold") fn note_hold() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_note_drop") fn note_drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_note_name") fn note_name() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("oe3_note_rename") fn note_rename() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("oe3_note_list") fn note_list() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("oe3_handler") fn handler() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view") fn view() -> std.ffi.CFn<fn(u64, u64) -> u64>
+}
+
+/// What GetPluginFactory returns: a factory with one holder, or zero if the
+/// plug-in's description is not usable. The build's `orng_wrap` package calls it.
+pub fn factory(has: orng.native.Features) -> u64
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Table } {
+    let c = orng.native.Native.calloc(1, CARD_BYTES)
+    if c == 0 { return 0 }
+    if !describe(c) { orng.native.Native.free(c); return 0 }
+    put<u32>(c + HAS_MEMORY, if has.memory { 1 } else { 0 })
+    put<u32>(c + HAS_TAIL, if has.tail { 1 } else { 0 })
+    put<u32>(c + HAS_EDITOR, if has.editor { 1 } else { 0 })
+    put<u32>(c + HAS_MANY, if has.many { 1 } else { 0 })
+    put<u32>(c + HAS_PART, if has.part { 1 } else { 0 })
+    put<u32>(c + HAS_TICK, if has.tick { 1 } else { 0 })
+    put<u32>(c + HAS_LIFE, if has.life { 1 } else { 0 })
+    put<u32>(c + HAS_TOUCH, if has.touch { 1 } else { 0 })
+    put<u32>(c + HAS_METERS, if has.meters { 1 } else { 0 })
+    put<u32>(c + HAS_METER_PAINT, if has.meter_paint { 1 } else { 0 })
+    put<u64>(c + WINDOW, has.window.as_ptr())
+    tables(c)
+    put<u64>(c, c + FACTORY_TABLE)
+    put<u32>(c + CARD_REFS, 1)
+    c
+}
+
+priv fn describe(c: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
+    if orng.native.Plugin.describe(c + DESCRIPTION, 161) == 0 || get<u8>(c + KIND) == 2 { return false }
+    // Keep each class ID in the host's byte order from here on. The
+    // plug-in's portable preset format still uses the original bytes.
+    if std.os.target() is .Windows {
+        for j in 0..2u64 {
+            let at = c + DESCRIPTION + j*16
+            put<[u8; 16]>(at, native_id(get<[u8; 16]>(at)))
+        }
+    }
+    let n = orng.native.Plugin.controls(c + CONTROLS, PARAM_BYTES*MAX_CONTROLS.to_u64())
+    if n < 2 || n > MAX_CONTROLS { return false }
+    put<i32>(c + COUNT, n)
+    let found = false
+    for j in 0..n.to_u64() {
+        let at = c + CONTROLS + PARAM_BYTES*j
+        if get<i32>(at + PARAM_STEPS) == 0 {
+            put<i32>(c + KNOB, j.to_i32())
+            put<i32>(c + KNOBS, get<i32>(c + KNOBS) + 1)
+        }
+        if (get<u32>(at + PARAM_FLAGS) & IS_BYPASS) != 0 {
+            if found { return false }
+            found = true
+            put<i32>(c + BYPASS, j.to_i32())
+        }
+        for i in 0..j { if get<u32>(c + CONTROLS + PARAM_BYTES*i) == get<u32>(at) { return false } }
+    }
+    found
+}
+
+priv fn tables(c: u64) needs { orng.native.Native, Table } {
+    let factory = [
+        Table.factory_query().raw(), Table.factory_hold().raw(), Table.factory_drop().raw(), Table.factory_info().raw()
+        Table.factory_count().raw(), Table.factory_class().raw(), Table.factory_make().raw(), Table.factory_class_2().raw()
+    ]
+    let component = [
+        Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.init().raw(), Table.term().raw()
+        Table.controller_id().raw(), Table.mode().raw(), Table.buses().raw(), Table.bus().raw(), Table.route().raw()
+        Table.activate().raw(), Table.active().raw(), Table.load().raw(), Table.save().raw()
+    ]
+    let processor = [
+        Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.layout().raw(), Table.arrangement().raw()
+        Table.supports().raw(), Table.latency().raw(), Table.setup().raw(), Table.start().raw(), Table.process().raw()
+        Table.tail().raw()
+    ]
+    let context = [Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.requested().raw()]
+    let controller = [
+        Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.init().raw(), Table.term().raw()
+        Table.load().raw(), Table.no_state().raw(), Table.no_state().raw(), Table.params().raw(), Table.param().raw()
+        Table.format().raw(), Table.parse().raw(), Table.plain().raw(), Table.normalized().raw(), Table.value().raw()
+        Table.change().raw(), Table.handler().raw(), Table.view().raw()
+    ]
+    let link = [
+        Table.query().raw(), Table.hold().raw(), Table.drop().raw(), Table.link_connect().raw(), Table.link_part().raw()
+        Table.link_notify().raw()
+    ]
+    let note = [
+        Table.note_query().raw(), Table.note_hold().raw(), Table.note_drop().raw(), Table.note_name().raw()
+        Table.note_rename().raw(), Table.note_list().raw()
+    ]
+    let _ = orng.native.Native.write_words(c + LINK_TABLE, link, 8*link.len())
+    let _ = orng.native.Native.write_words(c + NOTE_TABLE, note, 8*note.len())
+    let _ = orng.native.Native.write_words(c + FACTORY_TABLE, factory, 8*factory.len())
+    let _ = orng.native.Native.write_words(c + COMPONENT_TABLE, component, 8*component.len())
+    let _ = orng.native.Native.write_words(c + PROCESSOR_TABLE, processor, 8*processor.len())
+    let _ = orng.native.Native.write_words(c + CONTEXT_TABLE, context, 8*context.len())
+    let _ = orng.native.Native.write_words(c + CONTROLLER_TABLE, controller, 8*controller.len())
+}
+
+// IPluginFactory and IPluginFactory2.
+@c_fn("oe3_factory_query")
+pub fn factory_query(this: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if out == 0 { return invalid() }
+        put<u64>(out, 0)
+        if !(matches(id, UNKNOWN) || matches(id, FACTORY) || matches(id, FACTORY_2)) {
+            return no_interface()
+        }
+        put<u64>(out, this)
+        let _ = orng.native.Native.add_4(this + CARD_REFS, 1, 5)
+        OK
+    }
+}
+@c_fn("oe3_factory_hold")
+pub fn factory_hold(this: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native } { orng.native.Native.add_4(this + CARD_REFS, 1, 5) + 1 }
+}
+@c_fn("oe3_factory_drop")
+pub fn factory_drop(this: u64) -> u32 { provide { std.Unsafe, orng.native.Native } { drop_card(this) } }
+
+// PFactoryInfo: vendor 64 bytes, address 256, mail 128, flags.
+@c_fn("oe3_factory_info")
+pub fn factory_info(_this: u64, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if to == 0 { return invalid() }
+        let _ = orng.native.Native.fill(to, 0, 452)
+        let _ = orng.native.Native.write_bytes(to, VENDOR, VENDOR.len())
+        OK
+    }
+}
+@c_fn("oe3_factory_count")
+pub fn factory_count(_this: u64) -> i32 { 2 }
+
+// PClassInfo: ID 16 bytes, how many, category 32, name 64.
+priv fn class_info(c: u64, i: i32, to: u64) needs { std.Unsafe, orng.native.Native } {
+    let _ = orng.native.Native.fill(to, 0, 116)
+    let _ = orng.native.Native.copy(to, c + DESCRIPTION + 16*i.to_u64(), 16)
+    put<i32>(to + 16, 0x7fffffff)
+    let category: [u8] = if i == 0 { b"Audio Module Class" } else { b"Component Controller Class" }
+    let _ = orng.native.Native.write_bytes(to + 20, category, category.len())
+    let _ = orng.native.Native.copy(to + 52, c + NAME, 64)
+}
+@c_fn("oe3_factory_class")
+pub fn factory_class(this: u64, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if to == 0 || i < 0 || i > 1 { return invalid() }
+        class_info(this, i, to)
+        OK
+    }
+}
+// PClassInfo2 adds flags, what it is for in 128 bytes, vendor, version, SDK.
+@c_fn("oe3_factory_class_2")
+pub fn factory_class_2(this: u64, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if to == 0 || i < 0 || i > 1 { return invalid() }
+        let _ = orng.native.Native.fill(to, 0, 440)
+        class_info(this, i, to)
+        if i == 0 {
+            let tags: [u8] = if get<u8>(this + KIND) == INSTRUMENT { b"Instrument|Synth" } else { b"Fx|Tools" }
+            let _ = orng.native.Native.write_bytes(to + 120, tags, tags.len())
+        }
+        let _ = orng.native.Native.write_bytes(to + 248, VENDOR, VENDOR.len())
+        let _ = orng.native.Native.write_bytes(to + 312, VERSION, VERSION.len())
+        let _ = orng.native.Native.write_bytes(to + 376, SDK, SDK.len())
+        OK
+    }
+}
+@c_fn("oe3_factory_make")
+pub fn factory_make(this: u64, class: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if out == 0 { return invalid() }
+        put<u64>(out, 0)
+        let own = [0u8; 16]
+        let _ = orng.native.Native.read_bytes(mut own, this + DESCRIPTION + 16, 16)
+        let controller = orng.native.same_id(class, own)
+        let _ = orng.native.Native.read_bytes(mut own, this + DESCRIPTION, 16)
+        if !controller && !orng.native.same_id(class, own) { return no_interface() }
+        let u = unit_new(this, controller)
+        if u == 0 { return broken() }
+        let found = query(u, id, out)
+        let _ = unit_drop(u)
+        found
+    }
+}

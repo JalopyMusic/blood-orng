@@ -1,0 +1,21 @@
+namespace look
+
+// orng.native's window for look.m, with its callbacks written in C.
+@export("look_open")
+pub fn open(name: u64, w: i32, h: i32, panel: u64, calls: orng.native.Calls) -> u64 {
+    provide { std.Unsafe } { provide { orng.native.Mac, orng.native.MacMethods } { orng.native.window_open(name, w, h, panel, calls) } }
+}
+@export("look_place")
+pub fn place(child: u64, parent: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { orng.native.Native, orng.native.Mac, orng.native.MacMethods } { orng.native.window_place(child, parent) }
+    }
+}
+@export("look_close")
+pub fn close(child: u64) { provide { std.Unsafe } { provide { orng.native.Native, orng.native.Mac } { orng.native.window_close(child) } } }
+@export("look_redraw")
+pub fn redraw(child: u64) { provide { std.Unsafe } { provide { orng.native.Mac } { orng.native.window_redraw(child) } } }
+@export("look_damage")
+pub fn damage(child: u64, l: i32, t: i32, r: i32, b: i32) {
+    provide { std.Unsafe } { provide { orng.native.Mac } { orng.native.window_damage(child, l, t, r, b) } }
+}

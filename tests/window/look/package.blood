@@ -1,0 +1,7 @@
+Package {
+    name: "look"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.native", allow_ffi: true }]
+    ffi: Ffi { symbols: ["look_*"] }
+}

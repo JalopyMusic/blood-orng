@@ -1,0 +1,142 @@
+namespace orng.native
+
+// The ground a plug-in edge stands on: memory by address, words that two
+// threads share, calls through a host's function table and the functions the
+// plug-in itself exports. An edge is the part a DAW talks to. Only an edge
+// built inside the plug-in's own workspace may use this, because Blood gives
+// raw memory to no package that was downloaded.
+
+pub extern service Native {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
+    fn fill(to: u64, byte: i32, n: u64) -> u64 = "memset"
+    fn read_bytes(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn write_bytes(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn write_words(to: u64, @ptr from: [u64], n: u64) -> u64 = "memcpy"
+
+    // The compiler's own atomics, by address. The last number is the C11
+    // memory order. 5 is one order for everybody.
+    fn add_4(p: u64, by: u32, order: i32) -> u32 = "__atomic_fetch_add_4"
+    fn sub_4(p: u64, by: u32, order: i32) -> u32 = "__atomic_fetch_sub_4"
+    fn load_4(p: u64, order: i32) -> u32 = "__atomic_load_4"
+    fn store_4(p: u64, value: u32, order: i32) = "__atomic_store_4"
+    fn swap_4(p: u64, value: u32, order: i32) -> u32 = "__atomic_exchange_4"
+    fn change_4(p: u64, mut was: u32, value: u32, order: i32, otherwise: i32) -> bool = "__atomic_compare_exchange_4"
+    fn load_8(p: u64, order: i32) -> u64 = "__atomic_load_8"
+    fn store_8(p: u64, value: u64, order: i32) = "__atomic_store_8"
+    fn add_8(p: u64, by: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
+    fn swap_8(p: u64, value: u64, order: i32) -> u64 = "__atomic_exchange_8"
+    fn change_8(p: u64, mut was: u64, value: u64, order: i32, otherwise: i32) -> bool = "__atomic_compare_exchange_8"
+
+    // A system lock in 64 bytes of raw memory. Never in an audio block.
+    fn lock_make(p: u64, how: u64) -> i32 = "pthread_mutex_init"
+    fn lock_end(p: u64) -> i32 = "pthread_mutex_destroy"
+    fn lock(p: u64) -> i32 = "pthread_mutex_lock"
+    fn unlock(p: u64) -> i32 = "pthread_mutex_unlock"
+    fn thread() -> u64 = "pthread_self"
+    fn give_way() -> i32 = "sched_yield"
+
+    // A call into the host: the function's address, the object, the rest.
+    @indirect fn count(f: u64, this: u64) -> i32
+    @indirect fn hold(f: u64, this: u64) -> u32
+    @indirect fn query(f: u64, this: u64, @ptr id: [u8], mut out: u64) -> i32
+    @indirect fn item(f: u64, this: u64, index: i32) -> u64
+    @indirect fn item_at(f: u64, this: u64, index: i32, out: u64) -> i32
+    @indirect fn item_to(f: u64, this: u64, item: u64) -> i32
+    @indirect fn point(f: u64, this: u64, index: i32, mut at: i32, mut value: f64) -> i32
+    @indirect fn event(f: u64, this: u64, index: i32, @ptr mut to: [u64]) -> i32
+    @indirect fn move_bytes(f: u64, this: u64, bytes: u64, n: i32, mut done: i32) -> i32
+    @indirect fn edit(f: u64, this: u64, id: u32) -> i32
+    @indirect fn edit_to(f: u64, this: u64, id: u32, value: f64) -> i32
+    @indirect fn input(f: u64, panel: u64, event: i32, x: i32, y: i32, time_ns: u64, modifiers: u32, pointer: u32, cancelled: u32) -> i32
+    @indirect fn paint(f: u64, panel: u64, rgb: u64, width: u32, height: u32) -> i32
+    @indirect fn part(f: u64, panel: u64, rgb: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now_ns: u64) -> i32
+    @indirect fn tick(f: u64, panel: u64, now_ns: u64, @ptr mut area: [i32]) -> i32
+    @indirect fn knob(f: u64, panel: u64, index: i32, mut to: Knob) -> i32
+    @indirect fn adjust(f: u64, panel: u64, index: i32, event: i32, x: i32) -> i32
+
+    @target(os: "macos") fn is_main() -> i32 = "pthread_main_np"
+    @target(os: "macos") fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+}
+
+/// What the plug-in exports, in the shape its generated C header gives: a list
+/// is an address and a count. A
+/// function that a plug-in leaves out has a stand-in in the build's `wrap`
+/// package, and `Features` says which ones are real.
+pub extern service Plugin {
+    fn describe(out: u64, n: u64) -> i32 = "orng_describe"
+    fn controls(out: u64, n: u64) -> i32 = "orng_controls"
+    /// call is four times the knob's place in the list, plus 0 write its text,
+    /// 1 read a text, 2 from 0..1 to its unit, 3 from its unit to 0..1.
+    fn text(chars: u64, n: u64, mut value: [f64], call: i32) -> i32 = "orng_text"
+    fn number(mut spare: [u16], mut value: [f64], call: i32) -> i32 = "orng_text"
+    fn packet(values: u64, n: u64, data: u64, size: u64, save: i32) -> i32 = "orng_packet"
+    fn process(state: u64, state_n: u64, io: u64, io_n: u64, rate: f64, values: u64, values_n: u64,
+               ranges: u64, ranges_n: u64, points: u64, points_n: u64, notes: u64, notes_n: u64) -> i32 = "orng_process_many"
+    fn process_held(memory: u64, state: u64, state_n: u64, io: u64, io_n: u64, rate: f64, values: u64, values_n: u64,
+                    ranges: u64, ranges_n: u64, points: u64, points_n: u64, notes: u64, notes_n: u64) -> i32 = "orng_process_held"
+    fn open(rate: f64) -> u64 = "orng_open"
+    fn clear(memory: u64) = "orng_clear"
+    fn close(memory: u64) = "orng_close"
+    fn tail(rate: f64) -> u32 = "orng_tail"
+    fn made(host: u64, n: u64) -> u64 = "orng_made"
+    fn gone(made: u64) = "orng_gone"
+    fn let_go(made: u64, control: u32, value: f64) = "orng_let_go"
+    fn meters(memory: u64, state: u64, state_n: u64, to: u64, to_n: u64) -> i32 = "orng_meters"
+    fn part_meters(rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now_ns: u64,
+                   values: [f64], focus: i32, meters: [f64]) -> i32 = "orng_paint_meters"
+    fn gesture(dial: u64, event: i32, x: i32, y: i32, current: f64) -> u32 = "orng_gesture"
+    fn editor_size(mut size: [i32]) -> i32 = "orng_editor_size"
+    fn draw(rgb: u64, n: u64, width: u32, height: u32, value: f64) -> i32 = "orng_paint"
+    fn focus(event: i32, x: i32, y: i32, now: i32) -> i32 = "orng_focus"
+    fn draw_many(rgb: u64, n: u64, width: u32, height: u32, values: [f64], focus: i32) -> i32 = "orng_paint_many"
+    fn bounds(index: i32, mut points: [i32]) -> i32 = "orng_bounds"
+    fn draw_part(rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64,
+                 values: [f64], focus: i32) -> i32 = "orng_paint_region"
+    fn tick(now: u64, points: u64, n: u64) -> i32 = "orng_tick"
+}
+
+/// Which optional functions a plug-in really has, and the name of its window
+/// class. All plug-ins in a DAW share one set of class names.
+@derive(Copy)
+pub struct Features {
+    pub memory: bool, pub tail: bool, pub life: bool, pub touch: bool, pub meters: bool, pub editor: bool, pub many: bool
+    pub part: bool, pub meter_paint: bool, pub tick: bool, pub window: std.ffi.CStr
+}
+
+pub fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }
+pub fn put<T: std.Copy>(at: u64, value: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(value) }
+
+/// The function in place `slot` of an object's table.
+pub fn method(object: u64, slot: u64) -> u64 needs { std.Unsafe } { get<u64>(get<u64>(object) + 8*slot) }
+
+pub const LOCK_BYTES: u64 = 64
+
+/// Objects of a host count their holders in the first three functions of their
+/// table: query, hold, let go.
+pub fn hold(object: u64) needs { std.Unsafe, Native } { if object != 0 { let _ = Native.hold(method(object, 1), object) } }
+pub fn let_go(object: u64) needs { std.Unsafe, Native } { if object != 0 { let _ = Native.hold(method(object, 2), object) } }
+
+/// Compare 16 bytes at an address, as interface and class IDs are.
+pub fn same_id(at: u64, id: [u8; 16]) -> bool needs { Native } {
+    if at == 0 { return false }
+    let own = [0u8; 16]
+    let _ = Native.read_bytes(mut own, at, 16)
+    own == id
+}
+
+/// Text for a host: 16-bit letters with a zero at the end, at most `room` in all.
+pub fn write_wide(to: u64, text: [u8], room: u64) needs { std.Unsafe } {
+    let n = if text.len() < room { text.len() } else { room-1 }
+    for i in 0..n { put<u16>(to + 2*i, text[i].to_u16()) }
+    put<u16>(to + 2*n, 0)
+}
+
+/// Windows belong to the main thread. Without a window there is nothing to ask.
+pub fn on_main() -> bool needs { Native } {
+    match std.os.target() {
+        .MacOs => Native.is_main() != 0
+        _ => true
+    }
+}

@@ -19,7 +19,7 @@ blood 0.0.28 (someone@example.invalid)
 [check] rejected type_mismatch: found my_private_name at %USER%/x.blood:1:1
   --> %HOME%/kit | three/starter/main.blood:42:26
 42 |     let mail = "someone@example.invalid" + "/Volumes/Studio/Song/Lied für dich.rpp"
-at %WIN%\pkg\vst3\edge\export.c:17 on tester-laptop 192.0.2.11 2001:db8::7 call 555-0100
+at %WIN%\pkg\vst3\edge\controller.blood:17 on tester-laptop 192.0.2.11 2001:db8::7 call 555-0100
 %USER%/hear/main.blood:99999999 starter/main.blood:7someone@example.invalid
 The class IDs differ between the starter and check/main.blood.
 The class IDs differ between the starter and check/main.blood. s3cr3t

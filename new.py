@@ -35,7 +35,7 @@ files = [
     "get.sh", "report.sh", "hear.sh", "next.sh", "facts.txt", "build.cmd", "windows.py",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
-for folder in ("hear", "pkg/sound", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host"):
+for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host"):
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
@@ -59,12 +59,12 @@ def transform(path, text):
             text, count = re.subn(pattern, lambda _: f'const {key}: [u8; 16] = b"{value}"', text)
             if count != 1:
                 parser.error(f"Expected one {key} declaration in {path}.")
-    if path == "pkg/vst3/edge/export.c":
-        if text.count('.vendor="Jalopy Music"') != 2:
-            parser.error("Expected two factory vendor fields.")
-        return text.replace('.vendor="Jalopy Music"', f'.vendor="{args.vendor}"')
+    if path == "pkg/vst3/edge/factory.blood":
+        if text.count('b"Jalopy Music"') != 1:
+            parser.error("Expected one vendor name.")
+        return text.replace('b"Jalopy Music"', f'b"{args.vendor}"')
     if path == "workspace.blood":
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/vst3/exporter", "pkg/vst3/host", "starter", "check", "hear"]', text)
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "starter", "check", "hear"]', text)
     if path == "windows.py":
         return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":

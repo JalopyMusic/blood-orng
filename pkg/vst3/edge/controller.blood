@@ -1,0 +1,113 @@
+namespace orng.vst3edge
+
+// IEditController. A knob goes from 0 to 1, people read its unit.
+@c_fn("oe3_no_state")
+pub fn no_state(_this: u64, _stream: u64) -> i32 { unimplemented() }
+@c_fn("oe3_params")
+pub fn param_count(this: u64) -> i32 { provide { std.Unsafe } { get<i32>(card(unit(this)) + COUNT) } }
+@c_fn("oe3_param")
+pub fn param(this: u64, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        let c = card(unit(this))
+        if to == 0 || i < 0 || i >= get<i32>(c + COUNT) { return invalid() }
+        let _ = orng.native.Native.copy(to, c + CONTROLS + PARAM_BYTES*i.to_u64(), PARAM_BYTES)
+        OK
+    }
+}
+@c_fn("oe3_format")
+pub fn format(this: u64, id: u32, v: f64, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        let c = card(unit(this))
+        let .Some(j) = slot(c, id) else { return invalid() }
+        if to == 0 || !(v >= 0.0 && v <= 1.0) { return invalid() }
+        if stepped(c, j) {
+            orng.native.write_wide(to, if v >= 0.5 { b"1" } else { b"0" }, 128)
+            return OK
+        }
+        let value = [v]
+        if orng.native.Plugin.text(to, 128, mut value, 4*j.to_i32()) != 0 { OK } else { NO }
+    }
+}
+@c_fn("oe3_parse")
+pub fn parse(this: u64, id: u32, from: u64, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        let c = card(unit(this))
+        let .Some(j) = slot(c, id) else { return invalid() }
+        if from == 0 || to == 0 { return invalid() }
+        let n = 0u64
+        while n < 128 && get<u16>(from + 2*n) != 0 { n = n + 1 }
+        if n == 128 { return NO }
+        if !stepped(c, j) {
+            let value = [0.0f64]
+            if orng.native.Plugin.text(from, n + 1, mut value, 4*j.to_i32() + 1) == 0 { return NO }
+            put<f64>(to, value[0])
+            return OK
+        }
+        // An on/off control takes a typed number from 0 to 1.
+        let text = Vec.with_capacity<u8>(n)
+        for i in 0..n {
+            let letter = get<u16>(from + 2*i)
+            if letter >= 128 { return NO }
+            text.push(letter.to_u8())
+        }
+        let v = try { let typed = str.from_utf8(text)?; std.num.parse_f64(typed.trim_start())? } catch { std.Malformed { .. } => -1.0 }
+        if !(v >= 0.0 && v <= 1.0) { return NO }
+        put<f64>(to, step(v))
+        OK
+    }
+}
+/// The knob's own unit, from the same function that writes its text.
+priv fn asked(c: u64, id: u32, v: f64, ask: i32) -> f64 needs { std.Unsafe, orng.native.Plugin } {
+    let .Some(j) = slot(c, id) else { return 0.0 }
+    if stepped(c, j) { return step(v) }
+    let spare = [0u16; 24]
+    let value = [v]
+    if orng.native.Plugin.number(mut spare, mut value, 4*j.to_i32() + ask) != 0 { value[0] } else { 0.0 }
+}
+@c_fn("oe3_plain")
+pub fn plain(this: u64, id: u32, v: f64) -> f64 {
+    provide { std.Unsafe, orng.native.Plugin } { asked(card(unit(this)), id, v, 2) }
+}
+@c_fn("oe3_normalized")
+pub fn normalized(this: u64, id: u32, v: f64) -> f64 {
+    provide { std.Unsafe, orng.native.Plugin } { asked(card(unit(this)), id, v, 3) }
+}
+fn value(u: u64, id: u32) -> f64 needs { std.Unsafe } {
+    let .Some(j) = slot(card(u), id) else { return 0.0 }
+    get<f64>(u + STATE + 8*j)
+}
+fn change(u: u64, id: u32, v: f64) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let .Some(j) = slot(card(u), id) else { return invalid() }
+    if !(v >= 0.0 && v <= 1.0) { return invalid() }
+    put<f64>(u + STATE + 8*j, if stepped(card(u), j) { step(v) } else { v })
+    publish(u)
+    tell(u, j)
+    if (std.os.target() is .MacOs || std.os.target() is .Windows) { changed(u, j.to_i32()) }
+    OK
+}
+@c_fn("oe3_value")
+pub fn value_of(this: u64, id: u32) -> f64 { provide { std.Unsafe } { value(unit(this), id) } }
+@c_fn("oe3_change")
+pub fn change_to(this: u64, id: u32, v: f64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = unit(this)
+        let rc = change(u, id, v)
+        if rc == OK && (std.os.target() is .MacOs || std.os.target() is .Windows) { heard(u, id, v) }
+        rc
+    }
+}
+// Without a window of its own a plug-in makes no edits, so it needs no handler.
+@c_fn("oe3_handler")
+pub fn handler(this: u64, h: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = unit(this)
+        if (std.os.target() is .MacOs || std.os.target() is .Windows) && get<u32>(card(u) + HAS_EDITOR) != 0 { take_handler(u, h) } else { OK }
+    }
+}
+@c_fn("oe3_view")
+pub fn view(this: u64, name: u64) -> u64 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable } {
+        if (std.os.target() is .MacOs || std.os.target() is .Windows) { open_view(unit(this), name) } else { 0 }
+    }
+}

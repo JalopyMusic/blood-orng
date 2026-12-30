@@ -1,0 +1,52 @@
+namespace duet
+
+// The gain of each side, with a knob for each and a switch in one window. editor.blood is
+// the window, draw.blood the picture and pen.blood the lettering.
+const PROCESSOR: [u8; 16] = b"\xec\xb5\x86\x53\x3c\x71\x59\x99\x82\x75\x54\x40\x70\x4f\x7a\x0e"
+const CONTROLLER: [u8; 16] = b"\x34\xf3\xc3\x3e\xd3\x07\x68\xf6\xd7\x54\xe7\xc6\x31\x52\xd6\xf3"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+const CONTROLS: [orng.vst3.Control; 4] = [
+    orng.vst3.control(100, "Left", 0.5),
+    orng.vst3.control(101, "Right", 0.5),
+    orng.vst3.toggle(102, "Swap", false)
+    orng.vst3.toggle(103, "Bypass", true)
+]
+
+// The host supplies normalized values. At the midpoint, gain is one.
+// Swap crosses the two inputs over a few hundredths of a second, without a click.
+fn stereo(mut state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    state[0] = state[0] + (p[2] - state[0]) * 0.002
+    let across = state[0]
+    let left = f.left + (f.right - f.left)*across
+    let right = f.right + (f.left - f.right)*across
+    orng.vst3.Stereo { left: left * (2.0 * p[0]), right: right * (2.0 * p[1]) }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Effect, b"Duet", b"Left", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 {
+    orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out)
+}
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}

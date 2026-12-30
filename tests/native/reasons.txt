@@ -1,12 +1,7 @@
 # Every C and Objective-C file that ends up in somebody's plug-in or program,
 # the most lines it may have, and why it is not Blood. Lines without text do not
 # count. Make a number smaller when a file shrinks. To add C, add a line here.
-pkg/vst3/edge/abi.h      144  The layouts of VST3's own tables, for export.c and the tests
-pkg/vst3/edge/export.c  625  VST3 factory, including Windows COM identity and editor thread ownership
-pkg/vst3/edge/view.h  423  Shared VST3 editor, dispatching to the native main thread and host scale interface
-pkg/vst3/edge/child.h  24  Native child boundary shared by the editor and AppKit
-pkg/vst3/edge/child.m    126  The Mac window itself
 pkg/vst3/host/calls.c     37  Blood does not let a downloaded package call through a pointer yet (Blood issue 3764)
-pkg/vst3/edge/windows-loader.h  71  Windows lifecycle, engine binding and thread-exit pinning for the Blood DLL
-pkg/vst3/edge/windows-view.h  147  HWND subclass, native capture, pixel transfer and VST3 content scale calls, and staying in memory for a late message
 pkg/vst3/exporter/wait.c 121  Waiting on macOS 13. Blood 0.0.28 calls Apple functions that begin with 14.4
+pkg/native/windows.c       30  Windows has no library for atomics by address, and locks of its own. Blood gives a package no atomics by address
+pkg/vst3/edge/windows-loader.c 73  It has to keep Blood's library loaded before any Blood code runs: Blood leaves a call for the end of a thread (Blood issue 12499)

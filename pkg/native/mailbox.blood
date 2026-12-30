@@ -1,0 +1,35 @@
+namespace orng.native
+
+// The knob values pass between the main thread and the audio thread in one
+// direction per mailbox. The sender owns one of three slots, the receiver
+// another. Only the third changes hands, in one step. Neither side waits,
+// repeats or reads what the other is writing.
+//   a slot     a serial number, 32 values and 32 counts
+//   then       the receiver's slot, the sender's slot, the one in between
+pub const VALUES: u64 = 32
+/// Where the counts begin in a slot. The values begin at 8.
+pub const MAILBOX_NEWS: u64 = 264
+priv const SLOT: u64 = 520
+priv const FRONT: u64 = 1560
+priv const BACK: u64 = 1564
+priv const MIDDLE: u64 = 1568
+priv const FRESH: u32 = 4
+pub const MAILBOX_BYTES: u64 = 1576
+
+pub fn mailbox_start(box: u64) needs { std.Unsafe, Native } {
+    put<u32>(box + FRONT, 0)
+    put<u32>(box + BACK, 1)
+    Native.store_4(box + MIDDLE, 2, 5)
+}
+/// Where the sender writes its next message.
+pub fn mailbox_draft(box: u64) -> u64 needs { std.Unsafe } { box + SLOT*get<u32>(box + BACK).to_u64() }
+pub fn mailbox_send(box: u64) needs { std.Unsafe, Native } {
+    put<u32>(box + BACK, Native.swap_4(box + MIDDLE, get<u32>(box + BACK) | FRESH, 5) & ~FRESH)
+}
+/// The newest message. It stays the receiver's until the next call.
+pub fn mailbox_latest(box: u64) -> u64 needs { std.Unsafe, Native } {
+    if (Native.load_4(box + MIDDLE, 5) & FRESH) != 0 {
+        put<u32>(box + FRONT, Native.swap_4(box + MIDDLE, get<u32>(box + FRONT), 5) & ~FRESH)
+    }
+    box + SLOT*get<u32>(box + FRONT).to_u64()
+}

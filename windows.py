@@ -27,7 +27,8 @@ def setup():
     if sys.platform != "win32" or sys.maxsize < 2**32 or sys.version_info < (3, 10):
         sys.exit("Run build.cmd on Windows x64 with 64-bit Python 3.10 or newer.")
     ENV.update(BLOOD_TOOLCHAIN="local", BLOOD_TOOLCHAIN_AUTO="0", BLOOD_CPU="generic",
-               BLOOD_CC="clang.exe", BLOOD_JOBS="4", RAYON_NUM_THREADS="4", BLOOD_TEST_TIMEOUT_MS="120000",
+               BLOOD_CC="clang.exe", BLOOD_JOBS=ENV.get("BLOOD_JOBS", "4"), RAYON_NUM_THREADS=ENV.get("RAYON_NUM_THREADS", "4"),
+               BLOOD_TEST_TIMEOUT_MS="120000",
                NoDefaultCurrentDirectoryInExePath="1")
     exe = shutil.which("blood.exe")
     if not exe or not subprocess.check_output([exe, "--version"]).startswith(b"blood 0.0.28 "):
@@ -65,42 +66,122 @@ def setup():
     return dist
 
 
-def build(stage, name, target, *options):
+def build(stage, name, target, *options, cwd=ROOT):
     run("blood.exe", "build", name, "--offline", "--frozen", "--db", stage / (name + "-db"),
-        *options, "-o", target)
+        *options, "-o", target, cwd=cwd)
 
 
-def bundle(stage, dist, name):
-    work = stage / name
-    work.mkdir()
-    dll = work / "engine.dll"
-    header = work / "native.h"
-    build(work, name, dll, "--release", "--target", "windows-x64", "--emit", "cdylib",
-          "--emit-header", header)
-    # Keep Blood's types and signatures. Resolve the callbacks only at InitDll.
-    symbols = []
-    def callback(match):
-        result, symbol, args = match.groups()
-        symbols.append(symbol)
-        return f"static {result} (*{symbol}){args}"
-    declarations = re.sub(r"^extern (\w+) (orng_\w+)(\(.*\);)$", callback,
-                          header.read_text(encoding="utf-8"), flags=re.M)
-    header.write_text(declarations, encoding="utf-8")
-    (work / "symbols.h").write_text("".join(f"ORNG_BIND({s});\n" for s in symbols), encoding="ascii")
+def wrap(work, name, header, project=ROOT):
+    # The same one-runtime package as bundle.sh. Only the loader lives
+    # outside the Blood image. The header describes this instrument's ABI.
+    symbols = set(re.findall(r"^extern \w+ (orng_\w+)\(", header.read_text(encoding="utf-8"), re.M))
     required = {"orng_describe", "orng_packet", "orng_controls", "orng_text"}
-    flags = []
-    if "orng_open" in symbols:
+    memory = "orng_open" in symbols
+    editor = "orng_gesture" in symbols
+    tail = "orng_tail" in symbols
+    if memory:
         required.update(("orng_clear", "orng_close", "orng_process_held"))
-        flags.append("-DORNG_MEMORY=1")
     else:
         required.add("orng_process_many")
-    if "orng_tail" in symbols:
-        flags.append("-DORNG_TAIL=1")
-    if "orng_gesture" in symbols:
-        required.update(("orng_editor_size", "orng_paint"))
-        flags.append("-DORNG_GESTURE=1")
+    life = "orng_made" in symbols or "orng_gone" in symbols
+    touch = "orng_let_go" in symbols
+    meters = "orng_meters" in symbols
+    many = editor and "orng_paint_many" in symbols
+    part = editor and "orng_paint_region" in symbols
+    meter_paint = editor and "orng_paint_meters" in symbols
+    tick = editor and "orng_tick" in symbols
+    if life or touch:
+        required.update(("orng_made", "orng_gone"))
+    if editor:
+        required.update(("orng_editor_size", "orng_focus" if many else "orng_paint"))
+    if part:
+        required.add("orng_bounds")
+    if tick or meter_paint:
+        required.add("orng_paint_region")
+    if meter_paint:
+        required.add("orng_meters")
     if missing := required.difference(symbols):
         sys.exit(f"{name} needs these Blood exports: {', '.join(sorted(missing))}")
+
+    root = work / "src"
+    folder = root / "orng_wrap"
+    folder.mkdir(parents=True)
+    workspace = (project / "workspace.blood").read_text(encoding="utf-8")
+    members = re.search(r"members:\s*\[([^]]*)\]", workspace)
+    if not members:
+        sys.exit("Expected a list of members in workspace.blood")
+    for pattern in re.findall(r'"([^"]+)"', members[1]):
+        for member in project.glob(pattern):
+            if member.is_dir():
+                shutil.copytree(member, root / member.relative_to(project))
+    text = workspace[:members.start(1)] + '"orng_wrap", ' + workspace[members.start(1):]
+    (root / "workspace.blood").write_text(text, encoding="utf-8")
+    shutil.copyfile(project / "package.lock", root / "package.lock")
+    (folder / "package.blood").write_text(f"""Package {{
+    name: "orng_wrap"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep {{ name: "{name}", allow_ffi: true }}, Dep {{ name: "orng.native", allow_ffi: true }}
+        Dep {{ name: "orng.vst3edge", allow_ffi: true }}
+    ]
+    ffi: Ffi {{ symbols: ["orng_*", "GetPluginFactory"] }}
+}}
+""", encoding="utf-8")
+    source = f"""namespace orng_wrap
+@export("GetPluginFactory") pub fn factory() -> u64 {{
+    provide {{ std.Unsafe }} {{ provide {{ orng.native.Native, orng.native.Plugin, orng.vst3edge.Table }} {{
+        orng.vst3edge.factory(orng.native.Features {{
+            memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
+            life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
+            many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
+            meter_paint: {str(meter_paint).lower()}, window: c""
+        }})
+    }} }}
+}}
+"""
+    # All optional callbacks need a link target. The features above say
+    # which may actually be called.
+    audio = ", ".join(f"_{k}: " + ("f64" if k == "e" else "u64") for k in "abcdefghijklm")
+    optional = {
+        "orng_process_many": f"({audio}) -> i32 {{ 0 }}",
+        "orng_process_held": f"(_memory: u64, {audio}) -> i32 {{ 0 }}",
+        "orng_open": "(_rate: f64) -> u64 { 0 }",
+        "orng_clear": "(_memory: u64) { }",
+        "orng_close": "(_memory: u64) { }",
+        "orng_tail": "(_rate: f64) -> u32 { 0 }",
+        "orng_gesture": "(_dial: u64, _event: i32, _x: i32, _y: i32, _now: f64) -> u32 { 0 }",
+        "orng_editor_size": "(_size: u64, _n: u64) -> i32 { 0 }",
+        "orng_made": "(_host: u64, _n: u64) -> u64 { 0 }",
+        "orng_gone": "(_made: u64) { }",
+        "orng_let_go": "(_made: u64, _control: u32, _value: f64) { }",
+        "orng_meters": "(_memory: u64, _state: u64, _state_n: u64, _to: u64, _to_n: u64) -> i32 { 0 }",
+        "orng_paint_meters": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32, _meters: u64, _meters_n: u64) -> i32 { 0 }",
+        "orng_focus": "(_event: i32, _x: i32, _y: i32, _now: i32) -> i32 { -1 }",
+        "orng_paint_many": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _values: u64, _values_n: u64, _focus: i32) -> i32 { 0 }",
+        "orng_bounds": "(_index: i32, _points: u64, _n: u64) -> i32 { 0 }",
+        "orng_paint_region": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32) -> i32 { 0 }",
+        "orng_tick": "(_now: u64, _points: u64, _n: u64) -> i32 { 0 }",
+        "orng_paint": "(_rgb: u64, _n: u64, _width: u32, _height: u32, _value: f64) -> i32 { 0 }",
+    }
+    for symbol, body in optional.items():
+        if symbol not in symbols:
+            source += f'@c_fn("{symbol}") pub fn {symbol}{body}\n'
+    (folder / "wrap.blood").write_text(source, encoding="utf-8")
+    return root
+
+
+def bundle(stage, dist, name, project=ROOT):
+    work = stage / name
+    work.mkdir()
+    header = work / "native.h"
+    build(work, name, work / "look.dll", "--dev", "--target", "windows-x64",
+          "--emit", "cdylib", "--emit-header", header, cwd=project)
+    src = wrap(work, name, header, project)
+    run("blood.exe", "pkg", "lock", "--offline", cwd=src)
+    dll = work / "engine.dll"
+    run("blood.exe", "build", "orng_wrap", "--offline", "--frozen", "--db", work / "wrap-db",
+        "--release", "--target", "windows-x64", "--emit", "cdylib", "-o", dll, cwd=src)
     package = stage / (name + ".vst3")
     binary = package / "Contents/x86_64-win"
     resources = package / "Contents/Resources"
@@ -112,10 +193,13 @@ def bundle(stage, dist, name):
     for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         shutil.copyfile(dist / path, notices / "Blood" / path)
     shutil.copyfile(dll, resources / dll.name)
-    run("clang.exe", "-std=c11", "-O2", "-shared", "-D_CRT_SECURE_NO_WARNINGS", *flags,
-        "-I", work, EDGE / "export.c",
-        "-luser32", "-lgdi32", "-lcomctl32", "-Wl,/implib:edge.lib",
-        "-o", binary / package.name, cwd=work)
+    run("clang.exe", "-std=c11", "-O2", "-shared", EDGE / "windows-loader.c",
+        "-Wl,/implib:edge.lib", "-o", binary / package.name, cwd=work)
+    if name in ("glint", "duet") and (ROOT / "tests/window/windows.py").is_file():
+        # Keep the plain Blood drawing for the independent window test.
+        drawing = stage / (name + "-paint.dll")
+        move(work / "look.dll", drawing)
+        promote(drawing)
     return package
 
 
@@ -151,7 +235,7 @@ def promote(path, folder=OUT):
         move(dest, previous)
     try:
         place(path, dest)
-    except OSError:
+    except BaseException:
         if previous.exists() and not dest.exists():
             move(previous, dest)
         raise
@@ -192,6 +276,24 @@ def starter(stage, dist, sound):
         print("Stereo samples and bypass fade match check/sound.blood.")
 
 
+def life(stage, dist):
+    # A test plug-in tells this host what name it heard and when it was released.
+    project = stage / "life-kit"
+    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    for member in members:
+        shutil.copytree(ROOT / member, project / member)
+    shutil.copytree(ROOT / "tests/life/teller", project / "teller")
+    names = ", ".join(f'"{name}"' for name in (*members, "teller"))
+    (project / "workspace.blood").write_text(
+        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+    run("blood.exe", "pkg", "lock", "--offline", cwd=project)
+    plugin = bundle(stage, dist, "teller", project)
+    driver = stage / "life.exe"
+    run("clang.exe", "-std=gnu11", "-Wall", "-Wextra", "-Werror", ROOT / "tests/life/life.c",
+        "-o", driver, cwd=stage)
+    run(driver, plugin / "Contents/x86_64-win/teller.vst3")
+
+
 def hear(stage):
     # The same listening as hear.sh: a short piece through the plug-in, two sounds and a picture.
     folder = stage / "hear"
@@ -210,7 +312,8 @@ def checks(stage):
     run("blood.exe", "lint", "--frozen", "--db", stage / "lint-db")
     run("blood.exe", "test", "--engine", "native", "--offline", "--frozen", "--db", stage / "test-db")
     run(sys.executable, "-I", "tests/unload/run.py", OUT / "dualgain.vst3")
-    run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3")
+    run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3",
+        OUT / "listen/glint.vst3", OUT / "listen/stairwell.vst3")
     run(sys.executable, "-I", "tests/new/run.py")
     game = stage / "game.exe"
     build(stage, "gameinput.main", game)
@@ -223,7 +326,7 @@ def checks(stage):
         if path.name == "fmcarry" and not subprocess.run([exe, "late"]).returncode:
             sys.exit("fmcarry missed a late note.")
     programs = sorted(path for path in (ROOT / "checks").iterdir() if path.is_dir())
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=1 if ENV["BLOOD_JOBS"] == "1" else 3) as pool:
         list(pool.map(check, programs))
     # The programs in sounds need one download, Blood's audio package. GitHub's machines (CI) run them, at home you decide.
     if os.environ.get("CI") == "true":
@@ -238,9 +341,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--test", action="store_true", help="test the starter's exact samples")
     group.add_argument("--build-only", action="store_true", help="skip the recall check and write to build/preview")
-    parser.set_defaults(listen=False, check=False)
+    parser.set_defaults(listen=False, check=False, duet=False)
     if (ROOT / "examples/listen").is_dir():
         group.add_argument("--listen", action="store_true", help="build Glint and Stairwell and render audio")
+        group.add_argument("--duet", action="store_true", help="build Duet with two knobs and a switch")
         group.add_argument("--check", action="store_true", help="run all workspace checks")
     args = parser.parse_args()
     dist = setup()
@@ -267,12 +371,15 @@ def main():
     if args.check:
         run(sys.executable, "-I", "tests/native/run.py")
         run(sys.executable, "-I", "tests/rude/windows.py", stage / "rude")
-    if not args.listen:
+    if args.duet or args.check:
+        promote(bundle(stage, dist, "duet"))
+    if not args.listen and not args.duet:
         starter(stage, dist, args.test or args.check)
         hear(stage)
     if args.listen or args.check:
         listen(stage, dist)
     if args.check:
+        life(stage, dist)
         checks(stage)
 
 

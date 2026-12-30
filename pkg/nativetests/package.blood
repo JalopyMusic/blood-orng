@@ -1,0 +1,10 @@
+Package {
+    name: "nativecheck"
+    version: "0.1.2"
+    caps: []
+    deps: [Dep { name: "orng.native", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: []
+        linux: Link { libs: ["atomic"] }
+    }
+}

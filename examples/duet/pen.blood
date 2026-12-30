@@ -1,0 +1,156 @@
+namespace duet
+
+// The value and the name below a knob, written with a round pen. The active
+// control's name has a stroke under it: keys go there.
+fn caption(mut rgb: [u32], w: u64, h: u64, clip: Clip, center: f64, name: [u8], value: f64, glaze: u32, active: bool) {
+    let tenths = (value*1000.0 + 0.5).floor().to_u64()
+    let text: Vec<u8> = []
+    for place in [1000u64, 100, 10, 1] {
+        if tenths < place && place > 10 { continue }
+        if place == 1 {
+            if tenths % 10 == 0 { continue }
+            text.push(46)
+        }
+        text.push(48 + (tenths/place%10).to_u8())
+    }
+    text.push(32)
+    text.push(37)
+    write(mut rgb, w, h, clip, center, 185.0, 1.9, 1.15, text[..], INK)
+    label(mut rgb, w, h, clip, center, name, glaze, active)
+}
+fn label(mut rgb: [u32], w: u64, h: u64, clip: Clip, center: f64, name: [u8], glaze: u32, active: bool) {
+    write(mut rgb, w, h, clip, center, 217.0, 1.25, 0.8, name, mix(INK, PAPER, 0.25))
+    if !active { return }
+    // One quick wave of the pen, thinner where it lifts.
+    let last = [center - 23.0, 239.0]
+    for i in 1..25 {
+        let t = i.to_f64() / 24.0
+        let next = [center - 23.0 + 46.0*t, 239.0 - 1.7*(t*6.5).sin() + 1.2*t]
+        line(mut rgb, w, h, clip, last, next, 1.3 - 0.6*t, glaze)
+        last = next
+    }
+}
+
+// Letters are 9 units high. `size` is points for each unit, `pen` half its width.
+fn write(mut rgb: [u32], w: u64, h: u64, clip: Clip, center: f64, top: f64, size: f64, pen: f64, text: [u8], ink: u32) {
+    let long = 0.0f64
+    for c in text { long = long + advance(c) }
+    let left = center - (long - 2.4)*size/2.0
+    for c in text {
+        let path = strokes(c)
+        let at = [0.0f64, 0.0]   // where the pen is
+        let bend = [0.0f64, 0.0] // the corner a curve is rounding
+        let curved = false
+        let points = 0u64        // so far in this stroke
+        let i = 0u64
+        while i + 1 < path.len() {
+            if path[i] == 32 || path[i] == 126 {
+                curved = path[i] == 126
+                points = 0
+                i = i + 1
+                continue
+            }
+            let next = [left + (path[i] - 48).to_f64()*size, top + (path[i+1] - 48).to_f64()*size]
+            i = i + 2
+            points = points + 1
+            if points == 1 {
+                at = next
+            } else if !curved {
+                line(mut rgb, w, h, clip, at, next, pen, ink)
+                at = next
+            } else {
+                if points > 2 {
+                    let ends = i >= path.len() || path[i] == 32 || path[i] == 126
+                    let to = if ends { next } else { [(bend[0] + next[0])/2.0, (bend[1] + next[1])/2.0] }
+                    curve(mut rgb, w, h, clip, at, bend, to, pen, ink)
+                    at = to
+                }
+                bend = next
+            }
+        }
+        left = left + advance(c)*size
+    }
+}
+
+fn advance(c: u8) -> f64 {
+    match c {
+        32 => 3.0
+        46 => 3.0
+        49 => 5.6
+        73 => 3.0
+        37 => 9.6
+        _ => 8.0
+    }
+}
+
+// Points as pairs of digits, across and down. A space lifts the pen. ~ does too
+// and rounds every corner of the next stroke.
+fn strokes(c: u8) -> [u8] {
+    match c {
+        46 => b"0909" // .
+        48 => b"~040050590904" // 0
+        49 => b"022029" // 1
+        50 => b"~0200505409 0959" // 2
+        51 => b"~0100505424~2454590907" // 3
+        52 => b"400656 4349" // 4
+        53 => b"501004~042353590907" // 5
+        54 => b"~40000959540406" // 6
+        55 => b"0050~502419" // 7
+        56 => b"~240400505424~240409595424" // 8
+        57 => b"~19595000055553" // 9
+        37 => b"6009~100002222010~574749696757" // %
+        65 => b"093069 1656" // A
+        69 => b"50000959 0444" // E
+        70 => b"500009 0444" // F
+        71 => b"~515000095955 5535" // G
+        72 => b"0009 6069 0464" // H
+        73 => b"0009" // I
+        76 => b"000959" // L
+        80 => b"090030~30505424 0424" // P
+        82 => b"090030~30505424 0424 2459" // R
+        83 => b"~5120021445573908" // S
+        84 => b"0060 3039" // T
+        87 => b"0019325960" // W
+        _ => b""
+    }
+}
+
+fn curve(mut rgb: [u32], w: u64, h: u64, clip: Clip, a: [f64; 2], bend: [f64; 2], b: [f64; 2], pen: f64, ink: u32) {
+    let last = a
+    for i in 1..9 {
+        let t = i.to_f64() / 8.0
+        let u = 1.0 - t
+        let next = [u*u*a[0] + 2.0*u*t*bend[0] + t*t*b[0], u*u*a[1] + 2.0*u*t*bend[1] + t*t*b[1]]
+        line(mut rgb, w, h, clip, last, next, pen, ink)
+        last = next
+    }
+}
+
+// One stroke with round ends over what is there.
+fn line(mut rgb: [u32], w: u64, h: u64, clip: Clip, a: [f64; 2], b: [f64; 2], pen: f64, ink: u32) {
+    let scale_x = w.to_f64() / WIDTH.to_f64()
+    let scale_y = h.to_f64() / HEIGHT.to_f64()
+    let reach = pen + 1.0
+    let dx = b[0] - a[0]
+    let dy = b[1] - a[1]
+    let long = (dx*dx + dy*dy).max(0.000001)
+    let left = ((a[0].min(b[0]) - reach)*scale_x).max(0.0).to_u64()
+    let right = ((a[0].max(b[0]) + reach)*scale_x).max(0.0).min(w.to_f64()).to_u64()
+    let top = ((a[1].min(b[1]) - reach)*scale_y).max(0.0).to_u64()
+    let bottom = ((a[1].max(b[1]) + reach)*scale_y).max(0.0).min(h.to_f64()).to_u64()
+    if right <= clip.l || left >= clip.r || bottom <= clip.t || top >= clip.b { return }
+    if top < clip.t { top = clip.t }
+    if left < clip.l { left = clip.l }
+    if bottom > clip.b { bottom = clip.b }
+    if right > clip.r { right = clip.r }
+    for row in top..bottom {
+        let y = (row.to_f64() + 0.5)/scale_y - a[1]
+        for column in left..right {
+            let x = (column.to_f64() + 0.5)/scale_x - a[0]
+            let t = ((x*dx + y*dy)/long).max(0.0).min(1.0)
+            let d = std.f64.hypot(x - t*dx, y - t*dy) - pen
+            let at = row*w + column
+            rgb[at] = mix(rgb[at], ink, cover(d, 1.0/scale_x))
+        }
+    }
+}

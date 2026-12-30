@@ -3,12 +3,12 @@
 // Then a save while blocks run on a second thread. It has to hold the last value.
 #include <stdatomic.h>
 #include <stdio.h>
-#include "../../pkg/vst3/edge/abi.h"
+#include "../abi.h"
 #ifdef _WIN32
 #include <process.h>
-static void *open_library(const char *path){
-    HMODULE lib=LoadLibraryA(path);
-    BOOL (*start)(void)=lib?(BOOL (*)(void))(void *)GetProcAddress(lib,"InitDll"):NULL;
+static void *open_library(const wchar_t *path){
+    HMODULE lib=LoadLibraryExW(path,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    unsigned char (*start)(void)=lib?(unsigned char (*)(void))(void *)GetProcAddress(lib,"InitDll"):NULL;
     return start && start()?lib:NULL;
 }
 static void *entry_of(void *lib){return (void *)GetProcAddress(lib,"GetPluginFactory");}
@@ -108,7 +108,7 @@ static int race(void *f,ID cid,ID eid){
     for(int i=0;i<SAVES;i++){
         int k=1+i%1023;
         // One older value may still be in a block. With two, a save can hold the
-        // one in the middle until the last has arrived, see export.c.
+        // one in the middle until the last has arrived, see link.blood.
         while(atomic_load(&wanted) && !atomic_load(&failed)){}
         if(VT(Controller,e)->set(e,knob.id,k/1024.)!=OK)atomic_store(&failed,1);
         atomic_store(&wanted,k);
@@ -127,10 +127,15 @@ static int race(void *f,ID cid,ID eid){
     return 0;
 }
 
+#ifdef _WIN32
+int wmain(int n,wchar_t **v){
+#else
 int main(int n,char **v){
+#endif
     void *lib=n==2?open_library(v[1]):NULL;
     if(!lib){puts(n==2?"The library does not load.":"keep LIBRARY");return 2;}
     void *(*entry)(void)=(void *(*)(void))entry_of(lib);
+    EXPECT(entry);
     for(int way=0;way<3;way++){
         void *f=entry(),*c,*e,*cl,*el;
         Class a,b;Param knob;
@@ -164,5 +169,9 @@ int main(int n,char **v){
     EXPECT(VT(Factory,f)->get(f,0,&a)==OK && VT(Factory,f)->get(f,1,&b)==OK);
     int rc=race(f,a.cid,b.cid);
     VT(Factory,f)->release(f);
+#ifdef _WIN32
+    unsigned char (*end)(void)=(unsigned char (*)(void))(void *)GetProcAddress(lib,"ExitDll");
+    EXPECT(end && end() && FreeLibrary(lib));
+#endif
     return rc;
 }

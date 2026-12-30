@@ -1,0 +1,209 @@
+namespace orng.vst3edge
+
+// One audio block. No memory is asked for or given back, nothing waits.
+@c_fn("oe3_process")
+pub fn process(this: u64, block: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Loop } {
+        if block == 0 { return invalid() }
+        run(unit(this), get<Block>(block))
+    }
+}
+
+priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Loop } {
+    let c = card(u)
+    let setup = get<Setup>(u + SETUP)
+    if d.frames < 0 || d.frames > setup.max || d.inputs < 0 || d.outputs < 0 { return invalid() }
+    // A stopped host sends control changes in a block without channels.
+    let flush = d.frames != 0 && ((d.outputs == 0 && d.inputs == 0) ||
+        (d.outputs != 0 && d.to != 0 && get<i32>(d.to) == 0))
+    let .Some(used) = gather(u, c, d, flush) else { return invalid() }
+    let notes = 0u64
+    if d.events != 0 && get<u32>(u + ENABLED + 8) != 0 && d.frames != 0 && !flush {
+        let .Some(words) = gather_notes(u, d.events) else { return invalid() }
+        notes = words
+    }
+
+    // A stopped flush may have no buses or channel arrays. Never touch one.
+    let channels = if get<u64>(u + LAYOUT) == MONO { 1u64 } else { 2u64 }
+    let io = get<u64>(u + IO)
+    if d.frames != 0 && (io == 0 || d.bits != setup.bits) { return invalid() }
+    let n = if flush { 0u64 } else { d.frames.to_u64() }
+    let from = if n != 0 && d.inputs != 0 && get<u32>(u + ENABLED) != 0 { d.from } else { 0u64 }
+    let to = if n != 0 && d.outputs != 0 && get<u32>(u + ENABLED + 4) != 0 { d.to } else { 0u64 }
+    let input = if from != 0 { get<Buffers>(from) } else { Buffers { channels: 0, pad: 0, silent: 0, data: 0 } }
+    let output = if to != 0 { get<Buffers>(to) } else { input }
+    if to != 0 && (output.channels.to_i64() != channels.to_i64() || output.data == 0) { return invalid() }
+    if from != 0 && (input.channels.to_i64() != channels.to_i64() || input.data == 0) { return invalid() }
+    for k in 0..channels {
+        if to != 0 && get<u64>(output.data + 8*k) == 0 { return invalid() }
+        if from != 0 && get<u64>(input.data + 8*k) == 0 && !silent(input, k) { return invalid() }
+    }
+    if from == 0 {
+        let _ = orng.native.Native.fill(io, 0, 16*n)
+    } else {
+        let right = channels - 1
+        let l = if silent(input, 0) { 0u64 } else { get<u64>(input.data) }
+        let r = if silent(input, right) { 0u64 } else { get<u64>(input.data + 8*right) }
+        if l == 0 || r == 0 { take_silent(io, l, r, n, d.bits) }
+        else if d.bits != 0 { Loop.take_64(io, 2*n, l, n, r, n) }
+        else { Loop.take_32(io, 2*n, l, n, r, n) }
+    }
+
+    apply_pending(u)
+    let controls = count(c)
+    let state = u + STATE + 8*controls
+    let before = get<f64>(state)
+    let rate = setup.rate
+    let done = if get<u32>(c + HAS_MEMORY) != 0 {
+        orng.native.Plugin.process_held(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
+            u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
+    } else {
+        orng.native.Plugin.process(state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
+            u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
+    }
+    if done == 0 { return NO }
+    for j in 0..controls {
+        if get<u32>(u + LANES + 12*j + 4) != 0 { put<u64>(u + NEWS + 8*j, get<u64>(u + NEWS + 8*j) + 1) }
+    }
+    publish(u)
+    if n != 0 && get<u32>(c + HAS_METERS) != 0 { read_meters(u, state) }
+    if n != 0 { put<u32>(u + RENDERED, 1) } else if get<u32>(u + RENDERED) != 0 { put<f64>(state, before) }
+    if to == 0 { return OK }
+    let quiet = (1u64 << channels) - 1
+    for k in 0..channels {
+        let plane = get<u64>(output.data + 8*k)
+        let mix = channels == 1
+        let loud = if d.bits != 0 { Loop.give_64(io, 2*n, plane, n, k, mix) } else { Loop.give_32(io, 2*n, plane, n, k, mix) }
+        if loud { quiet = quiet & ~(1u64 << k) }
+    }
+    put<u64>(to + 8, quiet)
+    OK
+}
+
+/// Sort the host's control changes into one lane for each control. The answer
+/// is how many numbers are at POINTS, nothing if the host broke a rule.
+priv fn gather(u: u64, c: u64, d: Block, flush: bool) -> Option<u64> needs { std.Unsafe, orng.native.Native } {
+    let bypass = get<i32>(c + BYPASS).to_u64()
+    for j in 0..count(c) {
+        let lane = u + LANES + 12*j
+        put<u32>(lane, 0)
+        put<u32>(lane + 4, 0)
+        put<u32>(lane + 8, if j == bypass { 2 } else if on_off(c, j) { 1 } else { 0 })
+    }
+    if d.changes == 0 { return .Some(0) }
+    let queues = orng.native.Native.count(orng.native.method(d.changes, CHANGES_COUNT), d.changes)
+    if queues < 0 || queues > MIN_POINTS { return .None }
+    let points = get<u64>(u + POINTS)
+    let used = 0i32
+    for i in 0..queues {
+        let q = orng.native.Native.item(orng.native.method(d.changes, CHANGES_GET), d.changes, i)
+        if q == 0 { return .None }
+        let .Some(k) = slot(c, orng.native.Native.hold(orng.native.method(q, QUEUE_ID), q)) else { continue }
+        let lane = u + LANES + 12*k
+        let n = orng.native.Native.count(orng.native.method(q, QUEUE_COUNT), q)
+        if n < 0 || n > get<i32>(u + CAPACITY) || n > (get<i32>(u + SLOTS) - used)/2 { return .None }
+        if get<u32>(lane + 4) != 0 { return .None }
+        put<u32>(lane, used.to_u32())
+        put<u32>(lane + 4, (2*n).to_u32())
+        let call = orng.native.method(q, QUEUE_GET)
+        let last = 0i32
+        for j in 0..n {
+            let at = 0i32
+            let v = 0.0f64
+            if orng.native.Native.point(call, q, j, mut at, mut v) != OK { return .None }
+            if flush && (at < last || at >= d.frames) { return .None }
+            last = at
+            // No sample timeline exists in a stopped zero-frame block.
+            let to = points + 8*used.to_u64()
+            put<f64>(to, if flush || d.frames == 0 { 0.0 } else { at.to_f64() })
+            put<f64>(to + 8, v)
+            used = used + 2
+        }
+    }
+    .Some(used.to_u64())
+}
+
+/// Six numbers for each note: sample, velocity or -1, key, channel, id, tuning.
+priv fn gather_notes(u: u64, events: u64) -> Option<u64> needs { std.Unsafe, orng.native.Native } {
+    let n = orng.native.Native.count(orng.native.method(events, EVENTS_COUNT), events)
+    if n < 0 || n > 1048576 { return .None }
+    let call = orng.native.method(events, EVENTS_GET)
+    let room = 6*get<i32>(u + NOTE_CAPACITY).to_u64()
+    let to = get<u64>(u + NOTES)
+    let e = u + EVENT
+    let words = 0u64
+    for i in 0..n {
+        if orng.native.Native.item_at(call, events, i, e) != OK { return .None }
+        let kind = get<u16>(e + EVENT_TYPE)
+        if get<i32>(e) != 0 || kind > 1 { continue }
+        if words >= room { return .None }
+        let on = kind == 0
+        let v = to + 8*words
+        put<f64>(v, get<i32>(e + EVENT_OFFSET).to_f64())
+        put<f64>(v + 8, if on { get<f32>(e + ON_VELOCITY).to_f64() } else { -1.0 })
+        put<f64>(v + 16, get<i16>(e + NOTE_PITCH).to_f64())
+        put<f64>(v + 24, get<i16>(e + NOTE_CHANNEL).to_f64())
+        put<f64>(v + 32, get<i32>(e + if on { ON_ID } else { OFF_ID }).to_f64())
+        put<f64>(v + 40, if on { get<f32>(e + ON_TUNING).to_f64() } else { 0.0 })
+        words = words + 6
+    }
+    .Some(words)
+}
+
+priv fn silent(b: Buffers, k: u64) -> bool { (b.silent >> k) & 1 != 0 }
+
+/// One or both channels are silent and may have no samples at all.
+priv fn take_silent(io: u64, l: u64, r: u64, n: u64, bits: i32) needs { std.Unsafe } {
+    for i in 0..n { for k in 0u64..2 {
+        let from = if k == 0 { l } else { r }
+        put<f64>(io + 16*i + 8*k, if from == 0 { 0.0 } else if bits != 0 { get<f64>(from + 8*i) } else { get<f32>(from + 4*i).to_f64() })
+    } }
+}
+
+// The host's samples come as addresses. An exported function sees them as
+// lists, which the compiler turns into loops over several samples at once.
+// The sound has left and right in turn, the host one list for each channel.
+extern service Loop {
+    fn take_32(io: u64, io_n: u64, left: u64, left_n: u64, right: u64, right_n: u64) = "oe3_take_32"
+    fn take_64(io: u64, io_n: u64, left: u64, left_n: u64, right: u64, right_n: u64) = "oe3_take_64"
+    fn give_32(io: u64, io_n: u64, to: u64, n: u64, k: u64, mix: bool) -> bool = "oe3_give_32"
+    fn give_64(io: u64, io_n: u64, to: u64, n: u64, k: u64, mix: bool) -> bool = "oe3_give_64"
+}
+@overflow(wrap) @export("oe3_take_32")
+pub fn take_32(mut io: [f64], left: [f32], right: [f32]) {
+    let n = left.len()
+    if io.len() != 2*n || right.len() != n { return }
+    for i in 0..n { io[2*i] = left[i].to_f64(); io[2*i + 1] = right[i].to_f64() }
+}
+@overflow(wrap) @export("oe3_take_64")
+pub fn take_64(mut io: [f64], left: [f64], right: [f64]) {
+    let n = left.len()
+    if io.len() != 2*n || right.len() != n { return }
+    for i in 0..n { io[2*i] = left[i]; io[2*i + 1] = right[i] }
+}
+/// Side `k` of the sound, or half of both for a mono host. True if any of it
+/// is not zero.
+@overflow(wrap) @export("oe3_give_32")
+pub fn give_32(io: [f64], mut to: [f32], k: u64, mix: bool) -> bool {
+    let n = to.len()
+    if io.len() != 2*n || k > 1 { return false }
+    let loud = false
+    if mix {
+        for i in 0..n { let v = 0.5*io[2*i] + 0.5*io[2*i + 1]; to[i] = v.to_f32(); if v != 0.0 { loud = true } }
+    } else {
+        for i in 0..n { let v = io[2*i + k]; to[i] = v.to_f32(); if v != 0.0 { loud = true } }
+    }
+    loud
+}
+@overflow(wrap) @export("oe3_give_64")
+pub fn give_64(io: [f64], mut to: [f64], k: u64, mix: bool) -> bool {
+    let n = to.len()
+    if io.len() != 2*n || k > 1 { return false }
+    let loud = false
+    if mix {
+        for i in 0..n { let v = 0.5*io[2*i] + 0.5*io[2*i + 1]; to[i] = v; if v != 0.0 { loud = true } }
+    } else {
+        for i in 0..n { let v = io[2*i + k]; to[i] = v; if v != 0.0 { loud = true } }
+    }
+    loud
+}

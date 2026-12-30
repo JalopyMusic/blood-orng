@@ -1,0 +1,67 @@
+namespace nativecheck
+
+// The raw memory both edges stand on. In a package of its own because the
+// atomics are a library on Linux, and a plug-in's archive cannot ask for one.
+
+test "words, atomics and the lock work by address" {
+    provide { std.Unsafe, orng.native.Native } {
+        let p = orng.native.Native.calloc(1, 128)
+        defer orng.native.Native.free(p)
+        orng.native.put<f64>(p, 0.25)
+        assert orng.native.get<u64>(p) == 0x3fd0000000000000
+        assert orng.native.Native.add_4(p + 8, 5, 5) == 0 && orng.native.Native.sub_4(p + 8, 2, 5) == 5 && orng.native.Native.swap_4(p + 8, 9, 5) == 3
+        let was = 8u32
+        assert !orng.native.Native.change_4(p + 8, mut was, 1, 5, 5) && was == 9
+        assert orng.native.Native.change_4(p + 8, mut was, 1, 5, 5) && orng.native.Native.load_4(p + 8, 5) == 1
+        assert orng.native.Native.add_8(p + 16, 1u64 << 40, 5) == 0 && orng.native.Native.swap_8(p + 16, 7, 5) == 1u64 << 40
+        let old = 7u64
+        assert orng.native.Native.change_8(p + 16, mut old, 11, 5, 5) && orng.native.Native.load_8(p + 16, 5) == 11
+        assert orng.native.Native.lock_make(p + 64, 0) == 0 && orng.native.Native.lock(p + 64) == 0
+        assert orng.native.Native.unlock(p + 64) == 0 && orng.native.Native.lock_end(p + 64) == 0
+        assert orng.native.Native.thread() != 0
+    }
+}
+
+test "text for a host always ends with a zero" {
+    provide { std.Unsafe, orng.native.Native } {
+        let p = orng.native.Native.calloc(1, 32)
+        defer orng.native.Native.free(p)
+        let _ = orng.native.Native.fill(p, 255, 32)
+        orng.native.write_wide(p, b"Gain", 16)
+        assert orng.native.get<u16>(p) == 71 && orng.native.get<u16>(p + 6) == 110 && orng.native.get<u16>(p + 8) == 0
+        orng.native.write_wide(p, b"Gain", 3)
+        assert orng.native.get<u16>(p + 2) == 97 && orng.native.get<u16>(p + 4) == 0
+    }
+}
+
+test "an ID is equal only when all 16 bytes are" {
+    provide { std.Unsafe, orng.native.Native } {
+        let p = orng.native.Native.calloc(1, 16)
+        defer orng.native.Native.free(p)
+        let id = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        let _ = orng.native.Native.write_bytes(p, id, 16)
+        assert orng.native.same_id(p, id) && !orng.native.same_id(0, id)
+        orng.native.put<u8>(p + 15, 0)
+        assert !orng.native.same_id(p, id)
+    }
+}
+
+test "a mailbox gives the newest message once and keeps it" {
+    provide { std.Unsafe, orng.native.Native } {
+        let box = orng.native.Native.calloc(1, orng.native.MAILBOX_BYTES)
+        defer orng.native.Native.free(box)
+        orng.native.mailbox_start(box)
+        assert orng.native.get<u64>(orng.native.mailbox_latest(box)) == 0
+        for serial in 1u64..=3u64 {
+            orng.native.put<u64>(orng.native.mailbox_draft(box), serial)
+            orng.native.mailbox_send(box)
+        }
+        let first = orng.native.mailbox_latest(box)
+        assert orng.native.get<u64>(first) == 3
+        orng.native.put<u64>(orng.native.mailbox_draft(box), 4)
+        assert orng.native.get<u64>(first) == 3
+        assert orng.native.mailbox_latest(box) == first
+        orng.native.mailbox_send(box)
+        assert orng.native.get<u64>(orng.native.mailbox_latest(box)) == 4
+    }
+}

@@ -77,9 +77,9 @@ sh build.sh --universal --test
 sh examples/listen.sh --universal
 ```
 
-Each VST3 contains both architectures. Copy the entire bundle, including the engine in `Contents/Frameworks`. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the engine first, then the bundle.
+Each VST3 contains both architectures in one file. Copy the entire bundle. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the bundle.
 
-A project made with an earlier `new.py` needs one change when it takes over the new `pkg` folder. Write `Dep { name: "orng.vst3", allow_ffi: true }` in its `starter/package.blood`. Without it the build stops with a message about `allow_ffi`.
+To move a project made with an earlier `new.py` to this kit, make a new project in another place with this kit's `new.py`. Give it the same folder name, title, company and identifier. Then replace its `starter` and `check` folders with yours. They hold your sound and both IDs, so a DAW opens old songs with the new build. Do not copy the old `pkg` folder. Packages you added yourself go along and into `members` in `workspace.blood`. If the build stops with a message about `allow_ffi`, write `Dep { name: "orng.vst3", allow_ffi: true }` in `starter/package.blood`.
 
 The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
 
@@ -135,8 +135,8 @@ Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to 
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.
 - The offline check edits every writable continuous control, skipping switches. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
-- [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [native factory](pkg/vst3/edge/export.c) links to the Blood exports. Its `view` returns NULL unless the plug-in draws its own window, so the host provides the controls.
-- The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac, `LoadLibraryExW` on Windows and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The factory has its own [ABI declarations](pkg/vst3/edge/abi.h). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
+- [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [edge](pkg/vst3/edge) is what a DAW talks to: factory, processor, controller and window, in Blood like the rest. A plug-in that draws no window of its own gets none, and the host shows its controls. [bundle.sh](pkg/vst3/edge/bundle.sh), or [windows.py](windows.py) on Windows, joins your package and the edge into one program.
+- The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac, `LoadLibraryExW` on Windows and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The edge has its own [record layouts](pkg/vst3/edge/steinberg.blood). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
 ### Start with one knob
 
@@ -152,6 +152,15 @@ sh build.sh --test
 
 `sh build.sh --build-only`, or `.\build.cmd --build-only` on Windows, builds the plug-in and does not check that its controls survive saving. It writes to `build/preview`, so the last checked plug-in in `build` stays as it is. The quick one carries a file `NOT-CHECKED.txt` inside. Before you give a plug-in to anybody, run the build without that option.
 
+### Hear from the host
+
+A plug-in may also export these. Without them nothing changes.
+
+- `orng_made(host: [u8]) -> u64` and `orng_gone(made: u64)` go together. Each processor calls the first once when it begins, with the name of the host in UTF-8, or nothing if the host has none. The second gets your number back when the processor ends, once, also in a host that forgets to say so. `orng_made` runs on the main thread. `orng_gone` runs on the thread that lets go of the last hold.
+- `orng_let_go(made: u64, control: u32, value: f64)` comes when a hand or a key has finished a change in your window and the host took it. It names the control by its ID. Automation, presets and a refused change do not call it. It needs `orng_made` and `orng_gone`.
+
+The kit does nothing with any of this and sends nothing anywhere.
+
 ## Hear two plug-ins together
 
 ```sh
@@ -162,7 +171,7 @@ This builds two more plug-ins, plays a tune through both and writes `build/liste
 
 To hear them play something of yours, add a MIDI file: `sh examples/listen.sh YOUR.mid`. Every track and channel goes to Glint, which plays one note at a time.
 
-- [Glint](examples/glint) is a small synthesizer with one Brightness knob. On Mac and Windows it draws its own window.
+- [Glint](examples/glint) is a small synthesizer with one Brightness knob. On Mac and Windows it draws its own window. [Duet](examples/duet) has two knobs in one.
 - [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
 - [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
 
@@ -212,7 +221,51 @@ It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` a
 
 ## Draw your own window on Mac or Windows
 
-[`examples/glint/editor.blood`](examples/glint/editor.blood) sets the window size, decides where a press turns the knob and paints the pixels. The rest is shared. To give a one-knob effect a window, copy `editor.blood`, `draw.blood` and `legend.blood` from there into `starter/`, change their first line to your package's namespace and add `orng_editor_size`, `orng_gesture` and `orng_paint` to `symbols` in `starter/package.blood`. The word under the number is drawn as dots in `legend.blood`, so replace BRIGHTNESS there. This works for plug-ins with exactly one knob besides switches. With more knobs, or on Linux, the host shows its own controls.
+[`examples/glint/editor.blood`](examples/glint/editor.blood) sets the window size, decides where a press turns the knob and paints the pixels. The rest is shared. To give a one-knob effect a window, copy `editor.blood`, `draw.blood` and `legend.blood` from there into `starter/`, change their first line to your package's namespace and add `orng_editor_size`, `orng_gesture` and `orng_paint` to `symbols` in `starter/package.blood`. The word under the number is drawn as dots in `legend.blood`, so replace BRIGHTNESS there. This works for plug-ins with exactly one knob besides switches. On Linux the host shows its own controls.
+
+### Several knobs in one window
+
+[Duet](examples/duet) sets the gain of each side with a knob of its own and has a switch that swaps the sides. Build it with
+
+```sh
+sh pkg/vst3/edge/bundle.sh duet com.example.duet /absolute/new/folder
+```
+
+On Windows run `.\build.cmd --duet` and scan `build\duet.vst3`.
+
+Two exports make the difference to Glint. Both name a knob or switch by its place in `CONTROLS`.
+
+- `orng_paint_many` takes the place of `orng_paint`. It gets all values and the knob the keys go to.
+- `orng_focus` says which knob an event is for, or −1 for none. A press picks the knob under it. `orng.vst3.tab` lets Tab and Shift-Tab walk through the first knobs of the list and then leave the window to the host.
+
+```blood
+@export("orng_focus")
+pub fn focus(event: i32, x: i32, y: i32, now: i32) -> i32 {
+    if event != orng.vst3.PRESS { return orng.vst3.tab(event, x, now, SHOWN) }
+    if on_knob(LEFT_X, x, y) { 0 } else if on_knob(RIGHT_X, x, y) { 1 } else if on_swap(x, y) { 2 } else { -1 }
+}
+```
+
+Each knob has a `Dial` of its own, and one drag is open at a time. The host hears one begin, the values and one end for the knob that moved. While a hand holds a knob, automation of the others still shows. Your `orng_gesture` can read `time_ns` and `pointer_id` from the Dial, and `orng.vst3.gesture` turns a drag, the arrows, Home, End and Escape into edits.
+
+When `orng_focus` answers with a switch, a click flips it at once and no drag follows. Space and Return flip it as well while the keys go to it. With a knob they stay with the host, so Space still starts playback.
+
+**Paint only what changed.** The window keeps its picture. Without the next two exports every change paints all of it.
+
+- `orng_bounds(index, mut out)` names the place of a control in points: left, top, right, bottom. Take in every pixel that its value or the focus can change. Answer 0 for a control the window does not show.
+- `orng_paint_region` paints one such part, given in pixels, into the full picture. Answer 0 to have everything painted instead. Bypass always repaints everything.
+
+For something that moves by itself, also export `orng_tick(now_ns: u64, mut out: [i32]) -> i32`. It is asked once for each picture of the screen. Answer 1 and fill in the part that has to be painted, or 0 for nothing.
+
+**Meters**, needles and lamps, show what the sound does. Two exports bring up to 32 numbers from the sound to the window.
+
+- `orng_meters(memory: u64, state: [f64], mut out: [f64]) -> i32` runs on the sound thread after each block. Fill in the readings and return how many. `memory` is what your `orng_open` returned, or 0, and `state` is what your `orng_process_many` gets. Do not allocate or wait there. The window sees only the newest block, so keep your peaks and how they fall in your own state.
+- `orng_paint_meters` paints a part of the picture like `orng_paint_region`, with the readings as its last argument. None at all means that the sound has stopped, or that the host does not connect the two halves of a plug-in: draw the needles at rest.
+
+`orng_bounds` names the place of the first meter at −1, of the second at −2 and so on. Only meters that moved are painted.
+
+**VoiceOver** finds a slider for each knob, with its name, its place and the value as your `orng_text` writes it. A switch becomes a check box if `orng_bounds` says where it is. A helper's change reaches the host as a begin, a value and an end, as a key does.
+
 
 `sh tests/window/run.sh /absolute/new/folder` checks the window with a scripted host. It presses, drags, closes the window in the middle of a drag, and repeats that with faults planted on purpose. It needs Apple silicon and about a minute.
 
@@ -254,6 +307,6 @@ The checksum detects accidental damage. It does not authenticate data. Keep seri
 
 ORNG and the starter are [MIT licensed](LICENSE) by Jalopy Music. Keep the notice with your copy.
 
-The local C declarations follow Steinberg’s [VST 3.8 pluginterfaces](https://github.com/steinbergmedia/vst3_pluginterfaces/tree/31d6eeba6daaa3e2a8bfbe3e7a90ca0b7fbfbc1c). The [Steinberg MIT notice](STEINBERG-LICENSE.txt) accompanies them. VST is a registered trademark of Steinberg Media Technologies GmbH. See [Steinberg’s usage guidelines](https://github.com/steinbergmedia/vst3sdk#license--usage-guidelines).
+The layouts in pkg/vst3/edge and tests/abi.h follow Steinberg’s [VST 3.8 pluginterfaces](https://github.com/steinbergmedia/vst3_pluginterfaces/tree/31d6eeba6daaa3e2a8bfbe3e7a90ca0b7fbfbc1c). The [Steinberg MIT notice](STEINBERG-LICENSE.txt) accompanies them. VST is a registered trademark of Steinberg Media Technologies GmbH. See [Steinberg’s usage guidelines](https://github.com/steinbergmedia/vst3sdk#license--usage-guidelines).
 
 The bundle includes both notices and the Blood release’s MIT license, Unicode license and third-party notices under `Contents/Resources/Licenses`. Retain the applicable notices when redistributing software.

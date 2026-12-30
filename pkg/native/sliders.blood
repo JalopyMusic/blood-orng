@@ -1,0 +1,261 @@
+namespace orng.native
+
+// The knobs of an editor as sliders for VoiceOver and other helpers, its
+// switches as check boxes. An
+// NSAccessibilityElement for each, which asks the edge whenever it is asked. A
+// helper can keep one for longer than the window lives, it then says nothing.
+priv const UP: i32 = 13 // IPlugView's virtual keys
+priv const DOWN: i32 = 11
+priv const SET_VALUE: i32 = -9
+priv const FLIP: i32 = -10
+
+priv fn knob_at(panel: u64, ask: u64, i: i32, mut to: Knob) -> i32 needs { std.Unsafe, Native } {
+    Native.knob(ask, panel, i, mut to)
+}
+priv fn no_knob() -> Knob { Knob { title: 0, value: 0.0, focused: 0, enabled: 0, area: [0; 4], words: 0 } }
+
+// At most 128 letters, up to the zero.
+priv fn wide(at: u64) -> Obj needs { std.Unsafe, Mac } {
+    let n = 0u64
+    while n < 128 && get<u16>(at + 2*n) != 0 { n = n + 1 }
+    Mac.wide_text(Mac.string_class(), at, n)
+}
+priv fn is_switch(o: Obj) -> bool needs { std.Unsafe, Mac } { get<u64>(kept(o) + SWITCH) != 0 }
+/// 0.375 as "37.5%"
+priv fn percent(v: f64) -> Vec<u8> {
+    let n = (10000.0*v).round().to_u64()
+    let text: Vec<u8> = []
+    if n >= 10000 { text.push(49) }
+    if n >= 1000 { text.push((48 + n/1000 % 10).to_u8()) }
+    text.push((48 + n/100 % 10).to_u8())
+    if n % 100 != 0 {
+        text.push(46)
+        text.push((48 + n/10 % 10).to_u8())
+        if n % 10 != 0 { text.push((48 + n % 10).to_u8()) }
+    }
+    text.push(37)
+    text.push(0)
+    text
+}
+
+priv fn slider_class(view: Class) -> Option<Class> needs { std.Unsafe, Mac, MacMethods, Native } {
+    // The name of the view's class, which is this build's own, and "Slider".
+    let from = Mac.name_of(view)
+    let n = 0u64
+    while get<u8>(from + n) != 0 { n = n + 1 }
+    let name = Native.calloc(n + 7, 1)
+    if name == 0 { return .None }
+    defer Native.free(name)
+    let _ = Native.copy(name, from, n)
+    let _ = Native.copy(name + n, c"Slider".as_ptr(), 6)
+    if Mac.look(name) is .Some(c) { return .Some(c) }
+    let .Some(c) = Mac.pair(Mac.element_class(), name, 0) else { return .None }
+    let _ = Mac.ivar(c, c"_kept", 8*SLIDER_WORDS, 3, c"[8Q]")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityElement"), MacMethods.there().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityFrame"), MacMethods.frame().raw(), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityValue"), MacMethods.value().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityValueDescription"), MacMethods.words().raw(), c"@@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityEnabled"), MacMethods.enabled().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"isAccessibilityFocused"), MacMethods.has_focus().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"setAccessibilityFocused:"), MacMethods.take_focus().raw(), c"v@:B")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformIncrement"), MacMethods.step_up().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformDecrement"), MacMethods.step_down().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"accessibilityPerformPress"), MacMethods.press().raw(), c"B@:")
+    let _ = Mac.method(c, Mac.sel(c"setAccessibilityValue:"), MacMethods.set().raw(), c"v@:@")
+    Mac.register(c)
+    .Some(c)
+}
+priv fn made(c: Class) -> Option<Obj> needs { Mac } {
+    let .Some(raw) = Mac.alloc(c) else { return .None }
+    Mac.init_plain(raw)
+}
+fn offer_sliders(v: Obj) needs { std.Unsafe, Native, Mac, MacMethods } {
+    let k = kept(v)
+    let ask = calls(k)
+    if ask.knob == 0 || ask.adjust == 0 { return }
+    let .Some(kind) = slider_class(Mac.class_of(v)) else { return }
+    let .Some(list) = made(Mac.array_class()) else { return }
+    let design = get<Size>(k + DESIGN)
+    for i in 0i32..4096 {
+        let it = no_knob()
+        let found = knob_at(get<u64>(k + PANEL), ask.knob, i, mut it)
+        if found < 0 { break }
+        if found != 1 && found != 2 { continue }
+        let .Some(o) = made(kind) else { break }
+        let a = points(it.area[0], it.area[1], it.area[2], it.area[3])
+        let inside = a.w > 0.0 && a.h > 0.0 && a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= design.w && a.y + a.h <= design.h
+        let s = kept(o)
+        put<u64>(s + VIEW, v.raw)
+        put<i32>(s + INDEX, i)
+        put<i32>(s + SAID_FOCUS, it.focused)
+        put<f64>(s + SAID_VALUE, it.value)
+        put<Rect>(s + AREA, if inside { a } else { Rect { x: 0.0, y: 0.0, w: design.w, h: design.h } })
+        put<u64>(s + SWITCH, if found == 2 { 1 } else { 0 })
+        Mac.set_role(o, if found == 2 { Mac.box_role().read() } else { Mac.slider_role().read() })
+        if it.title != 0 { Mac.set_label(o, wide(it.title)) }
+        if found == 1 {
+            Mac.set_low(o, Mac.number(Mac.number_class(), 0.0))
+            Mac.set_high(o, Mac.number(Mac.number_class(), 100.0))
+        }
+        Mac.set_parent(o, .Some(v))
+        Mac.append(list, o)
+        Mac.release(o)
+    }
+    put<u64>(k + SLIDERS, list.raw)
+    if Mac.count(list) == 0 { return }
+    Mac.set_element(v, true)
+    Mac.set_role(v, Mac.group_role().read())
+    Mac.set_children(v, .Some(list))
+}
+fn forget_sliders(v: Obj) needs { std.Unsafe, Mac } {
+    let raw = get<u64>(kept(v) + SLIDERS)
+    if raw == 0 { return }
+    put<u64>(kept(v) + SLIDERS, 0)
+    let list = Obj { raw }
+    for i in 0..Mac.count(list) {
+        put<u64>(kept(Mac.at(list, i)) + VIEW, 0)
+        Mac.set_parent(Mac.at(list, i), .None)
+    }
+    Mac.set_children(v, .None)
+    Mac.set_element(v, false)
+    Mac.release(list)
+}
+// What is on the screen now, so a move the host refused is never announced. A
+// helper may answer at once and close the window.
+fn announce(v: Obj) needs { std.Unsafe, Native, Mac } {
+    let raw = get<u64>(kept(v) + SLIDERS)
+    if raw == 0 { return }
+    let list = Mac.retain(Obj { raw })
+    defer Mac.release(list)
+    for i in 0..Mac.count(list) {
+        let o = Mac.at(list, i)
+        let it = no_knob()
+        if !read_knob(o, mut it) { continue }
+        let s = kept(o)
+        if get<f64>(s + SAID_VALUE) != it.value {
+            put<f64>(s + SAID_VALUE, it.value)
+            Mac.tell_helpers(o, Mac.value_changed().read())
+        }
+        if get<i32>(s + SAID_FOCUS) != it.focused {
+            put<i32>(s + SAID_FOCUS, it.focused)
+            if it.focused != 0 && get<u64>(s + VIEW) != 0 { Mac.tell_helpers(o, Mac.focus_changed().read()) }
+        }
+    }
+}
+
+priv fn view_of(o: Obj) -> Option<Obj> needs { std.Unsafe, Mac } {
+    let raw = get<u64>(kept(o) + VIEW)
+    if raw == 0 { .None } else { .Some(Obj { raw }) }
+}
+priv fn read_knob(o: Obj, mut to: Knob) -> bool needs { std.Unsafe, Native, Mac } {
+    let .Some(v) = view_of(o) else { return false }
+    let k = kept(v)
+    get<u64>(k + PANEL) != 0 && knob_at(get<u64>(k + PANEL), calls(k).knob, get<i32>(kept(o) + INDEX), mut to) == if is_switch(o) { 2 } else { 1 } &&
+        to.value >= 0.0 && to.value <= 1.0
+}
+priv fn change_knob(o: Obj, event: i32, x: i32) -> bool needs { std.Unsafe, Native, Mac } {
+    let .Some(v) = view_of(o) else { return false }
+    let k = kept(v)
+    if get<u64>(k + PANEL) == 0 { return false }
+    let i = get<i32>(kept(o) + INDEX)
+    // The host may close the editor in here.
+    let _ = Mac.retain(v)
+    let good = Native.adjust(calls(k).adjust, get<u64>(k + PANEL), i, event, x) != 0
+    if good && event == 0 && get<u64>(k + PANEL) != 0 && Mac.window(v) is .Some(w) { let _ = Mac.focus_on(w, v) }
+    Mac.release(v)
+    good
+}
+priv fn focused_here(o: Obj) -> bool needs { std.Unsafe, Native, Mac } {
+    let it = no_knob()
+    if !read_knob(o, mut it) || it.focused == 0 { return false }
+    let .Some(v) = view_of(o) else { return false }
+    let .Some(w) = Mac.window(v) else { return false }
+    Mac.first_responder(w) is .Some(at) && at.raw == v.raw
+}
+priv fn screen_area(o: Obj) -> Rect needs { std.Unsafe, Mac } {
+    let .Some(v) = view_of(o) else { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let a = placed(v, get<Rect>(kept(o) + AREA))
+    let .Some(w) = Mac.window(v) else { return a }
+    Mac.to_screen(w, Mac.convert_rect(v, a, .None))
+}
+
+@target(os: "macos") @c_fn("onw_hit")
+pub fn on_hit(v: Obj, _s: u64, move at: Point) -> u64 {
+    provide { std.Unsafe, Native, Mac } {
+        let raw = get<u64>(kept(v) + SLIDERS)
+        if raw != 0 {
+            for i in 0..Mac.count(Obj { raw }) {
+                let o = Mac.at(Obj { raw }, i)
+                let a = screen_area(o)
+                if at.x >= a.x && at.x < a.x + a.w && at.y >= a.y && at.y < a.y + a.h { return o.raw }
+            }
+        }
+        match Mac.super_hit(v, own(v), at) { .Some(o) => o.raw, .None => 0 }
+    }
+}
+@target(os: "macos") @c_fn("onw_focused")
+pub fn on_focused(v: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac } {
+        let raw = get<u64>(kept(v) + SLIDERS)
+        if raw != 0 {
+            for i in 0..Mac.count(Obj { raw }) {
+                if focused_here(Mac.at(Obj { raw }, i)) { return Mac.at(Obj { raw }, i).raw }
+            }
+        }
+        match Mac.super_focused(v, own(v)) { .Some(o) => o.raw, .None => 0 }
+    }
+}
+@target(os: "macos") @c_fn("ons_there")
+pub fn on_there(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Mac } { view_of(o) is .Some(_) } }
+@target(os: "macos") @c_fn("ons_frame")
+pub fn on_frame(o: Obj, _s: u64) -> Rect { provide { std.Unsafe, Mac } { screen_area(o) } }
+@target(os: "macos") @c_fn("ons_value")
+pub fn on_value(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac } {
+        let it = no_knob()
+        if !read_knob(o, mut it) { return 0 }
+        Mac.number(Mac.number_class(), if is_switch(o) { if it.value >= 0.5 { 1.0 } else { 0.0 } } else { 100.0*it.value }).raw
+    }
+}
+@target(os: "macos") @c_fn("ons_words")
+pub fn on_words(o: Obj, _s: u64) -> u64 {
+    provide { std.Unsafe, Native, Mac } {
+        let it = no_knob()
+        if !read_knob(o, mut it) { return 0 }
+        if it.words != 0 { return wide(it.words).raw }
+        // A helper has its own words for a box that is on.
+        if is_switch(o) { 0 } else { Mac.byte_text(Mac.string_class(), percent(it.value)).raw }
+    }
+}
+@target(os: "macos") @c_fn("ons_enabled")
+pub fn on_enabled(o: Obj, _s: u64) -> bool {
+    provide { std.Unsafe, Native, Mac } {
+        let it = no_knob()
+        read_knob(o, mut it) && it.enabled != 0
+    }
+}
+@target(os: "macos") @c_fn("ons_has_focus")
+pub fn on_has_focus(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac } { focused_here(o) } }
+@target(os: "macos") @c_fn("ons_take_focus")
+pub fn on_take_focus(o: Obj, _s: u64, yes: bool) {
+    provide { std.Unsafe, Native, Mac } { if yes { let _ = change_knob(o, 0, 0) } }
+}
+@target(os: "macos") @c_fn("ons_up")
+pub fn on_step_up(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac } { !is_switch(o) && change_knob(o, UP, 0) } }
+@target(os: "macos") @c_fn("ons_down")
+pub fn on_step_down(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac } { !is_switch(o) && change_knob(o, DOWN, 0) } }
+@target(os: "macos") @c_fn("ons_press")
+pub fn on_press(o: Obj, _s: u64) -> bool { provide { std.Unsafe, Native, Mac } { is_switch(o) && change_knob(o, FLIP, 0) } }
+@target(os: "macos") @c_fn("ons_set")
+pub fn on_set(o: Obj, _s: u64, value: u64) {
+    provide { std.Unsafe, Native, Mac } {
+        if value == 0 || !Mac.is_kind(Obj { raw: value }, Mac.number_class()) { return }
+        let x = Mac.double_of(Obj { raw: value })
+        if is_switch(o) {
+            let it = no_knob()
+            if read_knob(o, mut it) && (it.value >= 0.5) != (x >= 0.5) { let _ = change_knob(o, FLIP, 0) }
+            return
+        }
+        if x >= 0.0 && x <= 100.0 { let _ = change_knob(o, SET_VALUE, (x*10000.0).round().to_i32()) }
+    }
+}

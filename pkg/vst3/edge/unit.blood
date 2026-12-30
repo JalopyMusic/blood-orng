@@ -1,0 +1,313 @@
+namespace orng.vst3edge
+
+// Two records live in plain memory because the host holds their addresses.
+//
+// Card   one for each factory: what the plug-in says about itself and the
+//        function tables. The factory and every unit hold it, the last one
+//        to let go frees it. Nothing in it changes after it is made.
+const CARD_REFS: u64 = 8
+const COUNT: u64 = 12           // controls
+const BYPASS: u64 = 16          // the place of the bypass control
+const KNOB: u64 = 20            // the place of the last continuous control
+const KNOBS: u64 = 24           // how many of them
+const HAS_MEMORY: u64 = 28
+const HAS_TAIL: u64 = 32
+const HAS_EDITOR: u64 = 36
+const WINDOW: u64 = 40          // the name of the window class
+const DESCRIPTION: u64 = 48     // two class IDs, two names, the kind
+const NAME: u64 = 80
+const KIND: u64 = 208
+const CONTROLS: u64 = 216       // 32 times ParameterInfo
+const FACTORY_TABLE: u64 = 25560
+const COMPONENT_TABLE: u64 = 25624
+const PROCESSOR_TABLE: u64 = 25736
+const CONTEXT_TABLE: u64 = 25824
+const CONTROLLER_TABLE: u64 = 25856
+const LINK_TABLE: u64 = 26120
+const NOTE_TABLE: u64 = 26168
+const HAS_MANY: u64 = 26216    // a window with several knobs
+const HAS_PART: u64 = 26220    // it can paint a part of itself
+const HAS_TICK: u64 = 26224    // it moves by itself
+const HAS_LIFE: u64 = 26228    // it wants to know when a processor comes and goes
+const HAS_TOUCH: u64 = 26232   // and which control a hand has left
+const HAS_METERS: u64 = 26236
+const HAS_METER_PAINT: u64 = 26240
+const CARD_BYTES: u64 = 26248
+
+// Unit   one processor or one controller. It starts with a face for each
+//        interface: the address of a table, then the address of the unit.
+const AUDIO_FACE: u64 = 16
+const CONTEXT_FACE: u64 = 32
+const CARD: u64 = 48
+const MEMORY: u64 = 56          // the plug-in's own value, alive while active
+const HANDLER: u64 = 64         // the host's edit handler
+const NEXT: u64 = 72            // replaces it once the running edit has ended
+const PANEL: u64 = 80           // the open window, which holds this unit
+const REFS: u64 = 88
+const INITIALIZED: u64 = 92
+const RENDERED: u64 = 96        // sound was made since the last stop
+const SWAP: u64 = 100           // NEXT is waiting
+const CALLING: u64 = 104        // a host edit call is running
+const IS_CONTROLLER: u64 = 108
+const LAYOUT: u64 = 112
+const KEY_LAYOUT: u64 = 120
+const SETUP: u64 = 128
+const RATE: u64 = 144
+const IO: u64 = 152             // one block of memory: sound, points, notes
+const POINTS: u64 = 160
+const NOTES: u64 = 168
+const CAPACITY: u64 = 176       // points for one control
+const SLOTS: u64 = 180          // numbers at POINTS
+const NOTE_CAPACITY: u64 = 184
+const ENABLED: u64 = 192        // 2 media times 2 directions
+const STATE: u64 = 208          // the controls, the bypass fade, 256 of the sound's own
+const SNAPSHOT: u64 = 2520      // mailbox, audio to main
+const PENDING: u64 = 4096       // mailbox, main to audio
+const RESTORED: u64 = 5672      // the last preset loaded: serial and values
+const APPLIED: u64 = 5936       // serial of the preset the audio thread has
+const EVENT: u64 = 5944
+const LANES: u64 = 6032         // three numbers for each control: first, length, kind
+const LINK_FACE: u64 = 6416
+const OTHER: u64 = 6432        // the other half, or what the host put between
+const NEWS: u64 = 6440         // how many blocks brought each control something
+const WAITING: u64 = 6696      // values shown to us that no block has brought yet
+const STALE: u64 = 7464        // a value came on another thread and is not in the picture
+const VISITORS: u64 = 7468     // other threads that are waking the window right now
+const MADE: u64 = 7472         // the plug-in's own value, alive while initialized
+const IS_MADE: u64 = 7480
+const METERS: u64 = 7488       // what the sound shows the window, held by both halves
+const READINGS: u64 = 7496     // room for one set
+const ASK_AGAIN: u64 = 7752    // nobody answered, not before this time
+const UI_THREAD: u64 = 7760    // Windows controllers need not use the process's first thread
+const LOOKING: u64 = 7768      // somebody reads or changes WAITING
+const UNIT_BYTES: u64 = 7776
+
+fn on_ui(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    if std.os.target() is .Windows {
+        return orng.native.Native.load_8(u + UI_THREAD, 5) == orng.native.Native.thread()
+    }
+    orng.native.on_main()
+}
+/// A Windows host may make the controller on a loading thread. The editor
+/// belongs to the thread that asks for it, while none is open.
+fn claim_ui(u: u64) needs { std.Unsafe, orng.native.Native } {
+    if std.os.target() is .Windows && orng.native.Native.load_8(u + PANEL, 5) == 0 {
+        orng.native.Native.store_8(u + UI_THREAD, orng.native.Native.thread(), 5)
+    }
+}
+
+const MAX_CONTROLS: i32 = 32
+const PRIVATE_WORDS: u64 = 256
+const MIN_POINTS: i32 = 4096
+const INSTRUMENT: u8 = 1
+
+fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { orng.native.get<T>(at) }
+fn put<T: std.Copy>(at: u64, value: T) needs { std.Unsafe } { orng.native.put<T>(at, value) }
+
+fn unit(face: u64) -> u64 needs { std.Unsafe } { get<u64>(face + 8) }
+fn card(u: u64) -> u64 needs { std.Unsafe } { get<u64>(u + CARD) }
+fn count(c: u64) -> u64 needs { std.Unsafe } { get<i32>(c + COUNT).to_u64() }
+fn stepped(c: u64, j: u64) -> bool needs { std.Unsafe } { get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) != 0 }
+fn on_off(c: u64, j: u64) -> bool needs { std.Unsafe } { get<i32>(c + CONTROLS + PARAM_BYTES*j + PARAM_STEPS) == 1 }
+fn slot(c: u64, id: u32) -> Option<u64> needs { std.Unsafe } {
+    for j in 0..count(c) { if get<u32>(c + CONTROLS + PARAM_BYTES*j) == id { return .Some(j) } }
+    .None
+}
+fn step(v: f64) -> f64 { if v >= 0.5 { 1.0 } else { 0.0 } }
+
+fn drop_card(c: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
+    let left = orng.native.Native.sub_4(c + CARD_REFS, 1, 5) - 1
+    if left == 0 { orng.native.Native.free(c) }
+    left
+}
+
+/// Make a processor or a controller with one holder. Zero when memory is out.
+fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let u = orng.native.Native.calloc(1, UNIT_BYTES)
+    if u == 0 { return 0 }
+    let slots = get<i32>(c + COUNT)*2*MIN_POINTS
+    if !controller {
+        // A stopped host can flush changes before setupProcessing.
+        let io = orng.native.Native.calloc(slots.to_u64(), 8)
+        if io == 0 { orng.native.Native.free(u); return 0 }
+        put<u64>(u + IO, io)
+        put<u64>(u + POINTS, io)
+        put<i32>(u + CAPACITY, MIN_POINTS)
+        put<i32>(u + SLOTS, slots)
+    }
+    let _ = orng.native.Native.add_4(c + CARD_REFS, 1, 5)
+    put<u64>(u + CARD, c)
+    put<u32>(u + IS_CONTROLLER, if controller { 1 } else { 0 })
+    put<u64>(u, c + if controller { CONTROLLER_TABLE } else { COMPONENT_TABLE })
+    put<u64>(u + AUDIO_FACE, c + PROCESSOR_TABLE)
+    put<u64>(u + CONTEXT_FACE, c + CONTEXT_TABLE)
+    put<u64>(u + LINK_FACE, c + LINK_TABLE)
+    for face in [0u64, AUDIO_FACE, CONTEXT_FACE, LINK_FACE] { put<u64>(u + face + 8, u) }
+    put<u32>(u + REFS, 1)
+    if !controller && get<u32>(c + HAS_METERS) != 0 { new_meters(u) }
+    put<u64>(u + LAYOUT, STEREO)
+    put<u64>(u + KEY_LAYOUT, STEREO)
+    put<f64>(u + RATE, 44100.0)
+    orng.native.mailbox_start(u + SNAPSHOT)
+    orng.native.mailbox_start(u + PENDING)
+    for j in 0..count(c) { put<f64>(u + STATE + 8*j, get<f64>(c + CONTROLS + PARAM_BYTES*j + PARAM_VALUE)) }
+    publish(u)
+    u
+}
+
+/// A processor begins. Tell the plug-in, and in which host.
+fn made(u: u64, host: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_LIFE) == 0 || get<u32>(u + IS_CONTROLLER) != 0 { return }
+    let name = [0u8; 384] // 128 letters of 16 bits are never more
+    let n = host_name(host, mut name)
+    let text = orng.native.Native.calloc(1, n + 1)
+    if text != 0 { let _ = orng.native.Native.write_bytes(text, name, n) }
+    put<u64>(u + MADE, orng.native.Plugin.made(text, if text != 0 { n } else { 0 }))
+    put<u32>(u + IS_MADE, 1)
+    orng.native.Native.free(text)
+}
+
+/// And ends, once however the host goes about it.
+fn gone(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if get<u32>(u + IS_MADE) == 0 { return }
+    put<u32>(u + IS_MADE, 0)
+    orng.native.Plugin.gone(get<u64>(u + MADE))
+}
+
+// The host's name in UTF-8, how many bytes. Zero if it has none.
+fn host_name(host: u64, mut out: [u8]) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if host == 0 { return 0 }
+    let app = 0u64
+    if orng.native.Native.query(orng.native.method(host, 0), host, native_id(APPLICATION), mut app) != OK || app == 0 { return 0 }
+    defer orng.native.let_go(app)
+    // The interface gives room for 128 letters. A host that writes without the
+    // closing zero stays inside twice that.
+    let wide = orng.native.Native.calloc(257, 2)
+    if wide == 0 { return 0 }
+    defer orng.native.Native.free(wide)
+    if orng.native.Native.item_to(orng.native.method(app, 3), app, wide) != OK { return 0 }
+    let n = 0u64
+    let i = 0u64
+    while i < 128 {
+        let c = get<u16>(wide + 2*i).to_u32()
+        i += 1
+        if c == 0 { break }
+        if c >= 0xD800 && c < 0xE000 { // half of a pair counts only with its other half
+            let d = if c < 0xDC00 && i < 128 { get<u16>(wide + 2*i).to_u32() } else { 0 }
+            if d < 0xDC00 || d >= 0xE000 { continue }
+            i += 1
+            c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)
+        }
+        let more = if c < 0x80 { 0u32 } else if c < 0x800 { 1 } else if c < 0x10000 { 2 } else { 3 }
+        out[n] = (if more == 0 { c } else { ((0xFF00 >> (more + 1)) & 0xFF) | (c >> (6*more)) }).to_u8()
+        n += 1
+        for k in 0..more { out[n] = (0x80 | ((c >> (6*(more - 1 - k))) & 0x3F)).to_u8(); n += 1 }
+    }
+    n
+}
+
+fn unit_hold(u: u64) -> u32 needs { orng.native.Native } { orng.native.Native.add_4(u + REFS, 1, 5) + 1 }
+
+fn unit_drop(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    // A view waiting for the main thread may be the other holder.
+    if (std.os.target() is .MacOs || std.os.target() is .Windows) { reap(u) }
+    let left = orng.native.Native.sub_4(u + REFS, 1, 5) - 1
+    if left != 0 { return left }
+    gone(u) // a host may let go without terminate
+    orng.native.let_go(get<u64>(u + HANDLER))
+    unlink(u)
+    drop_meters(u)
+    let memory = get<u64>(u + MEMORY)
+    if memory != 0 { orng.native.Plugin.close(memory) }
+    orng.native.Native.free(get<u64>(u + IO))
+    let c = card(u)
+    orng.native.Native.free(u)
+    let _ = drop_card(c)
+    0
+}
+
+/// Send the values in `from` through a mailbox. On/off controls are 0 or 1.
+fn post(u: u64, box: u64, from: u64, serial: u64) needs { std.Unsafe, orng.native.Native } {
+    let c = card(u)
+    let to = orng.native.mailbox_draft(box)
+    put<u64>(to, serial)
+    for j in 0..count(c) {
+        let v = get<f64>(from + 8*j)
+        put<f64>(to + 8 + 8*j, if on_off(c, j) { step(v) } else { v })
+        if box == u + SNAPSHOT { put<u64>(to + orng.native.MAILBOX_NEWS + 8*j, get<u64>(u + NEWS + 8*j)) }
+    }
+    orng.native.mailbox_send(box)
+}
+fn publish(u: u64) needs { std.Unsafe, orng.native.Native } { post(u, u + SNAPSHOT, u + STATE, 0) }
+
+/// Take over a preset that the main thread has loaded.
+fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let next = orng.native.mailbox_latest(u + PENDING)
+    let serial = get<u64>(next)
+    if serial == orng.native.Native.load_8(u + APPLIED, 5) { return }
+    let n = count(card(u))
+    // Reloading an identical preset must not cut an in-flight fade short.
+    let settle = get<u32>(u + RENDERED) == 0
+    for j in 0..n {
+        let v = get<f64>(next + 8 + 8*j)
+        if get<f64>(u + STATE + 8*j) != v { settle = true }
+        put<f64>(u + STATE + 8*j, v)
+    }
+    if settle { put<f64>(u + STATE + 8*n, get<f64>(u + STATE + 8*bypass(u))) }
+    publish(u)
+    orng.native.Native.store_8(u + APPLIED, serial, 5)
+}
+fn bypass(u: u64) -> u64 needs { std.Unsafe } { get<i32>(card(u) + BYPASS).to_u64() }
+
+/// Forget the sound. The controls stay.
+fn rest(u: u64) needs { std.Unsafe, orng.native.Native } {
+    put<u32>(u + RENDERED, 0)
+    let fade = u + STATE + 8*count(card(u))
+    let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
+    put<f64>(fade, step(get<f64>(u + STATE + 8*bypass(u))))
+}
+
+/// Read or write the preset bytes through the host's stream. Main thread.
+fn transfer(u: u64, stream: u64, save: bool) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if stream == 0 { return invalid() }
+    let n = count(card(u))
+    let size = 28 + 12*n
+    let values = orng.native.Native.calloc(1, 8*n + size)
+    if values == 0 { return broken() }
+    defer orng.native.Native.free(values)
+    let data = values + 8*n
+    if save {
+        // Host state calls share the main thread. Give back what was loaded or
+        // shown, even while the audio thread has not taken it over.
+        // First what still waits, then the last block: one that comes in between
+        // is then in the copy.
+        look(u)
+        for j in 0..n { let _ = still_waiting(u, j) }
+        let _ = orng.native.Native.copy(values, held(u) + 8, 8*n)
+        for j in 0..n { if shown_value(u, j) is .Some(v) { put<f64>(values + 8*j, v) } }
+        looked(u)
+        if orng.native.Plugin.packet(values, n, data, size, 1) == 0 { return NO }
+    }
+    let call = orng.native.method(stream, if save { STREAM_WRITE } else { STREAM_READ })
+    let at = 0u64
+    while at < size {
+        let done = 0i32
+        let left = (size - at).to_i32()
+        if orng.native.Native.move_bytes(call, stream, data + at, left, mut done) != OK { return NO }
+        if done <= 0 || done > left { return NO }
+        at = at + done.to_u64()
+    }
+    if save { return OK }
+    if orng.native.Plugin.packet(values, n, data, size, 0) == 0 { return NO }
+    look(u)
+    let _ = orng.native.Native.copy(u + RESTORED + 8, values, 8*n)
+    let serial = get<u64>(u + RESTORED) + 1
+    put<u64>(u + RESTORED, serial)
+    post(u, u + PENDING, values, serial)
+    none_waiting(u)
+    looked(u)
+    if get<u32>(u + IS_CONTROLLER) != 0 { apply_pending(u) }
+    if (std.os.target() is .MacOs || std.os.target() is .Windows) { recalled(u) }
+    OK
+}

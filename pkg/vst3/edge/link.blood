@@ -1,0 +1,209 @@
+namespace orng.vst3edge
+
+// What the host sets, it shows to the controller at once and sends to the
+// processor with a later block. A save in between has to hold what was shown.
+// So the controller tells the processor, through the connection a host makes
+// between the two, and the processor lays that value over its own in a save.
+// Without a connection a save holds the values of the last block.
+//
+// A block may also bring something older than the last value shown, so one that
+// brings something else leaves it waiting. The second is automation that goes
+// on, and wins. So with three or more values on their way a save can hold one
+// from the middle, until the last has arrived.
+const CONNECTION: [u8; 16] = b"\x70\xa4\x15\x6f\x6e\x6e\x40\x26\x98\x91\x48\xbf\xaa\x60\xd8\xd1"
+/// Our own message. Another maker's object does not know this ID.
+const TOLD: [u8; 16] = b"\x6f\x72\x6e\x67\x73\x61\x76\x65\x8d\x1f\x4b\x52\xa3\xc0\x7e\x19"
+priv const NOTIFY: u64 = 5
+
+// One for each control. Whoever reads or changes them holds LOOKING.
+@repr(C) @derive(Copy)
+priv struct Waiting { on: u64, value: f64, news: u64 }
+priv fn waiting(u: u64, j: u64) -> u64 { u + WAITING + 24*j }
+
+// A knob can come back from a block as a 32-bit number.
+priv fn same(a: f64, b: f64) -> bool { a == b || a.to_f32() == b.to_f32() }
+
+/// The slot a save starts from: the preset just loaded, until the audio thread
+/// has it, or else what the last block left.
+fn held(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if get<u64>(u + RESTORED) != orng.native.Native.load_8(u + APPLIED, 5) { u + RESTORED }
+    else { orng.native.mailbox_latest(u + SNAPSHOT) }
+}
+
+/// The value of control `j` that still waits for its block, if any.
+fn still_waiting(u: u64, j: u64) -> Option<f64> needs { std.Unsafe, orng.native.Native } {
+    let w = get<Waiting>(waiting(u, j))
+    if w.on == 0 { return .None }
+    let now = orng.native.mailbox_latest(u + SNAPSHOT)
+    let blocks = get<u64>(now + orng.native.MAILBOX_NEWS + 8*j) - w.news
+    if blocks > 1 || (blocks == 1 && same(get<f64>(now + 8 + 8*j), w.value)) {
+        put<u64>(waiting(u, j), 0)
+        return .None
+    }
+    .Some(w.value)
+}
+/// The same without a look at the last block.
+fn shown_value(u: u64, j: u64) -> Option<f64> needs { std.Unsafe } {
+    let w = get<Waiting>(waiting(u, j))
+    if w.on == 0 { .None } else { .Some(w.value) }
+}
+fn look(u: u64) needs { std.Unsafe, orng.native.Native } {
+    while orng.native.Native.swap_4(u + LOOKING, 1, 5) != 0 { let _ = orng.native.Native.give_way() }
+}
+fn looked(u: u64) needs { std.Unsafe, orng.native.Native } { orng.native.Native.store_4(u + LOOKING, 0, 5) }
+fn none_waiting(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let _ = orng.native.Native.fill(u + WAITING, 0, 24*MAX_CONTROLS.to_u64())
+}
+priv fn shown(u: u64, j: u64, v: f64) needs { std.Unsafe, orng.native.Native } {
+    let on = still_waiting(u, j) is .Some(_)
+    let news = get<u64>(orng.native.mailbox_latest(u + SNAPSHOT) + orng.native.MAILBOX_NEWS + 8*j)
+    let old = !on || news != get<Waiting>(waiting(u, j)).news
+    if old && same(get<f64>(held(u) + 8 + 8*j), v) {
+        put<u64>(waiting(u, j), 0)
+        return
+    }
+    put<Waiting>(waiting(u, j), Waiting { on: 1, value: v, news })
+}
+
+// The message: a table, its holders, the control, its value and the card that
+// the table is in. A host may keep it for as long as it likes.
+priv const NOTE_REFS: u64 = 8
+priv const NOTE_ID: u64 = 12
+priv const NOTE_VALUE: u64 = 16
+priv const NOTE_CARD: u64 = 24
+priv const NOTE_KIND: u64 = 32
+priv const NOTE_METERS: u64 = 40 // the answer to ASKS, and the note holds it
+priv const SHOWS: u32 = 0
+priv const LEAVES: u32 = 1
+priv const ASKS: u32 = 2
+
+/// The controller has a new value for control `j`. On a Mac only from the main
+/// thread: a host that sets values from others is answered as before, and a
+/// save may miss them.
+fn tell(u: u64, j: u64) needs { std.Unsafe, orng.native.Native } { let _ = say(u, SHOWS, j) }
+
+/// A hand has let go of control `j`, and the host took its edit.
+fn hand_left(u: u64, j: u64) needs { std.Unsafe, orng.native.Native } {
+    if get<u32>(card(u) + HAS_TOUCH) != 0 { let _ = say(u, LEAVES, j) }
+}
+
+/// The processor's meters, held once for the caller, or zero.
+fn ask_meters(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } { say(u, ASKS, 0) }
+
+priv fn say(u: u64, kind: u32, j: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let other = get<u64>(u + OTHER)
+    if other == 0 || !orng.native.on_main() { return 0 }
+    let note = orng.native.Native.calloc(1, 48)
+    if note == 0 { return 0 }
+    let c = card(u)
+    let _ = orng.native.Native.add_4(c + CARD_REFS, 1, 5)
+    put<u64>(note, c + NOTE_TABLE)
+    put<u32>(note + NOTE_REFS, 1)
+    put<u32>(note + NOTE_ID, get<u32>(c + CONTROLS + PARAM_BYTES*j))
+    put<f64>(note + NOTE_VALUE, get<f64>(u + STATE + 8*j))
+    put<u64>(note + NOTE_CARD, c)
+    put<u32>(note + NOTE_KIND, kind)
+    // The host's code may run in here and part the two.
+    orng.native.hold(other)
+    let _ = orng.native.Native.item_to(orng.native.method(other, NOTIFY), other, note)
+    orng.native.let_go(other)
+    let answer = get<u64>(note + NOTE_METERS)
+    put<u64>(note + NOTE_METERS, 0)
+    let _ = note_let_go(note)
+    answer
+}
+priv fn note_let_go(note: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
+    let left = orng.native.Native.sub_4(note + NOTE_REFS, 1, 5) - 1
+    if left != 0 { return left }
+    let c = get<u64>(note + NOTE_CARD)
+    meters_let_go(get<u64>(note + NOTE_METERS))
+    orng.native.Native.free(note)
+    let _ = drop_card(c)
+    0
+}
+
+/// Let go of the other half. Each holds the other, so terminate has to do it.
+fn unlink(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let other = get<u64>(u + OTHER)
+    put<u64>(u + OTHER, 0)
+    if get<u32>(u + IS_CONTROLLER) != 0 { drop_meters(u) } // they belong to the half that is gone
+    orng.native.let_go(other)
+}
+
+// IConnectionPoint, on processor and controller.
+@c_fn("oe3_link_connect")
+pub fn link_connect(this: u64, other: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        let u = unit(this)
+        if other == 0 || get<u64>(u + OTHER) != 0 { return NO }
+        orng.native.hold(other)
+        put<u64>(u + OTHER, other)
+        OK
+    }
+}
+@c_fn("oe3_link_part")
+pub fn link_part(this: u64, other: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        let u = unit(this)
+        if other == 0 || get<u64>(u + OTHER) != other { return NO }
+        unlink(u)
+        OK
+    }
+}
+@c_fn("oe3_link_notify")
+pub fn link_notify(this: u64, message: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = unit(this)
+        if message == 0 { return invalid() }
+        let note = 0u64
+        if orng.native.Native.query(orng.native.method(message, 0), message, native_id(TOLD), mut note) != OK || note == 0 { return NO }
+        defer orng.native.let_go(note)
+        if get<u32>(u + IS_CONTROLLER) != 0 { return NO }
+        let kind = get<u32>(note + NOTE_KIND)
+        if kind == ASKS {
+            // Once: a host that delivers it twice gets no second count.
+            if get<u64>(note + NOTE_METERS) == 0 { put<u64>(note + NOTE_METERS, meters_hold(get<u64>(u + METERS))) }
+            return OK
+        }
+        let id = get<u32>(note + NOTE_ID)
+        let v = get<f64>(note + NOTE_VALUE)
+        let .Some(j) = slot(card(u), id) else { return NO }
+        if kind == LEAVES {
+            if get<u32>(card(u) + HAS_TOUCH) != 0 && get<u32>(u + IS_MADE) != 0 { orng.native.Plugin.let_go(get<u64>(u + MADE), id, v) }
+        } else if orng.native.Native.swap_4(u + LOOKING, 1, 5) == 0 {
+            // Some hosts show automation from the audio thread, which must not
+            // wait. Only a save at the same moment gets in the way, and it
+            // then misses this.
+            shown(u, j, v)
+            looked(u)
+        }
+        OK
+    }
+}
+
+// IMessage, as much of it as a host in between may use.
+@c_fn("oe3_note_query")
+pub fn note_query(note: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if out == 0 { return invalid() }
+        put<u64>(out, 0)
+        if !matches(id, UNKNOWN) && !matches(id, MESSAGE) && !matches(id, TOLD) {
+            return no_interface()
+        }
+        put<u64>(out, note)
+        let _ = orng.native.Native.add_4(note + NOTE_REFS, 1, 5)
+        OK
+    }
+}
+@c_fn("oe3_note_hold")
+pub fn note_hold(note: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native } { orng.native.Native.add_4(note + NOTE_REFS, 1, 5) + 1 }
+}
+@c_fn("oe3_note_drop")
+pub fn note_drop(note: u64) -> u32 { provide { std.Unsafe, orng.native.Native } { note_let_go(note) } }
+@c_fn("oe3_note_name")
+pub fn note_name(_note: u64) -> u64 { c"OrngValueShown".as_ptr() }
+@c_fn("oe3_note_rename")
+pub fn note_rename(_note: u64, _name: u64) { }
+@c_fn("oe3_note_list")
+pub fn note_list(_note: u64) -> u64 { 0 }

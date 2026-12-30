@@ -1,0 +1,9 @@
+Package {
+    name: "teller"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }]
+    ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_process_many", "orng_packet",
+        "orng_made", "orng_gone", "orng_let_go", "orng_meters", "orng_editor_size",
+        "orng_gesture", "orng_focus", "orng_paint_many", "orng_bounds", "orng_paint_region", "orng_paint_meters", "dlsym", "GetProcAddress", "GetModuleHandleW", "@indirect"] }
+}

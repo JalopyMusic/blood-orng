@@ -1,0 +1,612 @@
+namespace orng.native
+
+// The editor's window on the Mac: an NSView made while the program runs. It
+// translates AppKit events and keeps the picture, the edge decides what both
+// mean. Main thread only.
+
+@derive(Copy) @repr(transparent) pub struct Obj { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Class { priv raw: u64 }
+@derive(Copy) @repr(transparent) priv struct Sel { priv raw: u64 }
+@derive(Copy) @repr(C) pub struct Point { x: f64, y: f64 }
+@derive(Copy) @repr(C) pub struct Size { w: f64, h: f64 }
+@derive(Copy) @repr(C) pub struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+@target(os: "macos")
+pub extern service Mac {
+    priv fn pair(superclass: Class, name: u64, extra: u64) -> Option<Class> = "objc_allocateClassPair"
+    priv fn register(c: Class) = "objc_registerClassPair"
+    priv fn method(c: Class, s: Sel, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    priv fn ivar(c: Class, name: std.ffi.CStr, size: u64, align: u8, types: std.ffi.CStr) -> u8 = "class_addIvar"
+    priv fn find_ivar(c: Class, name: std.ffi.CStr) -> u64 = "class_getInstanceVariable"
+    priv fn offset(ivar: u64) -> i64 = "ivar_getOffset"
+    priv fn class_of(o: Obj) -> Class = "object_getClass"
+    priv fn name_of(c: Class) -> u64 = "class_getName"
+    priv fn look(name: u64) -> Option<Class> = "objc_getClass"
+    priv fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName"
+    priv fn pool() -> u64 = "objc_autoreleasePoolPush"
+    priv fn drain(pool: u64) = "objc_autoreleasePoolPop"
+
+    @objc_class("NSView") priv fn view_class() -> Class
+    @objc_class("NSNotificationCenter") priv fn center_class() -> Class
+    @objc_class("NSGraphicsContext") priv fn graphics_class() -> Class
+    @objc_class("NSAccessibilityElement") priv fn element_class() -> Class
+    @objc_class("NSMutableArray") priv fn array_class() -> Class
+    @objc_class("NSString") priv fn string_class() -> Class
+    @objc_class("NSNumber") priv fn number_class() -> Class
+    @objc_class("NSTimer") priv fn timer_class() -> Class
+    @objc_class("NSRunLoop") priv fn loop_class() -> Class
+    @objc_class("NSEvent") priv fn event_class() -> Class
+    @objc("alloc") priv fn alloc(c: Class) -> Option<Obj>
+    @objc("initWithFrame:") priv fn init(o: Obj, move r: Rect) -> Option<Obj>
+    @objc("init") priv fn init_plain(o: Obj) -> Option<Obj>
+    @objc("retain") priv fn retain(o: Obj) -> Obj
+    @objc("release") priv fn release(o: Obj)
+    @objc("isKindOfClass:") priv fn is_kind(o: Obj, c: Class) -> bool
+    @objc("respondsToSelector:") priv fn answers(o: Obj, s: Sel) -> bool
+    @objc("bounds") priv fn bounds(v: Obj) -> Rect
+    @objc("window") priv fn window(v: Obj) -> Option<Obj>
+    @objc("superview") priv fn parent(v: Obj) -> Option<Obj>
+    @objc("addSubview:") priv fn add(v: Obj, child: Obj)
+    @objc("removeFromSuperview") priv fn remove(v: Obj)
+    @objc("setNeedsDisplay:") priv fn needs_display(v: Obj, yes: bool)
+    @objc("isHiddenOrHasHiddenAncestor") priv fn hidden(v: Obj) -> bool
+    @objc("setNeedsDisplayInRect:") priv fn needs_part(v: Obj, move part: Rect)
+    @objc("getRectsBeingDrawn:count:") priv fn drawn(v: Obj, mut list: u64, mut n: i64)
+    @objc("performSelector:withObject:afterDelay:") priv fn later(v: Obj, call: Sel, with: Option<Obj>, seconds: f64)
+    @objc("convertRect:toView:") priv fn convert_rect(v: Obj, move r: Rect, to: Option<Obj>) -> Rect
+    @objc("convertRectToScreen:") priv fn to_screen(w: Obj, move r: Rect) -> Rect
+    @objc("firstResponder") priv fn first_responder(w: Obj) -> Option<Obj>
+    @objc("makeFirstResponder:") priv fn focus_on(w: Obj, v: Obj) -> bool
+    @objc("convertPoint:fromView:") priv fn convert(v: Obj, move p: Point, from: Option<Obj>) -> Point
+    @objc("convertSizeToBacking:") priv fn to_pixels(v: Obj, move s: Size) -> Size
+    @objc("locationInWindow") priv fn place_of(event: Obj) -> Point
+    @objc("modifierFlags") priv fn modifiers(event: Obj) -> u64
+    @objc("modifierFlags") priv fn modifiers_now(c: Class) -> u64
+    @objc("charactersIgnoringModifiers") priv fn letters(event: Obj) -> Option<Obj>
+    @objc("length") priv fn length(text: Obj) -> u64
+    @objc("characterAtIndex:") priv fn letter(text: Obj, i: u64) -> u16
+    @objc("timestamp") priv fn time_of(event: Obj) -> f64
+    @objc("type") priv fn type_of(event: Obj) -> u64
+    @objc("currentEvent") priv fn current_event(app: Obj) -> Option<Obj>
+    @objc("object") priv fn subject(note: Obj) -> Option<Obj>
+    @objc("defaultCenter") priv fn center(c: Class) -> Obj
+    @objc("addObserver:selector:name:object:") priv fn observe(center: Obj, who: Obj, call: Sel, name: Obj, about: Option<Obj>)
+    @objc("removeObserver:") priv fn forget(center: Obj, who: Obj)
+    @objc("currentContext") priv fn graphics(c: Class) -> Option<Obj>
+    @objc("CGContext") priv fn canvas(g: Obj) -> u64
+    @objc_super("viewWillMoveToWindow:") priv fn super_moves(v: Obj, c: Class, w: Option<Obj>)
+    @objc_super("viewDidChangeBackingProperties") priv fn super_scale(v: Obj, c: Class)
+    @objc_super("accessibilityHitTest:") priv fn super_hit(v: Obj, c: Class, move at: Point) -> Option<Obj>
+    @objc_super("accessibilityFocusedUIElement") priv fn super_focused(v: Obj, c: Class) -> Option<Obj>
+
+    // The clock of an animated editor. The first is new in macOS 14.
+    @objc("displayLinkWithTarget:selector:") priv fn display_link(v: Obj, target: Obj, call: Sel) -> Option<Obj>
+    @objc("addToRunLoop:forMode:") priv fn link_starts(link: Obj, run_loop: Obj, mode: Obj)
+    @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
+    priv fn timer(c: Class, seconds: f64, target: Obj, call: Sel, info: Option<Obj>, again: bool) -> Option<Obj>
+    @objc("mainRunLoop") priv fn main_run_loop(c: Class) -> Obj
+    @objc("addTimer:forMode:") priv fn timer_starts(run_loop: Obj, timer: Obj, mode: Obj)
+    @objc("invalidate") priv fn clock_ends(clock: Obj)
+    @c_symbol("NSRunLoopCommonModes") priv fn run_loop_modes() -> std.ffi.Ptr<Obj>
+
+    // What VoiceOver and other helpers see.
+    @objc("addObject:") priv fn append(list: Obj, o: Obj)
+    @objc("count") priv fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") priv fn at(list: Obj, i: u64) -> Obj
+    @objc("stringWithCharacters:length:") priv fn wide_text(c: Class, at: u64, n: u64) -> Obj
+    @objc("stringWithUTF8String:") priv fn byte_text(c: Class, @ptr text: [u8]) -> Obj
+    @objc("numberWithDouble:") priv fn number(c: Class, x: f64) -> Obj
+    @objc("doubleValue") priv fn double_of(n: Obj) -> f64
+    @objc("setAccessibilityElement:") priv fn set_element(o: Obj, yes: bool)
+    @objc("setAccessibilityRole:") priv fn set_role(o: Obj, role: Obj)
+    @objc("setAccessibilityLabel:") priv fn set_label(o: Obj, label: Obj)
+    @objc("setAccessibilityParent:") priv fn set_parent(o: Obj, parent: Option<Obj>)
+    @objc("setAccessibilityChildren:") priv fn set_children(o: Obj, list: Option<Obj>)
+    @objc("setAccessibilityMinValue:") priv fn set_low(o: Obj, n: Obj)
+    @objc("setAccessibilityMaxValue:") priv fn set_high(o: Obj, n: Obj)
+    priv fn tell_helpers(o: Obj, what: Obj) = "NSAccessibilityPostNotification"
+    @c_symbol("NSAccessibilitySliderRole") priv fn slider_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityCheckBoxRole") priv fn box_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityGroupRole") priv fn group_role() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityValueChangedNotification") priv fn value_changed() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSAccessibilityFocusedUIElementChangedNotification") priv fn focus_changed() -> std.ffi.Ptr<Obj>
+    @objc_super("keyDown:") priv fn super_key(v: Obj, c: Class, event: Obj)
+    @objc_super("resignFirstResponder") priv fn super_resign(v: Obj, c: Class) -> bool
+
+    @c_symbol("NSApp") priv fn app() -> std.ffi.Ptr<u64>
+    @c_symbol("NSWindowDidResignKeyNotification") priv fn lost_key_name() -> std.ffi.Ptr<Obj>
+    @c_symbol("kCGColorSpaceSRGB") priv fn srgb() -> std.ffi.Ptr<u64>
+    priv fn data_new(allocator: u64, limit: i64) -> u64 = "CFDataCreateMutable"
+    priv fn data_size(data: u64, n: i64) = "CFDataSetLength"
+    priv fn data_bytes(data: u64) -> u64 = "CFDataGetMutableBytePtr"
+    pub fn cf_release(o: u64) = "CFRelease"
+    pub fn cf_retain(o: u64) -> u64 = "CFRetain"
+    priv fn provider(data: u64) -> u64 = "CGDataProviderCreateWithCFData"
+    priv fn color(name: u64) -> u64 = "CGColorSpaceCreateWithName"
+    priv fn image(w: u64, h: u64, bits: u64, pixel: u64, row: u64, color: u64, how: u32, data: u64, decode: u64,
+                  smooth: bool, intent: i32) -> u64 = "CGImageCreate"
+    priv fn push(g: u64) = "CGContextSaveGState"
+    priv fn pop(g: u64) = "CGContextRestoreGState"
+    priv fn shift(g: u64, x: f64, y: f64) = "CGContextTranslateCTM"
+    priv fn scale(g: u64, x: f64, y: f64) = "CGContextScaleCTM"
+    priv fn draw_image(g: u64, move at: Rect, image: u64) = "CGContextDrawImage"
+
+    // The next turn of the main thread, asked for by any thread.
+    pub fn main_loop() -> u64 = "CFRunLoopGetMain"
+    /// Nanoseconds since the Mac started, for clock 8. It stands still while the Mac sleeps.
+    pub fn uptime(clock: i32) -> u64 = "clock_gettime_nsec_np"
+    pub fn source_new(allocator: u64, order: i64, @ptr mut context: [u64]) -> u64 = "CFRunLoopSourceCreate"
+    pub fn source_add(run_loop: u64, source: u64, mode: u64) = "CFRunLoopAddSource"
+    pub fn source_signal(source: u64) = "CFRunLoopSourceSignal"
+    pub fn source_end(source: u64) = "CFRunLoopSourceInvalidate"
+    pub fn wake(run_loop: u64) = "CFRunLoopWakeUp"
+    @c_symbol("kCFRunLoopCommonModes") pub fn common_modes() -> std.ffi.Ptr<u64>
+}
+
+/// The addresses of the view's own methods below.
+@target(os: "macos")
+pub extern service MacMethods {
+    @c_symbol("onw_yes") priv fn yes() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("onw_first_mouse") priv fn first_mouse() -> std.ffi.CFn<fn(Obj, u64, u64) -> bool>
+    @c_symbol("onw_down") priv fn down() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_drag") priv fn drag() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_up") priv fn up() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_key") priv fn key() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_resign") priv fn resign() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("onw_lost_key") priv fn lost_key() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("onw_draw") priv fn draw() -> std.ffi.CFn<fn(Obj, u64, move Rect) -> ()>
+    @c_symbol("onw_moves") priv fn moves() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
+    @c_symbol("onw_scale") priv fn scale() -> std.ffi.CFn<fn(Obj, u64) -> ()>
+    @c_symbol("onw_again") priv fn again() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
+    @c_symbol("onw_tick") priv fn tick() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
+    @c_symbol("onw_hit") priv fn hit() -> std.ffi.CFn<fn(Obj, u64, move Point) -> u64>
+    @c_symbol("onw_focused") priv fn focused() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("ons_there") priv fn there() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_frame") priv fn frame() -> std.ffi.CFn<fn(Obj, u64) -> Rect>
+    @c_symbol("ons_value") priv fn value() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("ons_words") priv fn words() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @c_symbol("ons_enabled") priv fn enabled() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_has_focus") priv fn has_focus() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_take_focus") priv fn take_focus() -> std.ffi.CFn<fn(Obj, u64, bool) -> ()>
+    @c_symbol("ons_up") priv fn step_up() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_down") priv fn step_down() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_press") priv fn press() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("ons_set") priv fn set() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
+}
+
+// Events below zero, the same numbers as in the plug-in's gesture.
+priv const PRESS: i32 = -1
+priv const DRAG: i32 = -2
+priv const RELEASE: i32 = -3
+priv const CANCEL: i32 = -4
+priv const CHARACTER: i32 = -6
+
+/// The edge's functions, as addresses. Zero for what it does not have, only
+/// `input` and `paint` are needed. All run on the main thread, and the view may
+/// be gone when `input` or `adjust` returns.
+///   input(panel, event, x, y, time_ns, modifiers, pointer_id, cancelled)   nonzero consumes the event
+///   paint(panel, rgb, width, height)                    all of it. Zero leaves the view as it was
+///   part(panel, rgb, width, height, left, top, right, bottom, now_ns)
+///       only this part, in pixels from the top left. Anything but 1 asks `paint`
+///   tick(panel, now_ns, area)       once for each picture of the screen. 1 repaints `area`, four i32 in points
+///   knob(panel, index, out)         1 a knob, 2 a switch, both fill a Knob. 0 leaves one out, -1 past the last
+///   adjust(panel, index, event, x)  a helper's edit: 0 focus, 13 up, 11 down, -9 to x millionths, -10 flips a switch
+/// Time is in nanoseconds, modifiers are 1 shift, 2 control, 4 option, 8 command.
+/// Pointer 0 is the keyboard and 1 the mouse.
+@derive(Copy) @repr(C)
+pub struct Calls { pub input: u64, pub paint: u64, pub part: u64, pub tick: u64, pub knob: u64, pub adjust: u64 }
+
+/// For VoiceOver. `title` is the address of UTF-16 that ends in zero, `area` in points. `words`
+/// is the value as the plug-in says it, UTF-16 as well, or zero for percent.
+@derive(Copy) @repr(C)
+pub struct Knob { pub title: u64, pub value: f64, pub focused: i32, pub enabled: i32, pub area: [i32; 4], pub words: u64 }
+
+// What each view keeps, inside the object: messages can come after the end.
+priv const PANEL: u64 = 0
+priv const CALLS: u64 = 8
+priv const PLACING: u64 = 56   // the host's view is taking the child
+priv const CLOCK: u64 = 64     // display link or timer
+priv const SLIDERS: u64 = 72   // NSMutableArray
+priv const PIXELS: u64 = 80    // the only picture, 0x00RRGGBB from the top left
+priv const WIDTH: u64 = 88
+priv const HEIGHT: u64 = 92
+priv const WHOLE: u64 = 96     // all of it is out of date
+priv const PARTS: u64 = 100    // or this many areas
+priv const AREAS: u64 = 104    // four i32 in points each
+priv const MOST_PARTS: u32 = 32
+priv const DESIGN: u64 = 616   // width and height the plug-in asked for, as f64. A host may stretch the view
+priv const OWN: u64 = 632      // the class made here. Blood's super starts above it
+priv const KEPT_WORDS: u64 = 80
+
+// What each slider keeps.
+priv const VIEW: u64 = 0       // not held, zero once the view closes
+priv const INDEX: u64 = 8
+priv const SAID_FOCUS: u64 = 12
+priv const SAID_VALUE: u64 = 16
+priv const AREA: u64 = 24
+priv const SWITCH: u64 = 56
+priv const SLIDER_WORDS: u64 = 8
+
+priv fn kept(o: Obj) -> u64 needs { Mac } { o.raw + Mac.offset(Mac.find_ivar(Mac.class_of(o), c"_kept")).to_u64() }
+priv fn own(v: Obj) -> Class needs { std.Unsafe, Mac } { Class { raw: get<u64>(kept(v) + OWN) } }
+priv fn calls(k: u64) -> Calls needs { std.Unsafe } { get<Calls>(k + CALLS) }
+
+/// A child in no window yet, or zero. The caller owns it until window_close.
+/// `name` is the address of the class name: every plug-in in a host shares one set of names, and
+/// the class stays when the plug-in goes, so a build needs a name of its own.
+pub fn window_open(name: u64, w: i32, h: i32, panel: u64, calls: Calls) -> u64
+    needs { std.Unsafe, Mac, MacMethods } {
+    let c = match Mac.look(name) {
+        .Some(c) => c
+        .None => {
+            let .Some(c) = Mac.pair(Mac.view_class(), name, 0) else { return 0 }
+            let _ = Mac.ivar(c, c"_kept", 8*KEPT_WORDS, 3, c"[80Q]")
+            for s in [c"isFlipped", c"isOpaque", c"acceptsFirstResponder"] {
+                let _ = Mac.method(c, Mac.sel(s), MacMethods.yes().raw(), c"B@:")
+            }
+            let _ = Mac.method(c, Mac.sel(c"acceptsFirstMouse:"), MacMethods.first_mouse().raw(), c"B@:@")
+            let _ = Mac.method(c, Mac.sel(c"mouseDown:"), MacMethods.down().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"mouseDragged:"), MacMethods.drag().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"mouseUp:"), MacMethods.up().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"keyDown:"), MacMethods.key().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"resignFirstResponder"), MacMethods.resign().raw(), c"B@:")
+            let _ = Mac.method(c, Mac.sel(c"lostKey:"), MacMethods.lost_key().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"drawRect:"), MacMethods.draw().raw(), c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}")
+            let _ = Mac.method(c, Mac.sel(c"viewWillMoveToWindow:"), MacMethods.moves().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"viewDidChangeBackingProperties"), MacMethods.scale().raw(), c"v@:")
+            let _ = Mac.method(c, Mac.sel(c"drawAgain:"), MacMethods.again().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"tick:"), MacMethods.tick().raw(), c"v@:@")
+            let _ = Mac.method(c, Mac.sel(c"accessibilityHitTest:"), MacMethods.hit().raw(), c"@@:{CGPoint=dd}")
+            let _ = Mac.method(c, Mac.sel(c"accessibilityFocusedUIElement"), MacMethods.focused().raw(), c"@@:")
+            Mac.register(c)
+            c
+        }
+    }
+    let .Some(raw) = Mac.alloc(c) else { return 0 }
+    let .Some(v) = Mac.init(raw, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }) else { return 0 }
+    put<u64>(kept(v) + PANEL, panel)
+    put<Calls>(kept(v) + CALLS, calls)
+    put<u64>(kept(v) + OWN, c.raw)
+    put<Size>(kept(v) + DESIGN, Size { w: w.to_f64(), h: h.to_f64() })
+    v.raw
+}
+
+/// Add the child to the host's NSView. False if it cannot be painted or did
+/// not stay. The host's own code runs in here. If that closed the child, the
+/// child leaves and dies before this returns.
+pub fn window_place(child: u64, parent: u64) -> bool needs { std.Unsafe, Native, Mac, MacMethods } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let v = Obj { raw: child }
+    let host = Obj { raw: parent }
+    if !Mac.is_kind(host, Mac.view_class()) { return false }
+    // Refuse before the host sees a child that would stay empty.
+    if !update(v, host) { return false }
+    offer_sliders(v)
+    Mac.observe(Mac.center(Mac.center_class()), v, Mac.sel(c"lostKey:"), Mac.lost_key_name().read(), .None)
+    let k = kept(v)
+    put<u64>(k + PLACING, 1)
+    Mac.add(host, v)
+    put<u64>(k + PLACING, 0)
+    if get<u64>(k + PANEL) == 0 { window_close(child); return false }
+    if !(Mac.parent(v) is .Some(at) && at.raw == parent) { return false }
+    if calls(k).tick != 0 { start_clock(v) }
+    true
+}
+
+/// After this no event reaches the panel, even if something else keeps the
+/// view alive.
+pub fn window_close(child: u64) needs { std.Unsafe, Native, Mac } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let v = Obj { raw: child }
+    let k = kept(v)
+    put<u64>(k + PANEL, 0)
+    forget_sliders(v)
+    let clock = get<u64>(k + CLOCK)
+    put<u64>(k + CLOCK, 0)
+    if clock != 0 {
+        Mac.clock_ends(Obj { raw: clock })
+        Mac.release(Obj { raw: clock })
+    }
+    let pixels = get<u64>(k + PIXELS)
+    put<u64>(k + PIXELS, 0)
+    Native.free(pixels)
+    Mac.forget(Mac.center(Mac.center_class()), v)
+    // A child removed inside didAddSubview: keeps a stale window, and AppKit
+    // aborts when it dies. Let addSubview: return first.
+    if get<u64>(k + PLACING) != 0 { return }
+    Mac.remove(v)
+    Mac.release(v)
+}
+
+/// All of the picture is out of date.
+pub fn window_redraw(child: u64) needs { std.Unsafe, Mac } {
+    let v = Obj { raw: child }
+    put<u32>(kept(v) + WHOLE, 1)
+    Mac.needs_display(v, true)
+}
+/// Only this part is, in points from the top left. Name the old place and the
+/// new one when something moves. Without a sensible area it is all of it.
+pub fn window_damage(child: u64, left: i32, top: i32, right: i32, bottom: i32) needs { std.Unsafe, Mac } {
+    let v = Obj { raw: child }
+    // A picture that failed used up what was asked of AppKit so far.
+    if note_part(kept(v), left, top, right, bottom) { Mac.needs_part(v, placed(v, points(left, top, right, bottom))) }
+    else { window_redraw(child) }
+}
+// Remember that a part is out of date. False: all of it is.
+fn note_part(k: u64, left: i32, top: i32, right: i32, bottom: i32) -> bool needs { std.Unsafe } {
+    let design = get<Size>(k + DESIGN)
+    let n = get<u32>(k + PARTS)
+    let inside = left >= 0 && top >= 0 && right > left && bottom > top && right.to_f64() <= design.w && bottom.to_f64() <= design.h
+    if !inside || get<u32>(k + WHOLE) != 0 { return false }
+    for i in 0..n.to_u64() {
+        let a = get<[i32; 4]>(k + AREAS + 16*i)
+        if a[0] <= left && a[1] <= top && a[2] >= right && a[3] >= bottom { return true }
+    }
+    if n == MOST_PARTS { return false }
+    put<[i32; 4]>(k + AREAS + 16*n.to_u64(), [left, top, right, bottom])
+    put<u32>(k + PARTS, n + 1)
+    true
+}
+// From the plug-in's points to those of the view, which the host may have stretched.
+priv fn placed(v: Obj, a: Rect) -> Rect needs { std.Unsafe, Mac } {
+    let all = Mac.bounds(v)
+    let design = get<Size>(kept(v) + DESIGN)
+    let x = all.w/design.w
+    let y = all.h/design.h
+    Rect { x: all.x + a.x*x, y: all.y + a.y*y, w: a.w*x, h: a.h*y }
+}
+priv fn points(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+    Rect { x: left.to_f64(), y: top.to_f64(), w: right.to_f64() - left.to_f64(), h: bottom.to_f64() - top.to_f64() }
+}
+
+/// Nanoseconds since the Mac started, on the clock of its events.
+pub fn window_uptime() -> u64 needs { Mac } { Mac.uptime(8) }
+/// Time of the key press AppKit is delivering now. Zero is a real one.
+pub fn window_key_time() -> Option<u64> needs { std.Unsafe, Mac } {
+    let app = Mac.app().read()
+    if app == 0 { return .None }
+    let .Some(now) = Mac.current_event(Obj { raw: app }) else { return .None }
+    if Mac.type_of(now) == 10 { moment(now) } else { .None }
+}
+// Above 2^53 nanoseconds, a hundred days, a double has no single ones left.
+// The same event still gives the same number, which is all a key press needs.
+priv fn moment(event: Obj) -> Option<u64> needs { Mac } {
+    let t = Mac.time_of(event)
+    if t >= 0.0 && t < 18000000000.0 { .Some((t*1000000000.0).to_u64()) } else { .None }
+}
+
+// Pixels from the top left, right and bottom not included.
+@derive(Copy) struct Pixels { l: u32, t: u32, r: u32, b: u32 }
+priv fn clip(k: u64, all: Rect, a: Rect) -> Pixels needs { std.Unsafe } {
+    clip_to(get<u32>(k + WIDTH).to_f64(), get<u32>(k + HEIGHT).to_f64(), all, a)
+}
+priv fn clip_to(w: f64, h: f64, all: Rect, a: Rect) -> Pixels {
+    let l = ((a.x - all.x)*w/all.w).floor().max(0.0)
+    let t = ((a.y - all.y)*h/all.h).floor().max(0.0)
+    let r = ((a.x + a.w - all.x)*w/all.w).ceil().min(w)
+    let b = ((a.y + a.h - all.y)*h/all.h).ceil().min(h)
+    if !(r > l && b > t) { return Pixels { l: 0, t: 0, r: 0, b: 0 } }
+    Pixels { l: l.to_u32(), t: t.to_u32(), r: r.to_u32(), b: b.to_u32() }
+}
+
+// Bring the picture up to date, at the resolution of `place`. What the host
+// wants to see has no part in this: showing an old part again paints nothing.
+priv fn update(v: Obj, place: Obj) -> bool needs { std.Unsafe, Native, Mac } {
+    let k = kept(v)
+    let all = Mac.bounds(v)
+    let size = Mac.to_pixels(place, Size { w: all.w, h: all.h })
+    // Larger than any editor may be at any resolution: refuse, do not trap.
+    if !(size.w >= 0.5 && size.w <= 65536.0 && size.h >= 0.5 && size.h <= 65536.0) { return false }
+    let done = refresh(k, size.w.round().to_u32(), size.h.round().to_u32(), window_uptime())
+    // AppKit shows only the parts it asked for, and forgets a wish made while
+    // it draws.
+    if done == 2 { Mac.later(v, Mac.sel(c"drawAgain:"), .None, 0.0) }
+    done != 0
+}
+// 0 if there is no new picture, 1 if there is, 2 if more of it is new than the
+// parts that were asked for.
+fn refresh(k: u64, w: u32, h: u32, now: u64) -> i32 needs { std.Unsafe, Native } {
+    if w == 0 || h == 0 || w.to_u64()*h.to_u64() > 67108864 { return 0 }
+    if w != get<u32>(k + WIDTH) || h != get<u32>(k + HEIGHT) || get<u64>(k + PIXELS) == 0 {
+        let fresh = Native.calloc(w.to_u64()*h.to_u64(), 4)
+        if fresh == 0 { return 0 }
+        Native.free(get<u64>(k + PIXELS))
+        put<u64>(k + PIXELS, fresh)
+        put<u32>(k + WIDTH, w)
+        put<u32>(k + HEIGHT, h)
+        put<u32>(k + WHOLE, 1)
+    }
+    let whole = get<u32>(k + WHOLE) != 0
+    let n = if whole { 1u64 } else { get<u32>(k + PARTS).to_u64() }
+    if n == 0 { return 1 }
+    let c = calls(k)
+    let panel = get<u64>(k + PANEL)
+    let rgb = get<u64>(k + PIXELS)
+    let good = c.part != 0
+    for i in 0..n {
+        if !good { break }
+        let a = if whole { Pixels { l: 0, t: 0, r: w, b: h } } else { part_pixels(k, w, h, get<[i32; 4]>(k + AREAS + 16*i)) }
+        if a.r > a.l { good = Native.part(c.part, panel, rgb, w, h, a.l, a.t, a.r, a.b, now) == 1 }
+    }
+    let more = !good && !whole
+    if !good {
+        put<u32>(k + WHOLE, 1) // until a picture is there
+        if Native.paint(c.paint, panel, rgb, w, h) == 0 { return 0 }
+    }
+    put<u32>(k + WHOLE, 0)
+    put<u32>(k + PARTS, 0)
+    if more { 2 } else { 1 }
+}
+// The pixels that a part in points touches.
+fn part_pixels(k: u64, w: u32, h: u32, a: [i32; 4]) -> Pixels needs { std.Unsafe } {
+    let design = get<Size>(k + DESIGN)
+    clip_to(w.to_f64(), h.to_f64(), Rect { x: 0.0, y: 0.0, w: design.w, h: design.h }, points(a[0], a[1], a[2], a[3]))
+}
+
+// Show one part. AppKit may keep what it is given for longer than this call, so
+// it gets a copy and never the pixels the next picture goes into.
+priv fn present(v: Obj, g: u64, part: Rect) -> bool needs { std.Unsafe, Native, Mac } {
+    let k = kept(v)
+    let all = Mac.bounds(v)
+    let a = clip(k, all, part)
+    if a.r <= a.l { return true }
+    let w = (a.r - a.l).to_u64()
+    let h = (a.b - a.t).to_u64()
+    let data = Mac.data_new(0, 0)
+    if data == 0 { return false }
+    defer Mac.cf_release(data)
+    Mac.data_size(data, 4*w.to_i64()*h.to_i64())
+    let to = Mac.data_bytes(data)
+    if to == 0 { return false }
+    let row = 4*get<u32>(k + WIDTH).to_u64()
+    let from = get<u64>(k + PIXELS) + row*a.t.to_u64() + 4*a.l.to_u64()
+    for y in 0..h { let _ = Native.copy(to + 4*w*y, from + row*y, 4*w) }
+    let source = Mac.provider(data)
+    let color = Mac.color(Mac.srgb().read())
+    // 32 bits little end first, the highest byte unused.
+    let image = if source != 0 && color != 0 { Mac.image(w, h, 8, 32, 4*w, color, 0x2006, source, 0, false, 0) } else { 0 }
+    if image != 0 {
+        let dx = all.w/get<u32>(k + WIDTH).to_f64()
+        let dy = all.h/get<u32>(k + HEIGHT).to_f64()
+        Mac.push(g)
+        Mac.shift(g, all.x + a.l.to_f64()*dx, all.y + a.b.to_f64()*dy) // this view is flipped, images are not
+        Mac.scale(g, 1.0, -1.0)
+        Mac.draw_image(g, Rect { x: 0.0, y: 0.0, w: w.to_f64()*dx, h: h.to_f64()*dy }, image)
+        Mac.pop(g)
+    }
+    for o in [image, color, source] { if o != 0 { Mac.cf_release(o) } }
+    image != 0
+}
+
+// Only an animated editor has a clock. AppKit holds the link while the window
+// is out of sight. A Mac before 14 has a timer instead.
+priv fn start_clock(v: Obj) needs { std.Unsafe, Mac } {
+    let main = Mac.main_run_loop(Mac.loop_class())
+    let mode = Mac.run_loop_modes().read()
+    let call = Mac.sel(c"tick:")
+    let linked = Mac.answers(v, Mac.sel(c"displayLinkWithTarget:selector:"))
+    let clock = if linked { Mac.display_link(v, v, call) } else { Mac.timer(Mac.timer_class(), 1.0/60.0, v, call, .None, true) }
+    let .Some(it) = clock else { return }
+    let _ = Mac.retain(it)
+    put<u64>(kept(v) + CLOCK, it.raw)
+    if linked { Mac.link_starts(it, main, mode) } else { Mac.timer_starts(main, it, mode) }
+}
+
+// The host may close the editor before this returns.
+priv fn send(v: Obj, event: i32, x: i32, y: i32, from: Option<Obj>) -> bool needs { std.Unsafe, Native, Mac } {
+    let k = kept(v)
+    let panel = get<u64>(k + PANEL)
+    if panel == 0 { return false }
+    let time: Option<u64> = match from { .Some(e) => moment(e), .None => .None }
+    let ns = match time { .Some(t) => t, .None => window_uptime() }
+    let flags = match from { .Some(e) => Mac.modifiers(e), .None => Mac.modifiers_now(Mac.event_class()) }
+    let _ = Mac.retain(v)
+    let used = Native.input(calls(k).input, panel, event, x, y, ns, held_keys(flags),
+                            if event == CHARACTER { 0 } else { 1 }, if event == CANCEL { 1 } else { 0 }) != 0
+    Mac.release(v)
+    used
+}
+priv fn held_keys(flags: u64) -> u32 {
+    let all = 0u32
+    for i in 0u32..4 { if (flags & (0x20000u64 << i.to_u64())) != 0 { all = all | (1u32 << i) } }
+    all
+}
+priv fn mouse(v: Obj, event: Obj, what: i32) needs { std.Unsafe, Native, Mac } {
+    let at = Mac.convert(v, Mac.place_of(event), .None)
+    let all = Mac.bounds(v)
+    let design = get<Size>(kept(v) + DESIGN)
+    let _ = send(v, what, whole((at.x - all.x)*design.w/all.w), whole((at.y - all.y)*design.h/all.h), .Some(event))
+}
+priv fn whole(x: f64) -> i32 { x.floor().max(-1000000.0).min(1000000.0).to_i32() }
+
+@target(os: "macos") @c_fn("onw_yes") pub fn on_yes(_v: Obj, _s: u64) -> bool { true }
+@target(os: "macos") @c_fn("onw_first_mouse") pub fn on_first_mouse(_v: Obj, _s: u64, _event: u64) -> bool { true }
+@target(os: "macos") @c_fn("onw_down")
+pub fn on_down(v: Obj, _s: u64, event: Obj) { provide { std.Unsafe, Native, Mac } { mouse(v, event, PRESS) } }
+@target(os: "macos") @c_fn("onw_drag")
+pub fn on_drag(v: Obj, _s: u64, event: Obj) { provide { std.Unsafe, Native, Mac } { mouse(v, event, DRAG) } }
+@target(os: "macos") @c_fn("onw_up")
+pub fn on_up(v: Obj, _s: u64, event: Obj) { provide { std.Unsafe, Native, Mac } { mouse(v, event, RELEASE) } }
+
+@target(os: "macos") @c_fn("onw_key")
+pub fn on_key(v: Obj, _s: u64, event: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        let shortcut = 0x1e0000u64 // shift, control, option, command
+        let used = match Mac.letters(event) {
+            .Some(text) => {
+                let letter = if Mac.length(text) == 1 { Mac.letter(text, 0).to_i32() } else { -1 }
+                let held = Mac.modifiers(event) & shortcut
+                // Shift-Tab has a letter of its own.
+                (held == 0 || (held == 0x20000 && letter == 25)) && letter >= 0 && send(v, CHARACTER, letter, 0, .Some(event))
+            }
+            .None => false
+        }
+        if !used { Mac.super_key(v, own(v), event) } // up the responder chain to the host
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_resign")
+pub fn on_resign(v: Obj, _s: u64) -> bool {
+    provide { std.Unsafe, Native, Mac } {
+        if !Mac.super_resign(v, own(v)) { return false }
+        let _ = send(v, CANCEL, 0, 0, .None)
+        true
+    }
+}
+@target(os: "macos") @c_fn("onw_lost_key")
+pub fn on_lost_key(v: Obj, _s: u64, note: Obj) {
+    provide { std.Unsafe, Native, Mac } {
+        let mine = Mac.window(v) is .Some(w) && Mac.subject(note) is .Some(o) && w.raw == o.raw
+        if mine { let _ = send(v, CANCEL, 0, 0, .None) }
+    }
+}
+@target(os: "macos") @c_fn("onw_draw")
+pub fn on_draw(v: Obj, _s: u64, move dirty: Rect) {
+    provide { std.Unsafe, Native, Mac } {
+        if get<u64>(kept(v) + PANEL) == 0 || !update(v, v) { return }
+        let .Some(context) = Mac.graphics(Mac.graphics_class()) else { return }
+        let g = Mac.canvas(context)
+        let list = 0u64
+        let n = 0i64
+        Mac.drawn(v, mut list, mut n)
+        let good = true
+        if n <= 0 { good = present(v, g, dirty) }
+        for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { good = present(v, g, get<Rect>(list + 32*i)) && good }
+        if !good { Mac.later(v, Mac.sel(c"drawAgain:"), .None, 0.0) }
+        announce(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_again")
+pub fn on_again(v: Obj, _s: u64, _nothing: u64) { provide { Mac } { Mac.needs_display(v, true) } }
+// Out of the window with a button still held: no release will come.
+@target(os: "macos") @c_fn("onw_moves")
+pub fn on_moves(v: Obj, _s: u64, to: u64) {
+    provide { std.Unsafe, Native, Mac } {
+        let _ = Mac.retain(v)
+        if Mac.window(v) is .Some(w) && w.raw != to { let _ = send(v, CANCEL, 0, 0, .None) }
+        Mac.super_moves(v, own(v), if to == 0 { .None } else { .Some(Obj { raw: to }) })
+        Mac.release(v)
+    }
+}
+@target(os: "macos") @c_fn("onw_scale")
+pub fn on_scale(v: Obj, _s: u64) {
+    provide { std.Unsafe, Mac } {
+        Mac.super_scale(v, own(v))
+        Mac.needs_display(v, true) // a new size makes a new picture, a new color space does not
+    }
+}
+@target(os: "macos") @c_fn("onw_tick")
+pub fn on_tick(v: Obj, _s: u64, _clock: u64) {
+    provide { std.Unsafe, Native, Mac } {
+        let k = kept(v)
+        let panel = get<u64>(k + PANEL)
+        if panel == 0 || Mac.hidden(v) { return }
+        let area = [0i32; 4]
+        if Native.tick(calls(k).tick, panel, window_uptime(), mut area) == 1 {
+            window_damage(v.raw, area[0], area[1], area[2], area[3])
+        }
+    }
+}

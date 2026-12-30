@@ -114,3 +114,172 @@ test "a refused or cancelled drag lets go, and a lost release keeps one edit" {
     assert gesture(mut d, -2, 0, 100, 0.125) == 2 && d.value == 0.375
     assert gesture(mut d, -3, 0, 100, 0.375) == 4
 }
+
+// A drag that asked for 0.3, 0.35, 0.4 and 0.45 after a press at 0.25.
+priv fn dragged() -> Dial {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 100, 0.25) == 1
+    for y in [90i32, 80, 70, 60] { assert gesture(mut d, -2, 0, y, 0.25) == 2 }
+    d
+}
+
+test "a late, repeated or single precision answer is our own echo" {
+    let d = dragged()
+    for x in [0.3f64, 0.35, 0.35, 0.3, 0.4] {
+        assert gesture(mut d, -7, 1, 0, x.to_f32().to_f64()) == 8
+    }
+    // The newest one says where the host ends, not where the rounding went.
+    for _ in 0..2 { assert gesture(mut d, -7, 1, 0, 0.45f64.to_f32().to_f64()) == 10 }
+    assert d.value == 0.45 && d.asked == 0.45
+}
+
+test "what we did not ask for is the host's own value" {
+    let d = dragged()
+    for x in [0.8f64, 0.302, 0.0, (0.45f64 * 127.0).round() / 127.0] {
+        assert gesture(mut d, -7, 1, 0, x) == 0
+    }
+    // Undo goes back to the press, even where the hand came past it again.
+    assert gesture(mut d, -2, 0, 100, 0.0) == 2 && d.value == 0.25
+    assert gesture(mut d, -2, 0, 90, 0.0) == 2
+    assert gesture(mut d, -7, 1, 0, 0.25) == 0
+}
+
+test "flat automation stays the host's when the hand moves over it" {
+    let early = Dial {}
+    assert gesture(mut early, -1, 0, 100, 0.25) == 1
+    assert gesture(mut early, -7, 1, 0, 0.35) == 0
+    for y in [90i32, 80, 70] { assert gesture(mut early, -2, 0, y, 0.35) == 2 }
+    assert gesture(mut early, -7, 1, 0, 0.35) == 0
+    // It begins behind the hand. The third repeat gives it away at the latest.
+    let later = dragged()
+    assert gesture(mut later, -7, 1, 0, 0.35) == 8
+    assert gesture(mut later, -7, 1, 0, 0.35) == 8
+    for _ in 0..5 { assert gesture(mut later, -7, 1, 0, 0.35) == 0 }
+}
+
+test "after the release only answers still on their way are echoes" {
+    let d = dragged()
+    assert gesture(mut d, -7, 1, 0, 0.3) == 8
+    assert gesture(mut d, -3, 0, 60, 0.3) == 4
+    assert gesture(mut d, -7, 0, 0, 0.35) == 8
+    assert gesture(mut d, -7, 0, 0, 0.45) == 10
+    // Playing the drag back starts at its beginning. All of it is the host's.
+    for x in [0.3f64, 0.35, 0.4, 0.45] { assert gesture(mut d, -7, 0, 0, x) == 0 }
+    // A host that never echoed has nothing on its way.
+    let quiet = dragged()
+    assert gesture(mut quiet, -3, 0, 60, 0.45) == 4
+    assert gesture(mut quiet, -7, 0, 0, 0.35) == 0
+    // Nor does one that refused.
+    let refused = dragged()
+    assert gesture(mut refused, -5, 0, 0, 0.45) == 0
+    assert gesture(mut refused, -7, 0, 0, 0.45) == 0
+}
+
+test "a long drag remembers its newest requests" {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 200, 0.0) == 1
+    for y in 1i32..101 { assert gesture(mut d, -2, 0, 200 - y, 0.0) == 2 }
+    assert gesture(mut d, -7, 1, 0, 0.1) == 0
+    assert gesture(mut d, -7, 1, 0, 0.4) == 8
+    assert gesture(mut d, -7, 1, 0, 0.5) == 10
+}
+
+test "answers in order are echoes, also of the press value and the host's own" {
+    let d = Dial {}
+    assert gesture(mut d, -1, 0, 100, 0.5) == 1
+    for y in [99i32, 100, 101] { assert gesture(mut d, -2, 0, y, 0.5) == 2 }
+    assert gesture(mut d, -7, 1, 0, 0.505) == 8
+    assert gesture(mut d, -7, 1, 0, 0.5) == 8
+    assert gesture(mut d, -7, 1, 0, 0.495) == 10
+    // With every answer in, the same value is the host's own.
+    assert gesture(mut d, -7, 1, 0, 0.5) == 0
+}
+
+test "the newest answer comes after everything the host set before it" {
+    let d = dragged()
+    assert gesture(mut d, -7, 1, 0, 0.3) == 8
+    assert gesture(mut d, -7, 1, 0, 0.8) == 0
+    assert gesture(mut d, -7, 1, 0, 0.35) == 8
+    assert gesture(mut d, -7, 1, 0, 0.4) == 8
+    assert gesture(mut d, -7, 1, 0, 0.45) == 10 && d.asked == 0.45
+}
+
+test "requests wait for their answers across keys and presses" {
+    let d = Dial {}
+    assert gesture(mut d, 13, 0, 0, 0.5) == 7
+    assert gesture(mut d, 11, 0, 0, d.value) == 7
+    let third = d.value
+    assert gesture(mut d, -1, 0, 100, third) == 1
+    assert gesture(mut d, -7, 1, 0, 0.51) == 8
+    assert gesture(mut d, -7, 1, 0, third) == 10
+    assert gesture(mut d, -3, 0, 100, third) == 4
+}
+
+test "a key at its limit asks for nothing" {
+    let d = Dial {}
+    assert gesture(mut d, 10, 0, 0, 0.5) == 7 && d.asked == 0.0
+    assert gesture(mut d, -1, 0, 100, 0.0) == 1
+    assert gesture(mut d, -2, 0, 93, 0.0) == 2
+    assert gesture(mut d, -3, 0, 93, 0.0) == 4
+    let newest = d.value
+    assert gesture(mut d, 11, 0, 0, 0.0) == 8 && d.value == newest
+    assert gesture(mut d, -7, 0, 0, 0.0) == 8
+    assert gesture(mut d, -7, 0, 0, newest) == 10 && d.asked == newest
+}
+
+test "after a pause nothing is on its way" {
+    let d = Dial {}
+    assert gesture(mut d, 13, 0, 0, 0.5) == 7
+    let first = d.value
+    assert gesture(mut d, 13, 0, 0, first) == 7
+    assert gesture(mut d, -8, 0, 0, 0.0) == 0
+    assert gesture(mut d, -7, 0, 0, first) == 0 // undo
+}
+
+test "Tab walks the knobs both ways and leaves at either end" {
+    // Host key, Cocoa character
+    assert tab(2, 0, 0, 3) == 1 && tab(-6, 9, 1, 3) == 2
+    assert tab(2, 0, 2, 3) == -1 && tab(-6, 9, 2, 3) == -1
+    assert tab(-6, 25, 2, 3) == 1 && tab(-6, 25, 0, 3) == -1
+    for other in [(13i32, 0i32), (-6, 0xf703), (-6, 97), (-2, 9), (-3, 25)] {
+        assert tab(other.0, other.1, 1, 3) == 1
+    }
+    // Both ways in are one key, and it never edits.
+    for x in [9i32, 25] {
+        let d = Dial {}
+        assert gesture(mut d, -6, x, 0, 0.5) == 0 && d.key == 2
+    }
+}
+
+test "a second finger cannot move, cancel or release the first finger's edit" {
+    let d = Dial {}
+    d.pointer_id = 7
+    d.time_ns = 43
+    d.modifiers = SHIFT | OPTION
+    assert gesture(mut d, PRESS, 23, 80, 0.5) == 1
+    assert d.time_ns == 43 && d.modifiers == 5 && d.cancelled == 0
+    d.pointer_id = 8
+    assert gesture(mut d, DRAG, 23, 20, 0.5) == 0 && d.value == 0.5
+    assert gesture(mut d, RELEASE, 23, 20, 0.5) == 0
+    assert gesture(mut d, CANCEL, 0, 0, 0.5) == 0
+    d.pointer_id = 7
+    assert gesture(mut d, DRAG, 23, 20, 0.5) == 2 && d.value == 0.8
+    assert gesture(mut d, CANCEL, 0, 0, 0.5) == 4 && d.cancelled == 1
+    assert gesture(mut d, DRAG, 23, 20, 0.5) == 0 && d.cancelled == 0
+}
+
+test "an accessibility value is one complete edit, with no duplicate or out-of-range write" {
+    let d = Dial {}
+    assert gesture(mut d, SET_VALUE, 302500, 0, 0.25) == 7 && d.value == 0.3025
+    assert gesture(mut d, SET_VALUE, 302500, 0, 0.3025) == 8
+    assert gesture(mut d, SET_VALUE, -1, 0, 0.3025) == 0
+    assert gesture(mut d, SET_VALUE, 1000001, 0, 0.3025) == 0
+}
+
+test "a switch flips once for each push, and nothing drags it" {
+    let d = Dial {}
+    d.pointer_id = 1
+    assert gesture(mut d, TOGGLE, 40, 40, 0.0) == 7 && d.value == 1.0
+    assert gesture(mut d, DRAG, 40, 10, 1.0) == 0 && gesture(mut d, RELEASE, 40, 10, 1.0) == 0 && d.value == 1.0
+    assert gesture(mut d, TOGGLE, 40, 40, 1.0) == 7 && d.value == 0.0
+}

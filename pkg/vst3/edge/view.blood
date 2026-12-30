@@ -1,0 +1,896 @@
+namespace orng.vst3edge
+
+// IPlugView and the host edits an editor makes. Main thread only, except for
+// holding and letting go. Never infer editor input from a host setter.
+const VIEW: [u8; 16] = b"\x5b\xc3\x25\x07\xd0\x60\x49\xea\xa6\x15\x1b\x52\x2b\x75\x5b\x29"
+
+// Places in the host's edit handler.
+priv const BEGIN_EDIT: u64 = 3
+priv const PERFORM_EDIT: u64 = 4
+priv const END_EDIT: u64 = 5
+
+// Host calls requested by orng_gesture. STOPPED consumes without a call.
+priv const BEGIN: u32 = 1
+priv const PERFORM: u32 = 2
+priv const END: u32 = 4
+priv const STOPPED: u32 = 8
+
+// Events of orng_gesture below zero, see exporter/gesture.blood.
+priv const PRESS: i32 = -1
+priv const RELEASE: i32 = -3
+priv const CANCEL: i32 = -4
+priv const REFUSED: i32 = -5
+priv const CHARACTER: i32 = -6
+priv const ECHO: i32 = -7
+priv const SETTLED: i32 = -8
+
+// What became of an event.
+priv const IGNORED: i32 = 0
+priv const DENIED: i32 = 1
+priv const DONE: i32 = 2
+
+// Until terminate a view belongs to the main thread (OURS). If its last holder
+// lets go on another thread it is PARKED for the main thread's next turn.
+// Terminate leaves nothing but memory in it, and any thread may free that (LOOSE).
+priv const OURS: u32 = 0
+priv const PARKED: u32 = 1
+priv const LOOSE: u32 = 2
+
+// The panel, one for each open view.
+priv const HOLDERS: u64 = 8
+priv const FATE: u64 = 12
+priv const WAKE: u64 = 16       // runs view_turn on the main thread when signalled
+priv const OWNER: u64 = 24      // the controller, held once
+priv const FRAME: u64 = 32      // the host's IPlugFrame
+priv const CHILD: u64 = 40      // our NSView or Windows child
+priv const ACTIVE: u64 = 48     // the knob with the open edit, or the one keys go to
+priv const OPEN: u64 = 52       // the host accepted begin and still waits for end
+priv const STOP: u64 = 56       // end as soon as the running host call returns
+priv const CLOSED: u64 = 60     // after removed, until attached again
+priv const ATTACHING: u64 = 64  // the host's container is taking the child
+priv const OPENING: u64 = 68    // begin is running, so nothing the host sets is an echo
+priv const REPORTS: u64 = 72    // the last report of each of 64 virtual keys
+priv const PROBE: u64 = 2120    // a spare Dial, only to ask about a key
+priv const DIALS: u64 = 2792    // one record for each control, in their order
+priv const WORDS: u64 = DIALS + 32*RECORD // a value as text, for VoiceOver
+priv const READINGS_HERE: u64 = WORDS + 2*WORDS_ROOM // the meters as of the last tick, 32 f64
+priv const READ: u64 = READINGS_HERE + 256 // how many of them. None is at rest
+priv const TOOK: u64 = READ + 4            // the host took a value of the edit that is open
+priv const BEGAN: u64 = READ + 8           // the value before it
+const SCALE_FACE: u64 = BEGAN + 8
+const SCALE_FACTOR: u64 = SCALE_FACE + 8
+const SCALE_TABLE: u64 = SCALE_FACE + 16
+priv const METHODS: u64 = SCALE_TABLE + 32
+priv const PANEL_BYTES: u64 = METHODS + 120
+priv const WORDS_ROOM: u64 = 160
+// A record starts with the plug-in's Dial. tests/window/knobs.sh compares
+// these numbers with the Dial itself.
+priv const DIAL_BYTES: u64 = 672
+priv const DIAL_TIME: u64 = 0
+priv const DIAL_MODIFIERS: u64 = 8
+priv const DIAL_POINTER: u64 = 12
+priv const DIAL_CANCELLED: u64 = 16
+priv const DIAL_CAPTURED: u64 = 20
+priv const DIAL_VALUE: u64 = 24
+priv const DIAL_ASKED: u64 = 32
+priv const DIAL_KEY: u64 = 64
+priv const TRUTH: u64 = 672     // the last accepted request or the host's own later value
+priv const STORED: u64 = 680    // last value stored by us, or by the host as our echo
+priv const ASKED_AT: u64 = 688  // time of the last perform, in nanoseconds
+priv const RECORD: u64 = 696
+priv const KEYS: i32 = 64       // IPlugView virtual keys are smaller
+priv const TOGGLE: i32 = -10    // for a switch, in place of a press
+
+@repr(C) @derive(Copy)
+priv struct Report { seen: u32, native: u32, time: u64, outcome: i32, pad: i32, spare: u64 }
+
+/// One event for a knob. A key has pointer 0 and the mouse 1. No time means
+/// that nobody can tell whether it is the same key twice.
+@derive(Copy)
+priv struct Input { kind: i32, x: i32, y: i32, time: Option<u64>, modifiers: u32, pointer: u32 }
+priv fn own(kind: i32, x: i32) -> Input { Input { kind, x, y: 0, time: .None, modifiers: 0, pointer: 0 } }
+
+pub extern service ViewTable {
+    @c_symbol("oe3_view_query") priv fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_view_hold") priv fn hold() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_view_drop") priv fn drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("oe3_view_supports") priv fn supports() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view_attach") priv fn attach() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_view_remove") priv fn remove() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("oe3_view_wheel") priv fn wheel() -> std.ffi.CFn<fn(u64, f32) -> i32>
+    @c_symbol("oe3_view_key_down") priv fn key_down() -> std.ffi.CFn<fn(u64, u16, i16, i16) -> i32>
+    @c_symbol("oe3_view_key_up") priv fn key_up() -> std.ffi.CFn<fn(u64, u16, i16, i16) -> i32>
+    @c_symbol("oe3_view_size") priv fn size() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view_resize") priv fn resize() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view_focus") priv fn focus() -> std.ffi.CFn<fn(u64, u8) -> i32>
+    @c_symbol("oe3_view_frame") priv fn frame() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view_can_resize") priv fn can_resize() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("oe3_view_constrain") priv fn constrain() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("oe3_view_input") priv fn input() -> std.ffi.CFn<fn(u64, i32, i32, i32, u64, u32, u32, u32) -> i32>
+    @c_symbol("oe3_view_paint") priv fn paint() -> std.ffi.CFn<fn(u64, u64, u32, u32) -> i32>
+    @c_symbol("oe3_view_part") priv fn part() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32, u32, u32, u32, u64) -> i32>
+    @c_symbol("oe3_view_tick") priv fn tick() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("oe3_view_knob") priv fn knob() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("oe3_view_adjust") priv fn adjust() -> std.ffi.CFn<fn(u64, i32, i32, i32) -> i32>
+    @c_symbol("oe3_view_turn") priv fn turn() -> std.ffi.CFn<fn(u64) -> ()>
+}
+priv fn view_table(v: u64) needs { std.Unsafe, orng.native.Native, ViewTable } {
+    let table = [
+        ViewTable.query().raw(), ViewTable.hold().raw(), ViewTable.drop().raw(), ViewTable.supports().raw()
+        ViewTable.attach().raw(), ViewTable.remove().raw(), ViewTable.wheel().raw(), ViewTable.key_down().raw()
+        ViewTable.key_up().raw(), ViewTable.size().raw(), ViewTable.resize().raw(), ViewTable.focus().raw()
+        ViewTable.frame().raw(), ViewTable.can_resize().raw(), ViewTable.constrain().raw()
+    ]
+    let _ = orng.native.Native.write_words(v + METHODS, table, 8*table.len())
+}
+
+priv fn flag(at: u64) -> bool needs { std.Unsafe } { get<u32>(at) != 0 }
+priv fn mark(at: u64, on: bool) needs { std.Unsafe } { put<u32>(at, if on { 1 } else { 0 }) }
+priv fn view_hold(v: u64) -> u32 needs { std.Unsafe, orng.native.Native } { orng.native.Native.add_4(v + HOLDERS, 1, 5) + 1 }
+// Several knobs share a window if the plug-in says which one an event is for.
+priv fn many(u: u64) -> bool needs { std.Unsafe } { flag(card(u) + HAS_MANY) }
+priv fn turnable(u: u64, i: i32) -> bool needs { std.Unsafe } {
+    let c = card(u)
+    if !many(u) { return i == get<i32>(c + KNOB) }
+    i >= 0 && i < get<i32>(c + COUNT) && !stepped(c, i.to_u64())
+}
+priv fn switch(u: u64, i: i32) -> bool needs { std.Unsafe } {
+    let c = card(u)
+    many(u) && i >= 0 && i < get<i32>(c + COUNT) && on_off(c, i.to_u64())
+}
+priv fn editable(u: u64, i: i32) -> bool needs { std.Unsafe } { turnable(u, i) || switch(u, i) }
+// Where the keys go at first: a knob, or a switch where there is no knob.
+priv fn first_knob(u: u64) -> i32 needs { std.Unsafe } {
+    let n = get<i32>(card(u) + COUNT)
+    for i in 0..n { if turnable(u, i) { return i } }
+    for i in 0..n { if switch(u, i) { return i } }
+    n
+}
+priv fn knob_id(u: u64, i: i32) -> u32 needs { std.Unsafe } { get<u32>(card(u) + CONTROLS + PARAM_BYTES*i.to_u64()) }
+priv fn chosen(v: u64) -> i32 needs { std.Unsafe } { get<i32>(v + ACTIVE) }
+priv fn record(v: u64, i: i32) -> u64 { v + DIALS + RECORD*i.to_u64() }
+
+// Hand over to the latest handler the host gave us, once no edit uses the old.
+priv fn settle(u: u64) needs { std.Unsafe, orng.native.Native } {
+    if flag(u + CALLING) || !flag(u + SWAP) { return }
+    let old = get<u64>(u + HANDLER)
+    put<u64>(u + HANDLER, get<u64>(u + NEXT))
+    put<u64>(u + NEXT, 0)
+    mark(u + SWAP, false)
+    orng.native.let_go(old)
+}
+
+// The plug-in reads time, keys held and pointer from its Dial. Events of our
+// own carry the time of now and no keys, so the last mouse event leaves nothing.
+priv fn ask(dial: u64, e: Input, current: f64) -> u32 needs { std.Unsafe, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let now = match e.time { .Some(t) => t, .None => orng.native.uptime() }
+    if now > get<u64>(dial + DIAL_TIME) { put<u64>(dial + DIAL_TIME, now) } // never back
+    put<u32>(dial + DIAL_MODIFIERS, e.modifiers)
+    put<u32>(dial + DIAL_POINTER, e.pointer)
+    put<u32>(dial + DIAL_CANCELLED, if e.kind == CANCEL { 1 } else { 0 })
+    orng.native.Plugin.gesture(dial, e.kind, e.x, e.y, current)
+}
+// Only the pointer that began a drag can end it, so ours has to be that one.
+priv fn cancel(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let _ = edit(v, Input { pointer: get<u32>(record(v, chosen(v)) + DIAL_CAPTURED), ..own(CANCEL, 0) })
+}
+
+// Answers that have not come half a second after the last perform never will.
+// Without this, undo in a host that answers nothing looks like a late answer.
+priv fn expire(k: u64) needs { std.Unsafe, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if orng.native.uptime() - get<u64>(k + ASKED_AT) > 500000000 { let _ = ask(k, own(SETTLED, 0), 0.0) }
+}
+
+// No answer is no refusal.
+priv fn accepted(rc: i32) -> bool { rc == OK || rc == unimplemented() }
+
+// One event for the active knob. The plug-in decides what it means and this makes the host
+// calls, so that every accepted begin gets exactly one end. The host may call
+// back into the controller or the view from any of them. Such a call takes
+// effect at once if it can. If it would pull the edit apart it waits for STOP.
+priv fn edit(v: u64, e: Input) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let u = get<u64>(v + OWNER)
+    let finish = e.kind == RELEASE || e.kind == CANCEL
+    let held = flag(v + OPEN) || e.kind == PRESS // a key closes the edit it opened
+    if flag(u + CALLING) {
+        if finish { mark(v + STOP, true) }
+        return IGNORED
+    }
+    if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || get<u64>(u + HANDLER) == 0 { return IGNORED }
+    let i = chosen(v) // stays while the host is called
+    let id = knob_id(u, i)
+    let k = record(v, i)
+    let before = value(u, id)
+    if !flag(v + OPEN) { expire(k) }
+    let actions = ask(k, e, before)
+    if flag(v + OPEN) && e.kind == PRESS && actions == 0 { // beside the knob, so its release was lost
+        cancel(v)
+        return IGNORED
+    }
+    if flag(v + OPEN) {
+        actions = if finish { actions | END } else { actions & ~BEGIN }
+    } else if actions != STOPPED && actions != (BEGIN | PERFORM | END) && !(actions == BEGIN && e.kind == PRESS) {
+        return IGNORED // Only a press may leave an edit open.
+    }
+    if actions == 0 { return IGNORED }
+    if actions == STOPPED { return DONE }
+
+    let h = get<u64>(u + HANDLER)
+    let ok = true
+    let _ = view_hold(v)
+    mark(u + CALLING, true)
+    mark(v + STOP, false)
+    if (actions & BEGIN) != 0 {
+        mark(v + OPENING, true)
+        ok = accepted(orng.native.Native.edit(orng.native.method(h, BEGIN_EDIT), h, id))
+        mark(v + OPENING, false)
+        mark(v + OPEN, ok)
+        mark(v + TOOK, false)
+        let now = value(u, id)
+        put<f64>(v + BEGAN, now)
+        put<f64>(k + TRUTH, now)
+        put<f64>(k + STORED, now)
+        if ok && now != before {
+            // The host moved the value while opening the edit. Ask again from
+            // there. The older reading must not overwrite it.
+            let _ = ask(k, own(REFUSED, 0), now)
+            actions = ask(k, e, now)
+        }
+    }
+    if flag(v + OPEN) && (actions & PERFORM) != 0 {
+        let wanted = get<f64>(k + DIAL_VALUE)
+        let back = get<f64>(k + TRUTH)
+        ok = change(u, id, wanted) == OK
+        if ok {
+            put<f64>(k + TRUTH, wanted)
+            put<f64>(k + STORED, wanted)
+            put<u64>(k + ASKED_AT, orng.native.uptime())
+            ok = accepted(orng.native.Native.edit_to(orng.native.method(h, PERFORM_EDIT), h, id, wanted))
+            // A host correction during perform takes precedence over rollback.
+            if !ok && get<f64>(k + TRUTH) == wanted { put<f64>(k + TRUTH, back) }
+            if ok { mark(v + TOOK, true) }
+        }
+    }
+    if !ok || flag(v + STOP) { let _ = ask(k, own(REFUSED, 0), before) }
+    let left = false // the hand has let go of a new value
+    if flag(v + OPEN) && (!ok || flag(v + STOP) || !held || (actions & END) != 0) {
+        mark(v + OPEN, false)
+        // The hand has let go. A late echo gives way to what we asked for last.
+        // Anything else the host set meanwhile stays and shows.
+        let stored = value(u, id)
+        if stored == get<f64>(k + STORED) && stored != get<f64>(k + TRUTH) {
+            let _ = change(u, id, get<f64>(k + TRUTH))
+        } else if stored != get<f64>(k + DIAL_VALUE) { changed(u, i) }
+        // A successful perform consumed the key. A failed end cannot undo
+        // that edit, and reporting the key unhandled can apply it twice.
+        let _ = orng.native.Native.edit(orng.native.method(h, END_EDIT), h, id)
+        left = ok && flag(v + TOOK) && get<f64>(k + DIAL_VALUE) != get<f64>(v + BEGAN)
+    }
+    mark(u + CALLING, false)
+    settle(u)
+    if left && flag(u + INITIALIZED) { hand_left(u, i.to_u64()) }
+    let _ = view_drop(v)
+    if ok { DONE } else { DENIED }
+}
+
+// An event that can choose its knob or switch: a press or a key.
+priv fn choose(v: u64, e: Input) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let u = get<u64>(v + OWNER)
+    if !many(u) { return edit(v, e) }
+    if flag(u + CALLING) || !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v { return IGNORED }
+    let to = orng.native.Plugin.focus(e.kind, e.x, e.y, chosen(v))
+    if flag(v + OPEN) && e.kind != PRESS && to != chosen(v) { return DONE } // the hand owns the knob
+    if !editable(u, to) {
+        if flag(v + OPEN) { cancel(v) } // a press beside the knobs, the release was lost
+        return IGNORED
+    }
+    let flips = switch(u, to) && (e.kind == PRESS || pushes(key_of(v, e)))
+    let sent = if flips { Input { kind: TOGGLE, ..e } } else { e }
+    if to == chosen(v) {
+        // The arrows are for knobs. A switch leaves them to the host.
+        return if switch(u, to) && !flips { IGNORED } else { edit(v, sent) }
+    }
+    if flag(v + OPEN) { // the other knob's release was lost
+        let _ = view_hold(v)
+        cancel(v)
+        // The host may have closed the editor or let go of it in there.
+        let gone = flag(v + CLOSED) || get<u64>(u + PANEL) != v
+        if view_drop(v) == 0 || gone { return IGNORED }
+    }
+    move_to(u, v, to)
+    if e.kind != PRESS { return DONE }
+    edit(v, sent)
+}
+priv fn move_to(u: u64, v: u64, to: i32) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let from = chosen(v)
+    put<i32>(v + ACTIVE, to)
+    changed(u, from)
+    changed(u, to)
+}
+// Return, Space and Enter push a switch.
+priv fn pushes(key: i32) -> bool { key == 4 || key == 7 || key == 19 }
+// The IPlugView virtual key of a key event. The plug-in knows the key behind
+// most letters. Ask on a copy.
+priv fn key_of(v: u64, e: Input) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if e.kind != CHARACTER { return e.kind }
+    match e.x {
+        13 => 4
+        32 => 7
+        3 => 19
+        _ => {
+            let _ = orng.native.Native.copy(v + PROBE, record(v, chosen(v)), DIAL_BYTES)
+            put<i32>(v + PROBE + DIAL_KEY, 0)
+            let _ = ask(v + PROBE, e, 0.5)
+            get<i32>(v + PROBE + DIAL_KEY)
+        }
+    }
+}
+
+// The child and the host can both deliver one physical key. The first to arrive
+// edits. The other gets the same answer: same key, same time, other way in.
+priv fn edit_key(v: u64, e: Input, native: bool) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let .Some(time) = e.time else { return choose(v, e) }
+    let key = key_of(v, e)
+    if key <= 0 || key >= KEYS { return choose(v, e) }
+    let at = v + REPORTS + 32*key.to_u64()
+    let last = get<Report>(at)
+    let by = if native { 1u32 } else { 0u32 }
+    if last.seen != 0 && time == last.time && by != last.native {
+        mark(at, false) // both ways are used up, the next one is a new press
+        return last.outcome
+    }
+    let _ = view_hold(v)
+    let outcome = choose(v, e)
+    put<Report>(at, Report { seen: 1, native: by, time, outcome, pad: 0, spare: 0 })
+    let _ = view_drop(v)
+    outcome
+}
+
+/// The controller gets the host's edit handler, or zero.
+fn take_handler(u: u64, h: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    claim_ui(u)
+    if !on_ui(u) { return NO }
+    if h == get<u64>(u + if flag(u + SWAP) { NEXT } else { HANDLER }) { return OK }
+    let _ = unit_hold(u)
+    orng.native.hold(h)
+    let unused = get<u64>(u + NEXT)
+    put<u64>(u + NEXT, h)
+    mark(u + SWAP, true)
+    orng.native.let_go(unused)
+    // An open edit belongs to the old handler and ends there first.
+    let v = get<u64>(u + PANEL)
+    if v != 0 { cancel(v) }
+    settle(u)
+    let _ = unit_drop(u)
+    OK
+}
+
+// Take the child out of the host's window now, even inside a host call. The
+// host may destroy the parent as soon as removed returns. Main thread, and the
+// caller holds the view.
+priv fn close_view(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let child = get<u64>(v + CHILD)
+    put<u64>(v + CHILD, 0)
+    mark(v + CLOSED, true)
+    if child != 0 { orng.native.child_close(child) }
+    cancel(v)
+}
+// Leave the last holder's part to the main thread, unless terminate was first.
+priv fn park(v: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    let wake = get<u64>(v + WAKE)
+    orng.native.turn_hold(wake)
+    let was = OURS
+    let parked = orng.native.Native.change_4(v + FATE, mut was, PARKED, 5, 5)
+    // From here the main thread can free the view. Use only our own `wake`.
+    if parked {
+        orng.native.turn_ask(wake)
+    }
+    orng.native.turn_let_go(wake)
+    parked
+}
+priv fn view_drop(v: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let here = on_ui(get<u64>(v + OWNER))
+    let n = orng.native.Native.load_4(v + HOLDERS, 5)
+    loop {
+        if n == 1 && !here && park(v) { return 0 }
+        if orng.native.Native.change_4(v + HOLDERS, mut n, n - 1, 5, 5) { break }
+    }
+    if n > 1 { return n - 1 }
+    let u = get<u64>(v + OWNER)
+    if here && orng.native.Native.load_4(v + FATE, 5) != LOOSE {
+        orng.native.Native.store_4(v + HOLDERS, 1, 5) // closing can hold the view around endEdit
+        close_view(v)
+        if get<u64>(u + PANEL) == v { leave(u) }
+        orng.native.turn_end(get<u64>(v + WAKE)) // our code leaves the host's run loop
+        orng.native.let_go(get<u64>(v + FRAME))
+    }
+    orng.native.turn_let_go(get<u64>(v + WAKE))
+    orng.native.Native.free(v)
+    let _ = unit_drop(u)
+    0
+}
+/// Finish a parked view. Whatever reaches the main thread first gets here: its
+/// next turn, an event, a new view or a controller release. Taking it back from
+/// PARKED claims it once, so host code that calls us from in here cannot repeat it.
+fn reap(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let v = if get<u32>(card(u) + HAS_EDITOR) != 0 && on_ui(u) { get<u64>(u + PANEL) } else { 0 }
+    if v == 0 { return }
+    let was = PARKED
+    if !orng.native.Native.change_4(v + FATE, mut was, OURS, 5, 5) { return }
+    close_view(v)
+    let _ = view_drop(v) // the part the other thread left
+}
+// The unit has no window from here on. A thread that found it a moment ago is
+// done with it before this returns.
+priv fn leave(u: u64) needs { std.Unsafe, orng.native.Native } {
+    orng.native.Native.store_8(u + PANEL, 0, 5)
+    while orng.native.Native.add_4(u + VISITORS, 0, 5) != 0 {}
+}
+/// Show the new value of control `i`, if there is a window.
+fn changed(u: u64, i: i32) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let c = card(u)
+    if get<u32>(c + HAS_EDITOR) == 0 { return }
+    // Bypass can change how everything looks.
+    if !on_ui(u) || get<u32>(c + HAS_PART) == 0 || i == get<i32>(c + BYPASS) { redraw(u); return }
+    let v = get<u64>(u + PANEL)
+    let child = if v != 0 { get<u64>(v + CHILD) } else { 0 }
+    if child == 0 { return }
+    let a = [0i32; 4]
+    if orng.native.Plugin.bounds(i, mut a) == 0 { redraw(u); return }
+    orng.native.child_damage(child, a[0], a[1], a[2], a[3])
+}
+/// Show everything anew, if there is a window.
+fn redraw(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    if get<u32>(card(u) + HAS_EDITOR) == 0 { return }
+    if !on_ui(u) {
+        orng.native.Native.store_4(u + STALE, 1, 5)
+        let _ = orng.native.Native.add_4(u + VISITORS, 1, 5)
+        let v = orng.native.Native.load_8(u + PANEL, 5)
+        if v != 0 {
+            orng.native.turn_ask(get<u64>(v + WAKE))
+        }
+        let _ = orng.native.Native.sub_4(u + VISITORS, 1, 5)
+        return
+    }
+    let v = get<u64>(u + PANEL)
+    if v == 0 { return }
+    let child = get<u64>(v + CHILD)
+    if child != 0 { orng.native.child_redraw(child) }
+}
+/// The host set a control. Never an edit, but it can be an echo of one.
+fn heard(u: u64, id: u32, x: f64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let v = open_panel(u)
+    let .Some(j) = slot(card(u), id) else { return }
+    let i = j.to_i32()
+    if v == 0 || !editable(u, i) || (i == chosen(v) && flag(v + OPENING)) { return }
+    let k = record(v, i)
+    let open = flag(v + OPEN) && i == chosen(v)
+    if !open { expire(k) }
+    let answer = ask(k, own(ECHO, if open { 1 } else { 0 }), x)
+    if (answer & STOPPED) == 0 {
+        put<f64>(k + TRUTH, x)
+        return
+    }
+    put<f64>(k + STORED, x)
+    // It answered our newest request, so whatever it set before that is gone.
+    if (answer & PERFORM) != 0 { put<f64>(k + TRUTH, get<f64>(k + DIAL_ASKED)) }
+    if !open { let _ = change(u, id, get<f64>(k + TRUTH)) } // on its way since before the release
+}
+/// The host restored a whole state. That is never an echo.
+fn recalled(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    let v = open_panel(u)
+    if v != 0 {
+        for i in 0..get<i32>(card(u) + COUNT) {
+            if i == chosen(v) && flag(v + OPENING) { continue }
+            let k = record(v, i)
+            put<f64>(k + TRUTH, get<f64>(u + STATE + 8*i.to_u64()))
+            // Expect no more echoes of an edit that has ended.
+            if i != chosen(v) || !flag(v + OPEN) { let _ = orng.native.Native.fill(k, 0, DIAL_BYTES) }
+        }
+    }
+    redraw(u)
+}
+priv fn open_panel(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if get<u32>(card(u) + HAS_EDITOR) == 0 || !on_ui(u) { 0 } else { get<u64>(u + PANEL) }
+}
+priv fn set_frame(v: u64, frame: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
+    if !on_ui(get<u64>(v + OWNER)) { return NO }
+    if frame != 0 && get<u64>(get<u64>(v + OWNER) + PANEL) != v { return NO } // terminated, hold nothing new
+    orng.native.hold(frame)
+    let old = get<u64>(v + FRAME)
+    put<u64>(v + FRAME, frame)
+    orng.native.let_go(old)
+    OK
+}
+/// Terminate. Let go of every host object now. A handler still inside one of
+/// our calls follows when that call has returned.
+fn retire(u: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    if !on_ui(u) { return NO }
+    let _ = unit_hold(u)
+    let v = get<u64>(u + PANEL)
+    if v != 0 {
+        let _ = view_hold(v)
+        cancel(v)
+    }
+    // The host's code runs in most of what follows. It gets no new view and
+    // cannot attach this one again.
+    mark(u + INITIALIZED, false)
+    if v != 0 {
+        close_view(v)
+        leave(u) // A surviving view must stay retired after reinitialization.
+        let _ = set_frame(v, 0)
+        orng.native.turn_end(get<u64>(v + WAKE))
+        // From here another thread frees the view itself. One that has parked
+        // it left us its part.
+        if orng.native.Native.swap_4(v + FATE, LOOSE, 5) == PARKED { let _ = view_drop(v) }
+        let _ = view_drop(v)
+    }
+    let _ = take_handler(u, 0)
+    let _ = unit_drop(u)
+    OK
+}
+
+// What the child calls.
+@c_fn("oe3_view_input")
+pub fn view_input(v: u64, event: i32, x: i32, y: i32, time: u64, modifiers: u32, pointer: u32, _cancelled: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if orng.native.Native.load_4(v + FATE, 5) == PARKED { reap(get<u64>(v + OWNER)); return 0 }
+        if event == CANCEL { cancel(v); return 1 } // the window lost its focus, whoever holds the knob
+        let e = Input { kind: event, x, y, time: .Some(time), modifiers, pointer }
+        // While one finger holds a knob another one does nothing.
+        if flag(v + OPEN) && e.pointer != 0 && e.pointer != get<u32>(record(v, chosen(v)) + DIAL_CAPTURED) { return 0 }
+        let outcome = if event == CHARACTER || (pointer == 0 && event > 0) { edit_key(v, e, true) } else if event == PRESS { choose(v, e) } else { edit(v, e) }
+        if outcome != IGNORED { 1 } else { 0 }
+    }
+}
+// Every value as it shows. While an edit is open the hand owns its knob, not a late echo.
+priv fn shown_values(u: u64, v: u64) -> [f64; 32] needs { std.Unsafe } {
+    let all = get<[f64; 32]>(u + STATE)
+    if v != 0 && flag(v + OPEN) { all[chosen(v).to_u64()] = get<f64>(record(v, chosen(v)) + DIAL_VALUE) }
+    all
+}
+// Take note of values from another thread before reading them, so that one
+// more is drawn once more.
+priv fn fresh(u: u64) -> bool needs { orng.native.Native } {
+    let was = 1u32
+    !orng.native.Native.change_4(u + STALE, mut was, 0, 5, 5)
+}
+priv fn picture(u: u64, v: u64, rgb: u64, w: u32, h: u32) -> i32 needs { std.Unsafe, orng.native.Plugin } {
+    let values = shown_values(u, v)
+    let n = w.to_u64()*h.to_u64()
+    let focus = if v == 0 { first_knob(u) } else { chosen(v) }
+    if many(u) { orng.native.Plugin.draw_many(rgb, n, w, h, values[..count(card(u))], focus) }
+    else { orng.native.Plugin.draw(rgb, n, w, h, values[focus.to_u64()]) }
+}
+@c_fn("oe3_view_paint")
+pub fn view_paint(v: u64, rgb: u64, width: u32, height: u32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = get<u64>(v + OWNER)
+        let _ = fresh(u)
+        picture(u, v, rgb, width, height)
+    }
+}
+@c_fn("oe3_view_part")
+pub fn view_part(v: u64, rgb: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        let u = get<u64>(v + OWNER)
+        if !fresh(u) { return 0 } // more than this part is out of date
+        let values = shown_values(u, v)
+        let n = width.to_u64()*height.to_u64()
+        let knobs = values[..count(card(u))]
+        if !flag(card(u) + HAS_METER_PAINT) {
+            return orng.native.Plugin.draw_part(rgb, n, width, height, left, top, right, bottom, now, knobs, chosen(v))
+        }
+        // Every part gets the readings of the last tick, so no two parts of a picture disagree.
+        let readings = get<[f64; 32]>(v + READINGS_HERE)
+        orng.native.Plugin.part_meters(rgb, n, width, height, left, top, right, bottom, now, knobs, chosen(v),
+                                       readings[..get<u32>(v + READ).to_u64()])
+    }
+}
+@c_fn("oe3_view_tick")
+pub fn view_tick(v: u64, now: u64, area: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let c = card(get<u64>(v + OWNER))
+        if flag(c + HAS_METER_PAINT) { look_at_meters(v, now) }
+        if flag(c + HAS_TICK) { orng.native.Plugin.tick(now, area, 4) } else { 0 }
+    }
+}
+// Take the newest readings and have each meter painted that moved. One that
+// comes to rest or leaves it may look different at the same reading.
+priv fn look_at_meters(v: u64, now: u64)
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+    let u = get<u64>(v + OWNER)
+    let before = get<[f64; 32]>(v + READINGS_HERE)
+    let had = get<u32>(v + READ)
+    let n = meters_of(u, v + READINGS_HERE, now)
+    put<u32>(v + READ, n)
+    for i in n.to_u64()..32 { put<f64>(v + READINGS_HERE + 8*i, 0.0) }
+    let child = get<u64>(v + CHILD)
+    if child == 0 { return }
+    for i in 0..(if n > had { n } else { had }).to_u64() {
+        if n == had && get<f64>(v + READINGS_HERE + 8*i) == before[i] { continue }
+        let a = [0i32; 4]
+        if orng.native.Plugin.bounds(-1 - i.to_i32(), mut a) == 0 { orng.native.child_redraw(child); return }
+        orng.native.child_damage(child, a[0], a[1], a[2], a[3])
+    }
+}
+
+// The value as the host shows it, with its unit, or zero.
+priv fn spoken(v: u64, i: u64, x: f64) -> u64 needs { std.Unsafe, orng.native.Plugin } {
+    let to = v + WORDS
+    put<u16>(to, 0)
+    let value = [x]
+    if orng.native.Plugin.text(to, 128, mut value, 4*i.to_i32()) == 0 { return 0 }
+    let n = 0u64
+    while n < 127 && get<u16>(to + 2*n) != 0 { n += 1 }
+    if n == 0 { return 0 }
+    let unit = card(get<u64>(v + OWNER)) + CONTROLS + PARAM_BYTES*i + PARAM_UNIT
+    if get<u16>(unit) != 0 {
+        put<u16>(to + 2*n, 32)
+        n += 1
+        for j in 0..WORDS_ROOM - 129 {
+            let letter = get<u16>(unit + 2*j)
+            if letter == 0 { break }
+            put<u16>(to + 2*n, letter)
+            n += 1
+        }
+    }
+    put<u16>(to + 2*n, 0)
+    to
+}
+// For VoiceOver: what shows is what it says. A switch counts if the plug-in
+// says where in the window it is.
+@c_fn("oe3_view_knob")
+pub fn view_knob(v: u64, i: i32, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        let u = get<u64>(v + OWNER)
+        let c = card(u)
+        if i < 0 || i >= get<i32>(c + COUNT) { return -1 }
+        if !editable(u, i) { return 0 }
+        let area = [0i32; 4]
+        if get<u32>(c + HAS_PART) == 0 || orng.native.Plugin.bounds(i, mut area) == 0 {
+            if switch(u, i) { return 0 }
+            let .Some((w, h)) = default_size() else { return 0 }
+            area = [0, 0, w, h]
+        }
+        let values = shown_values(u, v)
+        put<orng.native.Knob>(to, orng.native.Knob {
+            title: c + CONTROLS + PARAM_BYTES*i.to_u64() + 4, value: values[i.to_u64()]
+            focused: if i == chosen(v) { 1 } else { 0 }, enabled: if get<u64>(u + HANDLER) != 0 { 1 } else { 0 }, area
+            words: if switch(u, i) { 0 } else { spoken(v, i.to_u64(), values[i.to_u64()]) }
+        })
+        if switch(u, i) { 2 } else { 1 }
+    }
+}
+// A helper's edit takes the same way as a key. 0 only moves the focus.
+@c_fn("oe3_view_adjust")
+pub fn view_adjust(v: u64, i: i32, event: i32, x: i32) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = get<u64>(v + OWNER)
+        if !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !editable(u, i) { return 0 }
+        if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || get<u64>(v + CHILD) == 0 || get<u64>(u + HANDLER) == 0 { return 0 }
+        if flag(v + CLOSED) || flag(v + ATTACHING) || flag(v + OPEN) || flag(u + CALLING) { return 0 }
+        if event != 0 && (event == TOGGLE) != switch(u, i) { return 0 }
+        let _ = view_hold(v)
+        if i != chosen(v) { move_to(u, v, i) }
+        let done = event == 0 || edit(v, own(event, x)) == DONE
+        let _ = view_drop(v)
+        if done { 1 } else { 0 }
+    }
+}
+@c_fn("oe3_view_turn")
+pub fn view_turn(v: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = get<u64>(v + OWNER)
+        if orng.native.Native.load_4(v + FATE, 5) == PARKED { reap(u) }
+        else if orng.native.Native.load_4(u + STALE, 5) != 0 { redraw(u) }
+    }
+}
+
+// IPlugView.
+@c_fn("oe3_view_query")
+pub fn view_query(v: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native } {
+        if out == 0 { return invalid() }
+        put<u64>(out, 0)
+        if std.os.target() is .Windows {
+            if matches(id, SCALE_ID) {
+                let _ = view_hold(v)
+                put<u64>(out, v + SCALE_FACE)
+                return OK
+            }
+        }
+        if !matches(id, UNKNOWN) && !matches(id, VIEW) { return no_interface() }
+        let _ = view_hold(v)
+        put<u64>(out, v)
+        OK
+    }
+}
+@c_fn("oe3_view_hold")
+pub fn view_hold_one(v: u64) -> u32 { provide { std.Unsafe, orng.native.Native } { view_hold(v) } }
+@c_fn("oe3_view_drop")
+pub fn view_drop_one(v: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } { view_drop(v) }
+}
+@c_fn("oe3_view_supports")
+pub fn view_supports(_v: u64, name: u64) -> i32 {
+    provide { std.Unsafe } { if platform_name(name) { OK } else { NO } }
+}
+priv fn platform_name(name: u64) -> bool needs { std.Unsafe } {
+    if std.os.target() is .Windows { return same_text(name, b"HWND\0") }
+    same_text(name, b"NSView\0")
+}
+/// A C string against a text that ends in zero. Reads no further than the host's zero.
+priv fn same_text(at: u64, text: [u8]) -> bool needs { std.Unsafe } {
+    if at == 0 { return false }
+    for i in 0..text.len() { if get<u8>(at + i) != text[i] { return false } }
+    true
+}
+fn extent(v: u64) -> Option<(i32, i32)> needs { std.Unsafe, orng.native.Plugin } {
+    let .Some((w, h)) = default_size() else { return .None }
+    let scale = get<f64>(v + SCALE_FACTOR)
+    let x = (w.to_f64()*scale + 0.5).floor().to_i32()
+    let y = (h.to_f64()*scale + 0.5).floor().to_i32()
+    if x < 1 || y < 1 || x > 4096 || y > 4096 { return .None }
+    .Some((x, y))
+}
+priv fn default_size() -> Option<(i32, i32)> needs { orng.native.Plugin } {
+    let size = [0i32, 0]
+    if orng.native.Plugin.editor_size(mut size) == 0 { return .None }
+    if size[0] <= 0 || size[1] <= 0 || size[0] > 4096 || size[1] > 4096 { return .None }
+    .Some((size[0], size[1]))
+}
+@c_fn("oe3_view_attach")
+pub fn view_attach(v: u64, parent: u64, name: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.MacMethods, orng.native.WinMethods, ViewTable } {
+        let u = get<u64>(v + OWNER)
+        if !on_ui(u) || parent == 0 || !platform_name(name) { return NO }
+        let .Some((w, h)) = default_size() else { return NO }
+        if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || flag(u + CALLING) { return NO }
+        if get<u64>(v + CHILD) != 0 || flag(v + ATTACHING) { return NO }
+        let class = get<u64>(card(u) + WINDOW)
+        let c = card(u)
+        let child = orng.native.child_open(class, w, h, get<f64>(v + SCALE_FACTOR), v, orng.native.Calls {
+            input: ViewTable.input().raw(), paint: ViewTable.paint().raw()
+            part: if flag(c + HAS_PART) { ViewTable.part().raw() } else { 0 }
+            tick: if flag(c + HAS_TICK) || flag(c + HAS_METER_PAINT) { ViewTable.tick().raw() } else { 0 }
+            knob: ViewTable.knob().raw(), adjust: ViewTable.adjust().raw()
+        })
+        if child == 0 { return NO }
+        put<u64>(v + CHILD, child)
+        put<u32>(v + READ, 0) // at rest until the first tick
+        let _ = view_hold(v)
+        mark(v + ATTACHING, true)
+        let placed = orng.native.child_place(child, parent)
+        mark(v + ATTACHING, false)
+        // Removed and terminate work in there too. Then the child has gone by now.
+        if placed { mark(v + CLOSED, false) } else { close_view(v) }
+        let _ = view_drop(v)
+        if placed { OK } else { NO }
+    }
+}
+@c_fn("oe3_view_remove")
+pub fn view_remove(v: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if !on_ui(get<u64>(v + OWNER)) { return NO }
+        let _ = view_hold(v)
+        close_view(v)
+        let _ = view_drop(v)
+        OK
+    }
+}
+@c_fn("oe3_view_wheel")
+pub fn view_wheel(_v: u64, _distance: f32) -> i32 { NO }
+@c_fn("oe3_view_key_down")
+pub fn view_key_down(v: u64, character: u16, code: i16, modifiers: i16) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let key = if code == 0 && character == 32 { 7 } else { code } // some hosts send Space as a letter
+        let back = key == 2 && modifiers == 1 // Shift-Tab
+        if !on_ui(get<u64>(v + OWNER)) || flag(v + CLOSED) || key <= 0 || (modifiers != 0 && !back) { return NO }
+        let e = Input {
+            time: orng.native.key_time(), modifiers: modifiers.to_u32()
+            ..if back { own(CHARACTER, 25) } else { own(key.to_i32(), 0) }
+        }
+        if edit_key(v, e, false) == DONE { OK } else { NO }
+    }
+}
+@c_fn("oe3_view_key_up")
+pub fn view_key_up(_v: u64, _character: u16, _key: i16, _modifiers: i16) -> i32 { NO }
+
+// ViewRect: left, top, right, bottom.
+@c_fn("oe3_view_size")
+pub fn view_size(v: u64, to: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        if to == 0 { return invalid() }
+        let .Some((w, h)) = extent(v) else { return NO }
+        put<[i32; 4]>(to, [0, 0, w, h])
+        OK
+    }
+}
+// The size is fixed. A host may still place the view anywhere in its window.
+priv fn fixed(v: u64, r: [i32; 4]) -> Option<[i32; 4]> needs { std.Unsafe, orng.native.Plugin } {
+    let .Some((w, h)) = extent(v) else { return .None }
+    if r[0] > 0x7fffffff - w || r[1] > 0x7fffffff - h { return .None }
+    .Some([r[0], r[1], r[0] + w, r[1] + h])
+}
+@c_fn("oe3_view_constrain")
+pub fn view_constrain(v: u64, rect: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Plugin } {
+        if rect == 0 { return invalid() }
+        let .Some(r) = fixed(v, get<[i32; 4]>(rect)) else { return NO }
+        put<[i32; 4]>(rect, r)
+        OK
+    }
+}
+@c_fn("oe3_view_resize")
+pub fn view_resize(v: u64, rect: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if rect == 0 { return invalid() }
+        let wanted = get<[i32; 4]>(rect)
+        if !(fixed(v, wanted) is .Some(r) && r == wanted) { return NO }
+        if std.os.target() is .Windows {
+            if !on_ui(get<u64>(v + OWNER)) { return NO }
+            let child = get<u64>(v + CHILD)
+            if child != 0 {
+                let _ = view_hold(v)
+                let moved = orng.native.child_scale(child, get<f64>(v + SCALE_FACTOR))
+                let _ = view_drop(v)
+                if !moved { return NO }
+            }
+        }
+        OK
+    }
+}
+@c_fn("oe3_view_can_resize")
+pub fn view_can_resize(_v: u64) -> i32 { NO }
+@c_fn("oe3_view_focus")
+pub fn view_focus(v: u64, on: u8) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if !on_ui(get<u64>(v + OWNER)) { return NO }
+        if on == 0 { cancel(v) }
+        OK
+    }
+}
+@c_fn("oe3_view_frame")
+pub fn view_frame(v: u64, frame: u64) -> i32 { provide { std.Unsafe, orng.native.Native } { set_frame(v, frame) } }
+
+// Paint once off screen. A host opens an empty window for a view that cannot
+// show itself. Without a view it shows its own controls.
+priv fn paintable(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let knobs = get<i32>(card(u) + KNOBS)
+    if if many(u) { !editable(u, first_knob(u)) } else { knobs != 1 } { return false }
+    let .Some((w, h)) = default_size() else { return false }
+    let n = w.to_u64()*h.to_u64()
+    let rgb = orng.native.Native.calloc(n, 4)
+    if rgb == 0 { return false }
+    defer orng.native.Native.free(rgb)
+    picture(u, 0, rgb, w.to_u32(), h.to_u32()) != 0
+}
+/// The host asks for the editor. Zero: it shows its own controls.
+fn open_view(u: u64, name: u64) -> u64
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, orng.native.WinMethods, Win, ViewTable } {
+    if get<u32>(card(u) + HAS_EDITOR) == 0 { return 0 }
+    claim_ui(u)
+    if !on_ui(u) || !same_text(name, b"editor\0") { return 0 }
+    reap(u)
+    if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != 0 || flag(u + CALLING) || !paintable(u) { return 0 }
+    let v = orng.native.Native.calloc(1, PANEL_BYTES)
+    if v == 0 { return 0 }
+    let wake = orng.native.turn_new(ViewTable.turn().raw(), v)
+    if wake == 0 { orng.native.Native.free(v); return 0 }
+    // A host can make two editors at once on different threads.
+    view_table(v)
+    put<u64>(v, v + METHODS)
+    put<f64>(v + SCALE_FACTOR, 1.0)
+    if std.os.target() is .Windows { scale_table(v) }
+    put<u32>(v + HOLDERS, 1)
+    put<u64>(v + WAKE, wake)
+    put<u64>(v + OWNER, u)
+    put<i32>(v + ACTIVE, first_knob(u))
+    let _ = unit_hold(u)
+    orng.native.Native.store_8(u + PANEL, v, 5)
+    v
+}

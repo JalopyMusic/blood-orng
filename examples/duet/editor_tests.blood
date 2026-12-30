@@ -1,0 +1,103 @@
+namespace duet
+
+test "a press picks the knob under it and nothing beside them" {
+    assert focus(-1, 124, 112, 1) == 0 && focus(-1, 316, 112, 0) == 1
+    assert focus(-1, 124, 40, 1) == 0 && focus(-1, 316, 190, 0) == 1
+    assert focus(-1, 220, 203, 0) == 2 && focus(-1, 220, 225, 1) == 2
+    for miss in [(220i32, 112i32), (124, 217), (197, 203), (220, 232), (0, 0), (std.i32.MIN, std.i32.MAX)] {
+        assert focus(-1, miss.0, miss.1, 0) == -1
+    }
+}
+
+test "keys stay with the active knob until Tab" {
+    for now in [0i32, 1, 2] { assert focus(13, 0, 0, now) == now && focus(-6, 97, 0, now) == now }
+    assert focus(-6, 9, 0, 0) == 1 && focus(-6, 9, 0, 1) == 2 && focus(-6, 9, 0, 2) == -1
+    assert focus(-6, 25, 0, 2) == 1 && focus(-6, 25, 0, 1) == 0 && focus(-6, 25, 0, 0) == -1
+}
+
+test "each knob is painted from its own value, at one and two pixels per point" {
+    for scale in [1u64, 2] {
+        let w = 440 * scale
+        let h = 268 * scale
+        let base: Vec<u32> = [0u32 for _ in 0..w*h]
+        assert paint(mut base[..], w.to_u32(), h.to_u32(), [0.3, 0.6, 0.0, 0.0], 0) == 1
+        // Left, Right, Bypass, focus: pixels changed on the left and right half.
+        let sides = [0u64; 8]
+        for change in 0..4 {
+            let values = [0.3f64, 0.6, 0.0, 0.0]
+            if change == 0 { values[0] = 0.7 }
+            if change == 1 { values[1] = 0.2 }
+            if change == 2 { values[3] = 1.0 }
+            let next: Vec<u32> = [0u32 for _ in 0..w*h]
+            assert paint(mut next[..], w.to_u32(), h.to_u32(), values, if change == 3 { 1 } else { 0 }) == 1
+            for i in 0..w*h {
+                if next[i] == base[i] { continue }
+                let at = change*2 + (if i % w < w/2 { 0 } else { 1 })
+                sides[at] = sides[at] + 1
+            }
+        }
+        assert sides[0] > 500 && sides[1] == 0
+        assert sides[2] == 0 && sides[3] > 500
+        assert sides[4] > 5000 && sides[5] > 5000
+        assert sides[6] > 50 && sides[7] > 50
+    }
+}
+
+test "every value gets a picture and a wrong buffer or value gets none" {
+    let rgb: Vec<u32> = [7u32 for _ in 0..110*67]
+    for tenth in 0..1001 {
+        assert paint(mut rgb[..], 110, 67, [tenth.to_f64()/1000.0, 1.0 - tenth.to_f64()/1000.0, 0.0, 0.0], 0) == 1
+    }
+    let small = [7u32; 80]
+    assert paint(mut small, 8, 11, [0.5, 0.5, 0.0, 0.0], 0) == 0
+    assert paint(mut small, 0, 0, [0.5, 0.5, 0.0, 0.0], 0) == 0
+    assert paint(mut small, 8, 10, [0.5, 2.0, 0.0, 0.0], 0) == 0
+    assert paint(mut small, 8, 10, [std.f64.NAN, 0.5, 0.0, 0.0], 0) == 0
+    assert paint(mut small, 8, 10, [0.5, 0.5, 0.0], 0) == 0
+    assert small == [7u32; 80]
+}
+
+test "a partial repaint crossing lettering matches a full one and stops at its edges" {
+    let rgb: Vec<u32> = [0xffffffffu32 for _ in 0..440*268]
+    let expected: Vec<u32> = [0u32 for _ in 0..440*268]
+    let v = [0.424f64, 0.73, 1.0, 0.0]
+    assert paint(mut expected[..], 440, 268, v, 1) == 1
+    assert paint_region(mut rgb[..], 440, 268, 127, 105, 321, 241, 55, v, 1) == 1
+    for i in 0..440*268 {
+        let inside = i%440 >= 127 && i%440 < 321 && i/440 >= 105 && i/440 < 241
+        assert rgb[i] == (if inside { expected[i] } else { 0xffffffff })
+    }
+    assert paint_region(mut rgb[..], 440, 268, 0, 0, 441, 268, 60, v, 1) == 0
+}
+
+test "what a control changes in the picture lies inside its bounds" {
+    for scale in [1u64, 2] {
+        let w = 440 * scale
+        let h = 268 * scale
+        for index in 0i32..3 {
+            let area = [0i32; 4]
+            assert bounds(index, mut area) == 1
+            // Its value from one end to the other, then the focus coming to it.
+            for by_focus in [false, true] {
+                let before = [0.0f64, 0.0, 0.0, 0.0]
+                let after = before
+                if !by_focus { after[index.to_u64()] = 1.0 }
+                let a: Vec<u32> = [0u32 for _ in 0..w*h]
+                let b: Vec<u32> = [0u32 for _ in 0..w*h]
+                assert paint(mut a[..], w.to_u32(), h.to_u32(), before, -1) == 1
+                assert paint(mut b[..], w.to_u32(), h.to_u32(), after, if by_focus { index } else { -1 }) == 1
+                let changed = 0u64
+                for i in 0..w*h {
+                    if a[i] == b[i] { continue }
+                    changed = changed + 1
+                    let x = (i % w / scale).to_i32()
+                    let y = (i / w / scale).to_i32()
+                    assert x >= area[0] && x < area[2] && y >= area[1] && y < area[3]
+                }
+                assert changed > 30
+            }
+        }
+    }
+    let area = [0i32; 4]
+    assert bounds(3, mut area) == 0 && bounds(-1, mut area) == 0
+}

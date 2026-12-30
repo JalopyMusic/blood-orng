@@ -1,0 +1,135 @@
+namespace duet
+
+// Two glazed knobs and a wooden switch on a sheet of paper. Change this file to restyle the editor
+// without touching input. Fills a top-down 0xRRGGBB buffer in backing pixels.
+const INK: u32 = 0x2d2a33
+const PAPER: u32 = 0xf1e8d6
+const RUST: u32 = 0xb8482c
+const TEAL: u32 = 0x24686d
+
+@derive(Copy)
+struct Clip { l: u64, t: u64, r: u64, b: u64 }
+
+fn draw(mut rgb: [u32], w: u64, h: u64, clip: Clip, values: [f64], focus: i32) -> bool {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || rgb.len() != w*h || values.len() != 4 { return false }
+    if clip.l >= clip.r || clip.t >= clip.b || clip.r > w || clip.b > h { return false }
+    for v in values { if !(v >= 0.0 && v <= 1.0) { return false } }
+    let step_x = WIDTH.to_f64() / w.to_f64()
+    let step_y = HEIGHT.to_f64() / h.to_f64()
+    let pixel = step_x.max(step_y)
+    // Bypassed, the glaze loses its color but the knobs still turn.
+    let resting = values[3] >= 0.5
+    let left = knob(values[0], RUST, resting)
+    let right = knob(values[1], TEAL, resting)
+    for row in clip.t..clip.b {
+        let y = (row.to_f64() + 0.5) * step_y
+        for column in clip.l..clip.r {
+            let x = (column.to_f64() + 0.5) * step_x
+            let sheet = paper(x, y)
+            let half = x < WIDTH.to_f64() / 2.0
+            rgb[row*w + column] = if half {
+                shade(left, sheet, x - LEFT_X, y - KNOB_Y, pixel)
+            } else {
+                shade(right, sheet, x - RIGHT_X, y - KNOB_Y, pixel)
+            }
+        }
+    }
+    caption(mut rgb, w, h, clip, LEFT_X, b"LEFT", values[0], left.glaze, focus == 0)
+    caption(mut rgb, w, h, clip, RIGHT_X, b"RIGHT", values[1], right.glaze, focus == 1)
+    swap(mut rgb, w, h, clip, values[2] >= 0.5, if resting { 0x9a938a } else { TEAL }, focus == 2)
+    true
+}
+
+// A peg in a slot. Right is on.
+fn swap(mut rgb: [u32], w: u64, h: u64, clip: Clip, on: bool, color: u32, active: bool) {
+    let peg = SWAP_X + if on { 9.0 } else { -9.0 }
+    let groove = if on { mix(color, PAPER, 0.25) } else { mix(INK, PAPER, 0.62) }
+    line(mut rgb, w, h, clip, [SWAP_X - 9.0, SWAP_Y], [SWAP_X + 9.0, SWAP_Y], 9.0, groove)
+    line(mut rgb, w, h, clip, [peg + 0.8, SWAP_Y + 1.4], [peg + 0.8, SWAP_Y + 1.4], 7.0, mix(groove, INK, 0.4))
+    line(mut rgb, w, h, clip, [peg, SWAP_Y], [peg, SWAP_Y], 6.6, 0xfbf0dc)
+    label(mut rgb, w, h, clip, SWAP_X, b"SWAP", color, active)
+}
+
+// turn is clockwise from noon in radians. The tip is a unit vector.
+@derive(Copy)
+struct Knob { value: f64, glaze: u32, tip_x: f64, tip_y: f64 }
+
+fn knob(value: f64, color: u32, resting: bool) -> Knob {
+    let turn = (value*270.0 - 135.0) * std.f64.PI / 180.0
+    let glaze = if resting { mix(color, 0x9a938a, 0.82) } else { color }
+    Knob { value, glaze, tip_x: turn.sin(), tip_y: -turn.cos() }
+}
+
+// Laid paper: short level fibers, each a little lighter or darker than the
+// next, and the light from above.
+fn paper(x: f64, y: f64) -> u32 {
+    let row = (y * 1.25).to_u64()
+    let fiber = (x / 6.0 + (row * 5 % 7).to_f64() / 7.0).to_u64()
+    let mark = (row * 7919 + fiber * 104729) % 1009 * 31 % 101
+    let tone = 0.03 + 0.05*(mark.to_f64() / 100.0) + 0.05*(y / HEIGHT.to_f64())
+    mix(PAPER, 0xb39a72, tone)
+}
+
+// Points from the center of the knob. Each shape is a signed distance,
+// negative inside, so its edge stays smooth at any backing scale.
+fn shade(k: Knob, sheet: u32, x: f64, y: f64, pixel: f64) -> u32 {
+    if x*x + y*y > 8100.0 { return sheet }
+    let r = std.f64.hypot(x, y)
+    let ink = sheet
+    // The shadow falls down and to the right and fades out.
+    let away = std.f64.hypot(x - 5.0, y - 9.0) - 40.0
+    let soft = (1.0 - (away / 17.0)).max(0.0).min(1.0)
+    ink = mix(ink, 0x5a4630, 0.42 * soft * soft)
+    if r > 53.0 { return dots(k, ink, x, y, r, pixel) }
+    // Thrown by hand: the rim is a third of a point out of round.
+    let rim = r - 45.0 - 0.35*(3.0*std.f64.atan2(x, -y) + k.tip_x).sin()
+    if rim > pixel { return ink }
+    let low = mix(k.glaze, 0x17131a, 0.42)
+    let high = mix(k.glaze, 0xffe9cf, 0.30)
+    let body = mix(high, low, ((x*0.45 + y*0.9 + 42.0) / 88.0).max(0.0).min(1.0))
+    // A darker foot, a thin lip where the glaze broke, and a shallow dish.
+    let dish = cover(r - 35.0, 3.0)
+    body = mix(body, mix(low, high, ((x*0.45 + y*0.9 + 34.0) / 70.0).max(0.0).min(1.0)), 0.55*dish)
+    body = mix(body, 0xf6dfbd, 0.42 * cover((r - 40.5).abs() - 0.5, 1.6) * (0.75 - y/80.0).max(0.0).min(1.0))
+    ink = mix(ink, body, cover(rim, pixel))
+    // A window's light on the glaze.
+    let gleam = std.f64.hypot((x + 17.0)*0.75 + (y + 24.0)*0.45, (y + 24.0)*1.5 - (x + 17.0)*0.8) - 7.0
+    ink = mix(ink, 0xfff6e6, 0.34 * cover(gleam, 5.0))
+    // The mark is a notch filled with slip.
+    let along = (x*k.tip_x + y*k.tip_y).max(20.0).min(38.0)
+    let notch = std.f64.hypot(x - along*k.tip_x, y - along*k.tip_y)
+    ink = mix(ink, low, 0.8 * cover(notch - 3.6, 1.4))
+    mix(ink, 0xfbf0dc, cover(notch - 2.3, pixel))
+}
+
+// Twenty-one dabs of ink that grow with the gain. Those behind the hand are
+// filled in and the last one fills as the hand comes to it.
+fn dots(k: Knob, under: u32, x: f64, y: f64, r: f64, pixel: f64) -> u32 {
+    // At noon the gain is one. A short stroke says where that is.
+    if r > 73.0 {
+        let noon = std.f64.hypot(x - 0.4, y + 79.0 - (y + 79.0).max(-3.0).min(3.0)) - 0.9
+        return mix(under, INK, 0.7 * cover(noon, pixel))
+    }
+    if r < 59.0 { return under }
+    let gap = 13.5 * std.f64.PI / 180.0
+    let n = (std.f64.atan2(x, -y) / gap).round().max(-10.0).min(10.0)
+    let at = n * gap
+    let size = 1.5 + 0.17*(n + 10.0) + 0.18*(n*2.3).sin()
+    let d = std.f64.hypot(x - 66.0*at.sin(), y + 66.0*at.cos()) - size
+    let filled = (k.value*20.0 - (n + 10.0) + 1.0).max(0.0).min(1.0)
+    let faint = mix(under, INK, 0.20 * cover(d, pixel))
+    mix(faint, k.glaze, filled * cover(d, pixel))
+}
+
+fn cover(distance: f64, pixel: f64) -> f64 { (0.5 - distance/pixel).max(0.0).min(1.0) }
+
+// Red and blue go together in one word, green in another.
+fn mix(from: u32, to: u32, amount: f64) -> u32 {
+    if amount <= 0.0 { return from }
+    if amount >= 1.0 { return to }
+    let b = (amount * 256.0).round().to_u32()
+    let a = 256 - b
+    let red_blue = ((from & 0xff00ff)*a + (to & 0xff00ff)*b + 0x800080) >> 8
+    let green = ((from & 0x00ff00)*a + (to & 0x00ff00)*b + 0x008000) >> 8
+    (red_blue & 0xff00ff) | (green & 0x00ff00)
+}

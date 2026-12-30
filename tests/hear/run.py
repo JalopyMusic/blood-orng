@@ -23,7 +23,7 @@ CASES = {
 
 # A knob that says -18 dB has to tell the host -18 as well.
 KNOB = ('orng.vst3.control(100, "Left", 0.5)', 'orng.vst3.knob(100, "Left", -60.0, 0.0, -18.0, "dB", 1)')
-PERCENT = ("return asked(id,v,2);", "(void)id;return v*100;")
+PERCENT = ("{ asked(card(unit(this)), id, v, 2) }", "{ let _ = asked(card(unit(this)), id, v, 2); v*100.0 }")
 UNITS = {"units": ([KNOB], ""), "units broken": ([KNOB, PERCENT], "A knob shows one number and tells the host another.")}
 
 def copy(name, folder):
@@ -45,7 +45,7 @@ def units(name, folder):
     edits, words = UNITS[name]
     kit = copy(name, folder)
     for old, new in edits:
-        swap(kit / ("starter/main.blood" if (old, new) == KNOB else "pkg/vst3/edge/export.c"), old, new)
+        swap(kit / ("starter/main.blood" if (old, new) == KNOB else "pkg/vst3/edge/controller.blood"), old, new)
     code, log = run(kit, "sh", "build.sh")
     if (code == 0) != (words == "") or words not in log:
         return f"{name}: exit {code}\n{log[-1500:]}"

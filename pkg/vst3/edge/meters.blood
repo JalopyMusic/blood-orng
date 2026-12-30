@@ -1,0 +1,88 @@
+namespace orng.vst3edge
+
+// What the sound shows its window: up to 32 numbers after each block, for
+// needles and lamps. The sound thread writes, the window looks when it paints,
+// and neither waits for the other. The window sees the newest block only, so a
+// plug-in keeps its peaks and how they fall in its own state.
+//
+// They are in memory of their own that both halves hold, so either may go
+// first. The controller asks for it over their connection. Without one, or in
+// a host that puts the halves in two processes, there are no readings and the
+// needles rest.
+priv const HOLDERS_OF: u64 = 0
+priv const SEEN: u64 = 8         // the window's: the last block it saw, and when that was new
+priv const SEEN_AT: u64 = 16
+priv const BLOCKS: u64 = 24      // the sound's: how many blocks so far
+priv const BOX: u64 = 32         // slots of: that number, the readings, and how many first in the counts
+priv const MOST: u64 = 32
+priv const QUIET_NS: u64 = 500000000 // some hosts stop without a word
+
+fn new_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let m = orng.native.Native.calloc(1, BOX + orng.native.MAILBOX_BYTES)
+    if m == 0 { return } // then there are none
+    put<u32>(m + HOLDERS_OF, 1)
+    orng.native.mailbox_start(m + BOX)
+    put<u64>(u + METERS, m)
+}
+fn meters_hold(m: u64) -> u64 needs { orng.native.Native } {
+    if m != 0 { let _ = orng.native.Native.add_4(m + HOLDERS_OF, 1, 5) }
+    m
+}
+fn meters_let_go(m: u64) needs { orng.native.Native } {
+    if m != 0 && orng.native.Native.sub_4(m + HOLDERS_OF, 1, 5) == 1 { orng.native.Native.free(m) }
+}
+fn drop_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let m = get<u64>(u + METERS)
+    put<u64>(u + METERS, 0)
+    meters_let_go(m)
+}
+
+// The sound thread, or whoever stops it.
+priv fn show_meters(m: u64, from: u64, n: u64) needs { std.Unsafe, orng.native.Native } {
+    let to = orng.native.mailbox_draft(m + BOX)
+    let block = get<u64>(m + BLOCKS) + 1
+    put<u64>(m + BLOCKS, block)
+    put<u64>(to, block)
+    for i in 0..n {
+        let x = get<f64>(from + 8*i)
+        put<f64>(to + 8 + 8*i, if x.is_finite() { x } else { 0.0 })
+    }
+    put<u64>(to + orng.native.MAILBOX_NEWS, n)
+    orng.native.mailbox_send(m + BOX)
+}
+fn read_meters(u: u64, state: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let m = get<u64>(u + METERS)
+    if m == 0 { return }
+    let room = u + READINGS
+    let _ = orng.native.Native.fill(room, 0, 8*MOST)
+    let memory = if get<u32>(card(u) + HAS_MEMORY) != 0 { get<u64>(u + MEMORY) } else { 0 }
+    let n = orng.native.Plugin.meters(memory, state, PRIVATE_WORDS + 1, room, MOST)
+    show_meters(m, room, if n >= 0 && n <= MOST.to_i32() { n.to_u64() } else { 0 })
+}
+fn rest_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let m = get<u64>(u + METERS)
+    if m != 0 && get<u32>(u + IS_CONTROLLER) == 0 { show_meters(m, 0, 0) }
+}
+
+/// The window's side: the newest readings to the address `to`, 32 f64, and how
+/// many they are. None means at rest. Main thread, the controller's unit.
+fn meters_of(u: u64, to: u64, now: u64) -> u32 needs { std.Unsafe, orng.native.Native } {
+    if get<u32>(card(u) + HAS_METERS) == 0 { return 0 }
+    let m = get<u64>(u + METERS)
+    if m == 0 {
+        if now < get<u64>(u + ASK_AGAIN) { return 0 }
+        put<u64>(u + ASK_AGAIN, now + QUIET_NS)
+        m = ask_meters(u)
+        if m == 0 { return 0 }
+        put<u64>(u + METERS, m)
+    }
+    let from = orng.native.mailbox_latest(m + BOX)
+    let block = get<u64>(from)
+    if block != get<u64>(m + SEEN) {
+        put<u64>(m + SEEN, block)
+        put<u64>(m + SEEN_AT, now)
+    } else if now > get<u64>(m + SEEN_AT) + QUIET_NS { return 0 }
+    let n = get<u64>(from + orng.native.MAILBOX_NEWS)
+    let _ = orng.native.Native.copy(to, from + 8, 8*n)
+    n.to_u32()
+}

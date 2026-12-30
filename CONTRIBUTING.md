@@ -31,7 +31,7 @@ Open an issue first and describe the plug-in you are trying to make. [ROADMAP.md
 
 ## The code
 
-- New code is Blood. Shell and Python are for tools. C is only for the thin edge where a host calls us.
+- New code is Blood. Shell and Python are for tools. C is for tests, and for what Blood cannot do yet. Give the reason in tests/native/reasons.txt.
 - Nothing may allocate, lock or do I/O while a block is processed.
 - A fix comes with a test that fails without it.
 - Send only work you may give away. Do not copy from GPL code or from an SDK with other terms. Name a paper or measurement if your code rests on one.

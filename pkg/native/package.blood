@@ -1,0 +1,38 @@
+Package {
+    name: "orng.native"
+    version: "0.1.2"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "calloc", "free", "memcpy", "memset", "__atomic_*", "pthread_main_np", "pthread_mutex_*",
+            "pthread_self", "sched_yield", "dlsym", "orng_*", "@indirect",
+            "onw_*", "objc_*", "class_*", "ivar_getOffset", "object_getClass", "sel_registerName", "CF*", "CG*", "clock_gettime_nsec_np",
+            "NSView", "NSNotificationCenter", "NSGraphicsContext", "NSApp", "NSWindowDidResignKeyNotification",
+            "kCGColorSpaceSRGB", "kCFRunLoopCommonModes", "alloc", "initWithFrame:", "retain", "release",
+            "isKindOfClass:", "bounds", "window", "superview", "addSubview:", "removeFromSuperview", "setNeedsDisplay:",
+            "convertPoint:fromView:", "convertSizeToBacking:", "locationInWindow", "modifierFlags",
+            "charactersIgnoringModifiers", "length", "characterAtIndex:", "timestamp", "type", "currentEvent", "object",
+            "defaultCenter", "addObserver:selector:name:object:", "removeObserver:", "currentContext", "CGContext",
+            "keyDown:", "resignFirstResponder",
+            "NSAccessibilityElement", "NSMutableArray", "NSString", "NSNumber", "NSTimer", "NSRunLoop", "NSEvent",
+            "init", "respondsToSelector:", "setNeedsDisplayInRect:", "isHiddenOrHasHiddenAncestor", "viewWillMoveToWindow:", "getRectsBeingDrawn:count:",
+            "performSelector:withObject:afterDelay:", "convertRect:toView:", "convertRectToScreen:", "firstResponder",
+            "makeFirstResponder:", "viewDidChangeBackingProperties", "accessibilityHitTest:",
+            "accessibilityFocusedUIElement", "displayLinkWithTarget:selector:", "addToRunLoop:forMode:",
+            "timerWithTimeInterval:target:selector:userInfo:repeats:", "mainRunLoop", "addTimer:forMode:",
+            "invalidate", "addObject:", "count", "objectAtIndex:", "stringWithCharacters:length:",
+            "stringWithUTF8String:", "numberWithDouble:", "doubleValue", "setAccessibilityElement:",
+            "setAccessibilityRole:", "setAccessibilityLabel:", "setAccessibilityParent:", "setAccessibilityChildren:",
+            "setAccessibilityMinValue:", "setAccessibilityMaxValue:", "NSRunLoopCommonModes",
+            "NSAccessibilitySliderRole", "NSAccessibilityCheckBoxRole", "NSAccessibilityGroupRole", "NSAccessibilityValueChangedNotification",
+            "NSAccessibilityFocusedUIElementChangedNotification", "NSAccessibilityPostNotification", "ons_*", "onx_*",
+            "CreateWindowExW", "DestroyWindow", "SetWindowSubclass", "RemoveWindowSubclass",
+            "DefSubclassProc", "ShowWindow", "SetWindowPos", "IsWindowVisible",
+            "GetWindowThreadProcessId", "GetCurrentThreadId", "PostMessageW", "InvalidateRect",
+            "BeginPaint", "EndPaint", "SetDIBitsToDevice",
+            "SetCapture", "GetCapture", "ReleaseCapture", "SetFocus",
+            "GetKeyState", "GetMessageTime", "SetTimer", "GetTickCount64"
+        ]
+        windows: Link { libs: ["user32", "gdi32", "comctl32"], c_sources: ["windows.c"] }
+    }
+}

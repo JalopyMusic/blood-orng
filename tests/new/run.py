@@ -1,7 +1,7 @@
 """python3 tests/new/run.py   Makes one project from each base new.py offers and builds it, as a beginner does.
 In a temporary folder, because new.py makes no project inside the kit.
 The kit's own build cannot show that new.py forgot a file."""
-import hashlib, pathlib, subprocess, sys, tempfile
+import hashlib, pathlib, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 # Windows can hold a file a moment longer. Python 3.9 on a Mac does not know the option yet.
@@ -10,6 +10,13 @@ room = tempfile.TemporaryDirectory(prefix="orng-new-", **late)
 folder = pathlib.Path(room.name).resolve()
 # With .\, because windows.py keeps Windows from finding programs in the current folder by name alone.
 build = ["cmd.exe", "/c", ".\\build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
+# A music program lists plug-ins by company. The name of the kit's maker must not be left in somebody else's.
+def named(project, name):
+    inside = project / "build" / (name + ".vst3") / "Contents"
+    code = [inside / "Resources/engine.dll"] if sys.platform == "win32" else inside.glob(f"*/{name}*")
+    program = b"".join(p.read_bytes() for p in code)
+    return b"Example Audio" in program and b"Jalopy Music" not in program
+
 # The sound test in a new project belongs to the starter. The echo brings other sound.
 for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], [])):
     project = folder / name
@@ -19,6 +26,7 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
         sys.exit(f"A new project does not build: new.py {' '.join(more)}")
     if not (project / "build" / (name + ".vst3")).is_dir():
         sys.exit(f"{name}.vst3 is missing after a build that said yes.")
+    if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company.")
 print("New projects build, save and reopen.")
 
 # After a change of the sound, --build-only builds it and leaves the checked plug-in alone, and the sound test notices.
@@ -34,8 +42,12 @@ main.write_text(text.replace("(f.left + f.right) * 0.5", "(f.left + f.right) * 0
 if subprocess.run([*build, "--build-only"], cwd=project).returncode: sys.exit("The quick build failed.")
 if sums(project / "build/fold.vst3") != checked: sys.exit("The quick build changed the checked plug-in.")
 preview = sums(project / "build/preview/fold.vst3")
-if any(preview.get(p) == h for p, h in checked.items() if p.endswith(("fold.so", "engine.dll", "engine.dylib"))):
-    sys.exit("The quick build did not build the change.")
+# The program that checked the first build now has to hear another sound in the quick one.
+judge = next(p for p in (project / "build").glob("run.*/recall*") if p.name in ("recall", "recall.exe"))
+done = subprocess.run([judge, "sound", project / "build/preview/fold.vst3", judge.parent / "settings.bin"],
+                      capture_output=True, text=True, encoding="utf-8", errors="replace")
+if not done.returncode or "Mix at 25% changed at sample 0" not in done.stdout + done.stderr:
+    sys.exit(f"The quick build did not build the change, exit {done.returncode}.")
 mark = "Contents/Resources/NOT-CHECKED.txt"
 if mark not in preview or mark in checked: sys.exit("The quick build has to carry NOT-CHECKED.txt, the checked one must not.")
 if sys.platform == "darwin":
@@ -44,3 +56,27 @@ done = subprocess.run([*build, "--test"], cwd=project, capture_output=True, text
 if not done.returncode or "Mix at 25% changed at sample 0" not in done.stdout + done.stderr:
     sys.exit(f"The sound test missed the change, exit {done.returncode}.")
 print("The quick build leaves the checked plug-in alone.")
+
+# What README says about a project from an earlier kit: a new project, and the old starter and check folders in it.
+git = ["git", "-C", str(root)]
+found = subprocess.run([*git, "describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^"], capture_output=True, text=True)
+if found.returncode:
+    print("Not run, because this copy of the kit has no earlier release in it: moving an old project.")
+    sys.exit()
+release = found.stdout.strip()
+old, project = folder / "old", folder / "moved"
+old.mkdir()
+packed = subprocess.run([*git, "archive", release], stdout=subprocess.PIPE, check=True).stdout
+subprocess.run(["tar", "-xf", "-", "-C", old], input=packed, check=True)
+names = ["My Moved", "Example Audio", "com.example.moved"]
+before = folder / "before" / "moved"
+before.parent.mkdir()
+subprocess.run([sys.executable, "-I", old / "new.py", before, *names], check=True)
+subprocess.run([sys.executable, "-I", root / "new.py", project, *names], check=True)
+for part in ("starter", "check"):
+    shutil.rmtree(project / part)
+    shutil.copytree(before / part, project / part)
+if subprocess.run([*build, "--test"], cwd=project).returncode:
+    sys.exit(f"A project from {release} does not build after the move README describes.")
+if not named(project, "moved"): sys.exit("The moved project does not carry the name of its company.")
+print(f"A project from {release} moves to this kit.")
