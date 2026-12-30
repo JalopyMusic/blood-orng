@@ -185,6 +185,11 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
             }
         }
     }
+    if FAULT == 21 || FAULT == 22 {
+        // For the tests: a pause in which a host can load a state and send a
+        // change after it. 22 only pauses, no fault.
+        for _ in 0..200u64 { let _ = orng.native.Native.give_way() }
+    }
     let h = orng.native.Native.load_8(u + HEAD, ORDER)
     while h != orng.native.Native.load_8(u + TAIL, ORDER) {
         let m = g64(u + RING) + MESSAGE_BYTES * (h % RING_SLOTS)
@@ -195,6 +200,11 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         } else if g32(m + 4) == MIDI {
             key_message(u, at, gf(m + 24), gf(m + 32), g32(m + 8).to_u64() % 16)
         } else if h >= g64(u + DROP_EDITS) || FAULT == 8 { // planted 8: a waiting change lands on a later preset
+            // A preset this block does not have yet: the change may have been
+            // sent after it. Taken now, the preset would land on top of it in
+            // the next block and the change would be lost. It waits for that
+            // block, and so does what is behind it. Planted 21: it does not wait.
+            if orng.native.Native.load_8(u + RECALL, ORDER) != g64(u + RECALLED) && FAULT != 21 { break }
             queue_event(u, g32(m + 8).to_f64(), g32(m + 4).to_f64(), at, gf(m + 24), gf(m + 32), g32(m + 40).to_f64())
         }
         orng.native.Native.store_4(m, 0, ORDER)

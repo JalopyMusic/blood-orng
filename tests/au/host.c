@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -892,6 +893,57 @@ static void *race_keys(void *context) {
     }
     return NULL;
 }
+// A host loads a state and right after it sends a change with a place inside
+// the block, while blocks run. The change came later, so it has to hold.
+typedef struct { Rig *r; atomic_bool stop; atomic_long blocks; } Running;
+static void *keep_rendering(void *context) {
+    Running *t = context;
+    float l[64], r[64];
+    while (!atomic_load(&t->stop)) {
+        rig_render(t->r, l, r, 64);
+        atomic_fetch_add(&t->blocks, 1);
+    }
+    return NULL;
+}
+static void test_change_after_load(void) {
+    if (!continuous_count) { printf("  not run: this plug-in has only switches, and the check changes a knob\n"); return; }
+    Running t = {.r = rig_new(48000, 2, 512)};
+    Rig *r = t.r;
+    AudioUnitParameterID id = continuous[0];
+    float l[64], q[64], want = part(id, 50);
+    r->feed = NULL;
+    r->steady = 0.25f;
+    CFDictionaryRef song[2];
+    for (int s = 0; s < 2; s++) {
+        set(r, id, part(id, s ? 90 : 20), 0);
+        rig_render(r, l, q, 64);
+        song[s] = class_info(r->u);
+    }
+    CHECK(song[0] && song[1], "no state to load");
+    if (!song[0] || !song[1]) return;
+    pthread_t thread;
+    pthread_create(&thread, NULL, keep_rendering, &t);
+    long tries = 0, lost = 0, refused = 0;
+    // A second, and on a slow or busy machine longer: until there were enough tries.
+    CFAbsoluteTime begun = CFAbsoluteTimeGetCurrent();
+    for (double spent = 0; spent < 1 || (tries - refused < 500 && spent < 120); tries++) {
+        set_class_info(r->u, song[tries % 2]);
+        if (set(r, id, want, 5)) refused++; // the queue is full: nothing was promised
+        else {
+            long b = atomic_load(&t.blocks);
+            while (atomic_load(&t.blocks) < b + 4) sched_yield();
+            if (fabsf(get(r, id) - want) > 1e-4f * fabsf(want) + 1e-6f) lost++;
+        }
+        spent = CFAbsoluteTimeGetCurrent() - begun;
+    }
+    atomic_store(&t.stop, true);
+    pthread_join(thread, NULL);
+    CHECK(tries - refused >= 500, "only %ld tries in two minutes, %ld refused: too few to say anything", tries - refused, refused);
+    CHECK(!lost, "%ld of %ld times a change sent right after a load was lost: the loaded state landed on top of it", lost, tries - refused);
+    if (!lost) printf("  %ld times a load and right after it a change inside the block: the change held each time\n", tries - refused);
+    CFRelease(song[0]); CFRelease(song[1]);
+    rig_free(r);
+}
 static void test_threads(void) {
     Rig *r = rig_new(48000, 2, 512);
     Race race = {.r = r};
@@ -1253,6 +1305,7 @@ int main(int argc, char **argv) {
     run("properties", test_properties, only);
     run("close-during-render", test_close_during_render, only);
     run("threads", test_threads, only);
+    run("change-after-load", test_change_after_load, only);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }

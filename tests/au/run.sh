@@ -118,6 +118,8 @@ for pkg in dualgain glint stairwell; do
     while IFS='|' read -r fault check what; do
         # Keys reach only an instrument.
         if test "$check" = panic && test "$(sed -n 1p "$out/$pkg-au/identity")" != instrument; then continue; fi
+        # The same code in every unit: once is enough.
+        if test "$check" = change-after-load && test "$pkg" != dualgain; then continue; fi
         ORNG_FAULT="$fault" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-fault$fault" >"$out/$pkg-fault$fault.build" 2>&1 || { cat "$out/$pkg-fault$fault.build"; exit 1; }
         if "$out/$pkg-host" "$out/$pkg-fault$fault/$pkg.component/Contents/MacOS/$pkg" "$vst3" "$check" >"$out/$pkg-fault$fault.log" 2>&1; then
             say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
@@ -134,7 +136,18 @@ for pkg in dualgain glint stairwell; do
 7|blocks|a block longer than the agreed limit is rendered
 8|preset-order|a change that was waiting lands on top of a preset loaded later
 9|panic|all notes off is one message for each key, so a panic button fills the queue
+21|change-after-load|a change sent right after a load is taken by a block that has not got that load yet
 FAULTS
+    if test "$pkg" = dualgain; then
+        # 22 is no fault: only the pause of 21, in which a host can load a state
+        # and send a change. The change waits for the block that takes the state.
+        ORNG_FAULT=22 sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-pause" >"$out/$pkg-pause.build" 2>&1 || { cat "$out/$pkg-pause.build"; exit 1; }
+        if "$out/$pkg-host" "$out/$pkg-pause/$pkg.component/Contents/MacOS/$pkg" "$vst3" change-after-load >"$out/$pkg-pause.log" 2>&1; then
+            say "with a pause before the queue is read: $(grep 'the change held' "$out/$pkg-pause.log" | sed 's/^ *//')"
+        else
+            say "FAIL with a pause before the queue is read, see $out/$pkg-pause.log"; grep FAIL "$out/$pkg-pause.log" | head -n 5; status=1
+        fi
+    fi
 done
 say "== knobs in their own units: the plug-in of tests/life, with dB in third place and Hz in fourth"
 # It is no member of the workspace, so it gets a copy of the kit beside it, as in tests/life/run.sh.
