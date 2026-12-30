@@ -911,6 +911,13 @@ static void test_close_during_render(void) {
         usleep(100000);
         int early = atomic_load(&latch.returned);
         CHECK(!early, "%s returned while a render was still inside the unit", dispose ? "close" : "stop");
+        if (early) {
+            // Let go now, the render would run on in memory that is given back, and this host
+            // would fall over without a word. What was seen is the verdict.
+            printf("FAILED: %d failure(s)\n", failures);
+            fflush(NULL);
+            _exit(1);
+        }
         atomic_store(&latch.go, 1);
         pthread_join(renderer, NULL);
         pthread_join(other, NULL);

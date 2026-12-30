@@ -91,6 +91,7 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let x = s.x + s.w*0.5
     let y = s.y + s.h*0.5
     let figures = (small*0.85).min(14.0).max(8.5)
+    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures, s.w*0.5)
     let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
     let print = ink_on(t)
     let (steps, each) = if marks.len() > 0 { (12u64, 3u64) } else { (10u64, 5u64) }

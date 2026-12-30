@@ -3,3 +3,50 @@ namespace cream
 test "the compressor holds up in a hand" { assert orng.referee.verdict(cream.compressor.window()) == "" }
 test "the drum machine holds up in a hand" { assert orng.referee.verdict(cream.drums.window()) == "" }
 test "every control of the look holds up in a hand" { assert orng.referee.verdict(cream.everything.window()) == "" }
+
+test "the loudest wave leaves the line of its name alone" {
+    for (w, h) in [(200u64, 90u64), (320, 120), (420, 220)] {
+        // The name, the name as blanks, and the name over a sound that goes from one end to the other.
+        let pictures: Vec<Vec<u32>> = []
+        for (name, loud) in [("KICK", 0.0f64), ("    ", 0.0), ("KICK", 1.0)] {
+            let px = Vec.filled((w + 40)*(h + 40), 0u32)
+            let c = orng.draw.canvas(mut px[..], (w + 40).to_u32(), (h + 40).to_u32(), 1.0, 0, 0, (w + 40).to_u32(), (h + 40).to_u32())
+            case(mut c, THEME)
+            let wave: Vec<f64> = []
+            for _ in 0..200 { wave.push(-loud); wave.push(loud) } // lowest and highest of each column
+            cream.scope(mut c, orng.hands.area(20.0, 20.0, w.to_f64(), h.to_f64()), wave, 0.0, ["0", "100", "200 ms"], name, THEME)
+            pictures.push(move px)
+        }
+        let (named, changed) = (0u64, 0u64)
+        for y in 0..h + 40 {
+            let (name, wave) = (false, false)
+            for x in 0..w + 40 {
+                let at = y*(w + 40) + x
+                if pictures[0][at] != pictures[1][at] { name = true }
+                if pictures[0][at] != pictures[2][at] { wave = true }
+            }
+            assert !(name && wave)
+            if name { named += 1 }
+            if wave { changed += 1 }
+        }
+        assert named > 5 && changed > 20
+    }
+}
+
+test "a knob in a small place keeps its size and lets its numbers go" {
+    for (w, h, numbers) in [(58.0f64, 72.0f64, false), (70.0, 84.0, false), (110.0, 140.0, true), (220.0, 270.0, true)] {
+        let (wide, high) = (w.to_u64() + 40, h.to_u64() + 40)
+        let pictures: Vec<Vec<u32>> = []
+        for with in [false, true] {
+            let px = Vec.filled(wide*high, 0u32)
+            let c = orng.draw.canvas(mut px[..], wide.to_u32(), high.to_u32(), 1.0, 0, 0, wide.to_u32(), high.to_u32())
+            case(mut c, THEME)
+            let k = orng.hands.dial(0, "Release", "400 ms", orng.hands.area(20.0, 20.0, w, h), 0.3)
+            if with { cream.knob(mut c, k, orng.hands.hands(), THEME, ["100", "450", "800", "1150", "1500"]) } else { cream.knob(mut c, k, orng.hands.hands(), THEME) }
+            pictures.push(move px)
+        }
+        let differ = false
+        for i in 0..wide*high { if pictures[0][i] != pictures[1][i] { differ = true } }
+        assert differ == numbers
+    }
+}

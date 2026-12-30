@@ -299,3 +299,15 @@ test "contrast counts as the web counts it" {
 test "a color goes into light and comes back the same" {
     for i in 0..4096u32 { let c = i*4099 & 0xffffff; assert ink(c).pack() == c }
 }
+
+test "knobs of one row all have their numbers or none has, whatever the numbers are" {
+    let rows: [[str]] = [["0", "5", "10", "15", "20"], ["100", "450", "800", "1150", "1500"], ["-60", "-45", "-30", "-15", "0"], ["1000", "2500", "5000", "7500", "10000"]]
+    let (with, without) = (0u64, 0u64)
+    for w in 44..200u64 { for h in [w, w*5/4, w*3/2] {
+        let place = orng.hands.area(0.0, 0.0, w.to_f64(), h.to_f64())
+        let first = beside(rows[0], place, 9.0, w.to_f64()*0.5).len()
+        if first > 0 { with += 1 } else { without += 1 }
+        for r in rows { assert beside(r, place, 9.0, w.to_f64()*0.5).len() == first }
+    } }
+    assert with > 50 && without > 50
+}

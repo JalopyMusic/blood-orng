@@ -57,6 +57,14 @@ pub fn reach(marks: [str], a: orng.hands.Area, size: f64) -> f64 {
     r.max(1.0)
 }
 
+/// These numbers if a dial beside numbers of four characters has 18 points of radius here or loses less than a fifth of
+/// `full`, the radius it has without them. Else none: in a small place the dial matters more than its numbers.
+/// The place decides, not the numbers, so that knobs of one row all have them or none has.
+pub fn beside(marks: [str], a: orng.hands.Area, size: f64, full: f64) -> [str] {
+    let four = ["0000" for _ in marks]
+    if marks.len() > 0 && reach(four[..], a, size) < (full*0.8).min(18.0) { marks[0..0] } else { marks }
+}
+
 /// Numbers round a dial in the middle of `a`, evenly from its lower left end to its lower right one, just outside the circle of
 /// radius `r` round x, y. A number that leaves the area is `spilled`, since the next dial may stand there.
 pub fn Canvas.scale(mut c: Canvas, marks: [str], a: orng.hands.Area, x: f64, y: f64, r: f64, size: f64, color: u32) {

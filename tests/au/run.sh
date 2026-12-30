@@ -30,6 +30,18 @@ linked="$frameworks -framework AppKit" # the whole archive is linked in, the win
 asan=detect_leaks=0:abort_on_error=0 # a finding ends the run with an exit code, not with an abort
 status=0
 say() { printf '%s\n' "$*"; }
+# A planted fault is caught when the test host says so itself: it ends with 1. A host
+# that fell over, or could not start, has given no verdict.
+planted() { # fault number, check, what was broken, log, then the host and its arguments
+    p_fault=$1 p_check=$2 p_what=$3 p_log=$4; shift 4
+    p_code=0
+    "$@" >"$p_log" 2>&1 || p_code=$?
+    case $p_code in
+        0) say "FAIL not noticed: $p_what (fault $p_fault, check $p_check)"; status=1 ;;
+        1) say "caught by $p_check: $p_what" ;;
+        *) say "FAIL the test host ended with $p_code and no verdict: $p_what (fault $p_fault, check $p_check), see $p_log"; status=1 ;;
+    esac
+}
 
 say "== Blood tests of the event translation"
 blood test orng.au --engine native --offline --frozen --db "$out/test-db" | tail -n 1
@@ -137,11 +149,7 @@ for pkg in dualgain glint stairwell; do
         # Every unit takes its switches the same way.
         if test "$fault" = 14 && test "$pkg" != dualgain; then continue; fi
         ORNG_FAULT="$fault" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-fault$fault" >"$out/$pkg-fault$fault.build" 2>&1 || { cat "$out/$pkg-fault$fault.build"; exit 1; }
-        if "$out/$pkg-host" "$out/$pkg-fault$fault/$pkg.component/Contents/MacOS/$pkg" "$vst3" "$check" >"$out/$pkg-fault$fault.log" 2>&1; then
-            say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
-        else
-            say "caught by $check: $what"
-        fi
+        planted "$fault" "$check" "$what" "$out/$pkg-fault$fault.log" "$out/$pkg-host" "$out/$pkg-fault$fault/$pkg.component/Contents/MacOS/$pkg" "$vst3" "$check"
     done <<FAULTS
 1|same-samples|every edit lands at the start of its block
 2|state|a recalled state forgets the first control
@@ -188,11 +196,7 @@ vst3="$out/teller-vst3/teller.vst3/Contents/MacOS/teller"
 grep -v '^PASS' "$out/teller-plain.log"
 while IFS='|' read -r fault check what; do
     teller "$fault" "$out/teller-fault$fault"
-    if "$out/dualgain-host" "$out/teller-fault$fault/teller.component/Contents/MacOS/teller" "$vst3" "$check" >"$out/teller-fault$fault.log" 2>&1; then
-        say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
-    else
-        say "caught by $check: $what"
-    fi
+    planted "$fault" "$check" "$what" "$out/teller-fault$fault.log" "$out/dualgain-host" "$out/teller-fault$fault/teller.component/Contents/MacOS/teller" "$vst3" "$check"
 done <<FAULTS
 10|units|every knob is asked about as if it were the first in the list
 11|parameters|every knob is shown as 0 to 100 percent, whatever its unit
