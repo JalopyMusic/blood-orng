@@ -1,0 +1,138 @@
+namespace orng.referee
+
+// Built by a reviewer to get broken windows past the referee. Each must be named, and good windows must hear nothing.
+
+// Left is drawn where Right stands and Right where Left stands.
+fn crossed(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let mine = [k.clone() for k in at]
+    let v = mine[0].value
+    mine[0].value = mine[1].value
+    mine[1].value = v
+    paint(mut c, mine[..], h, live)
+}
+test "two dials show each other's value" { assert verdict(orng.window.Window { paint: crossed, ..good() }).contains("cannot be seen at its control") }
+
+// Takes pixels for points: right at one pixel per point, a quarter of the window or four times too large on Retina.
+fn pixels(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let mine = [k.clone() for k in at]
+    for i in 0..mine.len() { let a = mine[i].area; mine[i].area = orng.hands.area(a.x/c.scale, a.y/c.scale, a.w/c.scale, a.h/c.scale) }
+    paint(mut c, mine[..], h, live)
+}
+test "wrong on a Retina screen" { assert verdict(orng.window.Window { paint: pixels, ..good() }).contains("at two pixels per point") }
+
+// The mark is only drawn on the first control.
+fn firstmark(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    if orng.hands.focused(h, 0, -1) { paint(mut c, at, h, live); return }
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    for i in 0..at.len() {
+        let k = at[i].clone()
+        let held = orng.hands.held(h, k.id, k.option)
+        c.fill(k.area, 4.0, if held { 0xffffff } else if k.on() && k.role != .Dial { 0xf0a030 } else { 0x405060 }, 1.0)
+        if k.role == .Dial { c.fill(k.area.bottom(k.area.h*k.value, 0.0).0, 0.0, 0xf0a030, 1.0) }
+    }
+    sound(mut c, live[0])
+}
+test "the keyboard mark is lost after the first stop" { assert verdict(orng.window.Window { paint: firstmark, ..good() }).contains("shows that it has the keyboard") }
+
+fn samewords(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[1].words = "50 %"; all }
+test "the words never follow the value" { assert verdict(orng.window.Window { items: samewords, ..good() }).contains("at both ends of its value") }
+
+fn samename(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); for i in 0..3u64 { all[i].name = "Knob" }; all }
+test "three dials with the same name" { assert verdict(orng.window.Window { items: samename, ..good() }).contains("are both called Knob") }
+
+// Good at its own size, a splinter when small.
+fn splinter(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); if w < 400.0 { all[1].area.w = 3.0; all[1].area.h = 3.0 }; all }
+test "a control of three points when the window is small" { assert verdict(orng.window.Window { items: splinter, ..good() }).contains("is only 3 x 3 points") }
+
+// Drawn upside down: full is empty.
+fn upside(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let mine = [k.clone() for k in at]
+    for i in 0..mine.len() { if mine[i].role == .Dial { mine[i].value = 1.0 - mine[i].value } }
+    paint(mut c, mine[..], h, live)
+}
+// These three the referee does not see, and says so on its page. When it learns to, this test tells.
+test "not seen: a dial drawn upside down" { assert verdict(orng.window.Window { paint: upside, ..good() }) == "" }
+
+// Paints the whole buffer itself and forgets the part it was asked for.
+fn careless(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    paint(mut c, at, h, live)
+    for i in 0..c.px.len() { if i % 97 == 0 { c.px[i] = 0x808080 } }
+}
+test "writes outside the part that is painted again" { assert verdict(orng.window.Window { paint: careless, ..good() }).contains("writes outside the part") }
+
+fn nowhere(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[1].area.x = std.f64.NAN; all }
+test "a control at no number" { assert verdict(orng.window.Window { items: nowhere, ..good() }) != "" }
+
+fn hidden(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    paint(mut c, at, h, live)
+    c.fill(at[0].area.inset(8.0), 0.0, 0x202428, 1.0)
+}
+test "not seen: a dial almost covered by something else" { assert verdict(orng.window.Window { paint: hidden, ..good() }) == "" }
+
+fn off(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[1].enabled = false; all }
+test "not seen: a dial that is always switched off" { assert verdict(orng.window.Window { items: off, ..good() }) == "" }
+
+// Thirty steps in a row of dials: one in the middle is dead, sampled over.
+fn many(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let field = orng.hands.area(0.0, 0.0, w, h).inset(8.0)
+    let out = [orng.hands.dial(i.to_u32(), "Dial ${i + 1}", "${(values[i]*100.0).round()} %", field.cell(12, 7, 4.0, i % 12, i/12), values[i]) for i in 0..84u64]
+    out[43].role = .Custom
+    out
+}
+fn field(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    for i in 0..at.len() { draw(mut c, at[i], h) }
+    c.fill(orng.hands.area(0.0, 0.0, 8.0*live[0], 8.0), 0.0, 0x30ff60, 1.0)
+}
+test "one dead dial among 84" { assert verdict(orng.window.Window { width: 760.0, height: 460.0, values: [0.5 for _i in 0..84u64], items: many, paint: field }).contains("control 43 does not answer") }
+
+// Good windows that must hear nothing.
+fn quiet(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, _live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    for i in 0..at.len() { draw(mut c, at[i], h) }
+}
+fn two(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { [orng.hands.dial(i.to_u32(), "Dial ${i + 1}", "${(values[i]*100.0).round()} %", orng.hands.area(0.0, 0.0, w, h).inset(12.0).cell(2, 1, 12.0, i, 0), values[i]) for i in 0..2u64] }
+test "a good window without a meter, like Glint" { assert verdict(orng.window.Window { width: 300.0, height: 200.0, values: [0.5f64, 0.5], items: two, paint: quiet, sound: false }) == "" }
+fn halves(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = two(w, h, values); all[0].enabled = false; all }
+test "one dial switched off on purpose" { assert verdict(orng.window.Window { width: 300.0, height: 200.0, values: [0.5f64, 0.5], items: halves, paint: quiet, sound: false }) == "" }
+
+// Must answer, not stop.
+fn empty(_w: f64, _h: f64, _v: [f64]) -> Vec<orng.hands.Control> { [] }
+test "a whole verdict on an empty list" { assert verdict(orng.window.Window { items: empty, ..good() }).contains("the window lists no controls") }
+test "a picture of a finger on an empty list" { assert picture(orng.window.Window { items: empty, ..good() }, .Held, 1.0).len() > 0 }
+test "a window of no size" { assert verdict(orng.window.Window { width: 0.0, height: 0.0, ..good() }) != "" }
+
+
+// "Triangle" on a button that has room for "Sine".
+fn waves(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(12.0)
+    let out = two(w, h, values)
+    let (row, rest) = a.top(40.0, 12.0)
+    for i in 0..2u64 { out[i].area = rest.cell(2, 1, 12.0, i, 0) }
+    for i in 0..2u32 { out.push(orng.hands.choice(2, i, "Wave", ["Sine", "Triangle"][i.to_u64()], orng.hands.area(row.x + i.to_f64()*46.0, row.y, 40.0, 40.0), values[2])) }
+    out
+}
+fn wavy(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    quiet(mut c, at[..2], h, live)
+    for i in 2..4u64 {
+        let on = at[i].on()
+        c.fill(at[i].area, 4.0, if on { 0xe8b04a } else { 0x3a4048 }, 1.0)
+        if orng.hands.held(h, at[i].id, at[i].option) || orng.hands.focused(h, at[i].id, at[i].option) { c.border(at[i].area, 4.0, 3.0, 0xffffff, 1.0) }
+        c.text(at[i].words, at[i].area.inset(2.0), 16.0, .Bold, .Center, if on { 0x101010 } else { 0xffffff })
+    }
+}
+test "a word that runs out of its button" { assert worded(orng.window.Window { width: 300.0, height: 220.0, values: [0.5f64, 0.5, 0.0], items: waves, paint: wavy, sound: false }) == "at 300 x 220 the word Triangle runs out of its place" }
+
+// One of two, side by side: both change with every click, and a plug-in paints both again.
+test "a choice that says it is local is right" {
+    let win = orng.window.Window { width: 420.0, height: 220.0, values: [0.5f64, 0.5, 0.0], items: spread, paint: wavy, sound: false, local: true }
+    assert shown(win) == ""
+}
+fn spread(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(12.0)
+    let out = two(w, h, values)
+    let (row, rest) = a.top(40.0, 30.0)
+    for i in 0..2u64 { out[i].area = rest.cell(2, 1, 40.0, i, 0) }
+    for i in 0..2u32 { out.push(orng.hands.choice(2, i, "Wave", ["Sine", "Triangle"][i.to_u64()], orng.hands.area(row.x + i.to_f64()*200.0, row.y, 100.0, 40.0), values[2])) }
+    out
+}

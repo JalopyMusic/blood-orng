@@ -1,0 +1,370 @@
+namespace orng.window
+
+// Between a window and the plug-in's edge. A plug-in exports eight functions of one line each, see examples/holdfast/editor.blood.
+// The control with ID i is the host's parameter i. What has a higher ID stays inside the window.
+// A pad or button that is a parameter is above 0 while it is down: how hard it was struck, or 1.
+
+/// How far shadow, ticks and focus of a control may reach beyond its area, in points.
+pub const AROUND: f64 = 16.0
+
+// How one control looked when its place was last asked to be painted.
+@derive(Copy)
+struct Face { id: u32, option: i32, area: orng.hands.Area, value: f64, marks: u32, words: u32 }
+
+/// What one open window remembers. Two windows can be open at once.
+pub struct Open {
+    hands: orng.hands.Hands
+    faces: Vec<Face>
+    levels: [f64; 64]
+    tops: Vec<f64> // for a choice its last option, otherwise 0
+    width: f64
+    height: f64
+    lift: Option<u32> = .None // a pad that a helper pressed comes up with the next picture
+    down: Vec<u32> = [] // the parameters that are pads and down now: a finger and the space bar can be on the same one
+}
+
+/// What keeps this window from working in a plug-in, or "" when nothing does. For a test.
+pub fn hostable(win: Window) -> str {
+    let items = (win.items)(win.width, win.height, win.values[..])
+    if !orng.hands.valid(items[..]) { return "two controls have the same ID" }
+    for i in 0..win.values.len() { if !(win.values[i] >= 0.0) { return "value ${i} is not a number from 0 on" } }
+    let most = tops(win)
+    for i in 0..win.values.len() { if win.values[i] > most[i].max(1.0) { return "value ${i} starts at ${win.values[i]}, and the host knows 0 to 1 only" } }
+    ""
+}
+
+fn tops(win: Window) -> Vec<f64> {
+    let out = Vec.filled(win.values.len(), 0.0f64)
+    let items = (win.items)(win.width, win.height, win.values[..])
+    for i in 0..items.len() {
+        let k = items[i].id.to_u64()
+        if items[i].role == .Choice && k < out.len() { out[k] = out[k].max(items[i].option.to_f64()) }
+    }
+    out
+}
+
+// The host keeps 0 to 1. A choice counts its options.
+fn inward(o: Open, values: [f64]) -> Vec<f64> { [if o.tops[i] > 0.0 { (values[i]*o.tops[i]).round() } else { values[i] } for i in 0..o.tops.len()] }
+fn outward(o: Open, i: u64, value: f64) -> f64 { (if o.tops[i] > 0.0 { value/o.tops[i] } else { value }).max(0.0).min(1.0) }
+
+fn list(win: Window, w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { [c.clone() for c in (win.items)(w, h, values)] }
+
+fn faces(h: orng.hands.Hands, items: [orng.hands.Control]) -> Vec<Face> {
+    let out: Vec<Face> = []
+    for i in 0..items.len() {
+        let (id, option) = (items[i].id, items[i].option)
+        let marks = (if orng.hands.focused(h, id, option) { 1u32 } else { 0 }) + (if orng.hands.held(h, id, option) { 2 } else { 0 }) +
+                    (if orng.hands.hovered(h, id, option) { 4 } else { 0 }) + (if items[i].enabled { 8 } else { 0 })
+        // A value without a control of its own shows in the words of another one.
+        let words = Vec.new<u8>()
+        words.push_bytes(std.bytes.of_str(items[i].name))
+        words.push(0)
+        words.push_bytes(std.bytes.of_str(items[i].words))
+        out.push(Face { id, option, area: items[i].area, value: items[i].value, marks, words: std.hash.crc32c(words[..]) })
+    }
+    out
+}
+
+/// One state for each open window. 0 when the list is not sound: then the host shows its own controls.
+pub fn open(win: Window) -> u64 {
+    if hostable(win) != "" { return 0 }
+    if std.hot.try_box_new(Open { hands: orng.hands.hands(), faces: [], levels: [0.0; 64], tops: tops(win), width: win.width, height: win.height }) is .Ok(id) { id } else { 0 }
+}
+pub fn close(window: u64) { let _ = std.hot.try_box_drop<Open>(window) }
+
+/// First, least and most, in points.
+pub fn size(win: Window, mut points: [i32]) -> i32 {
+    if points.len() != 6 { return 0 }
+    for i in 0..6u64 {
+        let side = if i % 2 == 0 { win.width } else { win.height }
+        points[i] = (side*[1.0f64, win.least, win.most][i/2]).round().to_i32()
+    }
+    1
+}
+
+/// Everything that happens in the window. The answer holds the calls for the host and what to paint again.
+pub fn event(win: Window, window: u64, e: orng.vst3.WindowEvent, values: [f64], meters: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let good = values.len() >= o.tops.len()
+    if good { happened(mut o, win, e, values, meters, mut reply) }
+    let _ = std.hot.try_box_put(window, move o)
+    if good { 1 } else { 0 }
+}
+
+fn happened(mut o: Open, win: Window, e: orng.vst3.WindowEvent, values: [f64], meters: [f64], mut reply: orng.vst3.WindowReply) {
+    if e.width > 0.0 && e.height > 0.0 { o.width = e.width; o.height = e.height }
+    let mine = inward(o, values)
+    let items = list(win, e.width, e.height, mine[..])
+    match e.kind {
+        orng.vst3.WINDOW_LEAVE => orng.hands.leave(mut o.hands)
+        orng.vst3.WINDOW_REFUSED => if e.control >= 0 && e.control.to_u64() < mine.len() {
+            if o.lift == .Some(e.control.to_u32()) { o.lift = .None }
+            o.down = [k for k in o.down if k != e.control.to_u32()]
+            orng.hands.refuse(mut o.hands, mut items[..], e.control.to_u32(), mine[e.control.to_u64()])
+        }
+        orng.vst3.WINDOW_FRAME => {
+            lifted(mut o, mut mine, mut reply)
+            heard(mut o, win, items[..], meters, mut reply)
+        }
+        _ => if translated(e) is .Some(event) {
+            // The next picture may never come.
+            if e.kind == orng.vst3.WINDOW_CANCEL_ALL { lifted(mut o, mut mine, mut reply) }
+            let actions = orng.hands.handle(mut o.hands, mut items[..], event)
+            if o.hands.used { reply.used = 1 }
+            asked(mut o, actions[..], mut mine, mut reply)
+            if e.kind == orng.vst3.WINDOW_WHEEL { reply.used = 0; turned(o, items[..], actions[..], mut mine, mut reply) }
+        }
+    }
+    shown(mut o, win, e.width, e.height, mine[..], mut reply)
+}
+
+// A notch of the wheel over a knob or fader is a hundredth, with Shift a tenth of that. Anywhere else the wheel stays the host's.
+fn turned(o: Open, items: [orng.hands.Control], actions: [orng.hands.Action], mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
+    for a in actions {
+        for i in 0..items.len() {
+            let c = items[i]
+            if c.id != a.id || !c.enabled || c.id.to_u64() >= mine.len() || !moves(c.role) { continue }
+            reply.used = 1
+            if orng.hands.held(o.hands, c.id, c.option) { continue }
+            let next = (c.value + a.value*(if (a.modifiers & orng.vst3.SHIFT) != 0 { 0.001 } else { 0.01 })).max(0.0).min(1.0)
+            if next == c.value { continue }
+            mine[c.id.to_u64()] = next
+            let _ = reply.begin(c.id.to_i32())
+            let _ = reply.perform(c.id.to_i32(), next)
+            let _ = reply.end(c.id.to_i32())
+        }
+    }
+}
+fn moves(role: orng.hands.Role) -> bool { role == .Dial || role == .Across || role == .Upright }
+
+fn translated(e: orng.vst3.WindowEvent) -> Option<orng.hands.Event> {
+    // Keys with Command, Control or Option are the shortcuts of the host. A key that comes up is ours, whatever is held by then.
+    if e.kind == orng.vst3.WINDOW_KEY_DOWN && (e.modifiers & (orng.vst3.CONTROL | orng.vst3.OPTION | orng.vst3.COMMAND)) != 0 { return .None }
+    let phase: orng.hands.Phase = match e.kind {
+        orng.vst3.WINDOW_PRESS => .Press
+        orng.vst3.WINDOW_MOVE => .Move
+        orng.vst3.WINDOW_RELEASE => .Release
+        orng.vst3.WINDOW_CANCEL => .Cancel
+        orng.vst3.WINDOW_CANCEL_ALL => .CancelAll
+        orng.vst3.WINDOW_KEY_DOWN => .KeyDown
+        orng.vst3.WINDOW_KEY_UP => .KeyUp
+        orng.vst3.WINDOW_WHEEL => .Wheel
+        _ => return .None
+    }
+    let key: orng.hands.Key = match e.key {
+        2 => if (e.modifiers & orng.vst3.SHIFT) != 0 { .BackTab } else { .Tab }
+        4 | 19 => .Enter
+        6 => .Escape
+        7 => .Space
+        9 => .End
+        10 => .Home
+        11 => .Left
+        12 => .Up
+        13 => .Right
+        14 => .Down
+        _ => .None
+    }
+    .Some(orng.hands.Event {
+        phase, key, pointer: e.pointer, time_ns: e.time_ns, modifiers: e.modifiers, x: e.x, y: e.y, pressure: e.pressure, target: e.touch, dx: e.dx, dy: e.dy
+        width: e.width, height: e.height, button: e.button, clicks: e.clicks, flags: e.flags, letter: e.letter
+    })
+}
+
+// The calls for the host, and the new values for the picture.
+fn asked(mut o: Open, actions: [orng.hands.Action], mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
+    for a in actions {
+        let i = a.id.to_u64()
+        if i >= mine.len() { continue }
+        match a.kind {
+            .Begin => { let _ = reply.begin(a.id.to_i32()) }
+            .Perform => {
+                mine[i] = a.value
+                let _ = reply.perform(a.id.to_i32(), outward(o, i, a.value))
+            }
+            .End => { let _ = reply.end(a.id.to_i32()) }
+            .Down => {
+                mine[i] = if a.pressure > 0.0 { a.pressure } else { 1.0 }
+                if !o.down.contains(a.id) {
+                    o.down.push(a.id)
+                    let _ = reply.begin(a.id.to_i32())
+                }
+                let _ = reply.perform(a.id.to_i32(), mine[i])
+            }
+            .Up | .Cancel => {
+                // Somebody else is still on it.
+                if orng.hands.held(o.hands, a.id, -1) { continue }
+                o.down = [k for k in o.down if k != a.id]
+                mine[i] = 0.0
+                let _ = reply.perform(a.id.to_i32(), 0.0)
+                let _ = reply.end(a.id.to_i32())
+            }
+            _ => {}
+        }
+    }
+}
+
+// Asks for what looks different from the last time.
+fn shown(mut o: Open, win: Window, w: f64, h: f64, values: [f64], mut reply: orng.vst3.WindowReply) {
+    let now = faces(o.hands, list(win, w, h, values)[..])
+    if now.len() != o.faces.len() { reply.damage_all() } else {
+        for i in 0..now.len() {
+            let (a, b) = (o.faces[i], now[i])
+            if a.id == b.id && a.option == b.option && a.value == b.value && a.marks == b.marks && a.words == b.words && alike(a.area, b.area) { continue }
+            if !win.local { reply.damage_all(); break }
+            around(a.area, mut reply)
+            if !alike(a.area, b.area) { around(b.area, mut reply) }
+        }
+    }
+    o.faces = now
+}
+fn alike(a: orng.hands.Area, b: orng.hands.Area) -> bool { a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h }
+fn around(a: orng.hands.Area, mut reply: orng.vst3.WindowReply) {
+    let b = a.inset(-AROUND)
+    reply.damage(b.x.floor().to_i32(), b.y.floor().to_i32(), (b.x + b.w).ceil().to_i32(), (b.y + b.h).ceil().to_i32())
+}
+
+// The first level belongs to the first entry with the role .Meter, and so on.
+fn heard(mut o: Open, win: Window, items: [orng.hands.Control], meters: [f64], mut reply: orng.vst3.WindowReply) {
+    if !win.sound { return }
+    let next = levels(meters)
+    let n = 0u64
+    for i in 0..items.len() {
+        if items[i].role != .Meter || n >= 64 { continue }
+        if win.local && next[n] != o.levels[n] { around(items[i].area, mut reply) }
+        n += 1
+    }
+    if !win.local && next != o.levels { reply.damage_all() }
+    o.levels = next
+}
+// A window reads its levels without asking how many there are.
+fn levels(meters: [f64]) -> [f64; 64] {
+    let live: [f64; 64] = [0.0; 64]
+    for i in 0..std.num.min(meters.len(), 64) { live[i] = meters[i] }
+    live
+}
+
+/// Paints one rectangle of pixels.
+pub fn paint(win: Window, window: u64, mut rgb: [u32], width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32,
+             scale: f64, values: [f64], meters: [f64]) -> i32 {
+    if rgb.len() != width.to_u64()*height.to_u64() || width == 0 || !(scale > 0.0) { return 0 }
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let good = values.len() >= o.tops.len()
+    if good {
+        let c = orng.draw.canvas(mut rgb, width, height, scale, left, top, right, bottom)
+        let items = list(win, width.to_f64()/scale, height.to_f64()/scale, inward(o, values)[..])
+        (win.paint)(mut c, items[..], o.hands, levels(meters))
+    }
+    let _ = std.hot.try_box_put(window, move o)
+    if good { 1 } else { 0 }
+}
+
+/// For VoiceOver: everything the window shows, with its name and its words. `values` and `meters` are the host's.
+pub fn items(win: Window, window: u64, mut out: [orng.vst3.WindowItem], values: [f64], meters: [f64]) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let n = 0u64
+    if values.len() >= o.tops.len() {
+        // The size of the window is not told here, so the places come from the last event.
+        let all = list(win, o.width, o.height, inward(o, values)[..])
+        let live = levels(meters)
+        let meter = 0u64
+        for i in 0..std.num.min(all.len(), out.len()) {
+            let c = all[i]
+            let level = c.role == .Meter
+            let value = if level && meter < 64 { live[meter] } else if c.role == .Choice { if c.on() { 1.0 } else { 0.0 } } else { c.value }
+            if level { meter += 1 }
+            out[n] = orng.vst3.WindowItem { id: c.id, option: c.option, role: role(c.role), group: c.group, flags: flags(o.hands, c)
+                x: c.area.x, y: c.area.y, w: c.area.w, h: c.area.h, value: value.max(0.0).min(1.0), step: c.step }.named(called(c), c.words)
+            n += 1
+        }
+    }
+    let _ = std.hot.try_box_put(window, move o)
+    n.to_i32()
+}
+// Of three choices with one name a listener has to hear which one it is.
+fn called(c: orng.hands.Control) -> str { if c.role == .Choice && c.words != "" && c.words != c.name { "${c.name}, ${c.words}" } else { c.name.clone() } }
+fn role(r: orng.hands.Role) -> u32 {
+    match r {
+        .Dial => orng.vst3.ITEM_DIAL
+        .Across => orng.vst3.ITEM_ACROSS
+        .Upright => orng.vst3.ITEM_UP
+        .Toggle => orng.vst3.ITEM_SWITCH
+        .Choice => orng.vst3.ITEM_CHOICE
+        .Button => orng.vst3.ITEM_BUTTON
+        .Pad => orng.vst3.ITEM_PAD
+        .Meter => orng.vst3.ITEM_METER
+        .Custom => orng.vst3.ITEM_OTHER
+    }
+}
+fn flags(h: orng.hands.Hands, c: orng.hands.Control) -> u32 {
+    let can = if moves(c.role) { orng.vst3.ITEM_STEP | orng.vst3.ITEM_SET } else if c.role == .Meter || c.role == .Custom { 0 } else { orng.vst3.ITEM_PRESS }
+    (if c.enabled { orng.vst3.ITEM_ENABLED | can } else { 0 }) | (if orng.hands.focused(h, c.id, c.option) { orng.vst3.ITEM_FOCUSED } else { 0 }) |
+        (if orng.hands.held(h, c.id, c.option) { orng.vst3.ITEM_HELD } else { 0 }) | (if (c.role == .Choice || c.role == .Toggle) && c.on() { orng.vst3.ITEM_SELECTED } else { 0 })
+}
+
+/// VoiceOver focuses, presses or moves one of them.
+pub fn act(win: Window, window: u64, id: u32, option: i32, what: u32, value: f64, values: [f64], mut reply: orng.vst3.WindowReply) -> i32 {
+    let o = std.hot.try_box_take<Open>(window) ?? return 0
+    let done = values.len() >= o.tops.len() && helped(mut o, win, id, option, what, value, values, mut reply)
+    let _ = std.hot.try_box_put(window, move o)
+    if done { 1 } else { 0 }
+}
+fn helped(mut o: Open, win: Window, id: u32, option: i32, what: u32, value: f64, values: [f64], mut reply: orng.vst3.WindowReply) -> bool {
+    let mine = inward(o, values)
+    let all = list(win, o.width, o.height, mine[..])
+    let i = orng.hands.find(all[..], id, option) ?? return false
+    let c = all[i].clone()
+    if !c.enabled || c.role == .Meter { return false }
+    if what == orng.vst3.ACT_FOCUS {
+        if !orng.hands.aim(mut o.hands, all[..], i) { return false }
+    } else {
+        // A hand on it goes first. The keys stay where they are, also when the host refuses.
+        if busy(o, all[..], id) || c.role == .Custom || (what == orng.vst3.ACT_PRESS) == moves(c.role) { return false }
+        let k = id.to_u64()
+        if k >= mine.len() {
+            if what != orng.vst3.ACT_PRESS { return false }
+            pressed(mut o, mut all[..], i)
+        } else {
+            let to = match what {
+                orng.vst3.ACT_PRESS => if c.role == .Toggle { if c.on() { 0.0 } else { 1.0 } } else if c.role == .Choice { c.option.to_f64() } else { 1.0 }
+                orng.vst3.ACT_MORE => c.value + c.step
+                orng.vst3.ACT_LESS => c.value - c.step
+                orng.vst3.ACT_SET => value
+                _ => return false
+            }
+            if !to.is_finite() { return false }
+            if c.role != .Choice { to = to.max(0.0).min(1.0) }
+            if to != mine[k] {
+                mine[k] = to
+                let _ = reply.begin(id.to_i32())
+                let _ = reply.perform(id.to_i32(), outward(o, k, to))
+                if c.role == .Pad || c.role == .Button { o.lift = .Some(id); reply.again = 1 } else { let _ = reply.end(id.to_i32()) }
+            }
+        }
+    }
+    shown(mut o, win, o.width, o.height, mine[..], mut reply)
+    true
+}
+fn busy(o: Open, all: [orng.hands.Control], id: u32) -> bool {
+    if o.lift is .Some(_) { return true }
+    for i in 0..all.len() { if all[i].id == id && orng.hands.held(o.hands, id, all[i].option) { return true } }
+    false
+}
+// A button of the window's own: down and up as with Enter, and then the keys are where they were.
+fn pressed(mut o: Open, mut all: [orng.hands.Control], i: u64) {
+    let before = o.hands.clone()
+    if !orng.hands.aim(mut o.hands, all, i) { return }
+    let key = orng.hands.Event { phase: .KeyDown, key: .Enter, width: o.width, height: o.height }
+    let _ = orng.hands.handle(mut o.hands, mut all, key)
+    key.phase = .KeyUp
+    let _ = orng.hands.handle(mut o.hands, mut all, key)
+    o.hands = before
+}
+fn lifted(mut o: Open, mut mine: Vec<f64>, mut reply: orng.vst3.WindowReply) {
+    let id = o.lift ?? return
+    o.lift = .None
+    mine[id.to_u64()] = 0.0
+    // The edge ended the press together with the request, so this is an edit of its own.
+    let _ = reply.begin(id.to_i32())
+    let _ = reply.perform(id.to_i32(), 0.0)
+    let _ = reply.end(id.to_i32())
+}

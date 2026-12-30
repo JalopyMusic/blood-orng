@@ -1,0 +1,14 @@
+namespace pictures
+
+/// Uses your window like a hand, says what is wrong and writes seven pictures of it.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 64 }
+    let win = LOOK.compressor.window() // the same as in starter/editor.blood
+    let moments = [orng.referee.Moment.Opened, .Playing, .Keyboard, .Held, .Limits, .Smallest, .Largest]
+    let names = ["opened", "playing", "keyboard", "held", "limits", "smallest", "largest"]
+    for i in 0..moments.len() { std.sys.Fs.write("${args[0]}/${names[i]}.png", orng.referee.picture(win, moments[i], if i == 6 { 1.0 } else { 2.0 }))? }
+    let fault = orng.referee.verdict(win)
+    std.sys.Stdio.write_out(if fault == "" { "The hands find no fault. Now look at the pictures.\n" } else { "$fault\n" })?
+    if fault == "" { 0 } else { 1 }
+}

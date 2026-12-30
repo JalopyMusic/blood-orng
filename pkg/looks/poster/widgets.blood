@@ -1,0 +1,143 @@
+namespace poster
+
+// Poster: flat controls in solid ink. Big shapes, big numbers.
+
+/// The ground of the whole window. Call it first.
+pub fn case(mut c: orng.draw.Canvas, t: Theme) { c.fill(c.area().inset(-2.0), 0.0, t.back, 1.0) }
+
+/// A flat field that holds things together.
+pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) { c.fill(a, 0.0, t.pale, 1.0) }
+
+fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, l: Look, t: Theme) { if l.focus { c.border(a.inset(-5.0), 4.0, 3.0, t.focus, 1.0) } }
+
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let small = sized(a, 0.075, t.small, 20.0)
+    let big = sized(a, 0.115, t.normal, 32.0)
+    let (head, s, foot) = stack(a, small, big)
+    c.text(k.name, head, small, .Bold, .Center, t.ink)
+    let x = s.x + s.w*0.5
+    let y = s.y + s.h*0.5
+    let r = s.w*0.5
+    let wide = r*0.2
+    c.arc(x, y, r - wide*0.5, wide, -0.375, 0.375, t.pale, 1.0)
+    if value > 0.002 { c.arc(x, y, r - wide*0.5, wide, -0.375, -0.375 + 0.75*value, t.accent, 1.0) }
+    c.circle(x, y, r*0.68, if l.held { t.second } else if l.hover { orng.draw.mix(t.ink, t.back, 0.2) } else { t.ink }, 1.0)
+    let (dx, dy) = aim(value)
+    c.line(x + dx*r*0.2, y + dy*r*0.2, x + dx*r*0.52, y + dy*r*0.52, r*0.13, t.back, 1.0)
+    c.text(k.words, foot, big, .Bold, .Center, t.ink)
+    ring(mut c, a, l, t)
+}
+
+pub fn slider(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = titled(mut c, k, t)
+    let value = k.value
+    let l = look(h, k)
+    let y = a.y + a.h*0.5
+    let high = a.h.min(18.0)
+    c.fill(orng.hands.area(a.x, y - high*0.5, a.w, high), 0.0, t.pale, 1.0)
+    c.fill(orng.hands.area(a.x, y - high*0.5, a.w*value, high), 0.0, t.accent, 1.0)
+    c.fill(orng.hands.area(a.x + (a.w - 8.0)*value, y - a.h.min(34.0)*0.5, 8.0, a.h.min(34.0)), 0.0, if l.held || l.hover { t.second } else { t.ink }, 1.0)
+    ring(mut c, k.area, l, t)
+}
+
+/// Name and value over a slider when there is room for them. Returns what is left. A lower one needs its words beside it.
+fn titled(mut c: orng.draw.Canvas, k: orng.hands.Control, t: Theme) -> orng.hands.Area {
+    if k.area.h < 40.0 { return k.area }
+    let (words, rest) = k.area.top(t.normal*1.3, 3.0)
+    c.text(k.name, words.left(words.w*0.55, 0.0).0, t.normal, .Regular, .Left, t.quiet)
+    c.text(k.words, words.right(words.w*0.42, 0.0).0, t.normal, .Bold, .Right, t.ink)
+    rest
+}
+
+pub fn fader(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let (foot, rest) = a.bottom(t.small*1.6, 4.0)
+    let (head, body) = rest.top(t.normal*1.6, 4.0)
+    let s = orng.hands.area(body.x + body.w*0.5 - (body.w*0.4).min(30.0), body.y, (body.w*0.8).min(60.0), body.h)
+    c.fill(s, 0.0, t.pale, 1.0)
+    c.fill(orng.hands.area(s.x, s.y + s.h*(1.0 - value), s.w, s.h*value), 0.0, t.accent, 1.0)
+    c.fill(orng.hands.area(s.x - 6.0, s.y + (s.h - 8.0)*(1.0 - value), s.w + 12.0, 8.0), 0.0, if l.held { t.second } else { t.ink }, 1.0)
+    c.text(k.words, head, t.normal, .Bold, .Center, t.ink)
+    c.text(k.name, foot, t.small, .Bold, .Center, t.ink)
+    ring(mut c, a, l, t)
+}
+
+pub fn button(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let words = if k.role == .Choice { k.words } else { k.name }
+    let l = look(h, k)
+    c.fill(a, 0.0, if on { t.ink } else if l.held || l.hover { orng.draw.mix(t.pale, t.ink, 0.12) } else { t.pale }, 1.0)
+    c.text(words, a.inset(4.0), fitted(words, a.inset(4.0), sized(a, 0.42, t.normal, 26.0), t.small), .Bold, .Center, if on { t.back } else { t.ink })
+    ring(mut c, a, l, t)
+}
+
+pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let l = look(h, k)
+    let high = a.h.min(26.0)
+    let (box, words) = orng.hands.area(a.x, a.y + (a.h - high)*0.5, a.w, high).left(high*2.0, 10.0)
+    c.fill(box, 0.0, if on { t.accent } else { t.pale }, 1.0)
+    c.fill(orng.hands.area(if on { box.x + high } else { box.x }, box.y, high, high), 0.0, t.ink, 1.0)
+    c.text(k.name, words, t.normal, .Bold, .Left, t.ink)
+    ring(mut c, a, l, t)
+}
+
+/// A step: a full circle is on, a dot is off. The step that sounds is blue.
+pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let now = b.now
+    let strong = b.strong
+    let color = b.color
+    let l = look(h, k)
+    let r = a.w.min(a.h)*0.5
+    let x = a.x + a.w*0.5
+    let y = a.y + a.h*0.5
+    if now { c.fill(orng.hands.area(a.x - 3.0, a.y - 3.0, a.w + 6.0, a.h + 6.0), 0.0, orng.draw.mix(t.pale, 0xffffff, 0.55), 1.0) }
+    if on { c.circle(x, y, r*0.88, if now { t.second } else { color }, 1.0) } else { c.circle(x, y, if l.hover { r*0.4 } else if strong { r*0.27 } else { r*0.15 }, if now { t.second } else { t.ink }, 1.0) }
+    ring(mut c, a.inset(4.0), l, t)
+}
+
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    c.fill(a, 0.0, orng.draw.mix(t.pale, t.accent, level.max(if l.held { 1.0 } else { 0.0 })), 1.0)
+    c.text(k.name, a.inset(10.0).top(t.normal*1.4, 0.0).0, t.normal, .Bold, .Left, t.ink)
+    if l.held { c.border(a, 0.0, 4.0, t.ink, 1.0) }
+    ring(mut c, a, l, t)
+}
+
+/// Gain reduction: a falling red field with its number standing in it. Works tall and wide.
+pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
+    let part = (db/most).max(0.0).min(1.0)
+    c.fill(a, 0.0, t.pale, 1.0)
+    if a.w > a.h {
+        c.fill(orng.hands.area(a.x, a.y, a.w*part, a.h), 0.0, t.accent, 1.0)
+        for i in 1..8u64 { c.fill(orng.hands.area(a.x + a.w*i.to_f64()/8.0, a.y + a.h - 12.0, 2.0, 12.0), 0.0, t.ink, 1.0) }
+        let words = fixed(db, 1)
+        c.text(words, a.inset(16.0), fitted(words, a.inset(16.0), a.h*0.78, t.small), .Bold, .Right, t.ink)
+    } else {
+        c.fill(orng.hands.area(a.x, a.y, a.w, a.h*part), 0.0, t.accent, 1.0)
+        for i in 1..8u64 { c.fill(orng.hands.area(a.x, a.y + a.h*i.to_f64()/8.0, 12.0, 2.0), 0.0, t.ink, 1.0) }
+        let words = fixed(db, 1)
+        c.text(words, a.inset(6.0).bottom(a.w*0.5, 0.0).0, fitted(words, a.inset(6.0), a.w*0.5, t.small), .Bold, .Center, t.ink)
+    }
+}
+
+/// A wave, `peaks` 0 to 1, with the place that sounds now.
+pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
+    c.fill(a, 0.0, t.pale, 1.0)
+    let one = a.w/peaks.len().to_f64().max(1.0)
+    for i in 0..peaks.len() {
+        let h = (a.h*0.9*peaks[i]).max(2.0)
+        c.fill(orng.hands.area(a.x + one*i.to_f64(), a.y + (a.h - h)*0.5, (one*0.7).max(1.0), h), 0.0, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { t.ink }, 1.0)
+    }
+}

@@ -9,6 +9,7 @@ cd ../mycomp && sh build.sh                                   # build, check, pl
 ```
 
 - Write the sound in `stereo` in `starter/main.blood`. One struct of up to 31 knobs and the Bypass switch is above it. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows real units, and `knob_log` does times and frequencies. Nothing in `pkg/vst3/edge` has to change for that.
+- **They want a window they can see and touch?** Add `--look enamel`, `cream`, `print` or `poster` to the `new.py` line. The project then begins as a compressor with a finished window, and `sh look.sh` in it shows you pictures and says what does not work under a hand. [pkg/looks](pkg/looks/README.md) has the steps.
 - Pick starting values that do something good at once. A plug-in that seems to do nothing gets thrown away.
 - `sh build.sh` ends with two sounds (an instrument gives one), a picture (not for an instrument), lines that begin with LOOK, and the programs found on this computer that can help. It sends nothing and opens nothing.
 - **On Windows** build in Windows itself with `.\build.cmd`, also in the new project. The setup in [WINDOWS.md](WINDOWS.md) installs Git, Python and Microsoft's compiler, so ask your person before it. It also writes the two sounds and the picture. `get.sh`, `hear.sh`, `next.sh` and `report.sh` are for Mac and Linux. A build inside WSL makes a Linux plug-in that no Windows music program loads.

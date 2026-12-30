@@ -1,0 +1,43 @@
+namespace holdfast
+
+// The first two tests belong to the sound of this compressor. Change them together with the sound. The others hold for every window.
+
+// One second of a steady level through the whole processor, in blocks of 480.
+fn after(level: f64, values: [f64]) -> (f64, f64) {
+    let state: Vec<f64> = Vec.filled(64, 0.0f64)
+    let now = [v for v in values]
+    let ranges: [u32; 18] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    let last = 0.0f64
+    for _block in 0..100u64 {
+        let io: Vec<f64> = Vec.filled(960, level)
+        assert orng.vst3.render_many(mut state[..], mut io[..], 48000.0, mut now[..], ranges, [], [], squeeze) == 1
+        last = io[959]
+    }
+    (last, state[TAKEN])
+}
+
+test "a level above the threshold comes down by what the ratio says" {
+    // Threshold -18 dB, ratio 20^0.463 = 4.003. Half of full level is -6.02 dB: 11.98 over, 8.99 dB taken away.
+    let (out, taken) = after(0.5, [0.7f64, 0.463, 0.3, 0.3, 0.0, 0.0])
+    assert "${(taken*1000.0).round()/1000.0}" == "8.987"
+    assert (20.0*(out/0.5).log10() + taken).abs() < 0.0001
+}
+
+test "a level below the threshold comes through untouched" {
+    let (out, taken) = after(0.05, [0.7f64, 0.463, 0.3, 0.3, 0.0, 0.0])
+    assert out == 0.05 && taken == 0.0
+}
+
+test "the window and the host mean the same by every position" {
+    let win = window()
+    let list = (win.items)(win.width, win.height, win.values[..])
+    for i in 0..win.values.len() {
+        assert list[i].id == i.to_u32() && list[i].name == CONTROLS[i].name
+        assert (win.values[i] - CONTROLS[i].initial).abs() < 0.001
+        for at in [0.0f64, 0.3, 0.7, 1.0] { assert (enamel.compressor.real(i, at) - orng.vst3.real(CONTROLS[i], at)).abs() < 0.000001 }
+    }
+}
+
+test "every control of the window reaches the host" { assert orng.window.hostable(window()) == "" }
+
+test "the window holds up in a hand" { assert orng.referee.verdict(window()) == "" }

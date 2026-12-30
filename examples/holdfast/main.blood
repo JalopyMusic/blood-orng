@@ -1,0 +1,59 @@
+namespace holdfast
+
+// A compressor whose window is one of the finished looks. Its sound is here, its window in the package of the look.
+
+// Permanent class identities. Give each new product its own pair.
+const PROCESSOR: [u8; 16] = b"\x3c\x91\x5e\x07\xd2\x4b\x4f\x68\xa1\x0c\x77\xe9\x52\xb6\x18\xf4"
+const CONTROLLER: [u8; 16] = b"\xe8\x26\x0b\xc5\x49\x7f\x41\xda\x8e\x33\x9a\x60\xfd\x15\x84\x2b"
+
+// The first five are the values of the window, in its order. The host needs a Bypass as well. IDs stay for ever.
+const CONTROLS: [orng.vst3.Control; 6] = [
+    orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1),
+    orng.vst3.knob_log(101, "Ratio", 1.0, 20.0, 4.0, "to 1", 1),
+    orng.vst3.knob_log(102, "Attack", 0.1, 100.0, 10.0, "ms", 1),
+    orng.vst3.knob_log(103, "Release", 10.0, 1000.0, 120.0, "ms", 0),
+    orng.vst3.knob(104, "Makeup", 0.0, 24.0, 0.0, "dB", 1),
+    orng.vst3.toggle(105, "Bypass", true)
+]
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+// The gain taken away now, in dB. The first number of the state belongs to the bypass and `squeeze` does not see it:
+// what is own[0] there is state[1] everywhere else.
+const TAKEN: u64 = 1
+
+fn squeeze(mut own: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    let peak = f.left.abs().max(f.right.abs()).max(0.000001)
+    let over = 20.0*peak.log10() - orng.vst3.real(CONTROLS[0], p[0])
+    let wanted = over.max(0.0)*(1.0 - 1.0/orng.vst3.real(CONTROLS[1], p[1]))
+    let way = if wanted > own[0] { 2u64 } else { 3 } // attack or release
+    let ms = orng.vst3.real(CONTROLS[way], p[way])
+    own[0] = wanted + (own[0] - wanted)*(-1000.0/(f.rate*ms)).exp()
+    let gain = 10.0f64.pow((orng.vst3.real(CONTROLS[4], p[4]) - own[0])/20.0)
+    orng.vst3.Stereo { left: f.left*gain, right: f.right*gain }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Holdfast", b"Threshold", PROCESSOR, CONTROLLER) }
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64], ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if state.len() < 2 || values.len() != CONTROLS.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, squeeze)
+}
+
+/// What the window gets as `live`: runs on the audio thread after every block.
+@export("orng_meters")
+pub fn meters(_memory: u64, state: [f64], mut out: [f64]) -> i32 {
+    if state.len() < 2 || out.len() < 1 { return 0 }
+    out[0] = state[TAKEN]
+    1
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

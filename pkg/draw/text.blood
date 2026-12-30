@@ -23,11 +23,13 @@ pub fn Canvas.words(mut c: Canvas, words: str, a: orng.hands.Area, size: f64, we
     true
 }
 
-/// Words in one line that shrink down to 70 % of their size to fit the width. Never cut. For names and values of controls.
+/// Words in one line that shrink down to 70 % of their size to fit the width. When that is not enough they
+/// run out on both sides, and `spilled` keeps them. For names and values of controls.
 pub fn Canvas.text(mut c: Canvas, words: str, a: orng.hands.Area, size: f64, weight: Weight, align: Align, color: u32) {
     let wide = width(words, size, weight)
     let fit = if wide > a.w && wide > 0.0 { size*(a.w/wide).max(0.7) } else { size }
     let room = a.w - width(words, fit, weight)
+    if room < -1.0 && c.spilled == "" { c.spilled = words.clone() }
     let x = match align { .Left => a.x, .Center => a.x + room*0.5, .Right => a.x + room }
     c.write(words, x, a.y + a.h*0.5 + fit*0.364, fit, weight, color)
 }

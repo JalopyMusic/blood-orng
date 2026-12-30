@@ -13,7 +13,11 @@ parser.add_argument("--maker", help="four letters or digits with a capital: your
                     "Made from the vendor name if left out")
 parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell"), default="starter",
                     help="what to copy: the gain effect (default), an effect with one Mix knob, or the echo in examples/stairwell")
+parser.add_argument("--look", choices=("cream", "enamel", "poster", "print"),
+                    help="a compressor with a finished window in this look, instead of --from. pkg/looks/README.md shows them")
 args = parser.parse_args()
+if args.look and args.base != "starter":
+    parser.error("Choose --look or --from, not both.")
 source = Path(__file__).resolve().parent
 target = args.directory.resolve()
 name = target.name
@@ -21,7 +25,7 @@ if source in target.parents or target == source:
     parser.error("Choose a directory outside this workspace.")
 if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
-if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std"):
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "pictures", "cream", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
 if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+){2,}", args.identifier):
     parser.error("Use a reverse-domain identifier such as com.example.myfx.")
@@ -49,8 +53,21 @@ for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exp
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
-base = "examples/stairwell" if args.base == "stairwell" else "starter"
-old_name, old_title = ("stairwell", "Stairwell") if args.base == "stairwell" else ("dualgain", "Dual Gain")
+base = "examples/stairwell" if args.base == "stairwell" else "examples/holdfast" if args.look else "starter"
+old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast")}.get(base, ("dualgain", "Dual Gain"))
+# Where a file of the project comes from, when that is not its own place in the kit.
+moved = {}
+if args.look:
+    look = f"pkg/looks/{args.look}"
+    for folder in ("pkg/draw", "pkg/hands", "pkg/window", "pkg/referee"):
+        files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
+                        if p.suffix == ".blood" and p.name[0] != "." and not p.name.endswith("_tests.blood"))
+    files.append("pkg/draw/OFL-Inter.txt")
+    moved = {"look.sh": "pkg/window/look.sh", "pictures/main.blood": "pkg/window/pictures.blood.in",
+             "pkg/window/try/try.m": "pkg/window/try/try.m", "pkg/window/try/abi.h": "tests/abi.h"}
+    moved.update({"look/" + p.name: f"{look}/{p.name}" for p in sorted((source / look).glob("*.blood"))})
+    moved.update({"starter/" + p.name.replace("holdfast_", "starter_"): f"{base}/{p.name}" for p in sorted((source / base).glob("*.blood"))})
+    files += [p for p in moved if p not in files]
 
 def section(text, start, end, replacement):
     if text.count(start) != 1 or text.count(end) != 1 or text.index(start) >= text.index(end):
@@ -74,7 +91,14 @@ def transform(path, text):
             parser.error("Expected one vendor name.")
         return text.replace('b"Jalopy Music"', f'b"{args.vendor}"')
     if path == "workspace.blood":
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "starter", "check", "hear"]', text)
+        more = ', "pkg/draw", "pkg/hands", "pkg/window", "pkg/referee", "look", "pictures"' if args.look else ""
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "starter", "check", "hear"' + more + "]", text)
+    if path == "look.sh":
+        return once(text, "pkg=dualgain", "pkg=" + name)
+    if path == "pictures/main.blood":
+        return once(text, "LOOK.compressor", args.look + ".compressor")
+    if path == "look/compressor.blood":
+        return once(text, '"Holdfast"', f'"{args.title}"')
     if path == "windows.py":
         return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
     if path == "build.sh":
@@ -93,6 +117,8 @@ def transform(path, text):
                        '    if !matches(mut fx, "Mix at 25%", MIXED)? { return 6 }\n')
         return once(text, "two-knob test", "Mix test").replace("BOTH", "MIXED")
     if path.startswith("starter/"):
+        if args.look:
+            text = re.sub(r"\benamel\b", args.look, text)
         return text.replace(f'b"{old_title}"', f'b"{args.title}"').replace(old_name, name)
     return text
 
@@ -120,11 +146,30 @@ When the sound is ready, finish like this:
 6. Write what they want for the sound and what you learned into NOTES.md. No names, nothing private: it goes along when the project is shared. If the kit got in your way, `sh report.sh` writes a report without names, paths or code. Add one sentence, show it to them, and they decide about posting it.
 """
 
-data = {}
+WINDOW_NOTES = """
+## The window
+
+`starter/editor.blood` says which window opens. It lies in `look/`, a complete set of controls that now belongs to this project.
+
+- `sh look.sh` after every change: it uses the window like a hand, says in plain sentences what does not work, and writes seven pictures into `build/pictures`. It needs no screen. Open the pictures yourself, mend the worst thing, and look again: twice at least. After `sh build.sh` it also tries the built plug-in, on a Mac.
+- `look/theme.blood` has the colors and text sizes. Change `accent` first, so that it is this instrument and no other.
+- `look/compressor.blood`: `items` says what is where, `paint` draws from that list, `real` and `words` say what a value means. `look/drums.blood` has pads and steps, `look/everything.blood` has every part there is. Call `case plate knob slider fader button switch step pad`, do not draw your own knobs.
+- **The ID of an entry in `items` is its place in `CONTROLS`** in `starter/main.blood`. Entry 0 is the host's first parameter. A new knob needs both, and Bypass stays last. A pad or a button that is a parameter is above 0 while it is held, so the sound hears it in `p`. An entry with an ID beyond the parameters stays inside the window.
+- `orng_meters` writes what the window gets as `live`.
+- `blood test starter` compares sound, window and parameters. The first two tests belong to the compressor: change them with the sound. `sh build.sh --test` belongs to another starter and does not fit here.
+"""
+
+data = {"pictures/package.blood": f"""Package {{
+    name: "pictures"
+    entry: "pictures.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep {{ name: "orng.referee" }}, Dep {{ name: "orng.window" }}, Dep {{ name: "{args.look}" }}]
+}}
+"""} if args.look else {}
 for p in files:
-    origin = p.replace("starter/", base + "/", 1) if p.startswith("starter/") else p
+    origin = moved[p] if p in moved else p.replace("starter/", base + "/", 1) if p.startswith("starter/") else p
     data[p] = transform(p, (source / origin).read_text(encoding="utf-8"))
-data["AGENTS.md"] = NOTES_FOR_AGENTS.replace("TITLE", args.title).replace("KIT", source.name)
+data["AGENTS.md"] = NOTES_FOR_AGENTS.replace("TITLE", args.title).replace("KIT", source.name) + (WINDOW_NOTES if args.look else "")
 data["CLAUDE.md"] = "@AGENTS.md\n"
 data["NOTES.md"] = f"""# {args.title}: what we know so far
 

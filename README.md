@@ -166,7 +166,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below.
+Add `--from one-knob` to start with a single Mix knob, or `--from stairwell` to start from the echo below. Add `--look enamel`, `cream`, `print` or `poster` to start from a compressor with a [finished window](pkg/looks).
 
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
@@ -264,6 +264,9 @@ builds a small program, runs it and leaves its WAV in `build/sounds`: a plucked 
 | --- | --- |
 | [`orng.draw`](pkg/draw) | Knobs, pads, lamps and letters into the pixels of a window, smooth at every scale |
 | [`orng.hands`](pkg/hands) | One list of controls for mouse, several fingers, wheel and keyboard, with begin, change and end for the DAW |
+| [`orng.window`](pkg/window) | A whole window of a plug-in from one list of controls: mouse, keys, wheel, VoiceOver, automation, and only what changed is painted |
+| [`orng.referee`](pkg/referee) | Uses your window like a hand and says in sentences what does not work |
+| [Four looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
 | [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
 | [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |

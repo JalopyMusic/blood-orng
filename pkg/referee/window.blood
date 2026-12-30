@@ -1,0 +1,87 @@
+namespace orng.referee
+
+// Somebody who uses the window at one size. Applies the edits the way a host does.
+struct User { hands: orng.hands.Hands, values: Vec<f64>, w: f64, h: f64, struck: u64 = 0 }
+
+fn sits(win: orng.window.Window, w: f64, h: f64) -> User { User { hands: orng.hands.hands(), values: [v for v in win.values], w, h } }
+
+fn User.sees(u: User, win: orng.window.Window) -> Vec<orng.hands.Control> { [c.clone() for c in (win.items)(u.w, u.h, u.values[..])] }
+
+/// What can be used now: no meters, nothing switched off.
+fn User.finds(u: User, win: orng.window.Window) -> Vec<orng.hands.Control> { [c.clone() for c in u.sees(win) if c.enabled && c.role != .Meter] }
+
+fn User.does(mut u: User, win: orng.window.Window, e: orng.hands.Event) {
+    let list = u.sees(win)
+    for a in orng.hands.handle(mut u.hands, mut list[..], e) {
+        if a.kind == .Perform && a.id.to_u64() < u.values.len() { u.values[a.id.to_u64()] = a.value }
+        if a.kind == .Down { u.struck = u.struck + 1 }
+    }
+}
+fn User.points(mut u: User, win: orng.window.Window, phase: orng.hands.Phase, pointer: u64, x: f64, y: f64) { u.does(win, orng.hands.Event { phase, pointer, x, y }) }
+fn User.types(mut u: User, win: orng.window.Window, key: orng.hands.Key) {
+    u.does(win, orng.hands.Event { phase: .KeyDown, key })
+    u.does(win, orng.hands.Event { phase: .KeyUp, key })
+}
+
+fn User.picture(u: User, win: orng.window.Window, level: f64) -> Vec<u32> { u.part(win, level, 1.0, 0, 0, u.w.to_u32(), u.h.to_u32()) }
+
+/// Only around one control, as a host paints it again. Rich windows are slow to paint whole.
+fn User.near(u: User, win: orng.window.Window, level: f64, at: orng.hands.Area) -> Vec<u32> {
+    let a = at.inset(-6.0)
+    u.part(win, level, 1.0, a.x.max(0.0).to_u32(), a.y.max(0.0).to_u32(), (a.x + a.w).ceil().max(0.0).min(u.w).to_u32(), (a.y + a.h).ceil().max(0.0).min(u.h).to_u32())
+}
+
+/// The picture at a scale, painted only inside one rectangle of pixels. The rest keeps the color UNTOUCHED.
+fn User.part(u: User, win: orng.window.Window, level: f64, scale: f64, left: u32, top: u32, right: u32, bottom: u32) -> Vec<u32> {
+    let live = Vec.filled(64, level)
+    u.heard(win, live[..], scale, left, top, right, bottom)
+}
+
+/// The same with every level by itself.
+fn User.heard(u: User, win: orng.window.Window, live: [f64], scale: f64, left: u32, top: u32, right: u32, bottom: u32) -> Vec<u32> {
+    let (w, h) = ((u.w*scale).to_u32(), (u.h*scale).to_u32())
+    let rgb = Vec.filled(w.to_u64()*h.to_u64(), UNTOUCHED)
+    let c = orng.draw.canvas(mut rgb[..], w, h, scale, left, top, right, bottom)
+    let list = u.sees(win)
+    (win.paint)(mut c, list[..], u.hands, live)
+    move rgb
+}
+
+const UNTOUCHED: u32 = 0x01fe02
+
+/// The same, counted only at one control and a little around it.
+fn seen_at(a: [u32], b: [u32], u: User, at: orng.hands.Area) -> u64 {
+    let around = at.inset(-5.0)
+    let n = 0u64
+    for y in around.y.max(0.0).to_u64()..(around.y + around.h).min(u.h).max(0.0).to_u64() {
+        for x in around.x.max(0.0).to_u64()..(around.x + around.w).min(u.w).max(0.0).to_u64() { let i = y*u.w.to_u64() + x; if a[i] != b[i] && apart(a[i], b[i]) > 24 { n = n + 1 } }
+    }
+    n
+}
+
+/// How many points of two pictures differ so much that an eye can see it.
+fn seen(a: [u32], b: [u32]) -> u64 {
+    let n = 0u64
+    for i in 0..a.len() { if a[i] != b[i] && apart(a[i], b[i]) > 24 { n = n + 1 } }
+    n
+}
+fn apart(a: u32, b: u32) -> i64 {
+    let d = 0i64
+    for s in [0u32, 8, 16] { d = d + (((a >> s) & 255).to_i64() - ((b >> s) & 255).to_i64()).abs() }
+    d
+}
+
+fn moved(a: [f64], b: [f64], i: u32) -> bool { i.to_u64() < a.len() && (a[i.to_u64()] - b[i.to_u64()]).abs() > 0.000001 }
+fn other(a: [f64], b: [f64], id: u32) -> Option<u32> { for i in 0..a.len().to_u32() { if i != id && moved(a, b, i) { return .Some(i) } }; .None }
+fn edits(c: orng.hands.Control) -> bool { c.role != .Pad && c.role != .Button }
+fn slides(c: orng.hands.Control) -> bool { c.role == .Dial || c.role == .Across || c.role == .Upright }
+fn middle(c: orng.hands.Control) -> (f64, f64) { (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5) }
+
+/// One place for every value, at most 40 of them, spread over the list.
+fn places(all: [orng.hands.Control]) -> Vec<orng.hands.Control> {
+    let first: Vec<orng.hands.Control> = []
+    let last: Option<u32> = .None
+    for c in all { if last is .Some(v) { if v == c.id { continue } }; first.push(c.clone()); last = .Some(c.id) }
+    let hop = 1 + first.len()/40
+    [first[i].clone() for i in 0..first.len() if i % hop == 0 || i + 4 > first.len()]
+}

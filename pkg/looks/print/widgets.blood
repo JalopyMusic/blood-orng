@@ -1,0 +1,154 @@
+namespace print
+
+// Print: every control is its own words. A value is a number you take hold of, its place is a mark on a hairline.
+
+pub fn case(mut c: orng.draw.Canvas, t: Theme) { c.fill(c.area().inset(-2.0), 0.0, t.back, 1.0) }
+
+/// A group: one line above it.
+pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) { c.fill(orng.hands.area(a.x, a.y, a.w, 1.0), 0.0, t.ink, 1.0) }
+
+fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, l: Look, t: Theme) { if l.focus { c.border(a.inset(-5.0), 0.0, 1.5, t.focus, 1.0) } }
+
+/// A hairline with a heavy mark at the value.
+fn rail(mut c: orng.draw.Canvas, x: f64, y: f64, w: f64, value: f64, color: u32, t: Theme) {
+    c.fill(orng.hands.area(x, y, w, 1.0), 0.0, t.hair, 1.0)
+    c.fill(orng.hands.area(x, y - 1.0, w*value, 3.0), 0.0, color, 1.0)
+}
+
+/// The number is the knob: as large as its place allows, the unit small beside it.
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let color = if l.held { t.accent } else { t.ink }
+    c.fill(orng.hands.area(a.x, a.y, a.w, if l.hover || l.held { 3.0 } else { 1.0 }), 0.0, color, 1.0)
+    let small = sized(a, 0.085, t.small, 18.0)
+    c.text(k.name, orng.hands.area(a.x, a.y + 8.0, a.w, small*1.5), small, .Bold, .Left, color)
+    // One size for every number of the window: the widest is five signs and a unit.
+    let size = ((a.w - small*3.4)/orng.draw.width("−88.8", 1.0, .Bold)).min(a.h*0.5).min(96.0)
+    let line = (a.y + a.h - 18.0).min(a.y + 8.0 + small*1.5 + size*1.15)
+    figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet)
+    rail(mut c, a.x, (line + 14.0).min(a.y + a.h - 3.0), a.w, value, color, t)
+    ring(mut c, a, l, t)
+}
+
+pub fn slider(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = titled(mut c, k, t)
+    let value = k.value
+    let l = look(h, k)
+    rail(mut c, a.x, a.y + a.h*0.5, a.w, value, if l.held || l.hover { t.accent } else { t.ink }, t)
+    c.fill(orng.hands.area(a.x + a.w*value - 1.5, a.y + a.h*0.5 - 9.0, 3.0, 19.0), 0.0, if l.held || l.hover { t.accent } else { t.ink }, 1.0)
+    ring(mut c, k.area, l, t)
+}
+
+/// Name and value over a slider when there is room for them. Returns what is left. A lower one needs its words beside it.
+fn titled(mut c: orng.draw.Canvas, k: orng.hands.Control, t: Theme) -> orng.hands.Area {
+    if k.area.h < 40.0 { return k.area }
+    let (words, rest) = k.area.top(t.normal*1.3, 3.0)
+    c.text(k.name, words.left(words.w*0.55, 0.0).0, t.normal, .Regular, .Left, t.quiet)
+    c.text(k.words, words.right(words.w*0.42, 0.0).0, t.normal, .Bold, .Right, t.ink)
+    rest
+}
+
+pub fn fader(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let color = if l.held { t.accent } else { t.ink }
+    let (foot, body) = a.bottom(t.small*1.6, 4.0)
+    c.text(k.name, foot, t.small, .Bold, .Left, t.quiet)
+    let y = body.y + t.normal + (body.h - t.normal)*(1.0 - value)
+    c.fill(orng.hands.area(a.x, body.y, 1.0, body.h), 0.0, t.hair, 1.0)
+    c.fill(orng.hands.area(a.x, y, a.w, 2.0), 0.0, color, 1.0)
+    c.write(k.words, a.x + 6.0, y - 6.0, t.normal, .Bold, color)
+    ring(mut c, a, l, t)
+}
+
+pub fn button(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let words = if k.role == .Choice { k.words } else { k.name }
+    let l = look(h, k)
+    let size = fitted(words, a, sized(a, 0.55, t.normal, 40.0), t.small)
+    c.text(words, a, size, if on { .Bold } else { .Regular }, .Center, if l.held { t.accent } else if on { t.ink } else if l.hover { t.ink } else { t.quiet })
+    if on { c.fill(orng.hands.area(a.x, a.y + a.h - 3.0, a.w, 3.0), 0.0, t.ink, 1.0) }
+    ring(mut c, a, l, t)
+}
+
+pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let l = look(h, k)
+    let wide = orng.draw.width("off", t.normal, .Bold) + 10.0
+    let (word, rest) = a.left(wide, 6.0)
+    c.text(if on { "on" } else { "off" }, word, t.normal, .Bold, .Left, if on { t.accent } else { t.quiet })
+    c.text(k.name, rest, t.normal, .Regular, .Left, t.ink)
+    ring(mut c, a, l, t)
+}
+
+/// A step: a heavy cross is on, a small point is off. The step that sounds is red.
+pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let now = b.now
+    let strong = b.strong
+    let l = look(h, k)
+    let color = if now || l.held { t.accent } else { t.ink }
+    let size = a.w.min(a.h)*1.05
+    if on { c.text("X", a, size, .Bold, .Center, color) } else {
+        c.fill(orng.hands.area(a.x + a.w*0.5 - (if strong { 7.0 } else { 3.0 }), a.y + a.h*0.5 - 0.75, if strong { 14.0 } else { 6.0 }, 1.5), 0.0, if now { t.accent } else if l.hover || strong { t.ink } else { t.quiet }, 1.0)
+    }
+    if now { c.fill(orng.hands.area(a.x, a.y + a.h, a.w, 2.0), 0.0, t.accent, 1.0) }
+    ring(mut c, a.inset(5.0), l, t)
+}
+
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    c.border(a, 0.0, 1.0 + level*5.0, if l.held { t.accent } else { t.ink }, 1.0)
+    c.text(k.name, a.inset(8.0), fitted(k.name, a.inset(8.0), sized(a, 0.4, t.normal, 48.0), t.small), .Bold, .Center, if l.held { t.accent } else { t.ink })
+    ring(mut c, a, l, t)
+}
+
+/// Gain reduction as a ruler: the lines the needle has passed are heavy. Works tall and wide.
+pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
+    let n = most.round().to_u64()
+    for i in 0..n + 1 {
+        let part = i.to_f64()/most
+        let main = i % 6 == 0
+        let past = i.to_f64() <= db
+        let thick = if past { 3.0 } else { 1.0 }
+        let color = if past { t.accent } else { t.ink }
+        if a.w > a.h {
+            let long = (a.h - 22.0)*(if main { 1.0 } else { 0.6 })
+            c.fill(orng.hands.area(a.x + (a.w - 3.0)*part, a.y, thick, long), 0.0, color, 1.0)
+            if main { c.write("${i}", (a.x + (a.w - 3.0)*part).min(a.x + a.w - 16.0), a.y + a.h - 4.0, t.small, .Bold, t.ink) }
+        } else {
+            let long = (a.w - 26.0)*(if main { 1.0 } else { 0.6 })
+            c.fill(orng.hands.area(a.x, a.y + (a.h - 3.0)*part, long, thick), 0.0, color, 1.0)
+            if main { c.text("${i}", orng.hands.area(a.x + a.w - 24.0, (a.y + (a.h - 3.0)*part - 8.0).max(a.y - 2.0).min(a.y + a.h - 15.0), 24.0, 16.0), t.small, .Bold, .Right, t.ink) }
+        }
+    }
+}
+
+pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
+    let one = a.w/peaks.len().to_f64().max(1.0)
+    for i in 0..peaks.len() {
+        let h = (a.h*peaks[i]).max(1.0)
+        c.fill(orng.hands.area(a.x + one*i.to_f64(), a.y + (a.h - h)*0.5, 1.0, h), 0.0, t.ink, 1.0)
+    }
+    c.fill(orng.hands.area(a.x + a.w*now, a.y, 2.0, a.h), 0.0, t.accent, 1.0)
+}
+
+/// A large number with its unit small behind it, standing on the line y.
+/// A value set like a headline: the number large, what follows the first space small and quiet.
+pub fn figure(mut c: orng.draw.Canvas, words: str, x: f64, y: f64, size: f64, small: f64, color: u32, soft: u32) {
+    let at = x
+    let first = true
+    for part in std.text.split_views(words, " ") {
+        c.write(part, at, y, if first { size } else { small }, if first { .Bold } else { .Regular }, if first { color } else { soft })
+        at = at + orng.draw.width(part, if first { size } else { small }, if first { .Bold } else { .Regular }) + small*0.4
+        first = false
+    }
+}

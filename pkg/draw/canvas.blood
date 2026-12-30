@@ -3,7 +3,9 @@ namespace orng.draw
 /// Drawing in points into the pixels you were handed, only inside the rectangle that is painted again.
 /// It borrows the pixels: nothing is copied, and Blood refuses anybody else's hand on them while it lives.
 /// Colors are 0xRRGGBB, alpha is 0 to 1. Draw back to front. Make one per paint call.
-pub struct Canvas { pub px: [u32], pub w: u64, pub h: u64, pub scale: f64, priv x0: i64, priv y0: i64, priv x1: i64, priv y1: i64 }
+pub struct Canvas { pub px: [u32], pub w: u64, pub h: u64, pub scale: f64, priv x0: i64, priv y0: i64, priv x1: i64, priv y1: i64
+    /// The first words that `text` could not fit into their place. "" when all fitted. For a check, not for painting.
+    pub spilled: str = "" }
 
 /// The numbers of a paint call as they come: size and the rectangle to paint in pixels, `scale` pixels per point.
 /// Draws nothing when the pixels are not width times height.
@@ -21,7 +23,7 @@ pub fn Canvas.damage(c: Canvas) -> (u64, u64, u64, u64) {
     (c.x0.to_u64(), c.y0.to_u64(), std.num.max(c.x0, c.x1).to_u64(), std.num.max(c.y0, c.y1).to_u64())
 }
 
-/// The same pixels, kept inside an area as well.
+/// The same pixels, kept inside an area as well. What spills there is noted there.
 pub fn Canvas.only(mut c: Canvas, a: orng.hands.Area) -> Canvas {
     let x0 = std.num.max(c.x0, (a.x*c.scale).round().to_i64())
     let y0 = std.num.max(c.y0, (a.y*c.scale).round().to_i64())

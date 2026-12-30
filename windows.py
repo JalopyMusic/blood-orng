@@ -223,6 +223,9 @@ def bundle(stage, dist, name, project=ROOT):
     (notices / "Blood").mkdir(parents=True)
     for path in ("LICENSE", "STEINBERG-LICENSE.txt"):
         shutil.copyfile(ROOT / path, notices / path)
+    # The letters of orng.draw are Inter, and its license goes with every copy.
+    if (ROOT / "pkg/draw/OFL-Inter.txt").is_file():
+        shutil.copyfile(ROOT / "pkg/draw/OFL-Inter.txt", notices / "OFL-Inter.txt")
     for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         shutil.copyfile(dist / path, notices / "Blood" / path)
     shutil.copyfile(dll, resources / dll.name)

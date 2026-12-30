@@ -1,0 +1,46 @@
+namespace enamel
+
+// What every set of controls needs.
+
+/// The state of one control: the keyboard is on it, the mouse is over it, a finger holds it.
+@derive(Copy)
+pub struct Look { pub focus: bool, pub hover: bool, pub held: bool }
+
+pub fn look(h: orng.hands.Hands, k: orng.hands.Control) -> Look {
+    Look { focus: orng.hands.focused(h, k.id, k.option), hover: orng.hands.hovered(h, k.id, k.option), held: orng.hands.held(h, k.id, k.option) }
+}
+
+/// Where a step stands: it sounds now, it opens a beat, and the color of its voice.
+@derive(Copy)
+pub struct Beat { pub now: bool, pub strong: bool, pub color: u32 }
+
+/// A text size that follows its area: `share` of the height, never under `low` or over `high`.
+pub fn sized(a: orng.hands.Area, share: f64, low: f64, high: f64) -> f64 { (a.h*share).max(low).min(high) }
+/// `size`, or as much less as the words need to fit the width, down to `low`.
+pub fn fitted(words: str, a: orng.hands.Area, size: f64, low: f64) -> f64 { size.min(a.w/orng.draw.width(words, 1.0, .Bold).max(0.001)).max(low) }
+
+/// The direction a knob points, 0 far left to 1 far right: (x, y) for a length of 1.
+pub fn aim(value: f64) -> (f64, f64) {
+    let turn = (value*0.75 - 0.375)*2.0*std.f64.PI
+    (turn.sin(), -turn.cos())
+}
+
+/// Name, body and value, one under the other and together in the middle: (name, body, value). The body fills what the words leave.
+pub fn stack(a: orng.hands.Area, name: f64, value: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let side = a.w.min(a.h - name*1.5 - value*1.5 - 10.0).max(16.0)
+    let y = a.y + ((a.h - side - name*1.5 - value*1.5 - 10.0)*0.5).max(0.0)
+    (orng.hands.area(a.x, y, a.w, name*1.5), orng.hands.area(a.x + (a.w - side)*0.5, y + name*1.5 + 5.0, side, side), orng.hands.area(a.x, y + name*1.5 + side + 10.0, a.w, value*1.5))
+}
+
+/// A number with a fixed count of decimals.
+pub fn fixed(v: f64, decimals: u64) -> str {
+    let scale: f64 = 1.0
+    for _i in 0..decimals { scale = scale*10.0 }
+    let n = (v.abs()*scale).round().to_u64()
+    let whole = n/scale.to_u64()
+    let sign = if v < 0.0 && n > 0 { "−" } else { "" }
+    if decimals == 0 { return "${sign}${whole}" }
+    let rest = "${n % scale.to_u64()}"
+    while rest.len() < decimals { rest = "0${rest}" }
+    "${sign}${whole}.${rest}"
+}

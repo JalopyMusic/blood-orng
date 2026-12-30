@@ -1,0 +1,238 @@
+namespace enamel
+
+// Enamel: lacquered metal with turned knobs, jewel lamps and a dial with a needle.
+
+pub fn case(mut c: orng.draw.Canvas, t: Theme) {
+    let all = c.area()
+    c.fade(all.inset(-2.0), 0.0, t.top, t.back, 1.0)
+    c.fill(orng.hands.area(0.0, 0.0, all.w, 1.0), 0.0, t.ink, 0.25)
+    let r = 4.5
+    let far = 11.0
+    for i in 0..4u64 {
+        let x = if i % 2 == 0 { far } else { all.w - far }
+        let y = if i < 2 { far } else { all.h - far }
+        c.disc(x, y + 0.8, r + 0.8, t.well, t.well, 0.7)
+        c.disc(x, y, r, orng.draw.mix(t.cap, t.ink, 0.5), orng.draw.mix(t.cap, 0x000000, 0.3), 1.0)
+        c.line(x - 2.6, y - 1.4, x + 2.6, y + 1.4, 1.2, t.well, 0.9)
+    }
+}
+
+/// A sunken field.
+pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) {
+    c.fill(orng.hands.area(a.x, a.y + 1.0, a.w, a.h), 9.0, orng.draw.mix(t.top, t.ink, 0.22), 1.0)
+    c.fade(a, 9.0, t.well, orng.draw.mix(t.well, t.back, 0.6), 1.0)
+}
+
+fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, l: Look, t: Theme) { if l.focus { c.fill(a, 8.0, t.ink, 0.06); c.border(a, 8.0, 2.0, t.focus, 1.0) } }
+
+/// A cap that stands out: knob tops, slider and switch handles.
+fn cap(mut c: orng.draw.Canvas, a: orng.hands.Area, radius: f64, l: Look, t: Theme) {
+    c.glow(orng.hands.area(a.x + 1.0, a.y + 4.0, a.w - 2.0, a.h - 2.0), radius, 9.0, 0x000000, 0.55)
+    c.fade(a, radius, orng.draw.mix(t.cap, t.ink, if l.held { 0.6 } else if l.hover { 0.5 } else { 0.36 }), orng.draw.mix(t.cap, 0x000000, 0.5), 1.0)
+    c.fade(a.inset(1.5), (radius - 1.5).max(0.0), orng.draw.mix(t.cap, t.ink, if l.held { 0.32 } else if l.hover { 0.22 } else { 0.12 }), orng.draw.mix(t.cap, 0x000000, 0.25), 1.0)
+}
+
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let small = sized(a, 0.075, t.small, 19.0)
+    let big = sized(a, 0.095, t.normal, 25.0)
+    let (head, s, foot) = stack(a, small, big)
+    ring(mut c, a.inset(-3.0), l, t)
+    c.text(k.name, head, small, .Regular, .Center, if l.hover || l.held || l.focus { t.ink } else { t.quiet })
+    let x = s.x + s.w*0.5
+    let y = s.y + s.h*0.5
+    let r = s.w*0.5
+    for i in 0..11u64 {
+        let (dx, dy) = aim(i.to_f64()/10.0)
+        let long = if i % 5 == 0 { 0.89 } else { 0.93 }
+        c.line(x + dx*r*long, y + dy*r*long, x + dx*r*0.985, y + dy*r*0.985, (r*0.024).max(1.0), t.quiet, if i % 5 == 0 { 0.95 } else { 0.6 })
+    }
+    let track = r*0.79
+    let wide = (r*0.085).max(3.0)
+    c.arc(x, y, track, wide, -0.375, 0.375, t.well, 1.0)
+    if value > 0.001 { c.arc(x, y, track, wide, -0.375, -0.375 + 0.75*value, t.accent, 1.0) }
+    let body = r*0.66
+    c.glow(orng.hands.area(x - body*0.8, y - body*0.8 + r*0.16, body*1.6, body*1.6), body, r*0.24, 0x000000, 0.5)
+    c.disc(x, y, body, orng.draw.mix(t.cap, t.ink, if l.held { 0.5 } else if l.hover { 0.42 } else { 0.28 }), t.well, 1.0)
+    c.disc(x, y, body - (r*0.028).max(1.0), orng.draw.mix(t.cap, 0x000000, 0.1), orng.draw.mix(t.cap, 0x000000, 0.55), 1.0)
+    let face = body*0.8
+    c.disc(x, y, face, orng.draw.mix(t.cap, 0x000000, 0.5), orng.draw.mix(t.cap, t.ink, 0.2), 1.0)
+    c.disc(x, y, face - (r*0.02).max(0.8), orng.draw.mix(t.cap, t.ink, if l.held { 0.24 } else if l.hover { 0.16 } else { 0.06 }), orng.draw.mix(t.cap, 0x000000, 0.22), 1.0)
+    let (dx, dy) = aim(value)
+    c.line(x + dx*body*0.42, y + dy*body*0.42, x + dx*body*0.9, y + dy*body*0.9, (r*0.075).max(2.5), t.ink, 1.0)
+    c.text(k.words, foot, big, .Bold, .Center, t.ink)
+}
+
+pub fn slider(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = titled(mut c, k, t)
+    let value = k.value
+    let l = look(h, k)
+    let y = a.y + a.h*0.5
+    c.fill(orng.hands.area(a.x, y - 3.0, a.w, 7.0), 3.5, orng.draw.mix(t.top, t.ink, 0.2), 1.0)
+    c.fill(orng.hands.area(a.x, y - 3.5, a.w, 7.0), 3.5, t.well, 1.0)
+    c.fill(orng.hands.area(a.x + 2.0, y - 1.5, ((a.w - 4.0)*value).max(3.0), 3.0), 1.5, t.accent, 1.0)
+    let high = a.h.min(26.0)
+    let x = a.x + (a.w - 18.0)*value
+    cap(mut c, orng.hands.area(x, y - high*0.5, 18.0, high), 4.0, l, t)
+    c.fill(orng.hands.area(x + 8.0, y - high*0.5 + 4.0, 2.0, high - 8.0), 1.0, t.ink, 1.0)
+    ring(mut c, k.area.inset(-3.0), l, t)
+}
+
+/// Name and value over a slider when there is room for them. Returns what is left. A lower one needs its words beside it.
+fn titled(mut c: orng.draw.Canvas, k: orng.hands.Control, t: Theme) -> orng.hands.Area {
+    if k.area.h < 40.0 { return k.area }
+    let (words, rest) = k.area.top(t.normal*1.3, 3.0)
+    c.text(k.name, words.left(words.w*0.55, 0.0).0, t.normal, .Regular, .Left, t.quiet)
+    c.text(k.words, words.right(words.w*0.42, 0.0).0, t.normal, .Bold, .Right, t.ink)
+    rest
+}
+
+pub fn fader(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let (foot, rest) = a.bottom(t.small*1.6, 4.0)
+    let (head, body) = rest.top(t.normal*1.6, 4.0)
+    let x = body.x + body.w*0.5
+    c.fill(orng.hands.area(x - 4.0, body.y, 8.0, body.h), 4.0, t.well, 1.0)
+    for i in 0..11u64 { let y = body.y + 10.0 + (body.h - 20.0)*i.to_f64()/10.0; c.line(x + 18.0, y, x + (if i % 5 == 0 { 27.0 } else { 23.0 }), y, 1.2, t.quiet, 0.7) }
+    let y = body.y + (body.h - 20.0)*(1.0 - value)
+    c.fill(orng.hands.area(x - 1.5, y + 14.0, 3.0, (body.y + body.h - y - 17.0).max(0.0)), 1.5, t.accent, 1.0)
+    cap(mut c, orng.hands.area(x - 15.0, y, 30.0, 20.0), 4.0, l, t)
+    c.fill(orng.hands.area(x - 11.0, y + 9.0, 22.0, 2.0), 1.0, t.ink, 1.0)
+    c.text(k.words, head, t.normal, .Bold, .Center, t.ink)
+    c.text(k.name, foot, t.small, .Regular, .Center, t.quiet)
+    ring(mut c, a, l, t)
+}
+
+/// A button is an ivory tag when it is on.
+pub fn button(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let words = if k.role == .Choice { k.words } else { k.name }
+    let l = look(h, k)
+    if on {
+        c.glow(orng.hands.area(a.x + 2.0, a.y + 3.0, a.w - 4.0, a.h - 2.0), 5.0, 8.0, 0x000000, 0.5)
+        c.fade(a, 5.0, t.paper, t.shade, 1.0)
+    } else { cap(mut c, a, 5.0, l, t) }
+    c.text(words, a.inset(4.0), fitted(words, a.inset(4.0), sized(a, 0.36, t.normal, 22.0), t.small), .Bold, .Center, if on { t.print } else { t.ink })
+    ring(mut c, a.inset(-4.0), l, t)
+}
+
+pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let l = look(h, k)
+    let (box, words) = orng.hands.area(a.x, a.y + a.h*0.5 - 12.0, a.w, 24.0).left(46.0, 10.0)
+    c.fill(box, 12.0, t.well, 1.0)
+    c.border(box, 12.0, 1.0, orng.draw.mix(t.top, t.ink, 0.25), 1.0)
+    if on { c.circle(box.x + 11.0, box.y + 12.0, 3.5, t.accent, 1.0) }
+    cap(mut c, orng.hands.area(if on { box.x + 23.0 } else { box.x + 1.0 }, box.y + 1.0, 22.0, 22.0), 11.0, l, t)
+    c.text(k.name, words, t.normal, .Regular, .Left, t.ink)
+    ring(mut c, a.inset(-3.0), l, t)
+}
+
+/// A step is a jewel in a sunken setting: lit amber when it is on.
+pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let now = b.now
+    let strong = b.strong
+    let color = b.color
+    let l = look(h, k)
+    let r = a.w.min(a.h)*0.13
+    c.fill(orng.hands.area(a.x, a.y + 1.0, a.w, a.h), r, orng.draw.mix(t.top, t.ink, if now { 0.5 } else { 0.18 }), 1.0)
+    c.fill(a, r, if now { orng.draw.mix(t.well, t.ink, 0.22) } else { t.well }, 1.0)
+    let g = a.inset(a.w.min(a.h)*0.12)
+    if on {
+        c.glow(g, r*0.7, a.w*0.16, color, 0.55)
+        c.fade(g, r*0.7, orng.draw.mix(color, 0xffffff, if now { 0.75 } else { 0.35 }), orng.draw.mix(color, 0x7a2a00, if now { 0.0 } else { 0.3 }), 1.0)
+        c.fill(orng.hands.area(g.x + g.w*0.14, g.y + g.h*0.1, g.w*0.72, g.h*0.16), g.h*0.08, 0xffffff, 0.4)
+    } else { c.fade(g, r*0.7, orng.draw.mix(t.cap, t.ink, if l.hover { 0.24 } else if strong { 0.14 } else { 0.0 }), orng.draw.mix(t.cap, 0x000000, if strong { 0.25 } else { 0.42 }), 1.0) }
+    ring(mut c, a.inset(-2.0), l, t)
+}
+
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    c.fill(a, 9.0, t.well, 1.0)
+    let g = a.inset(4.0)
+    if level > 0.0 { c.glow(g, 7.0, 12.0*level, t.accent, 0.6*level) }
+    c.fade(g, 7.0, orng.draw.mix(orng.draw.mix(t.cap, t.ink, 0.16), orng.draw.mix(t.accent, 0xffffff, 0.3), level), orng.draw.mix(orng.draw.mix(t.cap, 0x000000, 0.3), t.accent, level), 1.0)
+    c.text(k.name, g.inset(8.0).bottom(t.normal*1.4, 0.0).0, t.normal, .Bold, .Left, if level > 0.5 { t.print } else { t.ink })
+    if l.held { c.border(g, 7.0, 2.5, t.ink, 1.0) }
+    ring(mut c, a, l, t)
+}
+
+const SWEEP: f64 = 0.133 // how far the needle goes to each side, in turns
+
+/// Gain reduction. Wide: a lit paper dial with a needle and the number beside it. Tall: a paper strip with a falling bar.
+pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
+    let now = db.max(0.0).min(most)
+    c.fill(orng.hands.area(a.x, a.y + 1.0, a.w, a.h), 10.0, orng.draw.mix(t.top, t.ink, 0.22), 1.0)
+    c.fill(orng.hands.area(a.x, a.y, a.w, a.h - 0.5), 10.0, t.well, 1.0)
+    let p = a.inset(5.0)
+    c.fade(p, 6.0, t.paper, t.shade, 1.0)
+    if a.w < a.h*1.7 {
+        let col = orng.hands.area(p.x + 10.0, p.y + 12.0, (p.w*0.34).max(10.0), p.h - 24.0)
+        c.fill(col, 3.0, t.print, 0.14)
+        c.fill(orng.hands.area(col.x, col.y, col.w, (col.h*now/most).max(2.0)), 3.0, t.needle, 1.0)
+        for i in 0..9u64 {
+            let y = col.y + col.h*i.to_f64()/8.0
+            c.line(col.x + col.w + 4.0, y, col.x + col.w + (if i % 2 == 0 { 11.0 } else { 8.0 }), y, 1.3, t.print, 1.0)
+            if i % 2 == 0 { c.text(fixed(most*i.to_f64()/8.0, 0), orng.hands.area(p.x, y - 8.0, p.w - 7.0, 16.0), t.small, .Bold, .Right, t.print) }
+        }
+        return
+    }
+    let k = (a.h/180.0).max(0.6)
+    let high = p.h.min(p.w/2.9)
+    let x = p.x + p.w*0.5
+    let floor = p.y + p.h
+    let y = floor + high*0.62 - (p.h - high)*0.5
+    let r = high*1.36
+    let small = (13.0*k).max(12.0)
+    c.arc(x, y, r, 1.2*k.max(0.8), -SWEEP, SWEEP, t.print, 1.0)
+    let band = high*0.055
+    let mid = r - band*1.25
+    let end = band*0.5/mid/(2.0*std.f64.PI)
+    c.arc(x, y, mid, band, -SWEEP + end, SWEEP - end, t.print, 0.14)
+    let place = (now/most*2.0 - 1.0)*SWEEP
+    if now > 0.02 { c.arc(x, y, mid, band, -SWEEP + end, (place - end).max(-SWEEP + end + 0.0002), t.needle, (now/0.6).min(1.0)) }
+    for i in 0..25u64 {
+        let turn = (i.to_f64()/24.0*2.0 - 1.0)*SWEEP*2.0*std.f64.PI
+        let main = i % 3 == 0
+        let out = r + high*(if main { 0.065 } else { 0.035 })
+        c.line(x + turn.sin()*r, y - turn.cos()*r, x + turn.sin()*out, y - turn.cos()*out, (if main { 1.8 } else { 1.0 })*k.max(0.7), t.print, 1.0)
+        if main {
+            let far = r + high*0.075 + small*0.75
+            c.text(fixed(most*i.to_f64()/24.0, 0), orng.hands.area(x + turn.sin()*far - 20.0*k, y - turn.cos()*far - small*0.5, 40.0*k, small), small, .Bold, .Center, t.print)
+        }
+    }
+    let turn = place*2.0*std.f64.PI
+    let low = (y - floor + 3.0*k)/turn.cos()
+    let tip = r + high*0.03
+    let thick = (2.6*k).max(2.0)
+    c.line(x + turn.sin()*low + 3.0*k, y - turn.cos()*low, x + turn.sin()*tip + 3.0*k, y - turn.cos()*tip + 3.0*k, thick, t.print, 0.16)
+    c.line(x + turn.sin()*low, y - turn.cos()*low, x + turn.sin()*tip, y - turn.cos()*tip, thick, t.needle, 1.0)
+    let pad = 14.0*k
+    let huge = (40.0*k).min(p.w*0.11)
+    c.write("Gain", p.x + pad, floor - pad - small*1.3, small, .Bold, t.print)
+    c.write("reduction", p.x + pad, floor - pad, small, .Bold, t.print)
+    let unit = orng.draw.width("dB", small, .Bold)
+    c.write("dB", p.x + p.w - pad - unit, floor - pad, small, .Bold, t.print)
+    let number = fixed(now, 1)
+    c.write(number, p.x + p.w - pad - unit - small*0.35 - orng.draw.width(number, huge, .Bold), floor - pad, huge, .Bold, t.print)
+}
+
+pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
+    plate(mut c, a, t)
+    let g = a.inset(8.0)
+    let one = g.w/peaks.len().to_f64().max(1.0)
+    for i in 0..peaks.len() {
+        let h = (g.h*peaks[i]).max(1.5)
+        c.fill(orng.hands.area(g.x + one*i.to_f64(), g.y + (g.h - h)*0.5, (one*0.7).max(1.0), h), 1.0, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { t.quiet }, 1.0)
+    }
+}

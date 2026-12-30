@@ -1,0 +1,174 @@
+namespace cream
+
+// Cream: soft keycaps with a lower edge, a pale case, one dark field for what matters.
+
+pub fn case(mut c: orng.draw.Canvas, t: Theme) { c.fade(c.area().inset(-2.0), 0.0, t.top, t.back, 1.0) }
+
+/// The dark field.
+pub fn plate(mut c: orng.draw.Canvas, a: orng.hands.Area, t: Theme) {
+    c.fill(orng.hands.area(a.x, a.y + 2.0, a.w, a.h), 11.0, 0xffffff, 0.6)
+    c.fill(a, 11.0, t.well, 1.0)
+}
+
+fn ring(mut c: orng.draw.Canvas, a: orng.hands.Area, l: Look, t: Theme) {
+    // A light line beside the blue: on a coral key blue alone is too weak to find.
+    if l.focus { c.border(a.inset(-4.0), 9.0, 2.5, t.focus, 1.0); c.border(a.inset(-1.5), 6.5, 1.5, t.chalk, 1.0) }
+}
+
+/// A keycap: a lit top over a darker lower edge. Held, it goes down.
+fn keycap(mut c: orng.draw.Canvas, a: orng.hands.Area, color: u32, l: Look) {
+    let r = (a.w.min(a.h)*0.16).min(8.0)
+    let edge = (a.h*0.08).max(2.0).min(5.0)
+    let down = if l.held { edge*0.7 } else { 0.0 }
+    c.glow(orng.hands.area(a.x + 1.0, a.y + edge, a.w - 2.0, a.h - edge), r, edge*2.0, 0x000000, 0.28)
+    c.fill(orng.hands.area(a.x, a.y + down, a.w, a.h - down), r, orng.draw.mix(color, 0x1a0d08, 0.4), 1.0)
+    let top = orng.hands.area(a.x, a.y + down, a.w, a.h - edge)
+    c.fade(top, r, orng.draw.mix(color, 0xffffff, if l.hover { 0.32 } else { 0.2 }), color, 1.0)
+}
+
+pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let small = sized(a, 0.075, t.small, 19.0)
+    let big = sized(a, 0.105, t.normal, 27.0)
+    let (head, s, foot) = stack(a, small, big)
+    c.text(k.name, head, small, .Bold, .Center, if l.hover || l.held { t.ink } else { t.quiet })
+    let x = s.x + s.w*0.5
+    let y = s.y + s.h*0.5
+    let r = s.w*0.5
+    for i in 0..21u64 {
+        let part = i.to_f64()/20.0
+        let (dx, dy) = aim(part)
+        c.circle(x + dx*r*0.93, y + dy*r*0.93, (r*0.032).max(1.4), if part <= value + 0.001 { t.accent } else { t.quiet }, if part <= value + 0.001 { 1.0 } else { 0.45 })
+    }
+    let body = r*0.76
+    c.glow(orng.hands.area(x - body*0.85, y - body*0.75 + r*0.16, body*1.7, body*1.7), body, r*0.3, 0x3a2410, 0.42)
+    c.disc(x, y, body, orng.draw.mix(t.back, 0x5a4630, 0.25), orng.draw.mix(t.back, 0x5a4630, 0.62), 1.0)
+    c.disc(x, y - r*0.02, body*0.95, 0xffffff, t.top, 1.0)
+    c.disc(x, y, body*0.8, orng.draw.mix(t.back, t.top, if l.held { 1.0 } else if l.hover { 0.6 } else { 0.25 }), 0xfbf7ee, 1.0)
+    let (dx, dy) = aim(value)
+    c.line(x + dx*body*0.3, y + dy*body*0.3, x + dx*body*0.86, y + dy*body*0.86, (r*0.09).max(3.0), t.accent, 1.0)
+    c.text(k.words, foot, big, .Bold, .Center, t.ink)
+    ring(mut c, a, l, t)
+}
+
+pub fn slider(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = titled(mut c, k, t)
+    let value = k.value
+    let l = look(h, k)
+    let y = a.y + a.h*0.5
+    c.fill(orng.hands.area(a.x, y - 4.0, a.w, 8.0), 4.0, t.well, 1.0)
+    c.fill(orng.hands.area(a.x + 1.5, y - 2.5, ((a.w - 3.0)*value).max(5.0), 5.0), 2.5, t.accent, 1.0)
+    let high = a.h.min(28.0)
+    let x = a.x + (a.w - 22.0)*value
+    keycap(mut c, orng.hands.area(x, y - high*0.5, 22.0, high), 0xf6f0e4, l)
+    c.fill(orng.hands.area(x + 10.0, y - high*0.5 + 6.0, 2.0, high - 14.0), 1.0, t.accent, 1.0)
+    ring(mut c, k.area, l, t)
+}
+
+/// Name and value over a slider when there is room for them. Returns what is left. A lower one needs its words beside it.
+fn titled(mut c: orng.draw.Canvas, k: orng.hands.Control, t: Theme) -> orng.hands.Area {
+    if k.area.h < 40.0 { return k.area }
+    let (words, rest) = k.area.top(t.normal*1.3, 3.0)
+    c.text(k.name, words.left(words.w*0.55, 0.0).0, t.normal, .Regular, .Left, t.quiet)
+    c.text(k.words, words.right(words.w*0.42, 0.0).0, t.normal, .Bold, .Right, t.ink)
+    rest
+}
+
+pub fn fader(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let value = k.value
+    let l = look(h, k)
+    let (foot, rest) = a.bottom(t.small*1.6, 4.0)
+    let (head, body) = rest.top(t.normal*1.6, 4.0)
+    let x = body.x + body.w*0.5
+    c.fill(orng.hands.area(x - 4.0, body.y, 8.0, body.h), 4.0, t.well, 1.0)
+    let y = body.y + (body.h - 24.0)*(1.0 - value)
+    c.fill(orng.hands.area(x - 2.5, y + 12.0, 5.0, (body.y + body.h - y - 14.0).max(0.0)), 2.5, t.accent, 1.0)
+    keycap(mut c, orng.hands.area(x - 18.0, y, 36.0, 24.0), 0xf6f0e4, l)
+    c.fill(orng.hands.area(x - 12.0, y + 10.0, 24.0, 2.0), 1.0, t.accent, 1.0)
+    c.text(k.words, head, t.normal, .Bold, .Center, t.ink)
+    c.text(k.name, foot, t.small, .Bold, .Center, t.quiet)
+    ring(mut c, a, l, t)
+}
+
+pub fn button(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let words = if k.role == .Choice { k.words } else { k.name }
+    let l = look(h, k)
+    keycap(mut c, a, if on { t.accent } else { 0xf3ecdf }, l)
+    c.text(words, a.inset(5.0), fitted(words, a.inset(5.0), sized(a, 0.38, t.normal, 24.0), t.small), .Bold, .Center, if on { 0xffffff } else { t.ink })
+    ring(mut c, a, l, t)
+}
+
+pub fn switch(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let l = look(h, k)
+    let (box, words) = orng.hands.area(a.x, a.y + a.h*0.5 - 13.0, a.w, 26.0).left(48.0, 10.0)
+    c.fill(box, 9.0, if on { t.accent } else { t.well }, 1.0)
+    keycap(mut c, orng.hands.area(if on { box.x + 23.0 } else { box.x + 3.0 }, box.y + 3.0, 22.0, 21.0), 0xf6f0e4, l)
+    c.text(k.name, words, t.normal, .Bold, .Left, t.ink)
+    ring(mut c, a, l, t)
+}
+
+/// A step is a keycap on the dark field. The one that sounds stands in a pale column.
+pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let on = k.on()
+    let now = b.now
+    let strong = b.strong
+    let color = b.color
+    let l = look(h, k)
+    if now { c.fill(orng.hands.area(a.x - 3.0, a.y - 4.0, a.w + 6.0, a.h + 8.0), 3.0, t.chalk, 0.85) }
+    if on { keycap(mut c, a, if now { orng.draw.mix(color, 0xffffff, 0.45) } else { color }, l) } else {
+        let r = (a.w.min(a.h)*0.16).min(8.0)
+        c.fill(a, r, if l.hover { orng.draw.mix(t.off, t.chalk, 0.2) } else if strong { orng.draw.mix(t.off, t.chalk, 0.09) } else { t.off }, 1.0)
+    }
+    ring(mut c, a.inset(3.0), l, t)
+}
+
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
+    let a = k.area
+    let l = look(h, k)
+    let level = if l.held { 1.0 } else { k.value }
+    keycap(mut c, a, orng.draw.mix(0xf3ecdf, t.accent, level), l)
+    c.text(k.name, a.inset(12.0).top(t.normal*1.4, 0.0).0, t.normal, .Bold, .Left, if level > 0.5 { 0xffffff } else { t.ink })
+    ring(mut c, a, l, t)
+}
+
+/// Gain reduction: twenty-four small keys that light up, green, amber, coral. Works tall and wide.
+pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64, t: Theme) {
+    plate(mut c, a, t)
+    let wide = a.w > a.h
+    let g = a.inset(12.0)
+    let long = if wide { g.w } else { g.h }
+    let one = long/24.0
+    for i in 0..24u64 {
+        let lit = db > i.to_f64()/24.0*most + 0.01
+        let color = if i < 8 { t.third } else if i < 16 { t.second } else { t.accent }
+        let at = one*i.to_f64() + one*0.12
+        let s = if wide { orng.hands.area(g.x + at, g.y, one*0.76, g.h - 22.0) } else { orng.hands.area(g.x, g.y + at, g.w - 28.0, one*0.76) }
+        c.fill(s, 2.5, if lit { color } else { t.off }, 1.0)
+    }
+    for i in 0..5u64 {
+        let part = i.to_f64()/4.0
+        let word = fixed(most*part, 0)
+        if wide {
+            let w = orng.draw.width(word, t.small, .Bold)
+            c.write(word, (g.x + g.w*part - w*0.5).max(g.x).min(g.x + g.w - w), g.y + g.h - 1.0, t.small, .Bold, t.chalk)
+        } else { c.text(word, orng.hands.area(g.x, (g.y + g.h*part - 8.0).max(g.y - 1.0).min(g.y + g.h - 15.0), g.w, 16.0), t.small, .Bold, .Right, t.chalk) }
+    }
+}
+
+pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {
+    plate(mut c, a, t)
+    let g = a.inset(12.0)
+    let one = g.w/peaks.len().to_f64().max(1.0)
+    for i in 0..peaks.len() {
+        let h = (g.h*peaks[i]).max(3.0)
+        c.fill(orng.hands.area(g.x + one*i.to_f64(), g.y + (g.h - h)*0.5, (one*0.72).max(1.5), h), one*0.36, if i.to_f64() < now*peaks.len().to_f64() { t.accent } else { t.chalk }, 1.0)
+    }
+}

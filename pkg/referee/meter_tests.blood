@@ -1,0 +1,31 @@
+namespace orng.referee
+
+// Two meters, for windows that paint only what changed.
+fn twin(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(12.0)
+    [orng.hands.dial(0, "Depth", "${(v[0]*100.0).round()} %", a.cell(3, 1, 40.0, 0, 0), v[0]),
+        orng.hands.control(8, .Meter, "In", "0 to 24 dB", a.cell(3, 1, 40.0, 1, 0), 0.0), orng.hands.control(9, .Meter, "Out", "0 to 24 dB", a.cell(3, 1, 40.0, 2, 0), 0.0)]
+}
+fn turned(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    draw(mut c, at[0], h)
+    for i in 1..3u64 { 
+        let a = at[i].area
+        let tall = a.h*(live[2 - i]/24.0).max(0.0).min(1.0)
+        c.fill(a, 0.0, 0x101010, 1.0)
+        c.fill(a.bottom(tall, 0.0).0, 0.0, 0x30ff60, 1.0)
+    }
+}
+fn straight(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    draw(mut c, at[0], h)
+    for i in 1..3u64 { 
+        let a = at[i].area
+        let tall = a.h*(live[i - 1]/24.0).max(0.0).min(1.0)
+        c.fill(a, 0.0, 0x101010, 1.0)
+        c.fill(a.bottom(tall, 0.0).0, 0.0, 0x30ff60, 1.0)
+    }
+}
+fn duo(paint: fn(mut orng.draw.Canvas, [orng.hands.Control], orng.hands.Hands, [f64])) -> orng.window.Window { orng.window.Window { width: 480.0, height: 220.0, values: [0.5f64], items: twin, paint, local: true } }
+test "two meters that show each others level are found" { assert shown(duo(turned)) == "the window says it is local, but live[0] changes the picture at 342, 134, outside the .Meter in the list that belongs to it" }
+test "two meters in order hear nothing" { assert verdict(duo(straight)) == "" }

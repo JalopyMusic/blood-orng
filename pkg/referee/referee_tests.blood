@@ -1,0 +1,114 @@
+namespace orng.referee
+
+// A plain good window: three dials, eight steps on two pages, a pad, two page buttons and a meter.
+// Every other test spoils one thing and must hear about exactly that.
+
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let (top, low) = orng.hands.area(0.0, 0.0, w, h).inset(16.0).top(h*0.4, 12.0)
+    let (dials, meter) = top.left(top.w*0.7, 12.0)
+    let (pages, rest) = low.left(low.w*0.25, 12.0)
+    (dials, meter, pages, rest)
+}
+
+fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (dials, _meter, pages, rest) = split(w, h)
+    let page = values[3].round().to_u32()
+    let out = [orng.hands.dial(i.to_u32(), "Dial ${i + 1}", "${(values[i]*100.0).round()} %", dials.cell(3, 1, 10.0, i, 0), values[i]) for i in 0..3u64]
+    for i in 0..4u32 { out.push(orng.hands.toggle(4 + page*4 + i, 1, "Step ${i + 1}", rest.cell(5, 1, 8.0, i.to_u64(), 0), values[(4 + page*4 + i).to_u64()])) }
+    out.push(orng.hands.pad(90, "Hit", rest.cell(5, 1, 8.0, 4, 0), 0.0))
+    for i in 0..2u32 { out.push(orng.hands.choice(3, i, "Page", "${i + 1}", pages.cell(2, 1, 8.0, i.to_u64(), 0), values[3])) }
+    out
+}
+
+fn draw(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands) {
+    let held = orng.hands.held(h, k.id, k.option)
+    c.fill(k.area, 4.0, if held { 0xffffff } else if k.on() && k.role != .Dial { 0xf0a030 } else { 0x405060 }, 1.0)
+    if k.role == .Dial { c.fill(k.area.bottom(k.area.h*k.value, 0.0).0, 0.0, 0xf0a030, 1.0) }
+    if orng.hands.focused(h, k.id, k.option) { c.border(k.area, 4.0, 2.0, 0x00ffff, 1.0) }
+}
+
+fn sound(mut c: orng.draw.Canvas, level: f64) {
+    let all = c.area()
+    let (_dials, meter, _pages, _rest) = split(all.w, all.h)
+    c.fill(meter, 0.0, 0x000000, 1.0)
+    c.fill(meter.bottom(meter.h*level/20.0, 0.0).0, 0.0, 0x30ff60, 1.0)
+}
+
+fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    for i in 0..at.len() { draw(mut c, at[i], h) }
+    sound(mut c, live[0])
+}
+
+fn good() -> orng.window.Window { orng.window.Window { width: 480.0, height: 260.0, values: [0.5f64, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], items, paint } }
+
+fn hears(win: orng.window.Window, words: str) -> bool { let v = verdict(win); v.starts_with(words) && !v.contains(";") }
+
+test "a good window hears nothing" { assert verdict(good()) == "" }
+
+fn none(_w: f64, _h: f64, _values: [f64]) -> Vec<orng.hands.Control> { [] }
+test "an empty list" { assert fits(orng.window.Window { items: none, ..good() }) == "the window lists no controls" }
+
+fn close(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[1].area.x = all[1].area.x - 14.0; all }
+test "two controls overlap" { assert fits(orng.window.Window { items: close, ..good() }) == "at 480 x 260 controls 0 and 1 overlap" }
+
+// Right at its own size, wrong when it grows: a fixed place.
+fn fixed(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); if h < 200.0 { all[7].area.y = 240.0 }; all }
+test "a control leaves the small window" { assert fits(orng.window.Window { items: fixed, ..good() }).ends_with("is outside the window") }
+
+fn twice(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[4].id = all[3].id; all }
+test "a number is given twice" { assert fits(orng.window.Window { items: twice, ..good() }) == "control 4 is listed twice" }
+
+fn mute(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[2].name = ""; all }
+test "a control without a name" { assert hears(orng.window.Window { items: mute, ..good() }, "control 2 has no name") }
+fn vague(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[2].words = ""; all }
+test "a value nobody can hear" { assert hears(orng.window.Window { items: vague, ..good() }, "control 2 (Dial 3) does not say") }
+
+fn tiny(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[0].area.h = 20.0; all }
+test "too small for a finger" { assert reachable(orng.window.Window { items: tiny, ..good() }).starts_with("control 0 is only") }
+
+// The dial gives its number to a value that something else owns.
+fn swapped(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[0].role = .Meter; all[0].words = ""; all[1].enabled = true; all[1].role = .Custom; all }
+test "a control that does nothing by hand" { assert answers(orng.window.Window { items: swapped, ..good() }) == "control 1 does not answer to a press and a drag" }
+
+fn apart_steps(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); all[4].role = .Custom; all }
+test "a step the hands do not know" { assert answers(orng.window.Window { items: apart_steps, ..good() }).starts_with("control 5 does not answer") }
+
+fn hold(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { let all = items(w, h, values); if values[4] > 0.5 { all[5].enabled = false }; all }
+test "a stroke that leaves a step out" { assert strokes(orng.window.Window { items: hold, ..good() }) == "a quick stroke from 4 to 7 leaves 6 out" }
+
+fn blind(mut c: orng.draw.Canvas, at: [orng.hands.Control], _h: orng.hands.Hands, live: [f64]) { paint(mut c, at, orng.hands.hands(), live) }
+test "nothing shows the keyboard or a held pad" {
+    assert keyboard(orng.window.Window { paint: blind, ..good() }) == "after Tab nothing shows where the keyboard is"
+    assert shown(orng.window.Window { paint: blind, ..good() }) == "nobody can see that 90 is held"
+}
+
+fn stuck(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    c.fill(c.area(), 0.0, 0x202428, 1.0)
+    for i in 0..at.len() { if i == 1 { c.fill(at[i].area, 4.0, 0x405060, 1.0); if orng.hands.focused(h, 1, -1) { c.border(at[i].area, 4.0, 2.0, 0x00ffff, 1.0) } } else { draw(mut c, at[i], h) } }
+    sound(mut c, live[0])
+}
+test "a value that is not drawn" { assert hears(orng.window.Window { paint: stuck, ..good() }, "a change of value 1 cannot be seen") }
+
+fn silent(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, _live: [f64]) { paint(mut c, at, h, [3.0f64]) }
+test "a meter that stands still" { assert hears(orng.window.Window { paint: silent, ..good() }, "the picture does not follow") }
+
+// Draws the first page for ever: every step is a number it keeps to itself.
+fn paged(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    paint(mut c, at, h, live)
+    if at[3].id >= 8 { for i in 3..7u64 { c.fill(at[i].area.inset(-1.0), 0.0, 0x405060, 1.0); if orng.hands.focused(h, at[i].id, -1) { c.border(at[i].area, 4.0, 2.0, 0x00ffff, 1.0) } } }
+}
+test "the picture of another page" { assert chosen(orng.window.Window { paint: paged, ..good() }) == "with choice 1 of value 3 the hands change value 8, but the picture does not show it" }
+
+fn small(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> { items(w.min(480.0), h.min(260.0), values) }
+test "small controls in a large case" { assert filled(orng.window.Window { items: small, ..good() }) != "" }
+
+test "the picture is a PNG file with a right checksum in its first part" {
+    let p = png([0x102030u32, 0xffffff], 2, 1)
+    // The checksum of this header comes from another program (zlib's crc32).
+    assert p.len() == 8 + 25 + 12 + 18 + 12
+    assert p[0] == 0x89 && p[1] == 0x50 && p[19] == 2 && p[23] == 1
+    assert p[29] == 123 && p[30] == 64 && p[31] == 232 && p[32] == 221
+    let q = picture(good(), .Held, 1.0)
+    assert q.len() == 8 + 25 + 12 + 260*(480*3 + 6) + 6 + 12
+}

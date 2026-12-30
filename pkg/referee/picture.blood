@@ -1,0 +1,75 @@
+namespace orng.referee
+
+/// What the picture shows: the window as it opens, while it sounds, the keyboard on the first control, a finger on the first control,
+/// every value at one end or the other, and the smallest and largest window.
+@derive(Copy, Eq)
+pub enum Moment { Opened, Playing, Keyboard, Held, Limits, Smallest, Largest }
+
+/// A PNG file of the window. Look at it: the referee cannot tell whether it is beautiful.
+pub fn picture(win: orng.window.Window, moment: Moment, scale: f64) -> Vec<u8> {
+    let k = if moment == .Smallest { 0.7 } else if moment == .Largest { 1.8 } else { 1.0 }
+    let u = sits(win, (win.width*k).floor(), (win.height*k).floor())
+    if moment == .Keyboard { u.types(win, .Tab) }
+    if moment == .Held { for c in u.finds(win) { let (x, y) = middle(c); u.points(win, .Press, 0, x, y); u.points(win, .Move, 0, x, y - 20.0); break } }
+    if moment == .Limits { for i in 0..u.values.len() { u.values[i] = if i % 2 == 0 { 1.0 } else { 0.0 } } }
+    let (w, h) = ((u.w*scale).round().to_u32(), (u.h*scale).round().to_u32())
+    let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
+    let c = orng.draw.canvas(mut rgb[..], w, h, scale, 0, 0, w, h)
+    let list = u.sees(win)
+    let live: Vec<f64> = Vec.filled(64, if moment == .Opened { 0.0f64 } else { 6.0 })
+    (win.paint)(mut c, list[..], u.hands, live[..])
+    png(rgb[..], w, h)
+}
+
+/// 0xRRGGBB pixels, top row first, as an uncompressed PNG file.
+pub fn png(rgb: [u32], w: u32, h: u32) -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let head: Vec<u8> = []
+    big(mut head, w)
+    big(mut head, h)
+    for b in [8u8, 2, 0, 0, 0] { head.push(b) }
+    chunk(mut out, "IHDR", head[..])
+    // One stored block for every row, so that no block grows over 65535 bytes for windows up to 21844 pixels wide.
+    let row = w.to_u64()*3 + 1
+    let data: Vec<u8> = Vec.with_capacity(h.to_u64()*(row + 5) + 6)
+    data.push(0x78)
+    data.push(0x01)
+    let a = 1u32
+    let b = 0u32
+    for y in 0..h.to_u64() {
+        data.push(if y + 1 == h.to_u64() { 1 } else { 0 })
+        for n in [row, 65535 - row] { data.push((n & 255).to_u8()); data.push((n >> 8).to_u8()) }
+        data.push(0)
+        b = (b + a) % 65521
+        for x in 0..w.to_u64() {
+            let p = rgb[y*w.to_u64() + x]
+            for s in [16u32, 8, 0] {
+                let v = (p >> s) & 255
+                data.push(v.to_u8())
+                a = (a + v) % 65521
+                b = (b + a) % 65521
+            }
+        }
+    }
+    big(mut data, (b << 16) | a)
+    chunk(mut out, "IDAT", data[..])
+    chunk(mut out, "IEND", [])
+    move out
+}
+
+fn big(mut out: Vec<u8>, v: u32) { for s in [24u32, 16, 8, 0] { out.push(((v >> s) & 255).to_u8()) } }
+
+fn chunk(mut out: Vec<u8>, name: str, body: [u8]) {
+    big(mut out, body.len().to_u32())
+    let table: [u32; 256] = [0; 256]
+    for n in 0..256u64 {
+        let c = n.to_u32()
+        for _k in 0..8 { c = if c & 1 == 1 { 0xedb88320 ^ (c >> 1) } else { c >> 1 } }
+        table[n] = c
+    }
+    let crc = 0xffffffffu32
+    let letters: [u8] = name
+    for v in letters { out.push(v); crc = table[((crc ^ v.to_u32()) & 255).to_u64()] ^ (crc >> 8) }
+    for v in body { out.push(v); crc = table[((crc ^ v.to_u32()) & 255).to_u64()] ^ (crc >> 8) }
+    big(mut out, crc ^ 0xffffffff)
+}

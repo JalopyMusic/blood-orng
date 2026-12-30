@@ -1,0 +1,349 @@
+namespace orng.window
+
+// A switch, a dial, one of three, a button of the window's own and a meter. `follows`: the switch turns the dial on.
+fn layout(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(10.0)
+    let out = [orng.hands.toggle(0, 1, "On", a.cell(4, 1, 10.0, 0, 0), v[0]), orng.hands.dial(1, "Depth", "${v[1]}", a.cell(4, 1, 10.0, 1, 0), v[1])]
+    for k in 0..3u64 { out.push(orng.hands.choice(2, k.to_u32(), "Shape", ["Sine", "Ramp", "Gate"][k], a.cell(4, 1, 10.0, 2, 0).cell(1, 3, 2.0, 0, k), v[2])) }
+    out.push(orng.hands.control(7, .Button, "Reset", "Reset", a.cell(4, 1, 10.0, 3, 0), 0.0))
+    out.push(orng.hands.control(9, .Meter, "Level", "", orng.hands.area(0.0, 0.0, w, 4.0), 0.0))
+    out
+}
+fn follows(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> { let all = layout(w, h, v); all[1].enabled = v[0] > 0.5; all }
+fn twice(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> { let all = layout(w, h, v); all[1].id = 0; all }
+fn fill(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, l: [f64]) {
+    c.fill(c.area(), 0.0, 0x202020, 1.0)
+    for i in 0..at.len() { c.fill(at[i].area, 0.0, if orng.hands.held(h, at[i].id, at[i].option) { 0xffffff } else { 0x4080c0 }, 0.2 + 0.8*at[i].value.min(1.0)) }
+    if l[0] > 0.0 { c.fill(at[at.len() - 1].area, 0.0, 0xff0000, 1.0) }
+}
+fn win() -> Window { Window { width: 400.0, height: 100.0, values: [1.0f64, 0.5, 0.0], items: layout, paint: fill, local: true, sound: true } }
+
+fn send(win: Window, w: u64, kind: u32, x: f64, y: f64, v: [f64]) -> orng.vst3.WindowReply {
+    let r = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind, x, y, pointer: 1, button: 1, width: 400.0, height: 100.0 }
+    assert event(win, w, e, v, [], mut r) == 1
+    move r
+}
+fn key(win: Window, w: u64, key: i32, v: [f64]) -> orng.vst3.WindowReply {
+    let r = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_DOWN, key, width: 400.0, height: 100.0 }
+    assert event(win, w, e, v, [], mut r) == 1
+    move r
+}
+// "begin 1, 1 to 0.6, end 1"
+fn said(r: orng.vst3.WindowReply) -> str {
+    let out = ""
+    for i in 0..r.edits.to_u64() {
+        let e = r.edit[i]
+        if i > 0 { out = "$out, " }
+        out = if e.what == orng.vst3.EDIT_BEGIN { "${out}begin ${e.control}" } else if e.what == orng.vst3.EDIT_END { "${out}end ${e.control}" } else { "$out${e.control} to ${(e.value*1000.0).round()/1000.0}" }
+    }
+    out
+}
+
+test "a drag is one edit: begin, values, end" {
+    let (win, w) = (win(), open(win()))
+    assert w != 0
+    let v = [1.0f64, 0.5, 0.0]
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, v)) == "begin 1"
+    assert said(send(win, w, orng.vst3.WINDOW_MOVE, 150.0, 30.0, v)) == "1 to 0.6"
+    assert said(send(win, w, orng.vst3.WINDOW_RELEASE, 150.0, 30.0, [1.0, 0.6, 0.0])) == "end 1"
+    close(w)
+}
+
+test "a switch and one of three are whole edits, and the host keeps 0 to 1" {
+    let (win, w) = (win(), open(win()))
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, [1.0f64, 0.5, 0.0])) == "begin 0, 0 to 0.0, end 0"
+    let _ = send(win, w, orng.vst3.WINDOW_RELEASE, 50.0, 50.0, [0.0f64, 0.5, 0.0])
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 250.0, 50.0, [0.0f64, 0.5, 0.0])) == "begin 2, 2 to 0.5, end 2"
+    let _ = send(win, w, orng.vst3.WINDOW_RELEASE, 250.0, 50.0, [0.0f64, 0.5, 0.5])
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 250.0, 80.0, [0.0f64, 0.5, 0.5])) == "begin 2, 2 to 1.0, end 2"
+    close(w)
+}
+
+test "a button of the window's own takes the press and asks the host for nothing" {
+    let (win, w) = (win(), open(win()))
+    let r = send(win, w, orng.vst3.WINDOW_PRESS, 350.0, 50.0, [1.0f64, 0.5, 0.0])
+    assert r.used == 1 && r.edits == 0
+    assert send(win, w, orng.vst3.WINDOW_PRESS, 2.0, 50.0, [1.0f64, 0.5, 0.0]).used == 0
+    close(w)
+}
+
+test "Tab, arrows and Escape. What is not ours goes back to the host" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    assert key(win, w, 7, v).used == 0 // Space starts the playback
+    assert key(win, w, 2, v).used == 1 && key(win, w, 2, v).used == 1
+    assert said(key(win, w, 12, v)) == "begin 1, 1 to 0.52, end 1"
+    let _ = send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, v)
+    let _ = send(win, w, orng.vst3.WINDOW_MOVE, 150.0, 30.0, v)
+    assert said(key(win, w, 6, [1.0f64, 0.6, 0.0])) == "1 to 0.5, end 1"
+    close(w)
+}
+
+test "only what looks different is painted again, also for the host's own changes and for the meter" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    let _ = send(win, w, orng.vst3.WINDOW_RESIZED, 0.0, 0.0, v)
+    let same = send(win, w, orng.vst3.WINDOW_CHANGED, 0.0, 0.0, v)
+    assert same.parts == 0
+    let one = send(win, w, orng.vst3.WINDOW_CHANGED, 0.0, 0.0, [1.0f64, 0.7, 0.0])
+    assert one.parts == 1 && one.edits == 0 && one.part[0] == [91, -6, 211, 106]
+    let r = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME, width: 400.0, height: 100.0 }
+    assert event(win, w, e, [1.0f64, 0.7, 0.0], [3.0], mut r) == 1
+    assert r.parts == 1 && r.part[0] == [-16, -16, 416, 20]
+    close(w)
+}
+
+test "a dial that another value switches off follows at once" {
+    let win = win()
+    win.items = follows
+    let w = open(win)
+    assert w != 0 && said(send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, [1.0f64, 0.5, 0.0])) == "begin 1"
+    let _ = send(win, w, orng.vst3.WINDOW_RELEASE, 150.0, 50.0, [1.0f64, 0.5, 0.0])
+    assert send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, [0.0f64, 0.5, 0.0]).edits == 0
+    close(w)
+}
+
+test "the host refuses an edit, and the next one begins anew" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    let _ = send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, v)
+    let r = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_REFUSED, control: 1, width: 400.0, height: 100.0 }
+    assert event(win, w, e, v, [], mut r) == 1
+    assert send(win, w, orng.vst3.WINDOW_MOVE, 150.0, 20.0, v).edits == 0
+    let _ = send(win, w, orng.vst3.WINDOW_RELEASE, 150.0, 20.0, v)
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, v)) == "begin 1"
+    close(w)
+}
+
+test "a window that is not sound is named and not opened" {
+    let bad = win()
+    bad.items = twice
+    assert hostable(bad) == "two controls have the same ID" && open(bad) == 0
+    let far = win()
+    far.values[1] = 7.0
+    assert hostable(far) == "value 1 starts at 7.0, and the host knows 0 to 1 only" && open(far) == 0
+    assert hostable(win()) == ""
+}
+
+test "wrong numbers and a closed window do no harm" {
+    let (win, w) = (win(), open(win()))
+    let px = Vec.filled(40000, 7u32)
+    assert paint(win, w, mut px[..], 400, 100, 0, 0, 400, 100, 1.0, [std.f64.NAN, std.f64.INFINITY, -4.0], [std.f64.NAN]) == 1
+    assert paint(win, w, mut px[..], 400, 100, 0, 0, 400, 100, 0.0, [1.0, 0.5, 0.0], []) == 0
+    assert paint(win, w, mut px[..], 400, 100, 0, 0, 400, 100, 1.0, [1.0], []) == 0
+    close(w)
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent {}, [1.0f64, 0.5, 0.0], [], mut r) == 0
+    assert paint(win, w, mut px[..], 400, 100, 0, 0, 400, 100, 1.0, [1.0, 0.5, 0.0], []) == 0
+}
+
+test "the wheel over a dial is a hundredth, anywhere else it stays the host's" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    let r = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_WHEEL, x: 150.0, y: 50.0, dy: -40.0, width: 400.0, height: 100.0 }
+    assert event(win, w, e, v, [], mut r) == 1
+    assert r.used == 1 && said(r) == "begin 1, 1 to 0.51, end 1"
+    e.modifiers = orng.vst3.SHIFT
+    let fine = orng.vst3.WindowReply.new()
+    assert event(win, w, e, v, [], mut fine) == 1 && said(fine) == "begin 1, 1 to 0.501, end 1"
+    for x in [50.0f64, 250.0, 350.0, 2.0] {
+        e.x = x
+        let other = orng.vst3.WindowReply.new()
+        assert event(win, w, e, v, [], mut other) == 1 && other.used == 0 && other.edits == 0
+    }
+    close(w)
+}
+
+fn words(i: orng.vst3.WindowItem) -> str {
+    let out = Vec.new<u8>()
+    for k in 0..i.name_bytes.to_u64() { out.push(i.name[k]) }
+    std.text.from_utf8(out) ?? "?"
+}
+
+test "VoiceOver finds every control by name, and what it can do" {
+    let (win, w) = (win(), open(win()))
+    let all = [orng.vst3.WindowItem {}; 20]
+    assert items(win, w, mut all, [1.0f64, 0.5, 0.5], [0.25]) == 7
+    assert [words(all[i]) for i in [0u64, 1, 2, 5, 6]] == ["On", "Depth", "Shape, Sine", "Reset", "Level"]
+    assert [all[i].role for i in 0..7u64] == [orng.vst3.ITEM_SWITCH, orng.vst3.ITEM_DIAL, orng.vst3.ITEM_CHOICE, orng.vst3.ITEM_CHOICE, orng.vst3.ITEM_CHOICE, orng.vst3.ITEM_BUTTON, orng.vst3.ITEM_METER]
+    assert all[1].x == 107.5 && all[1].value == 0.5 && all[6].value == 0.25
+    // Of the three shapes only Ramp is chosen.
+    assert [(all[i].flags & orng.vst3.ITEM_SELECTED) != 0 for i in 0..7u64] == [true, false, false, true, false, false, false]
+    assert all[1].flags == orng.vst3.ITEM_ENABLED | orng.vst3.ITEM_STEP | orng.vst3.ITEM_SET
+    assert all[5].flags == orng.vst3.ITEM_ENABLED | orng.vst3.ITEM_PRESS && all[6].flags == orng.vst3.ITEM_ENABLED
+    // After the window has grown the places are the new ones. A short list is not overrun.
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_RESIZED, width: 800.0, height: 200.0 }, [1.0f64, 0.5, 0.5], [], mut r) == 1
+    assert items(win, w, mut all[..2], [1.0f64, 0.5, 0.5], []) == 2 && all[1].x == 207.5
+    close(w)
+    assert items(win, w, mut all, [1.0f64, 0.5, 0.5], []) == 0
+}
+
+fn help(win: Window, w: u64, id: u32, option: i32, what: u32, value: f64) -> str {
+    let r = orng.vst3.WindowReply.new()
+    if act(win, w, id, option, what, value, [1.0f64, 0.5, 0.0], mut r) == 0 { return "no" }
+    said(r)
+}
+
+test "VoiceOver moves a dial, presses a switch and a shape, and a hand on it goes first" {
+    let (win, w) = (win(), open(win()))
+    assert help(win, w, 1, -1, orng.vst3.ACT_MORE, 0.0) == "begin 1, 1 to 0.52, end 1"
+    assert help(win, w, 1, -1, orng.vst3.ACT_LESS, 0.0) == "begin 1, 1 to 0.48, end 1"
+    assert help(win, w, 1, -1, orng.vst3.ACT_SET, 0.9) == "begin 1, 1 to 0.9, end 1"
+    assert help(win, w, 0, -1, orng.vst3.ACT_PRESS, 0.0) == "begin 0, 0 to 0.0, end 0"
+    assert help(win, w, 2, 2, orng.vst3.ACT_PRESS, 0.0) == "begin 2, 2 to 1.0, end 2"
+    assert help(win, w, 7, -1, orng.vst3.ACT_PRESS, 0.0) == ""
+    for wrong in [help(win, w, 1, -1, orng.vst3.ACT_PRESS, 0.0), help(win, w, 0, -1, orng.vst3.ACT_MORE, 0.0), help(win, w, 9, -1, orng.vst3.ACT_FOCUS, 0.0),
+        help(win, w, 77, -1, orng.vst3.ACT_PRESS, 0.0), help(win, w, 1, -1, orng.vst3.ACT_SET, std.f64.NAN), help(win, w, 1, -1, 99, 0.0)] { assert wrong == "no" }
+    assert help(win, w, 1, -1, orng.vst3.ACT_FOCUS, 0.0) == ""
+    let all = [orng.vst3.WindowItem {}; 20]
+    let _ = items(win, w, mut all, [1.0f64, 0.5, 0.0], [])
+    assert (all[1].flags & orng.vst3.ITEM_FOCUSED) != 0
+    // Whatever was refused or done to others, Up still means Depth.
+    assert help(win, w, 0, -1, orng.vst3.ACT_SET, 0.0) == "no" && help(win, w, 7, -1, orng.vst3.ACT_MORE, 0.0) == "no"
+    assert said(key(win, w, 12, [1.0f64, 0.5, 0.0])) == "begin 1, 1 to 0.52, end 1"
+    let _ = send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, [1.0f64, 0.5, 0.0])
+    assert help(win, w, 1, -1, orng.vst3.ACT_MORE, 0.0) == "no"
+    close(w)
+}
+
+fn struck(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(10.0)
+    [orng.hands.pad(0, "Kick", a.cell(3, 1, 10.0, 0, 0), v[0]), orng.hands.pad(1, "Snare", a.cell(3, 1, 10.0, 1, 0), v[1]), orng.hands.dial(2, "Tone", "${v[2]}", a.cell(3, 1, 10.0, 2, 0), v[2])]
+}
+
+test "a pad is a parameter that is up while it is down, and two play at once" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.0f64, 0.0, 0.5], items: struck, paint: fill, local: true, sound: false }
+    let w = open(win)
+    let rest = [0.0f64, 0.0, 0.5]
+    let r = send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, rest)
+    assert said(r) == "begin 0, 0 to 1.0" && r.used == 1
+    assert said(key(win, w, 2, [1.0f64, 0.0, 0.5])) == ""
+    let second = orng.vst3.WindowReply.new()
+    let e = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_PRESS, x: 200.0, y: 50.0, pointer: 9, button: 1, pressure: 0.25, width: 400.0, height: 100.0 }
+    assert event(win, w, e, [1.0f64, 0.0, 0.5], [], mut second) == 1 && said(second) == "begin 1, 1 to 0.25"
+    assert said(send(win, w, orng.vst3.WINDOW_RELEASE, 50.0, 50.0, [1.0f64, 0.25, 0.5])) == "0 to 0.0, end 0"
+    let last = orng.vst3.WindowReply.new()
+    e.kind = orng.vst3.WINDOW_CANCEL
+    assert event(win, w, e, [0.0f64, 0.25, 0.5], [], mut last) == 1 && said(last) == "1 to 0.0, end 1"
+    close(w)
+}
+
+test "a helper's press on a pad comes up with the next picture, so that the sound hears it" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.0f64, 0.0, 0.5], items: struck, paint: fill, local: true, sound: false }
+    let w = open(win)
+    let r = orng.vst3.WindowReply.new()
+    assert act(win, w, 1, -1, orng.vst3.ACT_PRESS, 0.0, [0.0f64, 0.0, 0.5], mut r) == 1
+    assert said(r) == "begin 1, 1 to 1.0" && r.again == 1
+    assert act(win, w, 0, -1, orng.vst3.ACT_PRESS, 0.0, [0.0f64, 1.0, 0.5], mut r) == 0
+    let next = orng.vst3.WindowReply.new()
+    let frame = orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_FRAME, width: 400.0, height: 100.0 }
+    assert event(win, w, frame, [0.0f64, 1.0, 0.5], [], mut next) == 1 && said(next) == "begin 1, 1 to 0.0, end 1"
+    let after = orng.vst3.WindowReply.new()
+    assert event(win, w, frame, rest_of(), [], mut after) == 1 && after.edits == 0
+    close(w)
+}
+fn rest_of() -> [f64; 3] { [0.0, 0.0, 0.5] }
+
+test "a request the host refuses leaves the keys where they were" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    // Space on a focused switch, a helper asks for the dial, the host refuses: Space still means the switch.
+    assert help(win, w, 0, -1, orng.vst3.ACT_FOCUS, 0.0) == ""
+    assert help(win, w, 1, -1, orng.vst3.ACT_MORE, 0.0) == "begin 1, 1 to 0.52, end 1"
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_REFUSED, control: 1, width: 400.0, height: 100.0 }, v, [], mut r) == 1
+    assert said(key(win, w, 7, v)) == "begin 0, 0 to 0.0, end 0"
+    close(w)
+}
+
+test "the wheel leaves a dial alone that a hand holds" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 150.0, 50.0, v)) == "begin 1"
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_WHEEL, x: 150.0, y: 50.0, dy: -40.0, width: 400.0, height: 100.0 }, v, [], mut r) == 1
+    assert r.used == 1 && r.edits == 0
+    close(w)
+}
+
+fn sliders(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> {
+    let a = orng.hands.area(0.0, 0.0, w, h).inset(10.0)
+    let out = [orng.hands.upright(0, "Low", "${v[0]}", a.cell(2, 1, 10.0, 0, 0), v[0]), orng.hands.across(1, "Swing", "${v[1]}", a.cell(2, 1, 10.0, 1, 0), v[1])]
+    out[1].enabled = false
+    out
+}
+test "VoiceOver tells upright from across, and what is switched off can do nothing" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.5f64, 0.5], items: sliders, paint: fill, sound: false }
+    let w = open(win)
+    let all = [orng.vst3.WindowItem {}; 4]
+    assert items(win, w, mut all, [0.5f64, 0.5], []) == 2
+    assert all[0].role == orng.vst3.ITEM_UP && all[1].role == orng.vst3.ITEM_ACROSS
+    assert all[0].flags == orng.vst3.ITEM_ENABLED | orng.vst3.ITEM_STEP | orng.vst3.ITEM_SET && all[1].flags == 0
+    close(w)
+}
+
+// Value 1 has no control. Only the words of the dial tell it.
+fn worded(w: f64, h: f64, v: [f64]) -> Vec<orng.hands.Control> { [orng.hands.dial(0, "Time", if v[1] > 0.5 { "1/8" } else { "120 ms" }, orng.hands.area(20.0, 20.0, 60.0, 60.0), v[0])] }
+test "words that follow a value without a control are painted again" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.5f64, 0.0], items: worded, paint: fill, sound: false }
+    let w = open(win)
+    let _ = send(win, w, orng.vst3.WINDOW_RESIZED, 0.0, 0.0, [0.5f64, 0.0])
+    assert send(win, w, orng.vst3.WINDOW_CHANGED, 0.0, 0.0, [0.5f64, 0.0]).parts == 0
+    assert send(win, w, orng.vst3.WINDOW_CHANGED, 0.0, 0.0, [0.5f64, 1.0]).parts > 0
+    close(w)
+}
+
+test "Command, Control and Option with a key are the host's, Shift is ours, and a key that comes up always" {
+    let (win, w) = (win(), open(win()))
+    let v = [1.0f64, 0.5, 0.0]
+    assert help(win, w, 1, -1, orng.vst3.ACT_FOCUS, 0.0) == ""
+    for held in [orng.vst3.COMMAND, orng.vst3.CONTROL, orng.vst3.OPTION, orng.vst3.OPTION | orng.vst3.SHIFT] {
+        for code in [13i32, 12, 7, 2, 4] {
+            let r = orng.vst3.WindowReply.new()
+            assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_DOWN, key: code, modifiers: held, width: 400.0, height: 100.0 }, v, [], mut r) == 1
+            assert r.used == 0 && r.edits == 0
+        }
+    }
+    let r = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_DOWN, key: 13, modifiers: orng.vst3.SHIFT, width: 400.0, height: 100.0 }, v, [], mut r) == 1 && r.edits == 3
+    close(w)
+}
+
+test "VoiceOver presses the window's own button, and the arrows still turn the dial" {
+    let (win, w) = (win(), open(win()))
+    assert help(win, w, 1, -1, orng.vst3.ACT_FOCUS, 0.0) == "" && help(win, w, 7, -1, orng.vst3.ACT_PRESS, 0.0) == ""
+    assert said(key(win, w, 12, [1.0f64, 0.5, 0.0])) == "begin 1, 1 to 0.52, end 1"
+    close(w)
+}
+
+test "a pad that a helper pressed comes up when the window closes before the next picture" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.0f64, 0.0, 0.5], items: struck, paint: fill, sound: false }
+    let w = open(win)
+    let r = orng.vst3.WindowReply.new()
+    assert act(win, w, 1, -1, orng.vst3.ACT_PRESS, 0.0, [0.0f64, 0.0, 0.5], mut r) == 1 && said(r) == "begin 1, 1 to 1.0"
+    assert said(send(win, w, orng.vst3.WINDOW_CANCEL_ALL, 0.0, 0.0, [0.0f64, 1.0, 0.5])) == "begin 1, 1 to 0.0, end 1"
+    assert said(send(win, w, orng.vst3.WINDOW_FRAME, 0.0, 0.0, [0.0f64, 0.0, 0.5])) == ""
+    close(w)
+}
+
+test "a finger and the space bar on one pad: it comes up with the last of them" {
+    let win = Window { width: 400.0, height: 100.0, values: [0.0f64, 0.0, 0.5], items: struck, paint: fill, sound: false }
+    let w = open(win)
+    let r = orng.vst3.WindowReply.new()
+    assert act(win, w, 0, -1, orng.vst3.ACT_FOCUS, 0.0, [0.0f64, 0.0, 0.5], mut r) == 1
+    assert said(key(win, w, 7, [0.0f64, 0.0, 0.5])) == "begin 0, 0 to 1.0"
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, [1.0f64, 0.0, 0.5])) == "0 to 1.0"
+    assert said(send(win, w, orng.vst3.WINDOW_RELEASE, 50.0, 50.0, [1.0f64, 0.0, 0.5])) == ""
+    let up = orng.vst3.WindowReply.new()
+    assert event(win, w, orng.vst3.WindowEvent { kind: orng.vst3.WINDOW_KEY_UP, key: 7, width: 400.0, height: 100.0 }, [1.0f64, 0.0, 0.5], [], mut up) == 1
+    assert said(up) == "0 to 0.0, end 0"
+    // And it can be struck again.
+    assert said(send(win, w, orng.vst3.WINDOW_PRESS, 50.0, 50.0, [0.0f64, 0.0, 0.5])) == "begin 0, 0 to 1.0"
+    close(w)
+}

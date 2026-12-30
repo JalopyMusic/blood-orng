@@ -1,0 +1,20 @@
+namespace orng.window
+
+/// A window as its developer writes it: a list of what is where, and a painter that draws from that list.
+/// `values` are the starting values. A control's ID is its place in them. A pad or a button needs no value: give it an ID past the end.
+/// In a plug-in the values are the host's parameters, in the same order.
+pub struct Window {
+    pub width: f64
+    pub height: f64
+    pub values: Vec<f64>
+    pub items: fn(f64, f64, [f64]) -> Vec<orng.hands.Control>
+    pub paint: fn(mut orng.draw.Canvas, [orng.hands.Control], orng.hands.Hands, [f64])
+    /// False for a window without a meter, a playhead or anything else that follows the sound.
+    pub sound: bool = true
+    /// True when a value changes the picture only at its own control, up to 16 points around it. Then a plug-in paints only
+    /// that part again, and for the sound only the entries with the role .Meter, in the order of the levels. The referee checks it. Leave it false for a curve or a word elsewhere that follows a knob.
+    pub local: bool = false
+    /// The host may make the window this much smaller and larger.
+    pub least: f64 = 0.75
+    pub most: f64 = 2.0
+}

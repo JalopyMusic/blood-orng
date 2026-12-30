@@ -1,0 +1,5 @@
+namespace print
+
+test "the compressor holds up in a hand" { assert orng.referee.verdict(print.compressor.window()) == "" }
+test "the drum machine holds up in a hand" { assert orng.referee.verdict(print.drums.window()) == "" }
+test "every control of the look holds up in a hand" { assert orng.referee.verdict(print.everything.window()) == "" }

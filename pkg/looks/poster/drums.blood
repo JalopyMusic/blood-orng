@@ -1,0 +1,67 @@
+namespace poster.drums
+
+// Pocketknock, a drum machine: 8 patterns of 8 voices and 16 steps, swing. Circles in three inks.
+
+const SWING: u64 = 1024
+const PATTERN: u64 = 1025
+const NAMES: [str; 8] = ["Kick", "Snare", "Clap", "Closed hat", "Open hat", "Tom", "Rim", "Cowbell"]
+
+/// (head, field, voices, numbers, grid)
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let all = orng.hands.area(0.0, 0.0, w, h).inset(22.0)
+    let (head, field) = all.top((h*0.09).max(44.0).min(76.0), 18.0)
+    let inside = field.inset(16.0)
+    let (voices, right) = inside.left((w*0.11).max(82.0).min(150.0), 10.0)
+    let (numbers, grid) = right.top(20.0, 6.0)
+    (head, field, orng.hands.area(voices.x, grid.y, voices.w, grid.h), numbers, grid)
+}
+
+/// The steps in the list are those of the chosen pattern: what you see is what the hands change.
+fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (head, _field, _voices, _numbers, grid) = split(w, h)
+    let pattern = values[PATTERN].round().to_u64()
+    let (_name, bar) = head.left((w*0.24).max(180.0), 12.0)
+    let (swing, choices) = bar.right((w*0.2).max(150.0), 24.0)
+    let all: Vec<orng.hands.Control> = []
+    for lane in 0..8u64 { for s in 0..16u64 {
+        let id = pattern*128 + lane*16 + s
+        all.push(orng.hands.toggle(id.to_u32(), 1, "${NAMES[lane]}, step ${s + 1}", grid.cell(16, 8, 6.0, s, lane), values[id]))
+    } }
+    all.push(orng.hands.across(SWING.to_u32(), "Swing", "${poster.fixed(values[SWING]*75.0, 0)} %", swing.bottom(swing.h*0.55, 0.0).0, values[SWING]))
+    for p in 0..8u64 { all.push(orng.hands.choice(PATTERN.to_u32(), p.to_u32(), "Pattern", "${p + 1}", choices.cell(8, 1, 6.0, p, 0), values[PATTERN])) }
+    all
+}
+
+fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = poster.THEME
+    poster.case(mut c, t)
+    let all = c.area()
+    let (head, field, voices, numbers, _grid) = split(all.w, all.h)
+    c.text("Pocketknock", head.left((all.w*0.24).max(180.0), 12.0).0, head.h*0.6, .Bold, .Left, t.ink)
+    poster.plate(mut c, field, t)
+    let colors: [u32; 8] = [t.accent, t.accent, t.accent, t.ink, t.ink, t.accent, t.ink, t.accent]
+    for l in 0..8u64 { c.text(NAMES[l], voices.cell(1, 8, 6.0, 0, l), t.normal, .Bold, .Left, t.ink) }
+    for s in 0..16u64 { c.text("${s + 1}", numbers.cell(16, 1, 6.0, s, 0), t.small, if s % 4 == 0 { .Bold } else { .Regular }, .Center, if live[0] == s.to_f64() || s % 4 == 0 { t.ink } else { t.quiet }) }
+    for i in 0..at.len() {
+        match at[i].role {
+            .Toggle => poster.step(mut c, at[i], poster.Beat { now: live[0] == (i % 16).to_f64(), strong: i % 4 == 0, color: colors[i/16] }, h, t)
+            .Choice => poster.button(mut c, at[i], h, t)
+            _ => {
+                let over = orng.hands.area(at[i].area.x, head.y, at[i].area.w, head.h*0.42)
+                c.text(at[i].name, over, t.normal, .Bold, .Left, t.ink)
+                c.text(at[i].words, over, t.normal, .Bold, .Right, t.ink)
+                poster.slider(mut c, at[i], h, t)
+            }
+        }
+    }
+}
+
+/// A beat to begin with, on the first pattern.
+fn beat() -> Vec<f64> {
+    let values: Vec<f64> = Vec.filled(1026, 0.0f64)
+    for s in [0u64, 4, 8, 12, 16 + 4, 16 + 12, 32 + 15, 48, 48 + 2, 48 + 4, 48 + 6, 48 + 8, 48 + 10, 48 + 12, 64 + 14, 80 + 7, 96 + 3, 96 + 11] { values[s] = 1.0 }
+    values[SWING] = 0.24
+    values
+}
+
+pub fn window() -> orng.window.Window { orng.window.Window { width: 1100.0, height: 700.0, values: beat(), items, paint } }

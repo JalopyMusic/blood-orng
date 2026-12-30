@@ -1,0 +1,43 @@
+namespace print.everything
+
+// Every control of the look in one window. Look at it after you change the look.
+
+fn percent(v: f64) -> str { "${print.fixed(v*100.0, 0)} %" }
+
+fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let all = orng.hands.area(0.0, 0.0, w, h).inset(24.0)
+    let (top, low) = all.top(all.h*0.5, 20.0)
+    let (knobs, rest) = top.left(top.w*0.42, 20.0)
+    let (faders, side) = rest.left(rest.w*0.5, 24.0)
+    let out = [orng.hands.dial(i.to_u32(), ["Drive", "Tone"][i], percent(values[i]), knobs.cell(2, 1, 16.0, i, 0), values[i]) for i in 0..2u64]
+    for i in 0..3u64 { out.push(orng.hands.upright(i.to_u32() + 2, ["Low", "Mid", "High"][i], print.fixed(values[i + 2]*24.0 - 12.0, 1), faders.cell(3, 1, 12.0, i, 0), values[i + 2])) }
+    out.push(orng.hands.across(5, "Blend", percent(values[5]), side.cell(1, 5, 10.0, 0, 0), values[5]))
+    out.push(orng.hands.toggle(6, 1, "Soft clip", side.cell(1, 5, 10.0, 0, 1), values[6]))
+    out.push(orng.hands.toggle(7, 1, "Link", side.cell(1, 5, 10.0, 0, 2), values[7]))
+    out.push(orng.hands.toggle(8, 2, "Solo", side.cell(2, 5, 10.0, 0, 4), values[8]))
+    out.push(orng.hands.toggle(9, 2, "Mute", side.cell(2, 5, 10.0, 1, 4), values[9]))
+    for i in 0..2u64 { out.push(orng.hands.toggle(i.to_u32() + 10, 3, "Step ${i + 1}", low.cell(8, 2, 12.0, i, 0), values[i + 10])) }
+    for i in 0..2u64 { out.push(orng.hands.pad(i.to_u32() + 12, ["Kick", "Snare"][i], low.cell(8, 2, 12.0, i, 1), i.to_f64())) }
+    out
+}
+
+fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = print.THEME
+    print.case(mut c, t)
+    for i in 0..at.len() {
+        match at[i].role {
+            .Dial => print.knob(mut c, at[i], h, t)
+            .Upright => print.fader(mut c, at[i], h, t)
+            .Across => print.slider(mut c, at[i], h, t)
+            .Pad => print.pad(mut c, at[i], h, t)
+            _ => if at[i].id < 8 { print.switch(mut c, at[i], h, t) } else if at[i].id < 10 { print.button(mut c, at[i], h, t) } else { print.step(mut c, at[i], print.Beat { now: i == 11, strong: true, color: t.accent }, h, t) }
+        }
+    }
+    let all = c.area().inset(24.0)
+    let low = all.top(all.h*0.5, 20.0).1
+    let (peaks, meter) = low.left(low.w*0.25, 16.0).1.left(low.w*0.44, 16.0)
+    print.wave(mut c, peaks, [0.15 + 0.8*((i.to_f64()*0.37).sin()*(i.to_f64()*0.11).cos()).abs() for i in 0..64u64], 0.4, t)
+    print.reduction(mut c, meter, live[0], 24.0, t)
+}
+
+pub fn window() -> orng.window.Window { orng.window.Window { width: 900.0, height: 520.0, values: [0.35f64, 0.5, 0.65, 0.8, 0.35, 0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], items, paint } }

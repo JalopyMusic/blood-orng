@@ -1,0 +1,1 @@
+Package { name: "enamel", version: "0.1.0", caps: [], deps: [Dep { name: "orng.hands" }, Dep { name: "orng.draw" }, Dep { name: "orng.window" }, Dep { name: "orng.referee" }] }

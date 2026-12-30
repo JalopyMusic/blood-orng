@@ -1,0 +1,20 @@
+namespace poster
+
+// Poster: three printed inks on yellow. Nothing is raised, nothing glows.
+@derive(Copy)
+pub struct Theme {
+    pub back: u32 // the paper
+    pub ink: u32 // black ink: words, bodies
+    pub quiet: u32 // small words
+    pub pale: u32 // a lighter field on the paper
+    pub accent: u32 // red ink: values, on
+    pub second: u32 // blue ink: now
+    pub focus: u32 // keyboard focus
+    pub small: f64 // text sizes in points
+    pub normal: f64 // values
+    pub large: f64 // the name of the window
+}
+
+pub const THEME: Theme = Theme {
+    back: 0xffc91f, ink: 0x16130e, quiet: 0x5c4a12, pale: 0xffe07a, accent: 0xe5301f, second: 0x1c46d6, focus: 0x1c46d6, small: 13.0, normal: 16.0, large: 34.0
+}

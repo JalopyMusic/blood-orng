@@ -1,0 +1,44 @@
+namespace enamel.compressor
+
+// Holdfast, a compressor: five values, one meter. A lit dial over five turned knobs.
+
+const NAMES: [str; 5] = ["Threshold", "Ratio", "Attack", "Release", "Makeup"]
+const METER: u32 = 1000 // a reading, not a value: any ID that no value has
+
+/// Name, meter and the room for the knobs. The list and the painter both use it.
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let all = orng.hands.area(0.0, 0.0, w, h).inset(24.0)
+    let (name, rest) = all.top((h*0.065).max(22.0), 10.0)
+    let (meter, knobs) = rest.top((rest.h*0.46).min(rest.w*0.34), 14.0)
+    (name, meter, knobs)
+}
+
+/// Every value the way a person reads it.
+fn words(i: u64, v: f64) -> str {
+    let x = real(i, v)
+    match i { 1 => "${enamel.fixed(x, 1)}:1", 2 => "${enamel.fixed(x, 1)} ms", 3 => "${enamel.fixed(x, 0)} ms", _ => "${enamel.fixed(x, 1)} dB" }
+}
+
+/// What a value from 0 to 1 means: dB, ratio or milliseconds. Let the sound ask here too, then words and sound cannot differ.
+pub fn real(i: u64, v: f64) -> f64 {
+    match i { 0 => v*60.0 - 60.0, 1 => 20.0f64.pow(v), 2 => 0.1*1000.0f64.pow(v), 3 => 10.0*100.0f64.pow(v), _ => v*24.0 }
+}
+
+fn items(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (_name, meter, knobs) = split(w, h)
+    let all: Vec<orng.hands.Control> = [orng.hands.dial(i.to_u32(), NAMES[i], words(i, values[i]), knobs.pack(NAMES.len(), 10.0, 0.78, i), values[i]) for i in 0..NAMES.len()]
+    all.push(orng.hands.control(METER, .Meter, "Gain reduction", "0 to 24 dB", meter, 0.0))
+    all
+}
+
+fn paint(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = enamel.THEME
+    enamel.case(mut c, t)
+    let all = c.area()
+    let (name, meter, _knobs) = split(all.w, all.h)
+    c.text("Holdfast", name, name.h*0.85, .Bold, .Left, t.ink)
+    enamel.reduction(mut c, meter, live[0], 24.0, t)
+    for i in 0..at.len() { if at[i].role == .Dial { enamel.knob(mut c, at[i], h, t) } }
+}
+
+pub fn window() -> orng.window.Window { orng.window.Window { width: 760.0, height: 460.0, values: [0.7f64, 0.463, 0.667, 0.54, 0.0], items, paint, local: true } }

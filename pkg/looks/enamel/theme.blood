@@ -1,0 +1,24 @@
+namespace enamel
+
+// Enamel: deep green lacquer, a lit paper dial, ivory and amber.
+pub struct Theme {
+    pub top: u32 // faceplate, top to bottom
+    pub back: u32 // 
+    pub well: u32 // sunken: bezels, tracks
+    pub ink: u32 // words on the faceplate
+    pub quiet: u32 // small words
+    pub accent: u32 // amber: values, lamps
+    pub cap: u32 // knob body
+    pub paper: u32 // the dial, top to bottom
+    pub shade: u32 // 
+    pub print: u32 // words on the dial
+    pub needle: u32 // the needle
+    pub focus: u32 // keyboard focus
+    pub small: f64 // text sizes in points
+    pub normal: f64 // values
+    pub large: f64 // the name of the window
+}
+
+pub const THEME: Theme = Theme {
+    top: 0x2b4038, back: 0x1c2b25, well: 0x0f1814, ink: 0xf4ecd8, quiet: 0xbac7bb, accent: 0xe8b550, cap: 0x35403b, paper: 0xf5ebd0, shade: 0xdfd1ac, print: 0x2b261e, needle: 0xc4371a, focus: 0xf4ecd8, small: 13.0, normal: 15.0, large: 23.0
+}

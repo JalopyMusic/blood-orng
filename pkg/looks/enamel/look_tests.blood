@@ -1,0 +1,5 @@
+namespace enamel
+
+test "the compressor holds up in a hand" { assert orng.referee.verdict(enamel.compressor.window()) == "" }
+test "the drum machine holds up in a hand" { assert orng.referee.verdict(enamel.drums.window()) == "" }
+test "every control of the look holds up in a hand" { assert orng.referee.verdict(enamel.everything.window()) == "" }

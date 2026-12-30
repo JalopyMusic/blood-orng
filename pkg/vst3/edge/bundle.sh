@@ -37,6 +37,8 @@ root="$stage/$pkg.vst3/Contents"
 licenses="$root/Resources/Licenses"
 mkdir -p "$root/$bin" "$licenses/Blood"
 cp LICENSE STEINBERG-LICENSE.txt "$licenses/"
+# The letters of orng.draw are Inter, and its license goes with every copy.
+if test -f pkg/draw/OFL-Inter.txt; then cp pkg/draw/OFL-Inter.txt "$licenses/"; fi
 cp "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.md" "$dist/UNICODE-LICENSE.txt" "$licenses/Blood/"
 chmod 644 "$licenses/"*.txt "$licenses/LICENSE" "$licenses/Blood/"*
 # Blood would use what newer processors add. A plug-in also goes to older ones.

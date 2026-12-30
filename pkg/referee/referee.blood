@@ -1,0 +1,336 @@
+namespace orng.referee
+
+/// Uses a window the way a hand does and names what is wrong, one fault for each of its fourteen points, in a sentence.
+/// Empty when all is well. It cannot see beauty: look at the picture too.
+pub fn verdict(win: orng.window.Window) -> str {
+    let out = ""
+    for fault in [fits(win), named(win), reachable(win), answers(win), fingers(win), strokes(win), escape(win), keyboard(win), marked(win), shown(win), chosen(win), painted(win), filled(win), worded(win)] {
+        if fault != "" { out = if out == "" { fault.clone() } else { "${out}; ${fault}" } }
+    }
+    move out
+}
+
+/// Controls lie inside the window and apart, small, normal and large.
+pub fn fits(win: orng.window.Window) -> str {
+    for k in [1.0f64, 0.7, 1.8] {
+        let (w, h) = ((win.width*k).floor(), (win.height*k).floor())
+        let all = sits(win, w, h).finds(win)
+        if all.len() == 0 { return "the window lists no controls" }
+        for i in 0..all.len() {
+            let a = all[i].area
+            if a.x < -0.5 || a.y < -0.5 || a.x + a.w > w + 0.5 || a.y + a.h > h + 0.5 { return "at ${w.to_u64()} x ${h.to_u64()} control ${all[i].id} is outside the window" }
+            for j in 0..i {
+                let b = all[j].area
+                if all[i].id == all[j].id && (all[i].option == all[j].option || all[i].role != .Choice) { return "control ${all[i].id} is listed twice" }
+                let wide = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x)
+                let high = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y)
+                if wide > 1.5 && high > 1.5 { return "at ${w.to_u64()} x ${h.to_u64()} controls ${all[j].id} and ${all[i].id} overlap" }
+            }
+        }
+    }
+    ""
+}
+
+/// A screen reader can say what every control is and what it stands at.
+pub fn named(win: orng.window.Window) -> str {
+    for c in sits(win, win.width, win.height).sees(win) {
+        if c.name.len() == 0 { return "control ${c.id} has no name for a screen reader" }
+        if c.words.len() == 0 && edits(c) { return "control ${c.id} (${c.name}) does not say its value in words" }
+    }
+    let all = sits(win, win.width, win.height).finds(win)
+    for i in 0..all.len() {
+        for j in 0..i { if all[i].id != all[j].id && all[i].name == all[j].name { return "controls ${all[j].id} and ${all[i].id} are both called ${all[i].name}" } }
+        if !edits(all[i]) || all[i].role == .Choice || all[i].id.to_u64() >= win.values.len() { continue }
+        let ends = ["", ""]
+        for k in 0..2u64 {
+            let u = sits(win, win.width, win.height)
+            u.values[all[i].id.to_u64()] = k.to_f64()
+            for c in u.sees(win) { if c.id == all[i].id { ends[k] = c.words.clone() } }
+        }
+        if ends[0] == ends[1] { return "control ${all[i].id} (${all[i].name}) says ${ends[0]} at both ends of its value" }
+    }
+    ""
+}
+
+/// Every control is large enough for a finger, and for a mouse when the window is small.
+pub fn reachable(win: orng.window.Window) -> str {
+    for c in sits(win, win.width, win.height).finds(win) { if c.area.w.min(c.area.h) < 31.5 { return "control ${c.id} is only ${c.area.w.to_u64()} x ${c.area.h.to_u64()} points, too small for a finger" } }
+    let small = sits(win, (win.width*0.7).floor(), (win.height*0.7).floor())
+    for c in small.finds(win) { if c.area.w.min(c.area.h) < 20.0 { return "at ${small.w.to_u64()} x ${small.h.to_u64()} control ${c.id} is only ${c.area.w.to_u64()} x ${c.area.h.to_u64()} points" } }
+    ""
+}
+
+/// Press, drag and let go of every control. Only its own value may change, and nothing after the release.
+pub fn answers(win: orng.window.Window) -> str {
+    let all = sits(win, win.width, win.height).finds(win)
+    for c in all {
+        let u = sits(win, win.width, win.height)
+        let before = [v for v in u.values]
+        let (x, y) = middle(c)
+        let a = c.area
+        u.points(win, .Press, 0, x, y)
+        let changed = moved(before[..], u.values[..], c.id) || (!edits(c) && u.struck == 1)
+        for (dx, dy) in [(8.0f64, -8.0f64), (16.0, -16.0), (-16.0, 16.0), (-30.0, 30.0)] {
+            if x + dx > a.x && x + dx < a.x + a.w && y + dy > a.y && y + dy < a.y + a.h { u.points(win, .Move, 0, x + dx, y + dy); changed = changed || moved(before[..], u.values[..], c.id) }
+        }
+        u.points(win, .Release, 0, x, y)
+        if !changed && c.role != .Choice { return "control ${c.id} does not answer to a press and a drag" }
+        if other(before[..], u.values[..], c.id) is .Some(i) { return "using control ${c.id} also changed value ${i}" }
+        let after = [v for v in u.values]
+        u.points(win, .Move, 0, x + 20.0, y - 40.0)
+        u.points(win, .Move, 0, x - 20.0, y + 40.0)
+        if moved(after[..], u.values[..], c.id) || other(after[..], u.values[..], c.id) is .Some(_) { return "control ${c.id} keeps moving after the release" }
+    }
+    for c in all {
+        if c.role != .Choice { continue }
+        let u = sits(win, win.width, win.height)
+        let (x, y) = middle(c)
+        u.points(win, .Press, 0, x, y)
+        if (u.values[c.id.to_u64()] - c.option.to_f64()).abs() > 0.001 { return "choice ${c.option} of value ${c.id} is not taken" }
+    }
+    ""
+}
+
+/// Two fingers work on two controls at the same time.
+pub fn fingers(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let seats = places(u.finds(win)[..])
+    let all = [c.clone() for c in seats if edits(c) && c.role != .Choice]
+    if all.len() < 2 { return "" }
+    let last = all.len() - 1
+    let before = [v for v in u.values]
+    let one = false
+    let two = false
+    for (n, i) in [(1u64, 0u64), (2, last)] { let (x, y) = middle(all[i]); u.points(win, .Press, n, x, y) }
+    for far in [0.0f64, 0.3, -0.3] { // a value at its end can only go one way
+        for (n, i) in [(1u64, 0u64), (2, last)] { let (x, y) = middle(all[i]); u.points(win, .Move, n, x + all[i].area.w*far, y - all[i].area.h*far) }
+        one = one || moved(before[..], u.values[..], all[0].id)
+        two = two || moved(before[..], u.values[..], all[last].id)
+    }
+    if !one || !two { return "two fingers on ${all[0].id} and ${all[last].id} do not both work" }
+    ""
+}
+
+/// A quick stroke over a row of steps paints every step it crosses.
+pub fn strokes(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let all = u.finds(win)
+    for i in 0..all.len() {
+        if all[i].role != .Toggle { continue }
+        // The rest of its row, in the same group.
+        let row = [c.clone() for c in all if c.role == .Toggle && c.group == all[i].group && (c.area.y - all[i].area.y).abs() < 1.0 && c.area.x >= all[i].area.x]
+        if row.len() < 3 { continue }
+        let to = row.len() - 1
+        let (x, y) = middle(row[0])
+        u.points(win, .Press, 0, x, y)
+        let set = u.values[row[0].id.to_u64()]
+        let (far, down) = middle(row[to])
+        u.points(win, .Move, 0, far, down)
+        u.points(win, .Release, 0, far, down)
+        for c in row { if u.values[c.id.to_u64()] != set { return "a quick stroke from ${row[0].id} to ${row[to].id} leaves ${c.id} out" } }
+        return ""
+    }
+    ""
+}
+
+/// Escape in the middle of a drag puts the value back.
+pub fn escape(win: orng.window.Window) -> str {
+    for c in sits(win, win.width, win.height).finds(win) {
+        if !slides(c) { continue }
+        let u = sits(win, win.width, win.height)
+        let i = c.id.to_u64()
+        let before = u.values[i]
+        let (x, y) = middle(c)
+        u.points(win, .Press, 0, x, y)
+        u.points(win, .Move, 0, x + 9.0, y + 9.0)
+        u.types(win, .Escape)
+        if (u.values[i] - before).abs() > 0.000001 { return "Escape leaves control ${c.id} at ${u.values[i]}, it was ${before}" }
+    }
+    ""
+}
+
+/// Tab, arrows and Space reach every kind of control, and the picture shows where the keyboard is.
+pub fn keyboard(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let all = u.finds(win)
+    let got = Vec.filled(u.values.len(), false)
+    let reached: Vec<orng.hands.Control> = []
+    let plain = u.picture(win, 0.0)
+    u.types(win, .Tab)
+    if seen(plain[..], u.picture(win, 0.0)[..]) < 20 { return "after Tab nothing shows where the keyboard is" }
+    for _stop in 0..64u64 {
+        for k in [orng.hands.Key.Up, .Down, .Space, .Right, .Space, .Enter, .Left] {
+            let before = [v for v in u.values]
+            let struck = u.struck
+            u.types(win, k)
+            // A choice may have turned the page: remember what kind of control it was.
+            if u.struck > struck { for c in u.finds(win) { if orng.hands.focused(u.hands, c.id, c.option) { reached.push(c.clone()) } } }
+            for i in 0..got.len() {
+                if !moved(before[..], u.values[..], i.to_u32()) { continue }
+                got[i] = true
+                for c in u.finds(win) { if c.id.to_u64() == i { reached.push(c.clone()); break } }
+            }
+        }
+        u.types(win, .Tab)
+    }
+    for c in places(all[..]) {
+        // One of a field of equal controls speaks for the field.
+        let ok = c.id.to_u64() < got.len() && got[c.id.to_u64()]
+        for o in reached { if o.role == c.role && (o.area.w - c.area.w).abs() < c.area.w*0.2 && (o.area.h - c.area.h).abs() < c.area.h*0.2 { ok = true } }
+        if !ok { return "the keyboard never reaches control ${c.id}" }
+    }
+    ""
+}
+
+/// At every stop of the Tab key the control that has the keyboard shows it.
+pub fn marked(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let plain = u.picture(win, 0.0)
+    for _stop in 0..40u64 {
+        u.types(win, .Tab)
+        for c in u.finds(win) {
+            if orng.hands.focused(u.hands, c.id, c.option) && seen_at(plain[..], u.near(win, 0.0, c.area)[..], u, c.area) < 20 { return "nothing at control ${c.id} shows that it has the keyboard" }
+        }
+    }
+    ""
+}
+
+// What a plug-in paints again: every entry that is different now, at its old place and its new one.
+fn touched(was: [orng.hands.Control], now: [orng.hands.Control]) -> Vec<orng.hands.Area> {
+    let out: Vec<orng.hands.Area> = []
+    for i in 0..std.num.min(was.len(), now.len()) {
+        if was[i].value == now[i].value && was[i].words == now[i].words && was[i].name == now[i].name && was[i].enabled == now[i].enabled && still(was[i].area, now[i].area) { continue }
+        out.push(was[i].area)
+        out.push(now[i].area)
+    }
+    move out
+}
+fn still(a: orng.hands.Area, b: orng.hands.Area) -> bool { a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h }
+
+/// Every value, a held pad and the sound can be seen in the picture, a value at its own control.
+pub fn shown(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let base = u.picture(win, 3.0)
+    if win.sound && seen(base[..], u.picture(win, 9.0)[..]) < 20 { return "the picture does not follow what the sound does" }
+    if win.sound && win.local {
+        // A plug-in paints meter 1 again when level 1 changes, and nothing else.
+        let meters: Vec<orng.hands.Area> = [c.area for c in u.sees(win) if c.role == .Meter]
+        for k in 0..8u64 {
+            let live = Vec.filled(64, 3.0f64)
+            live[k] = 9.0
+            let mine: Vec<orng.hands.Area> = [meters[i] for i in 0..meters.len() if i == k]
+            if strays(base[..], u.heard(win, live[..], 1.0, 0, 0, u.w.to_u32(), u.h.to_u32())[..], u, mine[..]) is .Some(at) { return "the window says it is local, but live[${k}] changes the picture at ${at.0}, ${at.1}, outside the .Meter in the list that belongs to it" }
+        }
+    }
+    for c in places(u.finds(win)[..]) {
+        let t = sits(win, win.width, win.height)
+        if !edits(c) {
+            let (x, y) = middle(c)
+            t.points(win, .Press, 0, x, y)
+            if seen_at(base[..], t.near(win, 3.0, c.area)[..], u, c.area) < 20 && seen(base[..], t.picture(win, 3.0)[..]) < 20 { return "nobody can see that ${c.id} is held" }
+            continue
+        }
+        let i = c.id.to_u64()
+        let o = c.option.to_f64()
+        t.values[i] = if c.role == .Choice { if t.values[i] == o { o + 1.0 } else { o } } else if t.values[i] > 0.5 { 0.0 } else { 1.0 }
+        if seen_at(base[..], t.near(win, 3.0, c.area)[..], u, c.area) < 20 { return "a change of value ${c.id} cannot be seen at its control" }
+        if win.local { if strays(base[..], t.picture(win, 3.0)[..], u, touched(u.sees(win)[..], t.sees(win)[..])[..]) is .Some(at) { return "the window says it is local, but value ${c.id} also changes the picture at ${at.0}, ${at.1}" } }
+    }
+    ""
+}
+
+// The first point farther from the control than a plug-in would paint again.
+fn strays(a: [u32], b: [u32], u: User, at: [orng.hands.Area]) -> Option<(u64, u64)> {
+    let w = u.w.to_u64()
+    for i in 0..a.len() { if a[i] != b[i] {
+        let near = false
+        for one in at { if one.inset(-orng.window.AROUND).has((i % w).to_f64() + 0.5, (i/w).to_f64() + 0.5) { near = true } }
+        if !near { return .Some((i % w, i/w)) }
+    } }
+    .None
+}
+
+/// After a choice (a pattern, a page) the picture shows what the hands now edit, not the page before.
+pub fn chosen(win: orng.window.Window) -> str {
+    for c in sits(win, win.width, win.height).finds(win) {
+        if c.role != .Choice || c.option < 1 { continue }
+        let u = sits(win, win.width, win.height)
+        u.values[c.id.to_u64()] = c.option.to_f64()
+        let base = u.picture(win, 3.0)
+        let now = u.finds(win)
+        for k in [0u64, now.len()/3, now.len()/2] {
+            if now[k].role == .Choice || !edits(now[k]) { continue }
+            let i = now[k].id.to_u64()
+            let t = sits(win, win.width, win.height)
+            t.values[c.id.to_u64()] = c.option.to_f64()
+            t.values[i] = if t.values[i] > 0.5 { 0.0 } else { 1.0 }
+            if seen_at(base[..], t.near(win, 3.0, now[k].area)[..], u, now[k].area) < 20 && seen(base[..], t.picture(win, 3.0)[..]) < 20 { return "with choice ${c.option} of value ${c.id} the hands change value ${i}, but the picture does not show it" }
+        }
+        if c.option >= 3 { break }
+    }
+    ""
+}
+
+/// A part painted again looks like the whole picture and touches nothing outside, and two pixels per point show the same window.
+pub fn painted(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let whole = u.picture(win, 3.0)
+    let (w, h) = (u.w.to_u64(), u.h.to_u64())
+    let (left, top, right, bottom) = (w/4, h/4, w*3/4, h*3/4)
+    let part = u.part(win, 3.0, 1.0, left.to_u32(), top.to_u32(), right.to_u32(), bottom.to_u32())
+    for y in 0..h { for x in 0..w {
+        let i = y*w + x
+        if x >= left && x < right && y >= top && y < bottom { if part[i] != whole[i] { return "a part painted again differs from the whole picture at ${x}, ${y}" } } else if part[i] != UNTOUCHED { return "the painter writes outside the part it was asked for, at ${x}, ${y}" }
+    } }
+    // Letters may stand a hair apart at another scale: compare squares of eight points.
+    let (across, down) = ((u.w*2.0).to_u32(), (u.h*2.0).to_u32())
+    let fine = u.part(win, 3.0, 2.0, 0, 0, across, down)
+    let wrong = 0u64
+    for y in 0..h/8 { for x in 0..w/8 { if apart(square(whole[..], w, x*8, y*8, 8), square(fine[..], across.to_u64(), x*16, y*16, 16)) > 60 { wrong = wrong + 1 } } }
+    if wrong*50 > (w/8)*(h/8) { return "at two pixels per point the window looks different" }
+    ""
+}
+
+/// The mean color of a square of pixels.
+fn square(p: [u32], w: u64, left: u64, top: u64, side: u64) -> u32 {
+    let (r, g, b) = (0u64, 0u64, 0u64)
+    for y in top..top + side { for x in left..left + side { let v = p[y*w + x].to_u64(); r = r + (v >> 16); g = g + ((v >> 8) & 255); b = b + (v & 255) } }
+    let n = side*side
+    (((r/n) << 16) | ((g/n) << 8) | (b/n)).to_u32()
+}
+
+/// The window is used, not left empty around small controls, also when it is large.
+pub fn filled(win: orng.window.Window) -> str {
+    for k in [1.0f64, 1.8] {
+        let (w, h) = ((win.width*k).floor(), (win.height*k).floor())
+        let u = sits(win, w, h)
+        let used: f64 = 0.0
+        for c in u.sees(win) { used = used + c.area.w*c.area.h }
+        let p = u.picture(win, 3.0)
+        let (wide, high) = (w.to_u64(), h.to_u64())
+        let (left, top, right, bottom) = (wide, high, 0u64, 0u64)
+        for y in 0..high { for x in 0..wide { if p[y*wide + x] != p[y*wide + 2] && apart(p[y*wide + 2], p[y*wide + x]) > 24 { left = std.num.min(left, x); right = std.num.max(right, x); top = std.num.min(top, y); bottom = std.num.max(bottom, y) } } }
+        if right < left || (right - left).to_f64() < w*0.75 { return "at ${w.to_u64()} x ${h.to_u64()} the drawing does not use the width" }
+        if (bottom - top).to_f64() < h*0.7 { return "at ${w.to_u64()} x ${h.to_u64()} the drawing does not use the height" }
+        if used < w*h*0.1 { return "at ${w.to_u64()} x ${h.to_u64()} the controls cover only ${(used/(w*h)*100.0).to_u64()} % of the window: make them larger or the window smaller" }
+    }
+    ""
+}
+
+/// Every word has room at its place: small, normal and large, with each value at both ends.
+pub fn worded(win: orng.window.Window) -> str {
+    for k in [1.0f64, 0.7, 1.8] {
+        let u = sits(win, (win.width*k).floor(), (win.height*k).floor())
+        for end in [-1.0f64, 0.0, 1.0] {
+            if end >= 0.0 { for i in 0..u.values.len() { u.values[i] = end } }
+            let (w, h) = (u.w.to_u32(), u.h.to_u32())
+            let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
+            let c = orng.draw.canvas(mut rgb[..], w, h, 1.0, 0, 0, w, h)
+            let live = Vec.filled(64, 3.0f64)
+            let list = u.sees(win)
+            (win.paint)(mut c, list[..], u.hands, live[..])
+            if c.spilled != "" { return "at ${w} x ${h} the word ${c.spilled} runs out of its place" }
+        }
+    }
+    ""
+}
