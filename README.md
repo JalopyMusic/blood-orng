@@ -10,7 +10,9 @@ Audio development libraries written in [Blood](https://github.com/anomalyco/bloo
 
 ### Run the checks
 
-Install [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), then run these commands in a terminal with Git and Blood on your path.
+Download the [Blood 0.0.28 archive](https://github.com/anomalyco/blood/releases/tag/v0.0.28) for your platform. Extract the whole archive and add its directory to your PATH so `blood` stays beside `std-store`. You also need Git on your PATH.
+
+On Apple silicon with macOS 15 or later, install Xcode Command Line Tools with `xcode-select --install` if needed. On Linux, native tests need Clang 16 or newer. On Debian 13 or Ubuntu 24.04 (with Universe enabled), run `sudo apt install clang lld`.
 
 ```sh
 git clone https://github.com/JalopyMusic/blood-orng.git
@@ -20,9 +22,11 @@ blood lint --frozen
 blood test --engine native --offline --frozen
 ```
 
+If the Mac linker reports `unknown architecture` for `arm64e.x1` with standalone Command Line Tools, retry with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk blood test --engine native --offline --frozen`.
+
 ### Use the package
 
-Blood requires local dependencies to share a workspace. For an app in `app/`, copy `pkg/state` into your workspace at `pkg/state` and keep the MIT license with it. Include both paths in `workspace.blood`, for example `Workspace { members: ["app", "pkg/state"], toolchain: "0.0.27" }`. From `app/`, run `blood pkg add ../pkg/state --offline`.
+Blood requires local dependencies to share a workspace. For an app in `app/`, copy `pkg/state` into your workspace at `pkg/state` and keep the MIT license with it. Include both paths in `workspace.blood`, for example `Workspace { members: ["app", "pkg/state"], toolchain: "0.0.28" }`. From `app/`, run `blood pkg add ../pkg/state --offline`.
 
 Use a nonzero schema and sample rate, and assign 32 revision bytes that identify your engine. The all-zero revision is invalid.
 
