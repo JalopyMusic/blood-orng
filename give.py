@@ -12,7 +12,7 @@ is about your last commit. Its message is the text of the report, so say there w
 
 Options: --with "Claude Code" names the agent that helped. --base REF is the commit you started from.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 import argparse
 import io
@@ -138,12 +138,14 @@ def measure(folder, name):
     if not WINDOWS:  # tools.sh finds the Mac SDK
         command = ['sh', '-c', '. ./tools.sh >/dev/null && ' + ' '.join(command)]
     try:
-        build = subprocess.run(command, cwd=folder, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        build = subprocess.run(command, cwd=folder, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=900)
         if build.returncode:
             return {'built': False, 'log': (build.stdout + build.stderr)[-1500:]}
         runs = [subprocess.run([str(folder / program)], cwd=folder, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120) for _ in range(3)]
-    except subprocess.TimeoutExpired:
-        return {'built': False, 'log': 'It took too long: five minutes to build or two minutes to run.'}
+    except subprocess.TimeoutExpired as late:
+        if late.cmd == command:  # says nothing about the change, least of all that the part is new
+            stop('This computer was too slow to measure: fifteen minutes were not enough to build. Try again when it has less to do.')
+        return {'built': True, 'log': 'It was still running after two minutes.', 'numbers': None, 'exits': [124]}
     found = [NUMBER.findall(r.stdout) for r in runs]
     if not all(len(f) == 1 for f in found):
         return {'built': True, 'log': runs[0].stdout[-800:] + runs[0].stderr[-800:], 'numbers': None, 'exits': [r.returncode for r in runs]}
@@ -231,11 +233,9 @@ def main():
             place = room / 'before/checks' / args.check / part
             place.parent.mkdir(exist_ok=True)
             place.write_bytes(git('show', f'HEAD:checks/{args.check}/{part}', raw=True))
-        print('Measuring without and with your change, and running the full checks. One to five minutes.', flush=True)
-        with ThreadPoolExecutor(3) as pool:
-            before, after = (pool.submit(measure, room / x, args.check) for x in ('before', 'after'))
-            whole = pool.submit(subprocess.run, CHECK, cwd=ROOT, env=os.environ | {'ORNG_GIVE': '1'}, capture_output=True, encoding='utf-8', errors='replace')
-            before, after, whole = before.result(), after.result(), whole.result()
+        print('Measuring without and with your change.', flush=True)
+        with ThreadPoolExecutor(2) as pool:
+            before, after = pool.map(lambda x: measure(room / x, args.check), ('before', 'after'))
         if not after['built'] or not after['numbers']:
             stop(f'checks/{args.check} has to build and print exactly one line like "number: 0.25 dB what it is".\n' + after['log'])
         if any(after['exits']):
@@ -245,13 +245,22 @@ def main():
                 stop(f"checks/{args.check} does not notice the fault you planted (number {before['numbers'] and before['numbers'][0]}).")
             stop(f"checks/{args.check} is content without your change too (number {before['numbers'] and before['numbers'][0]}), so it does not show what you repaired.\n"
                  'Measure the thing that was wrong. If this is a new part, let the program use it. If all was right and your check is there to keep it so, plant a fault: python3 give.py --help')
+        if args.plant and not before['built']:
+            stop('With the planted fault it does not build. Plant one that builds and gives a wrong number.\n' + before['log'])
+        print('The measurement is right. Now the full checks. On GitHub they take about two minutes on Linux, four to seven on a Mac and five to six on Windows.\n'
+              'A busy or small computer needs longer, we have seen more than ten. Let them finish, a line comes every minute.', flush=True)
+        with ThreadPoolExecutor(1) as pool:
+            whole = pool.submit(subprocess.run, CHECK, cwd=ROOT, env=os.environ | {'ORNG_GIVE': '1'}, capture_output=True, encoding='utf-8', errors='replace')
+            minutes = 0
+            while wait([whole], timeout=60).not_done:
+                minutes += 1
+                print(f'Still checking, {minutes} min.', flush=True)
+            whole = whole.result()
         if whole.returncode:
             stop('The full checks fail with your change:\n' + whole.stdout[-1500:] + whole.stderr[-500:])
         show = lambda r: ' / '.join(f'{float(n):.6g}' for n in (r['numbers'][:1] if len(set(r['numbers'])) == 1 else r['numbers']))
         unit, _, name = after['what'].partition(' ')
-        if args.plant and not before['built']:
-            stop('With the planted fault it does not build. Plant one that builds and gives a wrong number.\n' + before['log'])
-        first = 'does not build, the part is new' if not before['built'] else show(before) if before['numbers'] else f"stops with exit {before['exits'][0]}"
+        first = 'does not build, the part is new' if not before['built'] else show(before) if before['numbers'] else 'still running after two minutes' if before['exits'] == [124] else f"stops with exit {before['exits'][0]}"
         lines += [f"**The number.** {name or 'no name given'}, in {unit}", '', '| With a planted fault | As it is |' if args.plant else '| Without the change | With it |', '| --- | --- |', f'| {first} | {show(after)} |', '',
                   f'Nothing was wrong. The planted fault: `{args.plant[1]}` became `{args.plant[2]}` in {args.plant[0]}. The program says no to that and yes to the kit as it is. Three runs each.' if args.plant else
                   f'Run it: `python3 give.py {args.check}`. Three runs each. The program says no without the change and yes with it.',

@@ -35,6 +35,10 @@ def setup():
     if not exe or not subprocess.check_output([exe, "--version"]).startswith(b"blood 0.0.28 "):
         sys.exit("Extract Blood 0.0.28 for Windows x86_64 and put its bin folder first on PATH. "
                  "See https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md")
+    git = shutil.which("git.exe")  # Blood hands git its settings file as NUL. Tried, not judged by the version: 2.55 takes it on x64 and not on ARM.
+    if git and subprocess.run([git, "config", "--global", "--list"], env=ENV | {"GIT_CONFIG_GLOBAL": "NUL"}, capture_output=True).returncode:
+        print("NOTE: Blood cannot fetch a library with this Git (unable to access 'NUL'). Update Git for Windows to 2.56.0(2) or newer: "
+              "https://gitforwindows.org/ Building goes on, it does not need it.", flush=True)
     dist = Path(exe).resolve().parent.parent
     for leaf in ("share/blood/std-store", "LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         if not (dist / leaf).exists():

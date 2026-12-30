@@ -1,7 +1,7 @@
 """python3 tests/new/run.py   Makes one project from each base new.py offers and builds it, as a beginner does.
 In a temporary folder, because new.py makes no project inside the kit.
 The kit's own build cannot show that new.py forgot a file."""
-import hashlib, pathlib, shutil, subprocess, sys, tempfile
+import hashlib, pathlib, re, shutil, subprocess, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
 # Windows can hold a file a moment longer. Python 3.9 on a Mac does not know the option yet.
@@ -22,8 +22,12 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
-    if subprocess.run([*build, *test], cwd=project).returncode:
-        sys.exit(f"A new project does not build: new.py {' '.join(more)}")
+    done = subprocess.run([*build, *test], cwd=project, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    print(done.stdout, end="", flush=True)
+    if done.returncode: sys.exit(f"A new project does not build: new.py {' '.join(more)}")
+    if sys.platform != "win32" and (project / "look.sh").is_file():
+        picture = re.search("Open (.+[.]png) and look", done.stdout)
+        if not picture or not (project / picture[1]).is_file(): sys.exit(f"{name}: the build names no picture of the window, or one that is not there.")
     if not (project / "build" / (name + ".vst3")).is_dir():
         sys.exit(f"{name}.vst3 is missing after a build that said yes.")
     if not named(project, name): sys.exit(f"{name}.vst3 does not carry the name of its company.")

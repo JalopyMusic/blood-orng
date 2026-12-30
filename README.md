@@ -330,7 +330,7 @@ Run this in the folder of your `package.blood`. It fetches the library from GitH
 blood pkg add github:JalopyMusic/blood-orng@v0.2.2 --name orng.sound --path pkg/sound
 ```
 
-It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` and `orng.hands` come with version 0.3.0: write `@v0.3.0` and add both.
+It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` and `orng.hands` come with version 0.3.0: write `@v0.3.0` and add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
 
 ## Draw your own window on Mac or Windows
 
@@ -418,7 +418,7 @@ The checksum detects accidental damage. It does not authenticate data. Keep seri
 
 ## Take part
 
-[CONTRIBUTING.md](CONTRIBUTING.md) takes five minutes. [ROADMAP.md](ROADMAP.md) says what works, what does not and what we would like you to decide. [HOSTS.md](HOSTS.md) lists the DAWs people have tried.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how, step by step. [ROADMAP.md](ROADMAP.md) says what works, what does not and what we would like you to decide. [HOSTS.md](HOSTS.md) lists the DAWs people have tried.
 
 ## Licenses
 

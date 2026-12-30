@@ -11,6 +11,9 @@ folder = pathlib.Path(room.name).resolve()
 # Started from a git hook, git would take the hook's repository. And Blood keeps a copy of every repository it reads.
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CACHE_HOME": str(folder / "cache")}
 
+if sys.platform == "win32" and subprocess.run(["git", "config", "--global", "--list"], env=CLEAN | {"GIT_CONFIG_GLOBAL": "NUL"}, capture_output=True).returncode:
+    sys.exit("This Git refuses the settings file NUL that Blood gives it, so no library can be fetched. Update Git for Windows to 2.56.0(2) or newer: https://gitforwindows.org/")
+
 def readme(library):  # the first program in its readme
     return (root / "pkg" / library / "README.md").read_text(encoding="utf-8").split("```blood\n", 1)[1].split("```", 1)[0]
 

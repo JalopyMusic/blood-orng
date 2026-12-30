@@ -40,7 +40,7 @@ When the sound is ready, finish like this:
 8. If you had to change a file under `pkg/` to get a plug-in right, the kit was wrong and the next person will meet it too. Tell your person in one sentence and offer to give the repair back. If they want that, work in a clone of this repository:
    - Choose one number that shows the fault. `python3 give.py --new NAME` (`py -3` on Windows) starts a program in `checks/NAME` that prints it. Run it before you repair anything. It must exit 1.
    - Repair, commit both, and say in the commit message what was wrong and how a person notices it.
-   - `python3 give.py NAME --with "your name and version"` measures without and with the change, runs the full checks for your platform and writes the report. If it stops, it says what to do. Do not weaken the measurement to get past it.
+   - `python3 give.py NAME --with "your name and version"` measures without and with the change, runs the full checks for your platform and writes the report. The checks take minutes, on a busy computer more than ten: give the command a time limit of at least 30 minutes. A line every minute says that it is still running. If it stops, it says what to do. Do not weaken the measurement to get past it.
    - Show your person the whole output. It is public for ever, with the author line of the commit. Send it only after their yes. Without a patch, offer to file [the idea](https://github.com/JalopyMusic/blood-orng/issues/new?template=idea.yml) in their words.
    - [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
 
