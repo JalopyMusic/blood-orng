@@ -969,11 +969,15 @@ static void test_properties(void) {
     CHECK(AudioUnitReset(r->u, 9, 0) == kAudioUnitErr_InvalidScope && !AudioUnitReset(r->u, G, 0), "reset");
     rig_free(r);
 }
-// A key sent for frame k has to give the sound of a key at frame 0, k frames later.
+// A key sent for frame k has to sound as in the VST3 with the same key at the same frame. It need
+// not be the sound of frame 0 moved by k: the oscillators of many synths run on between keys.
 static void test_keys(void) {
     if (!instrument) return;
     static const int spots[] = {1, 17, 255, 510, 511};
-    float first[1024], other[1024], l[1024], rr[1024];
+    float first[1024], l[1024], rr[1024], vl[1024], vr[1024];
+    static const int blocks[] = {512};
+    double held[32];
+    defaults(held);
     Rig *r = rig_new(48000, 2, 512);
     CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
     rig_render(r, first, rr, 512);
@@ -984,22 +988,24 @@ static void test_keys(void) {
     CHECK(energy > 0.01, "a key gives no sound");
     int wrong = 0;
     for (int k = 0; k < 5; k++) {
+        Key key = {spots[k], 0x90, key_a, 100};
+        Score s = {.keys = &key, .key_count = 1, .frames = 1024, .blocks = blocks, .block_count = 1};
         r = rig_new(48000, 2, 512);
-        CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, (UInt32)spots[k]), "key refused");
-        rig_render(r, l, other, 512);
-        rig_render(r, l + 512, other + 512, 512);
+        V3 *v = v3_open(vst3_path, 48000, 512, 2);
+        CHECK(play_unit(r, &s, l, rr), "key refused");
+        CHECK(play_vst3(v, &s, NULL, 2, held, vl, vr), "VST3 twin");
         rig_free(r);
-        int bad = 0;
-        for (int i = 0; i < spots[k]; i++) if (l[i] != 0) bad++;
-        for (int i = 0; i < 512; i++) if (memcmp(&l[i + spots[k]], &first[i], 4)) bad++;
-        CHECK(!bad, "a key for frame %d is not the frame-0 sound moved by %d frames (%d samples differ)", spots[k], spots[k], bad);
-        if (bad) wrong++;
+        v3_close(v);
+        long d = first_difference(l, vl, 1024);
+        if (d < 0) d = first_difference(rr, vr, 1024);
+        CHECK(d < 0, "a key for frame %d: the Audio Unit differs from the VST3 at frame %ld", spots[k], d);
+        if (d >= 0) wrong++;
     }
     r = rig_new(48000, 2, 512);
     CHECK(MusicDeviceMIDIEvent(r->u, 0x90, 200, 100, 0) && MusicDeviceMIDIEvent(r->u, 0x10, 60, 100, 0), "broken MIDI");
     CHECK(!MusicDeviceMIDIEvent(r->u, 0xb0, 7, 100, 0), "a controller is taken and ignored");
     rig_free(r);
-    printf("  key at 5 positions inside a block: the same 512 samples, moved by exactly that many frames, in %d cases\n", 5 - wrong);
+    printf("  key at 5 positions inside a block: every sample equal to the VST3 in %d cases\n", 5 - wrong);
 }
 
 // What the host sends after a Reset belongs to the time after it.

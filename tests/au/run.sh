@@ -210,14 +210,18 @@ done <<KNOBS
 KNOBS
 if test "$passed" -ne 4; then status=1; fi
 # A drum answers few keys, here one: the host has to find it. It may ignore the release of
-# its key and ring for seconds. One that never sounds has to fail.
-while read -r key fade; do
-    awk -v key="$key" -v fade="$fade" '
+# its key and ring for seconds. The oscillator of a synth may run on between keys (saw). One that
+# never sounds has to fail.
+while read -r key fade wave; do
+    awk -v key="$key" -v fade="$fade" -v wave="$wave" '
         /^fn stereo\(/ {
             print "fn stereo(mut s: [f64], _f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {"
             print "    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == " key ".0 { s[0] = 1.0 } }"
             print "    s[0] = s[0]*" fade
-            print "    orng.vst3.Stereo { left: s[0]*p[0], right: s[0]*p[1] }"
+            print "    s[1] = s[1] + 0.0137"
+            print "    if s[1] >= 1.0 { s[1] = s[1] - 1.0 }"
+            print "    let x = " (wave == "saw" ? "s[0]*s[1]" : "s[0]")
+            print "    orng.vst3.Stereo { left: x*p[0], right: x*p[1] }"
             skip = 1; next
         }
         skip { if ($0 == "}") skip = 0; else next }
@@ -225,16 +229,16 @@ while read -r key fade; do
     answer=0
     (cd "$product" && sh au.sh >"$out/product-key$key-$fade.log" 2>&1 </dev/null) || answer=$?
     if test "$key" = 36 && test "$answer" = 0; then
-        say "sh au.sh passes with a drum that answers key 36 only, times $fade each sample"
+        say "sh au.sh passes with an instrument that answers key 36 only, times $fade each sample, $wave"
     elif test "$key" = 200 && test "$answer" = 1 && grep -q 'the output is silent' "$out/product-key$key-$fade.log"; then
         say "caught: an instrument that never sounds"
     else
         say "FAIL with an instrument that answers key $key, exit $answer, see $out/product-key$key-$fade.log"; status=1
     fi
 done <<DRUMS
-36 0.999
-36 0.99995
-200 0.999
+36 0.999 saw
+36 0.99995 flat
+200 0.999 flat
 DRUMS
 if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
 exit "$status"
