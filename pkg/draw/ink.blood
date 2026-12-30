@@ -1,0 +1,40 @@
+namespace orng.draw
+
+// A colour as light, 0..1 per channel. Hex colours are squared on the way in
+// and rooted on the way out, so light adds up the way it does on a real panel
+// and a flat surface comes back as exactly the hex you gave.
+@derive(Copy)
+pub struct Ink { pub r: f64, pub g: f64, pub b: f64 }
+
+pub fn ink(hex: u32) -> Ink {
+    Ink { r: lift((hex >> 16) & 255), g: lift((hex >> 8) & 255), b: lift(hex & 255) }
+}
+
+pub fn Ink.pack(c: Ink) -> u32 { (drop(c.r, 0.5) << 16) | (drop(c.g, 0.5) << 8) | drop(c.b, 0.5) }
+
+// The same, with the rounding spread over neighbouring pixels so that a slow
+// change of light across a large surface shows no steps. A value that already
+// is a whole step comes back unchanged, so painting twice changes nothing.
+pub fn Ink.pack_at(c: Ink, col: u64, row: u64) -> u32 {
+    let order: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+    let t = 0.04 + order[(row & 3)*4 + (col & 3)].to_f64()*0.0575
+    (drop(c.r, t) << 16) | (drop(c.g, t) << 8) | drop(c.b, t)
+}
+
+pub fn Ink.scaled(c: Ink, k: f64) -> Ink { Ink { r: c.r*k, g: c.g*k, b: c.b*k } }
+
+pub fn Ink.plus(c: Ink, o: Ink) -> Ink { Ink { r: c.r + o.r, g: c.g + o.g, b: c.b + o.b } }
+
+pub fn Ink.lifted(c: Ink, white: f64) -> Ink { Ink { r: c.r + white, g: c.g + white, b: c.b + white } }
+
+// cover 0 keeps c, cover 1 gives top.
+pub fn Ink.over(c: Ink, top: Ink, cover: f64) -> Ink {
+    Ink { r: c.r + (top.r - c.r)*cover, g: c.g + (top.g - c.g)*cover, b: c.b + (top.b - c.b)*cover }
+}
+
+fn lift(c: u32) -> f64 {
+    let v = c.to_f64() / 255.0
+    v*v
+}
+
+fn drop(v: f64, round: f64) -> u32 { (v.max(0.0).min(1.0).sqrt()*255.0 + round).to_u32() }

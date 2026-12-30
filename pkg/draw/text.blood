@@ -1,0 +1,229 @@
+namespace orng.draw
+
+/// Text in Inter, any size. Letters, digits and punctuation of ASCII, and ° · – × ∞ −.
+@derive(Copy)
+pub enum Weight { Regular, Bold }
+
+@derive(Copy)
+pub enum Align { Left, Center, Right }
+
+/// How wide the words are, in points.
+pub fn width(words: str, size: f64, weight: Weight) -> f64 {
+    let total = 0i64
+    for ch in words.chars() { total = total + info(slot(ch, weight)*3).to_i64() }
+    total.to_f64()*size/2048.0
+}
+
+/// Words in one line, centered in the height of the area. They are drawn whole or not at all: false when they do not fit.
+pub fn Canvas.words(mut c: Canvas, words: str, a: orng.hands.Area, size: f64, weight: Weight, align: Align, color: u32) -> bool {
+    let wide = width(words, size, weight)
+    if !(size > 0.0) || wide > a.w + 0.5 { return false }
+    let x = match align { .Left => a.x, .Center => a.x + (a.w - wide)*0.5, .Right => a.x + a.w - wide }
+    c.write(words, x, c.snap(a.y + a.h*0.5 + size*0.364), size, weight, color)
+    true
+}
+
+/// Words in one line that shrink down to 70 % of their size to fit the width. Never cut. For names and values of controls.
+pub fn Canvas.text(mut c: Canvas, words: str, a: orng.hands.Area, size: f64, weight: Weight, align: Align, color: u32) {
+    let wide = width(words, size, weight)
+    let fit = if wide > a.w && wide > 0.0 { size*(a.w/wide).max(0.7) } else { size }
+    let room = a.w - width(words, fit, weight)
+    let x = match align { .Left => a.x, .Center => a.x + room*0.5, .Right => a.x + room }
+    c.write(words, x, a.y + a.h*0.5 + fit*0.364, fit, weight, color)
+}
+
+/// The first of several wordings that fits: "Clip 12", then "12". False when none does.
+pub fn Canvas.best(mut c: Canvas, tries: [str], a: orng.hands.Area, size: f64, weight: Weight, align: Align, color: u32) -> bool {
+    for t in tries { if c.words(t, a, size, weight, align, color) { return true } }
+    false
+}
+
+/// Words starting at x, standing on the line y. `alpha` below 1 prints them thinly. A size of zero or less draws nothing.
+pub fn Canvas.write(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight: Weight, color: u32, alpha: f64 = 1.0) {
+    // Also refuses numbers that are none, and places no window has.
+    if !(size > 0.0 && size*c.scale < 1.0e5 && x.abs()*c.scale < 1.0e9 && y.abs()*c.scale < 1.0e9) { return }
+    let at = x
+    let room: [f32; 4096] = [0.0; 4096]
+    for ch in words.chars() {
+        let n = slot(ch, weight)
+        glyph(mut c, mut room[..], n, at*c.scale, y*c.scale, size*c.scale/2048.0, color, alpha)
+        at = at + info(n*3).to_f64()*size/2048.0
+    }
+}
+
+fn slot(ch: u32, weight: Weight) -> u64 {
+    let n = match ch {
+        0xb0 => 95u64
+        0xb7 => 96
+        0x2013 => 97
+        0xd7 => 98
+        0x221e => 99
+        0x2212 => 100
+        _ => if ch >= 32 && ch < 127 { (ch - 32).to_u64() } else { 31 }
+    }
+    match weight { .Regular => n, .Bold => n + GLYPH_COUNT }
+}
+
+fn info(i: u64) -> i32 {
+    let b = i*4
+    (GLYPHS[b].to_u32() | (GLYPHS[b + 1].to_u32() << 8) | (GLYPHS[b + 2].to_u32() << 16) | (GLYPHS[b + 3].to_u32() << 24)).to_i32()
+}
+
+fn outline(i: u64) -> f64 {
+    let v = OUTLINES[i*2].to_i64() + OUTLINES[i*2 + 1].to_i64()*256
+    (if v >= 32768 { v - 65536 } else { v }).to_f64()
+}
+
+// The widest tile. The scratch for one tile is on the stack: drawing takes nothing from the heap.
+const WIDEST: u64 = 1024
+
+// Exact area coverage of the outline, one glyph at a time. A letter larger than the scratch is drawn in tiles.
+fn glyph(mut c: Canvas, mut room: [f32], n: u64, x: f64, y: f64, k: f64, color: u32, alpha: f64) {
+    let at = info(n*3 + 1).to_u64()
+    let contours = info(n*3 + 2)
+    if contours == 0 { return }
+    // The box of this letter, so that no empty cell is cleared or added up.
+    let f = fit(k)
+    let foot = if f.small { y.round() } else { y }
+    let x0 = std.f64.MAX
+    let y0 = std.f64.MAX
+    let x1 = -std.f64.MAX
+    let y1 = -std.f64.MAX
+    let scan = at
+    for _c in 0..contours {
+        let count = outline(scan).to_u64()
+        for i in 0..count {
+            let ox = outline(scan + 1 + i*2)
+            let oy = outline(scan + 2 + i*2)
+            x0 = x0.min(ox)
+            x1 = x1.max(ox)
+            y0 = y0.min(oy)
+            y1 = y1.max(oy)
+        }
+        scan = scan + 1 + count*2
+    }
+    let left = (x + x0*k).floor().to_i64()
+    let top = (foot - f.rise(y1)).floor().to_i64()
+    let wide = ((x + x1*k).ceil().to_i64() - left).to_u64() + 2
+    let high = ((foot - f.rise(y0)).ceil().to_i64() - top).to_u64() + 1
+    if left >= c.x1 || top >= c.y1 || left + wide.to_i64() <= c.x0 || top + high.to_i64() <= c.y0 { return }
+    // Tiles are counted from the letter, not from the painted part: a part painted again gets the same tiles.
+    // `wide` has two spare columns for what an edge puts beyond itself. Every tile needs them.
+    let line = std.num.min(wide, WIDEST)
+    let across = if line == wide { wide } else { line - 2 }
+    let down = std.num.min(high, room.len()/line)
+    for ty in 0..(high + down - 1)/down {
+        let y2 = top + (ty*down).to_i64()
+        if y2 >= c.y1 || y2 + down.to_i64() <= c.y0 { continue }
+        for tx in 0..(wide + across - 1)/across {
+            let x2 = left + (tx*across).to_i64()
+            if x2 >= c.x1 || x2 + across.to_i64() <= c.x0 { continue }
+            tile(mut c, mut room[..line*down], Tile { at, contours, x: x - x2.to_f64(), y: foot - y2.to_f64(), k, left: x2, top: y2, across, line, down, whole: wide == across && high == down }, f, color, alpha)
+        }
+    }
+}
+
+struct Tile { at: u64, contours: i32, x: f64, y: f64, k: f64, left: i64, top: i64, across: u64, line: u64, down: u64, whole: bool }
+
+fn tile(mut c: Canvas, mut cells: [f32], t: Tile, f: Fit, color: u32, alpha: f64) {
+    for i in 0..cells.len() { cells[i] = 0.0 }
+    let at = t.at
+    for _c in 0..t.contours {
+        let count = outline(at).to_u64()
+        at = at + 1
+        let ax = outline(at + count*2 - 2)*t.k + t.x
+        let ay = t.y - f.rise(outline(at + count*2 - 1))
+        for i in 0..count {
+            let bx = outline(at + i*2)*t.k + t.x
+            let by = t.y - f.rise(outline(at + i*2 + 1))
+            if t.whole { edge(mut cells, t.line, t.down, ax, ay, bx, by) } else { pieces(mut cells, t, ax, ay, bx, by) }
+            ax = bx
+            ay = by
+        }
+        at = at + count*2
+    }
+    for row in 0..t.down {
+        let gy = t.top + row.to_i64()
+        if gy < c.y0 || gy >= c.y1 { continue }
+        let sum: f32 = 0.0
+        for col in 0..t.across {
+            sum = sum + cells[row*t.line + col]
+            let hit = sum.abs().min(1.0)
+            let gx = t.left + col.to_i64()
+            if hit > 0.004 && gx >= c.x0 && gx < c.x1 { dab(mut c.px, (gy*c.w.to_i64() + gx).to_u64(), color, hit.to_f64()*alpha) }
+        }
+    }
+}
+
+fn pieces(mut cells: [f32], t: Tile, ax: f64, ay: f64, bx: f64, by: f64) {
+    for piece in 0..2u64 {
+        let (px, py, qx, qy) = cut(piece, t.across.to_f64(), ax, ay, bx, by)
+        edge(mut cells, t.line, t.down, px, py, qx, qy)
+    }
+}
+
+// Piece 0 is what lies left of the tile: it counts in full from the first column on. Piece 1 is what lies inside.
+// What lies right of the tile does not count.
+fn cut(piece: u64, far: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64, f64, f64) {
+    let slope = (by - ay)/(bx - ax)
+    if piece == 0 {
+        let (py, qy) = if ax < 0.0 && bx < 0.0 { (ay, by) } else if ax < 0.0 { (ay, ay - slope*ax) } else if bx < 0.0 { (ay - slope*ax, by) } else { (0.0f64, 0.0f64) }
+        return (0.0, py, 0.0, qy)
+    }
+    if ax.max(bx) < 0.0 || ax.min(bx) > far { return (0.0, 0.0, 0.0, 0.0) }
+    let (px, py) = if ax < 0.0 { (0.0f64, ay - slope*ax) } else if ax > far { (far, ay + slope*(far - ax)) } else { (ax, ay) }
+    let (qx, qy) = if bx < 0.0 { (0.0f64, ay - slope*ax) } else if bx > far { (far, ay + slope*(far - ax)) } else { (bx, by) }
+    (px, py, qx, qy)
+}
+
+fn edge(mut cells: [f32], wide: u64, high: u64, ax: f64, ay: f64, bx: f64, by: f64) {
+    if ay == by { return }
+    let down = ay < by
+    let sign = if down { 1.0 } else { -1.0 }
+    let (x0, y0, x1, y1) = if down { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope = (x1 - x0)/(y1 - y0)
+    if y1 <= 0.0 || y0 >= high.to_f64() { return }
+    let x = if y0 < 0.0 { x0 - slope*y0 } else { x0 }
+    for row in y0.max(0.0).floor().to_u64()..y1.ceil().min(high.to_f64()).to_u64() {
+        let dy = (row.to_f64() + 1.0).min(y1) - row.to_f64().max(y0)
+        let next = x + slope*dy
+        let l = x.min(next).max(0.0)
+        let r = x.max(next).max(l)
+        let first = l.floor()
+        let i = row*wide + first.to_u64()
+        let d = dy*sign
+        let n = (r.ceil() - first).to_u64()
+        if n <= 1 {
+            let m = 0.5*(l + r) - first
+            put(mut cells, i, d*(1.0 - m))
+            put(mut cells, i + 1, d*m)
+        } else {
+            // Split the edge at every pixel border it crosses.
+            let from = l
+            for j in 0..n {
+                let to = (first + j.to_f64() + 1.0).min(r)
+                let part = d*(to - from)/(r - l)
+                let m = 0.5*(from + to) - first - j.to_f64()
+                put(mut cells, i + j, part*(1.0 - m))
+                put(mut cells, i + j + 1, part*m)
+                from = to
+            }
+        }
+        x = next
+    }
+}
+fn put(mut cells: [f32], i: u64, v: f64) { cells[i] = cells[i] + v.to_f32() }
+
+// Small letters stand on whole pixels: the foot, the height of an x and the height of a capital.
+// Between them the outline is stretched a little. Widths stay as they are at every scale.
+@derive(Copy)
+struct Fit { small: bool, k: f64, low: f64, high: f64 }
+
+fn fit(k: f64) -> Fit { Fit { small: k*2048.0 < 16.0, k, low: (1118.0*k).round(), high: (1490.0*k).round() } }
+
+fn Fit.rise(f: Fit, u: f64) -> f64 {
+    if !f.small { return u*f.k }
+    // The round letters reach a hair over the line. That hair would be a grey row.
+    let v = if u.abs() < 26.0 { 0.0 } else if (u - 1130.0).abs() < 14.0 { 1118.0 } else if (u - 1502.0).abs() < 14.0 { 1490.0 } else { u }
+    if v <= 0.0 { v*f.k } else if v <= 1118.0 { v*f.low/1118.0 } else { f.low + (v - 1118.0)*(f.high - f.low)/372.0 }
+}

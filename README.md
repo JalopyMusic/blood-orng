@@ -258,16 +258,20 @@ python3 sounds/run.py dubtest
 
 builds a small program, runs it and leaves its WAV in `build/sounds`: a plucked string through a tempo echo, first plain, then with an echo that steps back while the string plays. [`sounds`](sounds) has 22 of them, with a line on what to listen for in each. The first one you run downloads Blood's `audio` package once.
 
-## MIDI, FM and tests for sound
+## Drawing, MIDI, FM and tests for sound
 
 | Package | What it does |
 | --- | --- |
+| [`orng.draw`](pkg/draw) | Knobs, pads, lamps and letters into the pixels of a window, smooth at every scale |
+| [`orng.hands`](pkg/hands) | One list of controls for mouse, several fingers, wheel and keyboard, with begin, change and end for the DAW |
 | [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
 | [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
 
-Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 70 short programs that use them, one line about each.
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 71 short programs that use them, one line about each.
+
+`orng.draw` needs `orng.hands`, so take both. The windows of the plug-ins in this repository do not use the two yet. The next chapter shows how those are drawn today.
 
 ### Use one library in your own Blood program
 
@@ -277,7 +281,7 @@ Run this in the folder of your `package.blood`. It fetches the library from GitH
 blood pkg add github:JalopyMusic/blood-orng@v0.2.2 --name orng.sound --path pkg/sound
 ```
 
-It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it.
+It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` and `orng.hands` come with version 0.3.0: write `@v0.3.0` and add both.
 
 ## Draw your own window on Mac or Windows
 

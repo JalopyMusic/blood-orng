@@ -1,0 +1,84 @@
+namespace orng.hands
+
+@derive(Copy, Eq)
+pub enum Role { Dial, Across, Upright, Toggle, Choice, Button, Pad, Meter, Custom }
+
+@derive(Copy)
+pub struct Area { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn area(x: f64, y: f64, w: f64, h: f64) -> Area { Area { x, y, w, h } }
+
+/// IDs belong to the product and survive layout changes. Choices share the
+/// parameter ID and use distinct option numbers. Only the UI owns this list.
+pub struct Control {
+    pub id: u32
+    pub role: Role
+    pub name: str
+    pub words: str
+    pub area: Area
+    pub value: f64
+    pub group: u32
+    pub option: i32 = -1
+    pub enabled: bool = true
+    pub circular: bool = false
+    pub step: f64 = 0.02
+}
+
+pub fn control(id: u32, role: Role, name: str, words: str, area: Area, value: f64) -> Control {
+    Control { id, role, name: name.clone(), words: words.clone(), area, value, group: id }
+}
+
+fn active(c: Control) -> bool { c.enabled && c.role != .Meter && c.area.w > 0.0 && c.area.h > 0.0 }
+
+fn unique(items: [Control], i: u64) -> bool {
+    for j in 0..items.len() {
+        if i == j || items[j].id != items[i].id { continue }
+        if items[j].role != .Choice || items[i].role != .Choice || items[i].option == items[j].option { return false }
+    }
+    true
+}
+
+/// Check once when the layout changes. Each ID is unique except for a set
+/// of choices, where each option number must be distinct.
+pub fn valid(items: [Control]) -> bool {
+    for i in 0..items.len() { if !unique(items, i) { return false } }
+    true
+}
+
+/// Resolve a stable ID and option to the current layout, including disabled items.
+pub fn find(items: [Control], id: u32, option: i32) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].id == id && items[i].option == option { return if unique(items, i) { .Some(i) } else { .None } }
+    }
+    .None
+}
+
+/// A direct hit beats an enlarged target. Last drawn wins overlaps.
+/// In the extra finger margin choose the closest eligible control center.
+pub fn hit_test(items: [Control], x: f64, y: f64, target: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let distance: f64 = 1.0e100
+    for i in 0..items.len() {
+        // A readout may cover the control it measures. Disabled controls
+        // occupy their target even when they do nothing.
+        if items[i].role == .Meter { continue }
+        let a = items[i].area
+        let inside = if items[i].circular {
+            std.f64.hypot(x-a.x-a.w/2.0, y-a.y-a.h/2.0) <= a.w.min(a.h)/2.0
+        } else { x >= a.x && y >= a.y && x < a.x+a.w && y < a.y+a.h }
+        if inside {
+            best = if active(items[i]) { .Some(i) } else { .None }
+            distance = -1.0
+        } else if target > 0.0 && distance >= 0.0 && active(items[i]) {
+            let dx = (x-a.x-a.w/2.0).abs()
+            let dy = (y-a.y-a.h/2.0).abs()
+            let d = dx*dx + dy*dy
+            if dx <= a.w.max(target)/2.0 && dy <= a.h.max(target)/2.0 && d <= distance {
+                best = .Some(i)
+                distance = d
+            }
+        }
+    }
+    if best is .Some(i) && !unique(items, i) { return .None }
+    best
+}

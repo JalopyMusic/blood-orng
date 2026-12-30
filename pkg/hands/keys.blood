@@ -1,0 +1,87 @@
+namespace orng.hands
+
+// Only the first active entry of a group is a Tab stop, even when a layout
+// interleaves groups. Leave the editor at either end of the list.
+pub fn advance(items: [Control], now: Option<u64>, back: bool) -> Option<u64> {
+    if now is .Some(at) && at >= items.len() { return .None }
+    let previous: Option<u64> = .None
+    let past = now is .None
+    for i in 0..items.len() {
+        if !active(items[i]) { continue }
+        let first = true
+        for j in 0..i {
+            if active(items[j]) && items[j].group == items[i].group { first = false; break }
+        }
+        if !first { continue }
+        if !back && past { return .Some(i) }
+        if now is .Some(k) && items[k].group == items[i].group {
+            if back { return previous }
+            past = true
+        }
+        previous = .Some(i)
+    }
+    if back { previous } else { .None }
+}
+
+fn neighbor(items: [Control], i: u64, key: Key) -> u64 {
+    let best = i
+    let distance: f64 = 1.0e100
+    let a = items[i].area
+    for j in 0..items.len() {
+        if !active(items[j]) || items[j].group != items[i].group { continue }
+        let b = items[j].area
+        let x = b.x-a.x+(b.w-a.w)/2.0
+        let y = b.y-a.y+(b.h-a.h)/2.0
+        let forward = match key { .Left => -x, .Right => x, .Up => -y, _ => y }
+        let side = if key == .Left || key == .Right { y } else { x }
+        let cost = forward + side.abs()*4.0
+        if forward > 0.5 && cost < distance { best = j; distance = cost }
+    }
+    best
+}
+
+fn keyboard(mut h: Hands, mut items: [Control], e: Event, mut out: Vec<Action>) {
+    // The key keeps its original owner until KeyUp, even after a click.
+    if (e.key == .Space || e.key == .Enter) && contact(h, e) is .Some(_) {
+        h.used = true
+        return
+    }
+    let now: Option<u64> = .None
+    if h.focus is .Some(m) {
+        if find(items, m.id, m.option) is .Some(i) && active(items[i]) { now = .Some(i) }
+    }
+    let k = e.key
+    if k == .Tab || k == .BackTab {
+        let next = advance(items, now, k == .BackTab || (e.modifiers & SHIFT) != 0)
+        h.used = next is .Some(_)
+        h.ring = h.used
+        h.focus = match next { .Some(i) => .Some(mark(items[i])), .None => .None }
+        return
+    }
+    let i = now ?? return
+    let role = items[i].role
+    if role == .Button || role == .Pad || role == .Toggle || role == .Choice {
+        if k == .Space || k == .Enter {
+            if !h.ring { return }
+            press(mut h, mut items, i, e, mut out)
+        } else if k == .Up || k == .Down || k == .Left || k == .Right {
+            h.ring = true
+            h.focus = .Some(mark(items[neighbor(items, i, k)]))
+            h.used = true
+        }
+        return
+    }
+    if held(h, items[i].id, items[i].option) { return }
+    let v = items[i].value
+    let step: f64 = if (e.modifiers & SHIFT) != 0 { items[i].step/10.0 } else { items[i].step }
+    let next = match k {
+        .Home => 0.0
+        .End => 1.0
+        .Up | .Right => (v + step).min(1.0)
+        .Down | .Left => (v - step).max(0.0)
+        _ => { return }
+    }
+    h.used = true
+    h.ring = true
+    if next != v { change(mut out, mut items, i, e, next) }
+}

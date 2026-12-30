@@ -1,0 +1,124 @@
+namespace orng.hands
+
+fn hit(phase: Phase, pointer: u64, x: f64, y: f64) -> Event {
+    Event { phase, pointer, x, y, time_ns: 10 }
+}
+
+test "simultaneous shift and pads preserve identity across a layout change" {
+    let h = hands()
+    let items = [
+        control(910, .Button, "Shift", "Off", area(0.0, 0.0, 20.0, 20.0), 0.0),
+        control(123, .Pad, "Kick", "Idle", area(20.0, 0.0, 20.0, 20.0), 0.0),
+        control(456, .Pad, "Snare", "Idle", area(40.0, 0.0, 20.0, 20.0), 0.0)
+    ]
+    let down = handle(mut h, mut items, hit(.Press, 51, 10.0, 10.0))
+    assert down.len() == 1 && down[0].kind == .Down && down[0].id == 910
+    let a = hit(.Press, std.u64.MAX, 30.0, 10.0)
+    a.pressure = 0.7
+    let kick = handle(mut h, mut items, a)
+    assert kick[0].pressure == 0.7 && kick[0].pointer == std.u64.MAX
+    assert handle(mut h, mut items, hit(.Press, 102, 50.0, 10.0))[0].id == 456
+    items[1].area = area(40.0, 0.0, 20.0, 20.0)
+    items[2].area = area(20.0, 0.0, 20.0, 20.0)
+    a.phase = .Move
+    a.pressure = 0.5
+    assert handle(mut h, mut items, a)[0].id == 123
+    assert handle(mut h, mut items, hit(.Release, 102, 10.0, 10.0))[0].id == 456
+    assert held(h, 910, -1) && held(h, 123, -1) && !held(h, 456, -1)
+    let end = handle(mut h, mut items, Event { phase: .CancelAll })
+    assert end.len() == 2 && end[0].kind == .Cancel && end[1].kind == .Cancel
+    assert !held(h, 910, -1) && !held(h, 123, -1)
+}
+
+test "touch and fine drag keep the right ID, Escape closes one restored edit" {
+    let h = hands()
+    let items = [
+        control(60, .Dial, "Gain", "Half", area(0.0,0.0,16.0,16.0), 0.5),
+        control(92, .Toggle, "Air", "Off", area(18.0,0.0,16.0,16.0), 0.0)
+    ]
+    assert hit_test(items, 19.0, 1.0, 44.0) == .Some(1)
+    assert hit_test(items, -1.0, 1.0, 0.0) is .None
+    let begin = handle(mut h, mut items, Event { phase: .Press, pointer: 19, x: -1.0, y: 1.0, target: 44.0 })
+    assert begin.len() == 1 && begin[0].kind == .Begin
+    let moved = handle(mut h, mut items, Event { phase: .Move, pointer: 19, modifiers: SHIFT, y: -99.0, time_ns: 55 })
+    assert moved[0].kind == .Perform && moved[0].time_ns == 55 && moved[0].modifiers == SHIFT
+    assert items[0].value == 0.55
+    assert handle(mut h, mut items, Event { phase: .Cancel, pointer: 20 }).len() == 0
+    let end = handle(mut h, mut items, Event { phase: .KeyDown, key: .Escape })
+    assert end.len() == 2 && end[0].kind == .Perform && end[1].kind == .End && end[1].pointer == 19
+    assert items[0].value == 0.5 && !held(h, 60, -1)
+}
+
+test "a group is one tab stop with arrows and key up, disabled and meter skipped" {
+    let h = hands()
+    let items = [
+        control(60, .Meter, "Peak", "Half", area(0.0,0.0,16.0,16.0), 0.5),
+        control(92, .Toggle, "Air", "Off", area(18.0,0.0,16.0,16.0), 0.0),
+        control(93, .Toggle, "Dust", "Off", area(38.0,0.0,16.0,16.0), 0.0),
+        control(94, .Button, "Hold", "Off", area(58.0,0.0,16.0,16.0), 0.0)
+    ]
+    items[2].group = 92
+    items[3].enabled = false
+    let tab = Event { phase: .KeyDown, key: .Tab }
+    assert handle(mut h, mut items, tab).len() == 0 && focused(h, 92, -1)
+    assert handle(mut h, mut items, Event { phase: .KeyDown, key: .Right }).len() == 0 && focused(h, 93, -1)
+    let key = Event { phase: .KeyDown, key: .Space }
+    let on = handle(mut h, mut items, key)
+    assert on.len() == 3 && on[0].kind == .Begin && on[1].kind == .Perform && on[2].kind == .End
+    assert on[1].value == 1.0 && on[1].id == 93 && items[2].value == 1.0
+    assert handle(mut h, mut items, key).len() == 0
+    assert handle(mut h, mut items, Event { phase: .KeyUp, key: .Space }).len() == 0
+    assert handle(mut h, mut items, tab).len() == 0 && !h.used
+    assert handle(mut h, mut items, hit(.Press, 2, 23.0, 8.0)).len() == 3
+    assert handle(mut h, mut items, hit(.Move, 2, 43.0, 8.0)).len() == 0
+    assert handle(mut h, mut items, hit(.Release, 2, 0.0, 8.0)).len() == 0
+}
+
+test "custom gesture uses captured coordinates outside and closes on removal" {
+    let h = hands()
+    let items = [control(87, .Custom, "XY", "Center", area(1.0,1.0,16.0,16.0), 0.5)]
+    assert handle(mut h, mut items, hit(.Press, 1, 5.0, 5.0))[0].kind == .Begin
+    let moved = handle(mut h, mut items, hit(.Move, 1, -9.0, 70.0))
+    assert moved[0].kind == .Perform && moved[0].x == -9.0 && moved[0].y == 70.0
+    items[0].value = 0.35
+    let end = handle(mut h, mut items, Event { phase: .CancelAll })
+    assert end[0].kind == .End && end[0].value == 0.35
+}
+
+test "sixteen contacts a second finger on one pad and a keyboard button release independently" {
+    let h = hands()
+    let items: Vec<Control> = []
+    for i in 0..16u64 {
+        items.push(control(i.to_u32(), .Pad, "Pad", "Idle", area(i.to_f64()*20.0,0.0,20.0,20.0), 0.0))
+    }
+    items.push(control(99, .Button, "Erase", "Ready", area(0.0,30.0,20.0,20.0), 0.0))
+    for i in 0..16u64 {
+        let down = handle(mut h, mut items[..], hit(.Press, i, i.to_f64()*20.0, 2.0))
+        assert down.len() == 1 && down[0].id == i.to_u32() && down[0].pointer == i
+    }
+    assert handle(mut h, mut items[..], hit(.Press, 99, 302.0, 1.0))[0].id == 15
+    assert handle(mut h, mut items[..], hit(.Cancel, 15, 0.0, 0.0))[0].kind == .Cancel
+    assert held(h, 15, -1)
+    assert handle(mut h, mut items[..], Event { phase: .KeyDown, key: .Tab }).len() == 0
+    assert handle(mut h, mut items[..], Event { phase: .KeyDown, key: .Space })[0].id == 99
+    assert handle(mut h, mut items[..], Event { phase: .KeyUp, key: .Space })[0].kind == .Up
+    assert held(h, 0, -1)
+    assert handle(mut h, mut items[..], Event { phase: .CancelAll }).len() == 16
+}
+
+test "sliders saturate, choices share an ID and wheel steps reach the item under the pointer" {
+    let h = hands()
+    let items = [
+        control(8, .Across, "Pan", "Middle", area(0.0,0.0,20.0,20.0), 0.5),
+        control(9, .Choice, "A", "A", area(20.0,0.0,20.0,20.0), 0.0),
+        control(9, .Choice, "B", "A", area(40.0,0.0,20.0,20.0), 0.0)
+    ]
+    items[1].option = 0
+    items[2].option = 1
+    assert handle(mut h, mut items, hit(.Press, 4, 5.0, 10.0))[1].value == 0.25
+    assert handle(mut h, mut items, hit(.Move, 4, 45.0, 10.0))[0].value == 1.0
+    assert handle(mut h, mut items, hit(.Release, 4, 45.0, 10.0))[0].kind == .End
+    assert handle(mut h, mut items, hit(.Press, 4, 45.0, 10.0))[1].id == 9
+    assert items[1].value == 1.0 && items[2].value == 1.0
+    assert handle(mut h, mut items, Event { phase: .Wheel, x: 1.0, y: 1.0, steps: -2.0 })[0].value == -2.0
+}

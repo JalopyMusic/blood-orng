@@ -1,0 +1,41 @@
+namespace orng.hands
+
+test "pieces and the rest fill the area and stay apart" {
+    let a = area(10.0, 20.0, 300.0, 200.0)
+    for (one, rest) in [a.top(40.0, 8.0), a.bottom(40.0, 8.0), a.left(40.0, 8.0), a.right(40.0, 8.0)] {
+        let wide = (one.x + one.w).min(rest.x + rest.w) - one.x.max(rest.x)
+        let high = (one.y + one.h).min(rest.y + rest.h) - one.y.max(rest.y)
+        assert wide == -8.0 || high == -8.0
+        assert one.x >= a.x && one.y >= a.y && rest.x + rest.w <= a.x + a.w && rest.y + rest.h <= a.y + a.h
+        assert (one.w*one.h + rest.w*rest.h - if wide == -8.0 { 292.0*200.0 } else { 300.0*192.0 }).abs() < 0.001
+    }
+    assert a.top(500.0, 0.0).1.h == 0.0 && a.inset(200.0).w == 0.0
+}
+
+test "packed things never touch, never leave the area, and reach from edge to edge" {
+    for (w, h) in [(300.0f64, 90.0f64), (300.0, 300.0), (90.0, 400.0), (1000.0, 200.0)] {
+        for count in 1..13u64 {
+            let a = area(5.0, 7.0, w, h)
+            let right: f64 = 0.0
+            for i in 0..count {
+                let p = a.pack(count, 6.0, 0.8, i)
+                right = right.max(p.x + p.w)
+                assert p.x >= a.x - 0.001 && p.y >= a.y - 0.001 && p.x + p.w <= a.x + a.w + 0.001 && p.y + p.h <= a.y + a.h + 0.001
+                for j in 0..i {
+                    let q = a.pack(count, 6.0, 0.8, j)
+                    assert p.x >= q.x + q.w + 5.99 || q.x >= p.x + p.w + 5.99 || p.y >= q.y + q.h + 5.99 || q.y >= p.y + p.h + 5.99
+                }
+            }
+            assert (right - a.x - a.w).abs() < 0.001
+        }
+    }
+}
+
+test "a short call makes the same entry as the long one" {
+    let a = area(0.0, 0.0, 10.0, 10.0)
+    let t = toggle(7, 3, "Kick, step 1", a, 1.0)
+    assert t.id == 7 && t.group == toggle(8, 3, "Kick, step 2", a, 0.0).group && t.group != dial(3, "Tone", "Dark", a, 0.5).group && t.role == .Toggle && t.words == "On" && t.on() && !toggle(7, 3, "x", a, 0.0).on()
+    let c = [choice(9, i, "Pattern", "${i + 1}", a, 2.0) for i in 0..4u32]
+    assert valid(c) && c[2].on() && !c[1].on() && c[3].option == 3 && c[0].group == 9
+    assert dial(1, "Drive", "3 dB", a, 0.5).option == -1
+}

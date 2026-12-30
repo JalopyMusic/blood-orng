@@ -1,0 +1,32 @@
+namespace orng.hands
+
+// Entries for the list, one short call for each kind. `words` is the value the way a person reads it.
+
+/// Drag up and down.
+pub fn dial(id: u32, name: str, words: str, a: Area, value: f64) -> Control { control(id, .Dial, name, words, a, value) }
+/// The value is where the pointer is, left to right.
+pub fn across(id: u32, name: str, words: str, a: Area, value: f64) -> Control { control(id, .Across, name, words, a, value) }
+/// The value is where the pointer is, bottom to top.
+pub fn upright(id: u32, name: str, words: str, a: Area, value: f64) -> Control { control(id, .Upright, name, words, a, value) }
+
+/// On or off. A finger that slides over others of the same group paints them the same, and arrows walk inside the group.
+/// Number the groups as you like: they never mix with the group a dial has by its ID.
+/// (That uses the highest bit: keep group numbers, and the IDs of dials, below 2147483648.)
+pub fn toggle(id: u32, group: u32, name: str, a: Area, value: f64) -> Control {
+    let c = control(id, .Toggle, name, if value > 0.5 { "On" } else { "Off" }, a, value)
+    c.group = group | 0x80000000
+    move c
+}
+
+/// One of several: all of them share the ID, each has its own option. `value` is the option that is chosen now.
+pub fn choice(id: u32, option: u32, name: str, words: str, a: Area, value: f64) -> Control {
+    let c = control(id, .Choice, name, words, a, value)
+    c.option = option.to_i32()
+    move c
+}
+
+/// Struck and let go, by several fingers at once. `level` is how brightly it is lit.
+pub fn pad(id: u32, name: str, a: Area, level: f64) -> Control { control(id, .Pad, name, "", a, level) }
+
+/// Is it switched on, or the one that is chosen?
+pub fn Control.on(c: Control) -> bool { if c.role == .Choice { c.value.round() == c.option.to_f64() } else { c.value > 0.5 } }

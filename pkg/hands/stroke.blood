@@ -1,0 +1,44 @@
+namespace orng.hands
+
+// Intersect the movement segment with a step's half-open rectangle.
+// The parameter at entry also orders the edits for reverse strokes.
+fn entry(a: Area, s: Capture, e: Event) -> Option<f64> {
+    let start = 0.0f64
+    let end = 1.0f64
+    for axis in 0..2 {
+        let x = if axis == 0 { s.last_x } else { s.anchor }
+        let d = if axis == 0 { e.x - x } else { e.y - x }
+        let lo = if axis == 0 { a.x } else { a.y }
+        let hi = lo + (if axis == 0 { a.w } else { a.h })
+        if d == 0.0 {
+            if x < lo || x >= hi { return .None }
+        } else {
+            let near = (lo-x)/d
+            let far = (hi-x)/d
+            start = start.max(near.min(far))
+            end = end.min(near.max(far))
+        }
+    }
+    if start < end || (e.x >= a.x && e.x < a.x+a.w && e.y >= a.y && e.y < a.y+a.h) { .Some(start) } else { .None }
+}
+
+@derive(Copy)
+struct Crossing { t: f64, index: u64 }
+
+fn stroke(h: Hands, mut items: [Control], i: u64, s: Capture, e: Event, mut out: Vec<Action>) {
+    let path: Vec<Crossing> = []
+    for j in 0..items.len() {
+        if items[j].role != .Toggle || items[j].group != items[i].group || !active(items[j]) ||
+           items[j].value == s.value || held(h, items[j].id, items[j].option) { continue }
+        if entry(items[j].area, s, e) is .Some(t) && unique(items, j) {
+            let k = path.len()
+            path.push(Crossing { t, index: j })
+            while k > 0 && path[k-1].t > t {
+                path[k] = path[k-1]
+                k = k-1
+            }
+            path[k] = Crossing { t, index: j }
+        }
+    }
+    for step in path { change(mut out, mut items, step.index, e, s.value) }
+}

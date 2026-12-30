@@ -1,0 +1,89 @@
+namespace padandknob
+
+const W: u32 = 240
+const H: u32 = 140
+
+// One list: painted, pressed and read aloud from the same entries.
+fn controls(gain: f64, lit: f64) -> Vec<orng.hands.Control> {
+    [
+        orng.hands.dial(1, "Gain", "${(gain*100.0).round()} %", orng.hands.area(20.0, 20.0, 90.0, 100.0), gain)
+        orng.hands.pad(2, "Kick", orng.hands.area(130.0, 25.0, 90.0, 90.0), lit)
+    ]
+}
+
+fn paint(mut c: orng.draw.Canvas, all: [orng.hands.Control]) {
+    c.fade(c.area(), 0.0, 0x303840, 0x101418, 1.0)
+    for i in 0..all.len() {
+        let item = all[i].clone()
+        let a = item.area
+        if item.role == .Pad {
+            c.glow(a, 10.0, 8.0, 0xff8030, item.value)
+            c.fade(a, 10.0, orng.draw.mix(0x8a8f94, 0xffb070, item.value), orng.draw.mix(0x5c6064, 0xf07020, item.value), 1.0)
+            c.border(a, 10.0, 1.0, 0x0a0c0e, 1.0)
+        } else {
+            let x = a.x + a.w*0.5
+            let y = a.y + 42.0
+            c.disc(x, y, 30.0, 0xe8e8e4, 0x9a9c9e, 1.0)
+            c.arc(x, y, 38.0, 4.0, -0.375, 0.375, 0x0a0c0e, 1.0)
+            c.arc(x, y, 38.0, 4.0, -0.375, -0.375 + 0.75*item.value, 0xf09040, 1.0)
+            c.text(item.words, orng.hands.area(a.x, a.y + 84.0, a.w, 16.0), 12.0, .Regular, .Center, 0xe8e4d8)
+        }
+    }
+}
+
+fn picture(all: [orng.hands.Control]) -> Vec<u32> {
+    let px = Vec.filled((W*H).to_u64(), 0u32)
+    let c = orng.draw.canvas(mut px[..], W, H, 1.0, 0, 0, W, H)
+    paint(mut c, all)
+    move px
+}
+
+// How many pixels differ inside the area (with room for the glow), and how many outside.
+fn changed(a: [u32], b: [u32], area: orng.hands.Area) -> (u64, u64) {
+    let near = area.inset(-17.0)
+    let inside = 0u64
+    let outside = 0u64
+    for i in 0..a.len() {
+        if a[i] == b[i] { continue }
+        if near.has((i % W.to_u64()).to_f64(), (i/W.to_u64()).to_f64()) { inside += 1 } else { outside += 1 }
+    }
+    (inside, outside)
+}
+
+fn part(a: [u32], b: [u32], area: orng.hands.Area) -> u64 {
+    let n = 0u64
+    for i in 0..a.len() { if a[i] != b[i] && area.has((i % W.to_u64()).to_f64(), (i/W.to_u64()).to_f64()) { n += 1 } }
+    n
+}
+
+fn at(phase: orng.hands.Phase, x: f64, y: f64) -> orng.hands.Event { orng.hands.Event { phase, pointer: 1, x, y } }
+
+pub fn main() -> u8 {
+    let h = orng.hands.hands()
+    let all = controls(0.5, 0.0)
+    let before = picture(all[..])
+
+    // Drag the knob up by 50 points: a quarter of its way.
+    let began = orng.hands.handle(mut h, mut all[..], at(.Press, 65.0, 60.0))
+    let moved = orng.hands.handle(mut h, mut all[..], at(.Move, 65.0, 10.0))
+    let ended = orng.hands.handle(mut h, mut all[..], at(.Release, 65.0, 10.0))
+    if began.len() != 1 || began[0].kind != .Begin || ended.len() != 1 || ended[0].kind != .End { return 1 }
+    if moved.len() != 1 || (moved[0].value - 0.75).abs() > 0.001 { return 2 }
+    let turned = controls(moved[0].value, 0.0)
+    let after = picture(turned[..])
+    let knob = changed(before[..], after[..], turned[0].area)
+    if knob.0 < 100 || knob.1 != 0 { return 3 }
+    let dial = part(before[..], after[..], orng.hands.area(20.0, 20.0, 90.0, 80.0))
+    let words = part(before[..], after[..], orng.hands.area(20.0, 104.0, 90.0, 16.0))
+    if dial < 100 || words < 20 { return 6 }
+
+    // Strike the pad. It lights up and nothing else does.
+    let struck = orng.hands.handle(mut h, mut turned[..], at(.Press, 175.0, 70.0))
+    if struck.len() != 1 || struck[0].id != 2 || struck[0].kind != .Down { return 4 }
+    let lit = controls(0.75, 1.0)
+    let pad = changed(after[..], picture(lit[..])[..], lit[1].area)
+    if pad.0 < 5000 || pad.1 != 0 { return 5 }
+    let q = lit[1].area
+    if pad.0 - part(after[..], picture(lit[..])[..], q) < 500 { return 7 }
+    0
+}

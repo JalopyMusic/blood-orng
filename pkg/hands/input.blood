@@ -1,0 +1,335 @@
+namespace orng.hands
+
+@derive(Copy, Eq)
+pub enum Phase { Press, Move, Release, Cancel, CancelAll, KeyDown, KeyUp, Wheel }
+@derive(Copy, Eq)
+pub enum Key { None, Tab, BackTab, Up, Down, Left, Right, Home, End, Space, Enter, Escape }
+@derive(Copy, Eq)
+pub enum Kind { Begin, Perform, End, Down, Pressure, Up, Cancel, Wheel }
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 2
+pub const OPTION: u32 = 4
+pub const COMMAND: u32 = 8
+
+// Event flags, independent of keyboard modifiers.
+pub const PRECISE: u32 = 1
+pub const REPEAT: u32 = 2
+pub const MOMENTUM: u32 = 4
+
+@derive(Copy)
+pub struct Event {
+    pub phase: Phase
+    pub pointer: u64 = 0
+    pub time_ns: u64 = 0
+    pub modifiers: u32 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub pressure: f64 = -1.0
+    pub target: f64 = 0.0
+    pub key: Key = .None
+    pub steps: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub button: u32 = 0
+    pub clicks: u32 = 0
+    pub flags: u32 = 0
+    pub letter: u32 = 0
+}
+
+@derive(Copy)
+pub struct Action {
+    pub x: f64
+    pub y: f64
+    pub phase: Phase
+    pub kind: Kind
+    pub id: u32
+    pub pointer: u64
+    pub time_ns: u64
+    pub modifiers: u32
+    pub pressure: f64
+    pub value: f64
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub button: u32 = 0
+    pub clicks: u32 = 0
+    pub flags: u32 = 0
+    pub letter: u32 = 0
+}
+
+@derive(Copy)
+struct Mark {
+    id: u32
+    option: i32
+}
+
+@derive(Copy)
+struct Capture {
+    mark: Mark
+    role: Role
+    pointer: u64
+    key: Key
+    start: f64
+    value: f64
+    last_x: f64
+    anchor: f64
+}
+
+pub struct Hands {
+    priv focus: Option<Mark> = .None
+    priv hover: Option<Mark> = .None
+    priv ring: bool = false
+    priv slots: [Option<Capture>; 32] = [.None; 32]
+    pub used: bool = false
+}
+
+pub fn hands() -> Hands { Hands {} }
+
+fn mark(c: Control) -> Mark { Mark { id: c.id, option: c.option } }
+
+fn same(m: Mark, id: u32, option: i32) -> bool { m.id == id && m.option == option }
+
+pub fn focused(h: Hands, id: u32, option: i32) -> bool {
+    let m = h.focus ?? return false
+    h.ring && same(m, id, option)
+}
+
+pub fn hovered(h: Hands, id: u32, option: i32) -> bool {
+    let m = h.hover ?? return false
+    same(m, id, option)
+}
+
+pub fn held(h: Hands, id: u32, option: i32) -> bool {
+    for slot in h.slots {
+        if slot is .Some(s) && same(s.mark, id, option) { return true }
+    }
+    false
+}
+
+fn action(kind: Kind, id: u32, e: Event, value: f64) -> Action {
+    let pressure = if e.pressure >= 0.0 { e.pressure.min(1.0) } else { -1.0 }
+    Action { x: e.x, y: e.y, phase: e.phase, kind, id, pointer: e.pointer, time_ns: e.time_ns, modifiers: e.modifiers, pressure, value,
+        dx: e.dx, dy: e.dy, zoom: e.zoom, button: e.button, clicks: e.clicks, flags: e.flags, letter: e.letter }
+}
+
+fn placed(c: Control, e: Event) -> f64 {
+    let a = c.area
+    let v = if c.role == .Across { (e.x-a.x)/a.w } else { 1.0-(e.y-a.y)/a.h }
+    v.max(0.0).min(1.0)
+}
+
+fn change(mut out: Vec<Action>, mut items: [Control], i: u64, e: Event, v: f64) {
+    let id = items[i].id
+    out.push(action(.Begin, id, e, items[i].value))
+    for j in 0..items.len() {
+        if items[j].id == id { items[j].value = v }
+    }
+    out.push(action(.Perform, id, e, v))
+    out.push(action(.End, id, e, v))
+}
+
+fn contact(h: Hands, e: Event) -> Option<u64> {
+    for n in 0..h.slots.len() {
+        if h.slots[n] is .Some(s) {
+            if s.key == e.key && (s.key != .None || s.pointer == e.pointer) { return .Some(n) }
+        }
+    }
+    .None
+}
+
+fn press(mut h: Hands, mut items: [Control], i: u64, e: Event, mut out: Vec<Action>) {
+    h.used = true
+    if contact(h, e) is .Some(_) { return }
+    let free: Option<u64> = .None
+    for n in 0..h.slots.len() {
+        if h.slots[n] is .Some(old) {
+            if old.mark.id == items[i].id && old.role != .Pad { return }
+        } else if free is .None { free = .Some(n) }
+    }
+    let n = free ?? return
+    let id = items[i].id
+    let before = items[i].value
+    let role = items[i].role
+    let m = mark(items[i])
+    h.focus = .Some(m)
+    h.ring = e.phase == .KeyDown
+    match role {
+        .Toggle | .Choice => {
+            let v = if role == .Choice { m.option.to_f64() } else if before >= 0.5 { 0.0 } else { 1.0 }
+            if v != before { change(mut out, mut items, i, e, v) }
+        }
+        .Button | .Pad => { out.push(action(.Down, id, e, 1.0)) }
+        .Meter => { return }
+        _ => {
+            out.push(action(.Begin, id, e, before))
+            if role != .Dial && role != .Custom {
+                let v = placed(items[i], e)
+                items[i].value = v
+                out.push(action(.Perform, id, e, v))
+            }
+        }
+    }
+    h.slots[n] = .Some(Capture { mark: m, role, pointer: e.pointer, key: e.key, start: before, value: items[i].value, last_x: e.x, anchor: e.y })
+}
+
+fn finish(mut h: Hands, mut items: [Control], n: u64, e: Event, rollback: bool, mut out: Vec<Action>) {
+    let s = h.slots[n] ?? return
+    h.slots[n] = .None
+    h.used = true
+    let stop = e
+    stop.pointer = s.pointer
+    let id = s.mark.id
+    match s.role {
+        .Pad | .Button => {
+            let up = e.phase == .Release || e.phase == .KeyUp
+            out.push(action(if up { Kind.Up } else { Kind.Cancel }, id, stop, 0.0))
+        }
+        .Dial | .Across | .Upright | .Custom => {
+            if find(items, id, s.mark.option) is .Some(i) { s.value = items[i].value }
+            if rollback {
+                if find(items, id, s.mark.option) is .Some(i) { items[i].value = s.start }
+                out.push(action(.Perform, id, stop, s.start))
+            }
+            out.push(action(.End, id, stop, if rollback { s.start } else { s.value }))
+        }
+        _ => {}
+    }
+}
+
+fn drag(mut h: Hands, mut items: [Control], e: Event, mut out: Vec<Action>) {
+    let over = hit_test(items, e.x, e.y, 0.0)
+    h.hover = match over { .Some(i) => .Some(mark(items[i])), .None => .None }
+    let n = contact(h, e) ?? return
+    let s = h.slots[n] ?? return
+    h.used = true
+    let id = s.mark.id
+    let current = find(items, id, s.mark.option)
+    if current is .None {
+        finish(mut h, mut items, n, e, false, mut out)
+        return
+    }
+    let i = current ?? return
+    if !active(items[i]) || items[i].role != s.role {
+        finish(mut h, mut items, n, e, false, mut out)
+        return
+    }
+    match s.role {
+        .Button | .Pad => {
+            if e.pressure >= 0.0 { out.push(action(.Pressure, id, e, s.value)) }
+        }
+        .Toggle => {
+            stroke(h, mut items, i, s, e, mut out)
+            s.last_x = e.x
+            s.anchor = e.y
+            h.slots[n] = .Some(s)
+        }
+        .Custom => { out.push(action(.Perform, id, e, items[i].value)) }
+        .Choice | .Meter => {}
+        _ => {
+            let v = if s.role == .Dial {
+                let span: f64 = if (e.modifiers & SHIFT) != 0 { 2000.0 } else { 200.0 }
+                (s.value + (s.anchor - e.y)/span).max(0.0).min(1.0)
+            } else { placed(items[i], e) }
+            s.anchor = e.y
+            s.value = v
+            h.slots[n] = .Some(s)
+            if items[i].value != v {
+                items[i].value = v
+                out.push(action(.Perform, id, e, v))
+            }
+        }
+    }
+}
+
+/// The pointer left the window. A capture survives until release or cancel.
+pub fn leave(mut h: Hands) { h.hover = .None }
+
+/// One call per input. Dispatch actions in order. Return unconsumed keys to
+/// the host (used is false), including Tab past the last group.
+pub fn handle(mut h: Hands, mut items: [Control], e: Event) -> Vec<Action> {
+    let out: Vec<Action> = []
+    h.used = false
+    if (e.phase == .Move || e.phase == .Press || e.phase == .Wheel) &&
+       (!e.x.is_finite() || !e.y.is_finite() || !e.steps.is_finite()) { return out }
+    if e.phase == .Wheel && (!e.dx.is_finite() || !e.dy.is_finite() || !e.zoom.is_finite() || e.zoom <= 0.0) { return out }
+    match e.phase {
+        .Press => {
+            if e.button > 1 { return out }
+            h.ring = false
+            if hit_test(items, e.x, e.y, e.target) is .Some(i) {
+                press(mut h, mut items, i, e, mut out)
+            }
+        }
+        .Move => { drag(mut h, mut items, e, mut out) }
+        .Cancel | .KeyUp | .Release => {
+            if e.phase == .Release && e.button > 1 { return out }
+            if contact(h, e) is .Some(n) { finish(mut h, mut items, n, e, false, mut out) }
+        }
+        .CancelAll | .KeyDown => {
+            if e.phase == .CancelAll || e.key == .Escape {
+                for n in 0..h.slots.len() {
+                    finish(mut h, mut items, n, e, e.phase == .KeyDown, mut out)
+                }
+                h.hover = .None
+                if e.phase == .CancelAll { h.focus = .None; h.ring = false }
+            } else { keyboard(mut h, mut items, e, mut out) }
+        }
+        .Wheel => {
+            if hit_test(items, e.x, e.y, 0.0) is .Some(i) {
+                let steps = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+                out.push(action(.Wheel, items[i].id, e, steps))
+                h.used = true
+            }
+        }
+    }
+    out
+}
+
+/// A rejected begin never acquired a host edit. Forget the attempted
+/// capture without an End. Restore the value the host actually accepted.
+pub fn refuse(mut h: Hands, mut items: [Control], id: u32, accepted: f64) {
+    for n in 0..h.slots.len() {
+        if h.slots[n] is .Some(s) && s.mark.id == id {
+            if s.role != .Pad && s.role != .Button { h.slots[n] = .None }
+        }
+    }
+    for i in 0..items.len() {
+        if items[i].id == id && accepted.is_finite() { items[i].value = accepted }
+    }
+}
+
+/// Move keyboard or accessibility focus to a specific entry.
+pub fn aim(mut h: Hands, items: [Control], i: u64) -> bool {
+    if i >= items.len() || !active(items[i]) || !unique(items, i) { return false }
+    h.focus = .Some(mark(items[i]))
+    h.ring = true
+    true
+}
+
+/// An accessibility client requested an absolute normalized value.
+pub fn adjust(mut h: Hands, mut items: [Control], i: u64, e: Event, value: f64) -> Vec<Action> {
+    let out: Vec<Action> = []
+    h.used = false
+    if i >= items.len() || !(value >= 0.0 && value <= 1.0) { return out }
+    let role = items[i].role
+    if role != .Dial && role != .Across && role != .Upright { return out }
+    if held(h, items[i].id, items[i].option) || !aim(mut h, items, i) { return out }
+    h.used = true
+    if items[i].value != value {
+        change(mut out, mut items, i, e, value)
+    }
+    out
+}
+
+/// Another press on the same dial after a lost release keeps the open edit.
+pub fn reanchor(mut h: Hands, id: u32, e: Event) -> bool {
+    let n = contact(h, e) ?? return false
+    let s = h.slots[n] ?? return false
+    if s.mark.id != id || s.role != .Dial || !e.y.is_finite() { return false }
+    s.anchor = e.y
+    h.slots[n] = .Some(s)
+    true
+}

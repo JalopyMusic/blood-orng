@@ -35,5 +35,5 @@ Tell us in an [issue](https://github.com/JalopyMusic/blood-orng/issues/new/choos
 2. **Which desktop DAW on Windows should we check next?** We have tried Helio.
 3. **How should a knob get its own range?** Today every knob runs from 0 to 100 and your code turns that into milliseconds or hertz. Would you rather declare the range, the curve and the unit beside the name?
 4. **What should happen to one bad automation value?** Today a value outside 0 to 1 makes the plug-in refuse the whole block. It could be clamped instead, which hides the host's mistake but keeps the sound going.
-5. **How do you want to draw?** Glint paints its pixels one by one. Is that what you want, or shapes and text to place, or a finished set of knobs?
+5. **How do you want to draw?** Glint paints its pixels one by one. [`orng.draw`](pkg/draw) has shapes and text to place. Is that enough, or do you want a finished set of knobs?
 6. **What happens to old projects when you add a knob?** Today you write that step yourself. Should the kit fill in the new knob's default?

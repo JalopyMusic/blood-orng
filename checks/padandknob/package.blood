@@ -1,0 +1,8 @@
+Package {
+    name: "padandknob"
+    entry: "padandknob.main"
+    deps: [
+        Dep { name: "orng.draw" }
+        Dep { name: "orng.hands" }
+    ]
+}

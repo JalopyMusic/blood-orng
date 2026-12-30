@@ -1,0 +1,84 @@
+namespace orng.draw
+
+/// Round things and shapes of your own. All of them are smooth at every scale.
+pub fn Canvas.circle(mut c: Canvas, x: f64, y: f64, radius: f64, color: u32, alpha: f64) { c.disc(x, y, radius, color, color, alpha) }
+
+/// A circle that goes from `top` to `bottom`.
+pub fn Canvas.disc(mut c: Canvas, cx: f64, cy: f64, radius: f64, top: u32, bottom: u32, alpha: f64) {
+    c.fade(orng.hands.area(cx - radius, cy - radius, radius*2.0, radius*2.0), radius, top, bottom, alpha)
+}
+
+/// Part of a ring with round ends. Angles are in turns, clockwise from the top: a knob runs from -0.375 to 0.375.
+pub fn Canvas.arc(mut c: Canvas, cx: f64, cy: f64, radius: f64, width: f64, from: f64, to: f64, color: u32, alpha: f64) {
+    if !(to > from && radius > 0.0 && width > 0.0) { return }
+    let s = c.scale
+    let half = ((to - from)*std.f64.PI).min(std.f64.PI)
+    let middle = (from + to)*std.f64.PI
+    let ex = half.sin()*radius
+    let ey = half.cos()*radius
+    let ca = middle.cos()
+    let sa = middle.sin()
+    let r = radius + width*0.5 + 1.0/s
+    let hole = (radius - width*0.5 - 1.0/s).max(0.0)
+    let (x0, y0, x1, y1) = c.bounds(orng.hands.area(cx - r, cy - r, r*2.0, r*2.0), 0.0)
+    for row in y0..y1 {
+        let dy = (row.to_f64() + 0.5)/s - cy
+        if dy.abs() >= r { continue }
+        // Only the two places where this row crosses the ring are measured.
+        let far = (r*r - dy*dy).sqrt()
+        let near = (hole*hole - dy*dy).max(0.0).sqrt()
+        let last = std.num.min(x1, ((cx + far)*s).ceil().to_i64())
+        let skip = ((cx - near)*s).ceil().to_i64()
+        let on = ((cx + near)*s).floor().to_i64()
+        let col = std.num.max(x0, ((cx - far)*s).floor().to_i64())
+        while col < last {
+            if near > 0.0 && col >= skip && col < on { col = on; continue }
+            let dx = (col.to_f64() + 0.5)/s - cx
+            let long = std.f64.hypot(dx, dy)
+            let v = dx*sa - dy*ca
+            let d = if v >= long*(ey/radius) { (long - radius).abs() } else { std.f64.hypot((dx*ca + dy*sa).abs() - ex, v - ey) }
+            let hit = (0.5 - (d - width*0.5)*s).max(0.0).min(1.0)
+            if hit > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, hit*alpha) }
+            col = col + 1
+        }
+    }
+}
+
+/// A line with round ends.
+pub fn Canvas.line(mut c: Canvas, ax: f64, ay: f64, bx: f64, by: f64, width: f64, color: u32, alpha: f64) {
+    let s = c.scale
+    let r = width*0.5 + 1.0/s
+    let dx = bx - ax
+    let dy = by - ay
+    let long = (dx*dx + dy*dy).max(0.000001)
+    let (x0, y0, x1, y1) = c.bounds(orng.hands.area(ax.min(bx), ay.min(by), dx.abs(), dy.abs()), r)
+    // How far a row reaches to each side of the line's middle. A flat line reaches over the whole box.
+    let reach = if dy.abs() > 0.001 { r*long.sqrt()/dy.abs() } else { 1.0e9 }
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        let at = if dy.abs() > 0.001 { ax + (y - ay)*dx/dy } else { ax }
+        let first = std.num.max(x0, ((at - reach)*s).max(-1.0e9).floor().to_i64())
+        let last = std.num.min(x1, ((at + reach)*s).min(1.0e9).ceil().to_i64())
+        for col in first..last {
+            let x = (col.to_f64() + 0.5)/s
+            let t = (((x - ax)*dx + (y - ay)*dy)/long).max(0.0).min(1.0)
+            let hit = (0.5 - (std.f64.hypot(x - ax - t*dx, y - ay - t*dy) - width*0.5)*s).max(0.0).min(1.0)
+            if hit > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, hit*alpha) }
+        }
+    }
+}
+
+/// Any shape of your own: give its signed distance in points, negative inside.
+pub fn Canvas.shape(mut c: Canvas, a: orng.hands.Area, top: u32, bottom: u32, alpha: f64, distance: (f64, f64) -> f64) {
+    let s = c.scale
+    let (x0, y0, x1, y1) = c.bounds(a, 1.0/c.scale)
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        let color = if top == bottom { top } else { mix(top, bottom, (y - a.y)/a.h.max(0.001)) }
+        for col in x0..x1 {
+            let cover = (0.5 - distance((col.to_f64() + 0.5)/s, y)*s).max(0.0).min(1.0)
+            if cover > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, cover*alpha) }
+        }
+    }
+}
+

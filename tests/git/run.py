@@ -27,6 +27,28 @@ pub fn main() -> u8 fails { orng.state.Error } {
     if page.len() == 2 && page[1] == 8 { 0 } else { 1 }
 }
 """,
+    "hands": lambda: """namespace tryit
+
+pub fn main() -> u8 {
+    let items = [orng.hands.dial(1, "Level", "50 %", orng.hands.area(10.0, 10.0, 60.0, 60.0), 0.5)]
+    let h = orng.hands.hands()
+    let _ = orng.hands.handle(mut h, mut items, orng.hands.Event { phase: .Press, pointer: 1, x: 40.0, y: 40.0, button: 1 })
+    let _ = orng.hands.handle(mut h, mut items, orng.hands.Event { phase: .Move, pointer: 1, x: 40.0, y: 20.0 })
+    if orng.hands.valid(items) && items[0].value > 0.5 { 0 } else { 1 }
+}
+""",
+    "draw": lambda: """namespace tryit
+
+pub fn main() -> u8 {
+    let px = [0u32; 3200]
+    let c = orng.draw.canvas(mut px, 80, 40, 1.0, 0, 0, 80, 40)
+    c.fill(c.area(), 0.0, 0x101418, 1.0)
+    c.text("Mix", orng.hands.area(0.0, 0.0, 80.0, 40.0), 16.0, .Bold, .Center, 0xe8e4d8)
+    let lit = 0u32
+    for p in px { if (p & 0xffu32) > 0x80u32 { lit = lit + 1 } }
+    if px[0] == 0x101418u32 && lit > 20 { 0 } else { 1 }
+}
+""",
     "vst3": lambda: """namespace tryit
 
 const LEVEL: orng.vst3.Control = orng.vst3.knob(1, "Level", -60.0, 0.0, -18.0, "dB", 1)
@@ -35,6 +57,7 @@ pub fn main() -> u8 { if orng.vst3.real(LEVEL, 1.0) == 0.0 { 0 } else { 1 } }
 """,
 }
 # orng.vst3 holds one C file, so it needs a yes. The README sends people to new.py for it.
+WITH = {"draw": ["hands"]}  # the README says: add both
 MORE = {"vst3": ("pkg/vst3/exporter", "allow_ffi: true, ")}
 
 text = (root / "README.md").read_text(encoding="utf-8")
@@ -51,6 +74,7 @@ def git(where, *words):
 def kit(name, change=None):  # the pkg folder as it lies here, as a repository of its own
     place = folder / name
     shutil.copytree(root / "pkg", place / "pkg")
+    shutil.copy(root / "workspace.blood", place)  # tells where a library of ours that another one needs lies
     if change: change(place)
     git(folder, "init", "-q", str(place)); git(place, "add", "-A"); git(place, "commit", "-qm", "test")
     return place, git(place, "rev-parse", "HEAD")
@@ -59,12 +83,14 @@ def alone(source, library):  # what went wrong, or nothing
     place, commit = source
     project = folder / f"{place.name}-{library}"; app = project / "app"; app.mkdir(parents=True)
     where, grant = MORE.get(library, (f"pkg/{library}", ""))
+    deps = "".join(f'Dep {{ name: "orng.{l}", {g}source: .Git {{ url: "{place.as_uri()}", rev: "{commit}", path: "{w}" }} }}, '
+                   for l, w, g in [(library, where, grant)] + [(l, f"pkg/{l}", "") for l in WITH.get(library, [])])
     (project / "workspace.blood").write_text(f'Workspace {{ members: ["app"], {toolchain} }}\n', encoding="utf-8")
     (app / "package.blood").write_text(f"""Package {{
     name: "tryit"
     version: "0.1.0"
     caps: []
-    deps: [Dep {{ name: "orng.{library}", {grant}source: .Git {{ url: "{place.as_uri()}", rev: "{commit}", path: "{where}" }} }}]
+    deps: [{deps}]
 }}
 """, encoding="utf-8")
     (app / "main.blood").write_text(re.sub(r"^namespace \w+", "namespace tryit", PROGRAMS[library](), count=1, flags=re.M), encoding="utf-8")

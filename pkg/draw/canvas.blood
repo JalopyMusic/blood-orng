@@ -1,0 +1,177 @@
+namespace orng.draw
+
+/// Drawing in points into the pixels you were handed, only inside the rectangle that is painted again.
+/// It borrows the pixels: nothing is copied, and Blood refuses anybody else's hand on them while it lives.
+/// Colors are 0xRRGGBB, alpha is 0 to 1. Draw back to front. Make one per paint call.
+pub struct Canvas { pub px: [u32], pub w: u64, pub h: u64, pub scale: f64, priv x0: i64, priv y0: i64, priv x1: i64, priv y1: i64 }
+
+/// The numbers of a paint call as they come: size and the rectangle to paint in pixels, `scale` pixels per point.
+/// Draws nothing when the pixels are not width times height.
+pub fn canvas(mut px: [u32], width: u32, height: u32, scale: f64, left: u32, top: u32, right: u32, bottom: u32) -> Canvas {
+    let good = px.len() == width.to_u64()*height.to_u64() && scale > 0.0
+    Canvas { px, w: width.to_u64(), h: height.to_u64(), scale: if good { scale } else { 1.0 }, x0: left.to_i64(), y0: top.to_i64(),
+             x1: if good { std.num.min(right, width).to_i64() } else { 0 }, y1: if good { std.num.min(bottom, height).to_i64() } else { 0 } }
+}
+
+/// The whole window in points.
+pub fn Canvas.area(c: Canvas) -> orng.hands.Area { orng.hands.area(0.0, 0.0, c.w.to_f64()/c.scale, c.h.to_f64()/c.scale) }
+
+/// The rectangle that is painted now, in pixels: left, top, right, bottom. For painters that write `px` themselves.
+pub fn Canvas.damage(c: Canvas) -> (u64, u64, u64, u64) {
+    (c.x0.to_u64(), c.y0.to_u64(), std.num.max(c.x0, c.x1).to_u64(), std.num.max(c.y0, c.y1).to_u64())
+}
+
+/// The same pixels, kept inside an area as well.
+pub fn Canvas.only(mut c: Canvas, a: orng.hands.Area) -> Canvas {
+    let x0 = std.num.max(c.x0, (a.x*c.scale).round().to_i64())
+    let y0 = std.num.max(c.y0, (a.y*c.scale).round().to_i64())
+    let x1 = std.num.max(x0, std.num.min(c.x1, ((a.x + a.w)*c.scale).round().to_i64()))
+    let y1 = std.num.max(y0, std.num.min(c.y1, ((a.y + a.h)*c.scale).round().to_i64()))
+    Canvas { px: c.px, w: c.w, h: c.h, scale: c.scale, x0, y0, x1, y1 }
+}
+
+/// False when nothing of the area is painted now: skip the work.
+pub fn Canvas.touches(c: Canvas, a: orng.hands.Area) -> bool {
+    a.x*c.scale < c.x1.to_f64() && a.y*c.scale < c.y1.to_f64() && (a.x + a.w)*c.scale > c.x0.to_f64() && (a.y + a.h)*c.scale > c.y0.to_f64()
+}
+
+/// The nearest whole pixel, in points. Straight edges on whole pixels are sharp.
+pub fn Canvas.snap(c: Canvas, v: f64) -> f64 { (v*c.scale).round()/c.scale }
+pub fn Canvas.snapped(c: Canvas, a: orng.hands.Area) -> orng.hands.Area {
+    let x = c.snap(a.x)
+    let y = c.snap(a.y)
+    orng.hands.area(x, y, c.snap(a.x + a.w) - x, c.snap(a.y + a.h) - y)
+}
+/// One pixel, in points.
+pub fn Canvas.hair(c: Canvas) -> f64 { 1.0/c.scale }
+
+fn Canvas.bounds(c: Canvas, a: orng.hands.Area, extra: f64) -> (i64, i64, i64, i64) {
+    (std.num.max(c.x0, ((a.x - extra)*c.scale).floor().to_i64()), std.num.max(c.y0, ((a.y - extra)*c.scale).floor().to_i64()),
+     std.num.min(c.x1, ((a.x + a.w + extra)*c.scale).ceil().to_i64()), std.num.min(c.y1, ((a.y + a.h + extra)*c.scale).ceil().to_i64()))
+}
+
+/// A box, with round corners when `radius` is above 0.
+pub fn Canvas.fill(mut c: Canvas, a: orng.hands.Area, radius: f64, color: u32, alpha: f64) { c.fade(a, radius, color, color, alpha) }
+
+/// A box that goes from `top` to `bottom`.
+pub fn Canvas.fade(mut c: Canvas, a: orng.hands.Area, radius: f64, top: u32, bottom: u32, alpha: f64) {
+    if !(a.w > 0.0 && a.h > 0.0 && alpha > 0.0) { return }
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    if x1 <= x0 { return }
+    let s = c.scale
+    let r = radius.min(a.w*0.5).min(a.h*0.5)
+    let near = (a.x*s).max(-1.0e9).min(1.0e9).ceil().to_i64()
+    let far = ((a.x + a.w)*s).max(-1.0e9).min(1.0e9).floor().to_i64()
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        let color = if top == bottom { top } else { mix(top, bottom, (y - a.y)/a.h) }
+        let deep = (y - a.y).min(a.y + a.h - y)
+        let whole = deep*s >= 0.5
+        // Whole pixels lie half a pixel inside the corner's circle. A row above all of them has none.
+        let up = r - deep
+        let core = r - 0.5/s
+        let side = if up <= 0.0 { 0 } else if up >= core { x1 - x0 + near.abs() + far.abs() } else { ((r - (core*core - up*up).sqrt())*s).ceil().to_i64() }
+        // The straight middle is one run. Only the ends are measured.
+        let from = if whole { std.num.min(std.num.max(near + side, x0), x1) } else { x1 }
+        let to = if whole { std.num.max(std.num.min(far - side, x1), from) } else { x1 }
+        let base = row*c.w.to_i64()
+        for col in x0..from { dab(mut c.px, (base + col).to_u64(), color, alpha*cover(a, r, (col.to_f64() + 0.5)/s, y, s)) }
+        if to > from { run(mut c.px, (base + from).to_u64(), (base + to).to_u64(), color, alpha) }
+        for col in to..x1 { dab(mut c.px, (base + col).to_u64(), color, alpha*cover(a, r, (col.to_f64() + 0.5)/s, y, s)) }
+    }
+}
+
+/// An outline just inside the area.
+pub fn Canvas.border(mut c: Canvas, a: orng.hands.Area, radius: f64, width: f64, color: u32, alpha: f64) {
+    if !(a.w > 0.0 && a.h > 0.0) { return }
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    let s = c.scale
+    let r = radius.min(a.w*0.5).min(a.h*0.5)
+    let edge = r.max(width) + 1.0/s
+    let from = ((a.x + edge)*s).ceil().to_i64()
+    let to = ((a.x + a.w - edge)*s).floor().to_i64()
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        let inside = (y - a.y).min(a.y + a.h - y) > edge
+        let col = x0
+        while col < x1 {
+            if inside && col >= from && col < to { col = to; continue }
+            let d = (rounded(a, r, (col.to_f64() + 0.5)/s, y) + width*0.5).abs() - width*0.5
+            dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, alpha*(0.5 - d*s).max(0.0).min(1.0))
+            col = col + 1
+        }
+    }
+}
+
+/// A soft shadow or glow around an area, reaching `blur` points.
+pub fn Canvas.glow(mut c: Canvas, a: orng.hands.Area, radius: f64, blur: f64, color: u32, alpha: f64) {
+    let (x0, y0, x1, y1) = c.bounds(a, blur)
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let t = 1.0 - rounded(a, radius, (col.to_f64() + 0.5)/c.scale, (row.to_f64() + 0.5)/c.scale).max(0.0)/blur
+            if t > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, alpha*t*t) }
+        }
+    }
+}
+
+/// A triangle that points down (`way` 1) or up (-1) with its tip at x, y.
+pub fn Canvas.tip(mut c: Canvas, x: f64, y: f64, size: f64, way: f64, color: u32) {
+    let rows = (size*c.scale).ceil().to_u64()
+    for i in 0..rows {
+        let d = (i.to_f64() + 0.5)/c.scale
+        c.fill(orng.hands.area(x - d*0.62, if way > 0.0 { y - d - 0.5/c.scale } else { y + d - 0.5/c.scale }, d*1.24, 1.0/c.scale), 0.0, color, 1.0)
+    }
+}
+
+fn rounded(a: orng.hands.Area, r: f64, x: f64, y: f64) -> f64 {
+    let dx = (x - a.x - a.w*0.5).abs() - a.w*0.5 + r
+    let dy = (y - a.y - a.h*0.5).abs() - a.h*0.5 + r
+    if dx > 0.0 && dy > 0.0 { std.f64.hypot(dx, dy) - r } else { dx.max(dy) - r }
+}
+
+// How much of a pixel the box covers. Exact for straight edges, so half pixels look like half pixels.
+fn cover(a: orng.hands.Area, r: f64, x: f64, y: f64, s: f64) -> f64 {
+    if r > 0.0 { return (0.5 - rounded(a, r, x, y)*s).max(0.0).min(1.0) }
+    let w = ((x*s + 0.5).min((a.x + a.w)*s) - (x*s - 0.5).max(a.x*s)).max(0.0)
+    let h = ((y*s + 0.5).min((a.y + a.h)*s) - (y*s - 0.5).max(a.y*s)).max(0.0)
+    w*h
+}
+
+fn run(mut px: [u32], from: u64, to: u64, color: u32, alpha: f64) { cells(mut px[from..to], color, alpha) }
+
+// A part of its own needs one check of the bounds, not one for every pixel.
+fn cells(mut part: [u32], color: u32, alpha: f64) {
+    if alpha >= 1.0 { for v in mut part { v = color } } else { for v in mut part { v = mix(v, color, alpha) } }
+}
+
+fn dab(mut px: [u32], i: u64, color: u32, alpha: f64) { if alpha > 0.002 { px[i] = mix(px[i], color, alpha) } }
+
+/// The color between two colors.
+pub fn mix(from: u32, to: u32, amount: f64) -> u32 {
+    if amount <= 0.0 { return from }
+    if amount >= 1.0 { return to }
+    let t = (amount*256.0).to_u32()
+    let rb = ((from & 0xff00ff)*(256 - t) + (to & 0xff00ff)*t) >> 8
+    let g = ((from & 0x00ff00)*(256 - t) + (to & 0x00ff00)*t) >> 8
+    (rb & 0xff00ff) | (g & 0x00ff00)
+}
+
+/// How bright a color is to the eye, 0 to 1, the way contrast is counted.
+pub fn light(c: u32) -> f64 {
+    linear_of((c >> 16) & 255)*0.2126 + linear_of((c >> 8) & 255)*0.7152 + linear_of(c & 255)*0.0722
+}
+
+fn linear_of(v: u32) -> f64 {
+    let x = v.to_f64()/255.0
+    if x <= 0.04045 { x/12.92 } else { std.f64.pow((x + 0.055)/1.055, 2.4) }
+}
+
+/// Contrast of two colors, 1 to 21. Text wants 4.5 or more.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let p = light(a)
+    let q = light(b)
+    (p.max(q) + 0.05)/(p.min(q) + 0.05)
+}
+
+/// Whichever of two text colors reads better on `ground`.
+pub fn readable(ground: u32, one: u32, other: u32) -> u32 { if contrast(ground, one) >= contrast(ground, other) { one } else { other } }

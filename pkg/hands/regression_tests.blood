@@ -1,0 +1,202 @@
+namespace orng.hands
+
+fn at(phase: Phase, pointer: u64, x: f64, y: f64, target: f64) -> Event { Event { phase, pointer, x, y, target, time_ns: 10 } }
+fn one_dial() -> [Control; 1] { [control(60, .Dial, "Gain", "Half", area(0.0,0.0,16.0,16.0), 0.5)] }
+
+test "a finger on a disabled button does not press its neighbour" {
+    let h = hands()
+    let items = [control(1, .Button, "Save", "", area(0.0,0.0,20.0,20.0), 0.0), control(2, .Button, "Erase", "", area(20.0,0.0,20.0,20.0), 0.0)]
+    items[0].enabled = false
+    assert handle(mut h, mut items, at(.Press, 1, 10.0, 10.0, 44.0)).len() == 0
+}
+test "pressing the option already chosen is no host edit" {
+    let h = hands()
+    let items = [control(9, .Choice, "A", "A", area(0.0,0.0,20.0,20.0), 0.0), control(9, .Choice, "B", "A", area(20.0,0.0,20.0,20.0), 0.0)]
+    items[0].option = 0
+    items[1].option = 1
+    assert handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0)).len() == 0
+}
+test "after a mouse click Space goes back to the host" {
+    let h = hands()
+    let items = [control(1, .Toggle, "Bypass", "Off", area(0.0,0.0,20.0,20.0), 0.0)]
+    let _ = handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items, at(.Release, 1, 5.0, 5.0, 0.0))
+    let out = handle(mut h, mut items, Event { phase: .KeyDown, key: .Space })
+    assert out.len() == 0 && !h.used
+}
+test "two fingers on one dial: one begin, one end, the second finger never moves it" {
+    let h = hands()
+    let items = one_dial()
+    assert handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0)).len() == 1
+    assert handle(mut h, mut items, at(.Press, 2, 6.0, 5.0, 0.0)).len() == 0
+    assert handle(mut h, mut items, at(.Move, 2, 6.0, 90.0, 0.0)).len() == 0
+    assert handle(mut h, mut items, at(.Release, 2, 6.0, 90.0, 0.0)).len() == 0
+    assert handle(mut h, mut items, at(.Move, 1, 5.0, -15.0, 0.0))[0].value == 0.6
+    let end = handle(mut h, mut items, at(.Release, 1, 5.0, -15.0, 0.0))
+    assert end.len() == 1 && end[0].kind == .End
+}
+test "host change in a drag, then release: the end carries what the list shows" {
+    let h = hands()
+    let items = one_dial()
+    let _ = handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))
+    items[0].value = 0.9
+    let end = handle(mut h, mut items, at(.Release, 1, 5.0, 5.0, 0.0))
+    assert end.len() == 1 && end[0].value == items[0].value
+}
+test "Escape with two dials held restores both, later moves and releases say nothing" {
+    let h = hands()
+    let items = [control(1, .Dial, "A", "", area(0.0,0.0,20.0,20.0), 0.3), control(2, .Dial, "B", "", area(20.0,0.0,20.0,20.0), 0.7)]
+    let _ = handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items, at(.Press, 2, 25.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items, at(.Move, 1, 5.0, 45.0, 0.0))
+    let _ = handle(mut h, mut items, at(.Move, 2, 25.0, 45.0, 0.0))
+    let out = handle(mut h, mut items, Event { phase: .KeyDown, key: .Escape })
+    assert out.len() == 4 && items[0].value == 0.3 && items[1].value == 0.7
+    assert handle(mut h, mut items, at(.Move, 1, 5.0, 5.0, 0.0)).len() == 0
+    assert handle(mut h, mut items, at(.Release, 2, 5.0, 5.0, 0.0)).len() == 0
+}
+test "a control removed or switched off in a drag is ended once" {
+    let h = hands()
+    let items = one_dial()
+    let _ = handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))
+    items[0].enabled = false
+    let out = handle(mut h, mut items, at(.Move, 1, 5.0, 45.0, 0.0))
+    assert out.len() == 1 && out[0].kind == .End
+    assert handle(mut h, mut items, at(.Release, 1, 5.0, 45.0, 0.0)).len() == 0
+}
+test "a coordinate that is no number never reaches the host" {
+    let h = hands()
+    let items = one_dial()
+    let _ = handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))
+    for y in [std.f64.INFINITY, std.f64.INFINITY, 5.0, 4.0] {
+        for a in handle(mut h, mut items, at(.Move, 1, 5.0, y, 0.0)) { assert a.value >= 0.0 && a.value <= 1.0 }
+    }
+    assert items[0].value >= 0.0 && items[0].value <= 1.0
+}
+test "a fast stroke over steps leaves none out" {
+    let h = hands()
+    let items: Vec<Control> = []
+    for i in 0..8u32 { items.push(control(i, .Toggle, "Step", "Off", area(i.to_f64()*20.0,0.0,20.0,20.0), 0.0)) }
+    for i in 0..8u64 { items[i].group = 100 }
+    let _ = handle(mut h, mut items[..], at(.Press, 1, 5.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items[..], at(.Move, 1, 105.0, 5.0, 0.0))
+    assert items[2].value == 1.0 && items[5].value == 1.0
+}
+test "a begin the host refused can be dropped without an end" {
+    let h = hands()
+    let items = one_dial()
+    assert handle(mut h, mut items, at(.Press, 1, 5.0, 5.0, 0.0))[0].kind == .Begin
+    // Refusal must not send endEdit to a host that never accepted beginEdit.
+    refuse(mut h, mut items, 60, 0.5)
+    assert handle(mut h, mut items, at(.Cancel, 1, 5.0, 5.0, 0.0)).len() == 0
+}
+test "two entries with one ID and option are noticed" {
+    let h = hands()
+    let items = [control(7, .Dial, "A", "", area(0.0,0.0,20.0,20.0), 0.2), control(7, .Dial, "B", "", area(20.0,0.0,20.0,20.0), 0.8)]
+    assert !valid(items)
+    let _ = handle(mut h, mut items, at(.Press, 1, 25.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items, at(.Move, 1, 25.0, 4.0, 0.0))
+    assert items[0].value == 0.2
+}
+test "a meter drawn over a knob or pad leaves it playable" {
+    let h = hands()
+    let items = [control(1, .Pad, "Kick", "", area(0.0,0.0,40.0,40.0), 0.0), control(2, .Meter, "Kick level", "", area(0.0,0.0,40.0,40.0), 0.3)]
+    assert handle(mut h, mut items, at(.Press, 1, 10.0, 10.0, 0.0)).len() == 1
+}
+test "Space held on a keyboard-reached switch while the mouse clicks elsewhere: repeats stay ours" {
+    let h = hands()
+    let items = [control(1, .Toggle, "Bypass", "Off", area(0.0,0.0,20.0,20.0), 0.0)]
+    let _ = handle(mut h, mut items, Event { phase: .KeyDown, key: .Tab })
+    assert handle(mut h, mut items, Event { phase: .KeyDown, key: .Space }).len() == 3
+    let _ = handle(mut h, mut items, at(.Press, 1, 200.0, 5.0, 0.0))
+    let _ = handle(mut h, mut items, Event { phase: .KeyDown, key: .Space })
+    assert h.used
+}
+
+test "trackpad movement keeps fractional points and an unused right press passes through" {
+    let h = hands()
+    let items = [control(60, .Dial, "Gain", "Half", area(0.0,0.0,16.0,16.0), 0.5)]
+    let e = Event { phase: .Wheel, pointer: 1, x: 8.0, y: 9.0, dx: -1.25, dy: 0.125,
+        width: 640.5, height: 310.0, flags: PRECISE | MOMENTUM, zoom: 1.0 }
+    let out = handle(mut h, mut items, e)
+    assert out.len() == 1 && out[0].value == -0.003125 && out[0].dx == -1.25 && out[0].dy == 0.125
+    assert out[0].flags == 5 && out[0].zoom == 1.0
+    e.phase = .Press
+    e.button = 2
+    assert handle(mut h, mut items, e).len() == 0 && !h.used
+    e.phase = .Move
+    e.button = 0
+    let _ = handle(mut h, mut items, e)
+    assert hovered(h, 60, -1)
+    leave(mut h)
+    assert !hovered(h, 60, -1)
+}
+
+test "secondary clicks on the same pointer leave a primary drag intact" {
+    let h = hands()
+    let items = [control(60, .Dial, "Gain", "Half", area(0.0,0.0,16.0,16.0), 0.5)]
+    let e = Event { phase: .Press, pointer: 1, button: 1, x: 5.0, y: 5.0 }
+    let begin = handle(mut h, mut items, e)
+    assert begin.len() == 1 && begin[0].kind == .Begin
+    for button in [2u32, 3u32] {
+        e.button = button
+        e.phase = .Press
+        assert handle(mut h, mut items, e).len() == 0 && !h.used
+        e.phase = .Release
+        assert handle(mut h, mut items, e).len() == 0 && !h.used
+        assert held(h, 60, -1)
+    }
+    e.button = 1
+    e.phase = .Move
+    e.y = -15.0
+    let moved = handle(mut h, mut items, e)
+    assert moved.len() == 1 && moved[0].kind == .Perform && moved[0].value == 0.6
+    e.phase = .Release
+    let end = handle(mut h, mut items, e)
+    assert end.len() == 1 && end[0].kind == .End && !held(h, 60, -1)
+    e.phase = .Press
+    e.y = 5.0
+    assert handle(mut h, mut items, e).len() == 1
+    e.button = 2
+    e.phase = .Cancel
+    assert handle(mut h, mut items, e).len() == 1 && !held(h, 60, -1)
+}
+
+test "a refused adjustment leaves focus and the next arrow on the same control" {
+    let h = hands()
+    let box = area(0.0, 0.0, 40.0, 40.0)
+    let items = [control(10, .Dial, "Gain", "", box, 0.5),
+                 control(20, .Button, "Play", "", box, 0.0)]
+    let right = Event { phase: .KeyDown, key: .Right }
+    assert aim(mut h, items, 0)
+    for role in [Role.Button, Role.Pad, Role.Custom, Role.Toggle, Role.Choice, Role.Meter] {
+        items[1].role = role
+        assert adjust(mut h, mut items, 1, right, 0.8).len() == 0 && !h.used
+        assert focused(h, 10, -1) && !focused(h, 20, -1)
+    }
+    assert adjust(mut h, mut items, 2, right, 0.8).len() == 0 && !h.used
+    assert focused(h, 10, -1)
+    let edits = handle(mut h, mut items, right)
+    assert edits.len() == 3 && edits[1].id == 10 && edits[1].kind == .Perform
+    assert items[0].value > 0.5 && items[1].value == 0.0
+    items[1].role = .Across
+    assert adjust(mut h, mut items, 1, right, 0.8).len() == 3 && h.used
+    assert focused(h, 20, -1) && items[1].value == 0.8
+}
+
+test "an accessibility adjustment cannot take a dial from a finger" {
+    let h = hands()
+    let items = [control(10, .Dial, "Gain", "", area(0.0,0.0,40.0,40.0), 0.5),
+                 control(20, .Upright, "Level", "", area(48.0,0.0,40.0,40.0), 0.5)]
+    let e = Event { phase: .Press, x: 5.0, y: 5.0, pointer: 17 }
+    assert handle(mut h, mut items, e).len() == 1
+    assert aim(mut h, items, 1)
+    let key = Event { phase: .KeyDown }
+    assert adjust(mut h, mut items, 0, key, 0.8).len() == 0
+    assert focused(h, 20, -1) && !h.used
+    assert held(h, 10, -1) && items[0].value == 0.5
+    e.phase = .Release
+    assert handle(mut h, mut items, e).len() == 1
+    assert adjust(mut h, mut items, 0, key, 0.5).len() == 0
+    assert h.used && focused(h, 10, -1)
+}

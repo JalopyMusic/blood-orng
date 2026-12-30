@@ -1,0 +1,204 @@
+namespace orng.draw
+
+// One picture with everything in it.
+fn all(mut c: Canvas) {
+    c.fade(c.area(), 0.0, 0x303840, 0x101418, 1.0)
+    c.fill(orng.hands.area(10.3, 8.7, 70.0, 30.0), 6.0, 0x3a7bd5, 1.0)
+    c.fill(orng.hands.area(60.0, 20.0, 40.0, 40.0), 20.0, 0xffd23c, 0.6)
+    c.border(orng.hands.area(8.0, 44.5, 60.0, 30.0), 5.0, 1.0, 0xe0c060, 1.0)
+    c.glow(orng.hands.area(90.0, 70.0, 30.0, 10.0), 4.0, 12.0, 0x20d0ff, 0.8)
+    c.disc(130.0, 30.0, 17.5, 0xf0f0f0, 0x707880, 1.0)
+    c.arc(130.0, 30.0, 22.0, 3.0, -0.375, 0.2, 0xf09040, 1.0)
+    c.arc(130.0, 80.0, 14.0, 5.0, -0.5, 0.5, 0x40f090, 0.7)
+    c.line(5.0, 95.0, 150.0, 6.0, 1.5, 0x90c0f0, 1.0)
+    c.line(5.0, 90.0, 150.0, 90.0, 1.0, 0xffffff, 1.0)
+    c.tip(80.0, 50.0, 8.0, 1.0, 0xff5a3c)
+    c.write("Threshold 12.5 ms", 6.2, 60.3, 11.0, .Regular, 0xe8e4d8)
+    c.text("A long name that shrinks", orng.hands.area(70.0, 76.0, 84.0, 14.0), 12.0, .Bold, .Center, 0xe8e4d8)
+}
+
+// Paint a part again: the same pixels as the whole picture inside, and nothing outside.
+fn partly(scale: f64) -> bool {
+    let w = (160.0*scale).to_u32()
+    let h = (100.0*scale).to_u32()
+    let n = w.to_u64()*h.to_u64()
+    let full = Vec.filled(n, 0u32)
+    let whole = canvas(mut full[..], w, h, scale, 0, 0, w, h)
+    all(mut whole)
+    for k in 0..12u32 {
+        let left = (k*97 + 13) % (w - 60)
+        let top = (k*61 + 7) % (h - 50)
+        let right = left + 9 + (k*31) % 51
+        let bottom = top + 5 + (k*17) % 45
+        let part = Vec.filled(n, 0x123456u32)
+        let c = canvas(mut part[..], w, h, scale, left, top, right, bottom)
+        all(mut c)
+        for i in 0..n {
+            let x = (i % w.to_u64()).to_u32()
+            let y = (i/w.to_u64()).to_u32()
+            let inside = x >= left && x < right && y >= top && y < bottom
+            if part[i] != (if inside { full[i] } else { 0x123456 }) { return false }
+        }
+    }
+    true
+}
+
+test "a part painted again equals the whole, and nothing outside is touched, at one pixel per point" { assert partly(1.0) }
+test "the same at one and a half" { assert partly(1.5) }
+test "the same at two" { assert partly(2.0) }
+
+// The fast ways measure only the pixels near an edge. The slow way measures all of them.
+fn apart(fast: [u32], slow: [u32]) -> u32 {
+    let worst = 0u32
+    for i in 0..fast.len() {
+        for by in [0u32, 8, 16] {
+            let a = (fast[i] >> by) & 255
+            let b = (slow[i] >> by) & 255
+            worst = std.num.max(worst, if a > b { a - b } else { b - a })
+        }
+    }
+    worst
+}
+
+test "box, disc, arc and line look exactly as their distance says" {
+    for scale in [1.0f64, 1.5, 2.0] {
+        let w = (120.0*scale).to_u32()
+        let n = w.to_u64()*w.to_u64()
+        for k in 0..9u64 {
+            let more = k.to_f64()
+            let one = Vec.filled(n, 0x101418u32)
+            let two = Vec.filled(n, 0x101418u32)
+            let f = canvas(mut one[..], w, w, scale, 0, 0, w, w)
+            let g = canvas(mut two[..], w, w, scale, 0, 0, w, w)
+            let r = 1.3 + more*4.1
+            let x = 50.0 + more*0.37
+            let y = 52.0 - more*0.61
+            f.disc(x, y, r, 0xffffff, 0xffffff, 1.0)
+            g.shape(orng.hands.area(x - r, y - r, r*2.0, r*2.0), 0xffffff, 0xffffff, 1.0) { (a: f64, b: f64) -> f64 => std.f64.hypot(a - x, b - y) - r }
+            f.fill(orng.hands.area(x - 30.0, y + 20.0, 60.0, 22.0), r, 0xff0000, 1.0)
+            let round = r.min(11.0)
+            g.shape(orng.hands.area(x - 30.0, y + 20.0, 60.0, 22.0), 0xff0000, 0xff0000, 1.0) { (a: f64, b: f64) -> f64 =>
+                let u = (a - x).abs() - 30.0 + round
+                let v = (b - y - 31.0).abs() - 11.0 + round
+                std.f64.hypot(u.max(0.0), v.max(0.0)) + u.max(v).min(0.0) - round
+            }
+            f.line(5.0, 8.0 + more, 110.0 - more*13.0, 8.0 + more*12.0, 0.8 + more*0.9, 0x00ff00, 1.0)
+            let dx = 105.0 - more*13.0
+            let dy = more*11.0
+            g.shape(orng.hands.area(0.0, 0.0, 120.0, 120.0), 0x00ff00, 0x00ff00, 1.0) { (a: f64, b: f64) -> f64 =>
+                let t = (((a - 5.0)*dx + (b - 8.0 - more)*dy)/(dx*dx + dy*dy)).max(0.0).min(1.0)
+                std.f64.hypot(a - 5.0 - t*dx, b - 8.0 - more - t*dy) - 0.4 - more*0.45
+            }
+            let to = -0.3 + more*0.09
+            f.arc(60.0, 60.0, 20.0 + r, 1.0 + more, -0.4, to, 0x0000ff, 1.0)
+            let half = (to + 0.4)*std.f64.PI
+            let mid = (to - 0.4)*std.f64.PI
+            g.shape(orng.hands.area(0.0, 0.0, 120.0, 120.0), 0x0000ff, 0x0000ff, 1.0) { (a: f64, b: f64) -> f64 =>
+                let u = ((a - 60.0)*mid.cos() + (b - 60.0)*mid.sin()).abs()
+                let v = (a - 60.0)*mid.sin() - (b - 60.0)*mid.cos()
+                let d = if std.f64.atan2(u, v) <= half { (std.f64.hypot(a - 60.0, b - 60.0) - 20.0 - r).abs() } else { std.f64.hypot(u - half.sin()*(20.0 + r), v - half.cos()*(20.0 + r)) }
+                d - 0.5 - more*0.5
+            }
+            assert apart(one[..], two[..]) <= 2
+        }
+    }
+}
+
+test "only keeps the drawing inside the smaller area" {
+    let px = Vec.filled(400, 0u32)
+    let c = canvas(mut px[..], 20, 20, 1.0, 0, 0, 20, 20)
+    let inner = c.only(orng.hands.area(5.0, 5.0, 4.0, 3.0))
+    inner.fill(orng.hands.area(0.0, 0.0, 20.0, 20.0), 0.0, 7, 1.0)
+    c.fill(orng.hands.area(0.0, 0.0, 1.0, 1.0), 0.0, 9, 1.0)
+    let many = 0u64
+    for v in px { if v == 7 { many = many + 1 } }
+    assert many == 12 && px[0] == 9
+}
+
+test "a wrong size, no scale, or nothing to paint leaves the pixels alone" {
+    let px = Vec.filled(400, 5u32)
+    let short = canvas(mut px[..], 20, 21, 1.0, 0, 0, 20, 21)
+    all(mut short)
+    let flat = canvas(mut px[..], 20, 20, 0.0, 0, 0, 20, 20)
+    all(mut flat)
+    let none = canvas(mut px[..], 20, 20, 1.0, 9, 9, 9, 9)
+    all(mut none)
+    let past = canvas(mut px[..], 20, 20, 1.0, 30, 30, 40, 40)
+    all(mut past)
+    for v in px { assert v == 5 }
+}
+
+test "words are whole or absent, and the shorter wording steps in" {
+    let px = Vec.filled(8000, 0u32)
+    let c = canvas(mut px[..], 200, 40, 1.0, 0, 0, 200, 40)
+    let a = orng.hands.area(0.0, 0.0, 20.0, 40.0)
+    assert !c.words("Clip 12", a, 12.0, .Bold, .Left, 0xffffff)
+    assert c.best(["Clip 12", "12"], a, 12.0, .Bold, .Left, 0xffffff)
+    for i in 0..8000u64 { if i % 200 > 20 { assert px[i] == 0 } }
+}
+
+test "every capital and every figure stands at its full height" {
+    for w in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+        let px = Vec.filled(14400, 0u32)
+        let c = canvas(mut px[..], 120, 120, 1.0, 0, 0, 120, 120)
+        assert c.words(w, orng.hands.area(0.0, 0.0, 120.0, 120.0), 80.0, .Regular, .Left, 0xffffff)
+        let (top, bottom) = rows(px[..], 120)
+        // Inter's capitals are 0.727 of the size: 58 rows here.
+        assert bottom - top >= 56 && bottom - top <= 72
+    }
+}
+
+fn rows(px: [u32], w: u64) -> (u64, u64) {
+    let top = px.len()/w
+    let bottom = 0u64
+    for i in 0..px.len() { if px[i] != 0 {
+        top = std.num.min(top, i/w)
+        bottom = std.num.max(bottom, i/w)
+    } }
+    (top, bottom)
+}
+
+test "small letters fill whole rows: no grey row above or below a flat letter, wherever the line stands" {
+    for size in [8.0f64, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0] {
+        for off in [0.0f64, 0.3, 0.5, 0.8] {
+            for w in ["H", "x", "z", "E"] {
+                let px = Vec.filled(1600, 0u32)
+                let c = canvas(mut px[..], 40, 40, 1.0, 0, 0, 40, 40)
+                c.write(w, 5.0, 25.0 + off, size, .Bold, 0xffffff)
+                let (top, bottom) = rows(px[..], 40)
+                assert bottom + 1 == (25.0 + off).round().to_u64()
+                let units = if w == "H" || w == "E" { 1490.0 } else { 1118.0 }
+                assert (bottom + 1 - top).to_f64() == (units*size/2048.0).round()
+            }
+        }
+    }
+}
+
+test "half the ink is half the change" {
+    let full = Vec.filled(3200, 0u32)
+    let half = Vec.filled(3200, 0u32)
+    let c = canvas(mut full[..], 80, 40, 1.0, 0, 0, 80, 40)
+    let d = canvas(mut half[..], 80, 40, 1.0, 0, 0, 80, 40)
+    c.write("Gain", 5.0, 30.0, 24.0, .Bold, 0xffffff)
+    d.write("Gain", 5.0, 30.0, 24.0, .Bold, 0xffffff, 0.5)
+    let most = 0u32
+    for i in 0..3200u64 { let (a, b) = (full[i] & 255, half[i] & 255); most = std.num.max(most, b); assert a/2 <= b + 2 && b <= a/2 + 2 }
+    assert most >= 126 && most <= 129
+}
+
+test "light is rounded to the nearest step" {
+    // The roots, times 255, are 90.16, 96.38, 104.10, 139.67 and 180.31.
+    assert (Ink { r: 0.125, g: 1.0/7.0, b: 1.0/6.0 }).pack() == 0x5a6068
+    assert (Ink { r: 0.3, g: 0.3, b: 0.3 }).pack() == 0x8c8c8c
+    let half = ink(0x000000).over(ink(0xffffff), 0.5)
+    assert half.pack() == 0xb4b4b4
+}
+
+test "contrast counts as the web counts it" {
+    assert (contrast(0xffffff, 0x000000) - 21.0).abs() < 0.001 && (contrast(0x767676, 0xffffff) - 4.54).abs() < 0.01
+    assert readable(0x202020, 0xffffff, 0x000000) == 0xffffff && readable(0xffd23c, 0xffffff, 0x000000) == 0x000000
+}
+
+test "a color goes into light and comes back the same" {
+    for i in 0..4096u32 { let c = i*4099 & 0xffffff; assert ink(c).pack() == c }
+}

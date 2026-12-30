@@ -1,0 +1,44 @@
+namespace orng.hands
+
+// Cut an area into smaller ones. Work from the whole window inwards and nothing overlaps at any size.
+
+/// The same area, `by` points smaller on every side.
+pub fn Area.inset(a: Area, by: f64) -> Area { area(a.x + by, a.y + by, (a.w - by*2.0).max(0.0), (a.h - by*2.0).max(0.0)) }
+
+/// Cut `size` points off a side. Returns (that piece, the rest), `gap` between them.
+pub fn Area.top(a: Area, size: f64, gap: f64) -> (Area, Area) { (area(a.x, a.y, a.w, size), area(a.x, a.y + size + gap, a.w, (a.h - size - gap).max(0.0))) }
+pub fn Area.bottom(a: Area, size: f64, gap: f64) -> (Area, Area) { (area(a.x, a.y + a.h - size, a.w, size), area(a.x, a.y, a.w, (a.h - size - gap).max(0.0))) }
+pub fn Area.left(a: Area, size: f64, gap: f64) -> (Area, Area) { (area(a.x, a.y, size, a.h), area(a.x + size + gap, a.y, (a.w - size - gap).max(0.0), a.h)) }
+pub fn Area.right(a: Area, size: f64, gap: f64) -> (Area, Area) { (area(a.x + a.w - size, a.y, size, a.h), area(a.x, a.y, (a.w - size - gap).max(0.0), a.h)) }
+
+/// Cell `column`, `row` of an even grid.
+pub fn Area.cell(a: Area, columns: u64, rows: u64, gap: f64, column: u64, row: u64) -> Area {
+    let w = (a.w - gap*(columns.to_f64() - 1.0))/columns.to_f64()
+    let h = (a.h - gap*(rows.to_f64() - 1.0))/rows.to_f64()
+    area(a.x + (w + gap)*column.to_f64(), a.y + (h + gap)*row.to_f64(), w, h)
+}
+
+/// The largest square in the middle, at most `limit` wide.
+pub fn Area.square(a: Area, limit: f64) -> Area {
+    let s = a.w.min(a.h).min(limit)
+    area(a.x + (a.w - s)*0.5, a.y + (a.h - s)*0.5, s, s)
+}
+
+pub fn Area.has(a: Area, x: f64, y: f64) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+
+/// Place `i` of `count` things so that they fill the area: it chooses the columns and rows that let each be largest.
+/// `shape` is width divided by height of one thing. When they do not come out even, the first row holds fewer and
+/// wider places, so put what matters most first. Every row reaches from edge to edge.
+pub fn Area.pack(a: Area, count: u64, gap: f64, shape: f64, i: u64) -> Area {
+    let best: f64 = 0.0
+    let columns = 1u64
+    for n in 1..count + 1 {
+        let one = a.cell(n, (count + n - 1)/n, gap, 0, 0)
+        let size = one.w.min(one.h*shape)
+        if size > best + 0.5 { best = size; columns = n }
+    }
+    let rows = (count + columns - 1)/columns
+    let first = count - (rows - 1)*columns
+    if i < first { return a.cell(first, rows, gap, i, 0) }
+    a.cell(columns, rows, gap, (i - first) % columns, 1 + (i - first)/columns)
+}
