@@ -41,11 +41,25 @@ The offline host scans the factory, loads the effect and moves one control at a 
 
 This checks offline recall. A DAW project, automation recording and a custom editor need separate tests. The signature is for local use. Distribution signing and notarization are outside this build. Windows and Intel Mac plug-in builds are unsupported here.
 
-## Build and reopen the VST3 on x86_64 Linux
+## Build and reopen the VST3 on Linux
 
-Use Git, Clang 16 or newer, LLD and the standard C development files. Extract the whole [Blood 0.0.28 Linux x86_64 archive](https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz) and put its directory first on your PATH. Run the same clone command above, or `sh build.sh` in an existing checkout.
+Use Git, Clang 16 or newer, LLD and the standard C development files. On Debian or Ubuntu that is `sudo apt install git curl clang lld libc6-dev`. These commands download Blood 0.0.28 for x86_64 or arm64, check its SHA-256 and unpack it in a new directory.
 
-The same two processes check recall. The bundle contains `Contents/x86_64-linux/dualgain.so`. To use it in a DAW, copy the whole `build/dualgain.vst3` directory to `~/.vst3/` and rescan.
+```sh
+kit="$HOME/blood-0.0.28"
+case "$(uname -m)" in
+    x86_64) file=blood-0.0.28-linux-x86_64.tar.gz sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+    aarch64) file=blood-0.0.28-linux-arm64.tar.gz sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+esac
+mkdir "$kit" &&
+curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.28/$file" -o "$kit/blood.tar.gz" &&
+(cd "$kit" && echo "$sum  blood.tar.gz" | sha256sum -c - && tar xzf blood.tar.gz) &&
+export PATH="$kit:$PATH" && blood --version
+```
+
+Run the same clone command as above, or `sh build.sh` in an existing checkout.
+
+The same two processes check recall. The bundle contains `Contents/x86_64-linux/dualgain.so`, or `aarch64-linux` on arm64. To use it in a DAW, copy the whole `build/dualgain.vst3` directory to `~/.vst3/` and rescan.
 
 **Troubleshooting REAPER scripts** — If a project reopens with the previous knob value, let REAPER process the edit before saving. Setting a parameter and saving in the same script turn can miss the change while playback is stopped.
 

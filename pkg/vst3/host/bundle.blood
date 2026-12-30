@@ -28,7 +28,8 @@ priv fn load_module(path: str) -> Module needs { Bridge } {
             if start == n-5 { return none }
             let name: Vec<u8> = []
             name.push_bytes(bytes)
-            name.push_bytes(b"/Contents/x86_64-linux/")
+            let folder = if std.os.host_cpu() is .Aarch64 { "/Contents/aarch64-linux/" } else { "/Contents/x86_64-linux/" }
+            name.push_bytes(std.bytes.of_str(folder))
             name.push_bytes(bytes[start..n-5])
             name.push_bytes(b".so\x00")
             if name.len() > 4096 { return none }

@@ -13,7 +13,8 @@ edge=$(dirname "$0")
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) bin=MacOS ;;
     Linux-x86_64) bin=x86_64-linux ;;
-    *) echo "Use Apple silicon on macOS 15 or later, or x86_64 Linux." >&2; exit 2 ;;
+    Linux-aarch64) bin=aarch64-linux ;;
+    *) echo "Use Apple silicon on macOS 15 or later, or Linux on x86_64 or arm64." >&2; exit 2 ;;
 esac
 stage=$3
 mkdir "$stage"
@@ -45,7 +46,7 @@ if has orng_gesture; then
         echo "The window of $pkg needs a Mac so far. Here the host shows its own controls." >&2
     fi
 fi
-if test "$bin" = x86_64-linux; then
+if test "$bin" != MacOS; then
     # Blood 0.0.28 registers a pthread key whose exit callback lives in this
     # image. blood_thread_leave() flushes the caller but does not revoke the
     # key. A host may close the module before any of its scan or audio threads

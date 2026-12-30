@@ -13,7 +13,8 @@ try:
     listed = subprocess.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z"], check=True, capture_output=True).stdout
     names = [n for n in listed.decode().split("\0") if n]
 except (OSError, subprocess.CalledProcessError):
-    sys.exit("This check needs a Git checkout.")
+    # A downloaded archive. Everything counts except what the scripts built.
+    names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.relative_to(root).parts[0] not in ("build", ".git")]
 native = {".c", ".h", ".m", ".mm", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".s", ".S", ".asm", ".swift", ".rs", ".zig"}
 blood = other = 0
 bad = []

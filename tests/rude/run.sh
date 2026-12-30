@@ -12,7 +12,7 @@ mkdir "$1"
 work=$(cd "$1" && pwd)
 case $(uname -s) in
 Darwin) at=MacOS name=rude; set -- -bundle ;;
-*) at=x86_64-linux name=rude.so; set -- -shared -fPIC -lm ;;
+*) at=$(uname -m)-linux name=rude.so; set -- -shared -fPIC -lm ;;
 esac
 bundle="$work/rude.vst3/Contents"
 mkdir -p "$bundle/$at" "$work/say" "$work/kit/pkg/vst3"

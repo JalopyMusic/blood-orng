@@ -84,7 +84,7 @@ def scan(path):
 
 
 def run(bundle):
-    path = bundle / "Contents" / ("MacOS/dualgain" if mac else "x86_64-linux/dualgain.so")
+    path = bundle / "Contents" / ("MacOS/dualgain" if mac else os.uname().machine + "-linux/dualgain.so")
     errors = []
     visits = 0
 

@@ -4,7 +4,7 @@ No dates here. A line moves up when it works on a real machine.
 
 ## Works now
 
-- Effects and small instruments as VST3 on Apple silicon and x86_64 Linux. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
+- Effects and small instruments as VST3 on Apple silicon and Linux. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
 - A window of your own on the Mac, for plug-ins with one knob.
@@ -17,11 +17,11 @@ No dates here. A line moves up when it works on a real machine.
 - **Instruments.** Glint plays, but it is a small example. A full voice engine with pitch bend, pressure and voice stealing is in progress.
 - **More than one knob in a window.** In progress.
 - **More of the offline host.** Presets, tempo, side-chain and latency. Written, and next to be published.
+- **Linux on arm64.** It builds and passes `sh check.sh` on Ubuntu 24.04 in a virtual machine. Nobody has tried a Raspberry Pi or a DAW there yet. [Be the first](https://github.com/JalopyMusic/blood-orng/issues/7).
 
 ## Not started
 
 - A window on Linux.
-- Linux on arm64.
 - Intel Macs.
 - Signing and notarizing a plug-in for other people's Macs.
 - CLAP and AAX.
