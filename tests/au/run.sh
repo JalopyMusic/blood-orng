@@ -209,27 +209,32 @@ done <<KNOBS
 -20 to 40 dB|30|1|knob(100, "Left", -20.0, 40.0, 0.0, "dB", 1)
 KNOBS
 if test "$passed" -ne 4; then status=1; fi
-# A drum answers few keys, here one: the host has to find it. One that never sounds has to fail.
-for key in 36 200; do
-    awk -v key="$key" '
+# A drum answers few keys, here one: the host has to find it. It may ignore the release of
+# its key and ring for seconds. One that never sounds has to fail.
+while read -r key fade; do
+    awk -v key="$key" -v fade="$fade" '
         /^fn stereo\(/ {
             print "fn stereo(mut s: [f64], _f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {"
             print "    for i in 0..notes.len()/6 { if notes[i*6 + 1] > 0.0 && notes[i*6 + 2] == " key ".0 { s[0] = 1.0 } }"
-            print "    s[0] = s[0]*0.999"
+            print "    s[0] = s[0]*" fade
             print "    orng.vst3.Stereo { left: s[0]*p[0], right: s[0]*p[1] }"
             skip = 1; next
         }
         skip { if ($0 == "}") skip = 0; else next }
         { sub(/\.Effect/, ".Instrument"); print }' "$out/plain.blood" >"$product/starter/main.blood"
     answer=0
-    (cd "$product" && sh au.sh >"$out/product-key$key.log" 2>&1 </dev/null) || answer=$?
+    (cd "$product" && sh au.sh >"$out/product-key$key-$fade.log" 2>&1 </dev/null) || answer=$?
     if test "$key" = 36 && test "$answer" = 0; then
-        say "sh au.sh passes with a drum that answers key 36 only"
-    elif test "$key" = 200 && test "$answer" = 1 && grep -q 'the output is silent' "$out/product-key$key.log"; then
+        say "sh au.sh passes with a drum that answers key 36 only, times $fade each sample"
+    elif test "$key" = 200 && test "$answer" = 1 && grep -q 'the output is silent' "$out/product-key$key-$fade.log"; then
         say "caught: an instrument that never sounds"
     else
-        say "FAIL with an instrument that answers key $key, exit $answer, see $out/product-key$key.log"; status=1
+        say "FAIL with an instrument that answers key $key, exit $answer, see $out/product-key$key-$fade.log"; status=1
     fi
-done
+done <<DRUMS
+36 0.999
+36 0.99995
+200 0.999
+DRUMS
 if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
 exit "$status"

@@ -1059,6 +1059,20 @@ static void test_preset_order(void) {
     if (stands(r, id, 70)) printf("  change then preset: the preset holds. Preset then change: the change holds\n");
     rig_free(r);
 }
+// What is left four seconds after some keys were pressed at a frame and released in the ordinary
+// way. A deep kick or a cymbal rings on by design, and then no message can be heard to end it.
+static double rest(int first, int count, UInt32 frame) {
+    float l[512], rr[512];
+    double sum = 0;
+    Rig *r = rig_new(48000, 2, 512);
+    for (int k = 0; k < count; k++) MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)(first + k), 100, frame);
+    rig_render(r, l, rr, 512);
+    for (int k = 0; k < count; k++) MusicDeviceMIDIEvent(r->u, 0x80, (UInt32)(first + k), 0, 0);
+    for (int block = 0; block < 400; block++) rig_render(r, l, rr, 512);
+    for (int i = 0; i < 512; i++) sum += fabs(l[i]);
+    rig_free(r);
+    return sum;
+}
 // A host that stops says "all notes off". The keys have to let go.
 static void test_notes_off(void) {
     if (!instrument) return;
@@ -1078,7 +1092,9 @@ static void test_notes_off(void) {
             rig_render(held, l, rr, 512);
             if (block == 399) for (int i = 0; i < 512; i++) still += fabs(l[i]);
         }
-        if (still > 0.001) CHECK(after < still / 100, "controller %d: the key still sounds four seconds later (%g, held key %g)", controller, after, still);
+        if (still > 0.001 && rest(key_a, 1, 0) >= still / 100)
+            printf("  not run: a released key rings on for four seconds, controller %d shows nothing here\n", controller);
+        else if (still > 0.001) CHECK(after < still / 100, "controller %d: the key still sounds four seconds later (%g, held key %g)", controller, after, still);
         else printf("  not run: a held key has faded by itself after four seconds, controller %d shows nothing here\n", controller);
         rig_free(r);
         rig_free(held);
@@ -1109,7 +1125,9 @@ static void test_panic(void) {
     for (int block = 0; block < 401; block++) rig_render(alone, bl, br, 512);
     double after = 0, only = 0;
     for (int i = 0; i < 512; i++) { after += fabs(l[i]); only += fabs(bl[i]); }
-    if (only > 0.001) {
+    if (only > 0.001 && rest(40, 8, 0) >= only / 100)
+        printf("  not run: released keys ring on for four seconds, so who still sounds after a panic cannot be heard\n");
+    else if (only > 0.001) {
         CHECK(after > only / 2 && after < only * 2, "four seconds after a panic and one new key: %g, a unit with only that key: %g", after, only);
         if (after > only / 2 && after < only * 2) printf("  panic on 16 channels three times, then one key: nothing refused, only that key sounds\n");
     } else printf("  not run: a held key has faded by itself after four seconds, so who still sounds after a panic cannot be heard\n");
@@ -1129,7 +1147,9 @@ static void test_panic(void) {
     for (int block = 0; block < 400; block++) { rig_render(late, l, rr, 512); rig_render(held, bl, br, 512); }
     double let_go = 0, still = 0;
     for (int i = 0; i < 512; i++) { let_go += fabs(l[i]); still += fabs(bl[i]); }
-    if (still > 0.001) CHECK(let_go < still / 100, "a key pressed after an earlier all notes off is not let go by the next one (%g, held %g)", let_go, still);
+    if (still > 0.001 && rest(key_a, 1, 300) >= still / 100)
+        printf("  not run: a released key rings on for four seconds, so the all notes off after it cannot be heard\n");
+    else if (still > 0.001) CHECK(let_go < still / 100, "a key pressed after an earlier all notes off is not let go by the next one (%g, held %g)", let_go, still);
     rig_free(held);
     rig_free(late);
     rig_free(r);
