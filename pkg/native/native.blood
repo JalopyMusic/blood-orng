@@ -95,6 +95,19 @@ pub extern service Plugin {
     fn draw_part(rgb: u64, n: u64, width: u32, height: u32, left: u32, top: u32, right: u32, bottom: u32, now: u64,
                  values: [f64], focus: i32) -> i32 = "orng_paint_region"
     fn tick(now: u64, points: u64, n: u64) -> i32 = "orng_tick"
+    // The plug-in's own data, see pkg/vst3/edge/saved.blood. A document is a
+    // number the plug-in gives out; 0 is the empty one.
+    fn doc_begin(size: u64) -> u64 = "orng_doc_begin"
+    fn doc_feed(loader: u64, data: u64, n: u64) -> i32 = "orng_doc_feed"
+    fn doc_end(loader: u64, keep: i32) -> u64 = "orng_doc_end"
+    fn doc_size(doc: u64) -> u64 = "orng_doc_size"
+    fn doc_read(doc: u64, offset: u64, out: u64, n: u64) -> u64 = "orng_doc_read"
+    fn doc_hold(doc: u64) -> u64 = "orng_doc_hold"
+    fn doc_drop(doc: u64) = "orng_doc_drop"
+    fn doc_use(memory: u64, doc: u64) -> u64 = "orng_doc_use"
+    fn doc_made(memory: u64) -> u64 = "orng_doc_made"
+    fn doc_back(memory: u64, doc: u64) = "orng_doc_back"
+    fn doc_seal(memory: u64) -> u64 = "orng_doc_seal"
 }
 
 /// Which optional functions a plug-in really has, and the name of its window
@@ -102,7 +115,7 @@ pub extern service Plugin {
 @derive(Copy)
 pub struct Features {
     pub memory: bool, pub tail: bool, pub life: bool, pub touch: bool, pub meters: bool, pub editor: bool, pub many: bool
-    pub part: bool, pub meter_paint: bool, pub tick: bool, pub window: std.ffi.CStr
+    pub part: bool, pub meter_paint: bool, pub tick: bool, pub doc: bool, pub window: std.ffi.CStr
 }
 
 pub fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }

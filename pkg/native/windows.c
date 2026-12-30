@@ -11,12 +11,12 @@ T __atomic_load_##N(T *p, int order) { return __atomic_load_n(p,5); } \
 void __atomic_store_##N(T *p,T x,int order) { __atomic_store_n(p,x,5); } \
 T __atomic_exchange_##N(T *p,T x,int order) { return __atomic_exchange_n(p,x,5); } \
 T __atomic_fetch_add_##N(T *p,T x,int order) { return __atomic_fetch_add(p,x,5); } \
+T __atomic_fetch_sub_##N(T *p,T x,int order) { return __atomic_fetch_sub(p,x,5); } \
 bool __atomic_compare_exchange_##N(T *p,T *old,T x,int order,int failure) { \
     return __atomic_compare_exchange_n(p,old,x,false,5,5); \
 }
 ATOMICS(4,uint32_t)
 ATOMICS(8,uint64_t)
-uint32_t __atomic_fetch_sub_4(uint32_t *p,uint32_t x,int order) { return __atomic_fetch_sub(p,x,5); }
 
 // Private to this image. The native package uses only nonrecursive locks
 // with the default attributes. SRW locks own no resources when unlocked.

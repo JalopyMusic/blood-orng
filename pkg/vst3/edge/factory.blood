@@ -76,6 +76,7 @@ pub fn factory(has: orng.native.Features) -> u64
     put<u32>(c + HAS_TOUCH, if has.touch { 1 } else { 0 })
     put<u32>(c + HAS_METERS, if has.meters { 1 } else { 0 })
     put<u32>(c + HAS_METER_PAINT, if has.meter_paint { 1 } else { 0 })
+    put<u32>(c + HAS_DOC, if has.doc { 1 } else { 0 })
     put<u64>(c + WINDOW, has.window.as_ptr())
     tables(c)
     put<u64>(c, c + FACTORY_TABLE)

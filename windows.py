@@ -100,6 +100,11 @@ def wrap(work, name, header, project=ROOT):
         required.add("orng_paint_region")
     if meter_paint:
         required.add("orng_meters")
+    # Data of its own beside the controls: all eleven, and memory to keep it in.
+    docs = {"orng_doc_" + part for part in "begin feed end size read hold drop use made back seal".split()}
+    doc = bool(docs & symbols)
+    if doc:
+        required.update(docs | {"orng_open"})
     if missing := required.difference(symbols):
         sys.exit(f"{name} needs these Blood exports: {', '.join(sorted(missing))}")
 
@@ -136,7 +141,7 @@ def wrap(work, name, header, project=ROOT):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, window: c""
         }})
     }} }}
 }}
@@ -164,6 +169,17 @@ def wrap(work, name, header, project=ROOT):
         "orng_paint_region": "(_rgb: u64, _n: u64, _w: u32, _h: u32, _l: u32, _t: u32, _r: u32, _b: u32, _now: u64, _values: u64, _values_n: u64, _focus: i32) -> i32 { 0 }",
         "orng_tick": "(_now: u64, _points: u64, _n: u64) -> i32 { 0 }",
         "orng_paint": "(_rgb: u64, _n: u64, _width: u32, _height: u32, _value: f64) -> i32 { 0 }",
+        "orng_doc_begin": "(_size: u64) -> u64 { 0 }",
+        "orng_doc_feed": "(_loader: u64, _data: u64, _n: u64) -> i32 { 0 }",
+        "orng_doc_end": "(_loader: u64, _keep: i32) -> u64 { 0 }",
+        "orng_doc_size": "(_doc: u64) -> u64 { 0 }",
+        "orng_doc_read": "(_doc: u64, _offset: u64, _out: u64, _n: u64) -> u64 { 0 }",
+        "orng_doc_hold": "(_doc: u64) -> u64 { 0 }",
+        "orng_doc_drop": "(_doc: u64) { }",
+        "orng_doc_use": "(_memory: u64, _doc: u64) -> u64 { 0 }",
+        "orng_doc_made": "(_memory: u64) -> u64 { 0 }",
+        "orng_doc_back": "(_memory: u64, _doc: u64) { }",
+        "orng_doc_seal": "(_memory: u64) -> u64 { 0 }",
     }
     for symbol, body in optional.items():
         if symbol not in symbols:
@@ -303,6 +319,26 @@ def life(stage, dist):
     run(driver, plugin / "Contents/x86_64-win/teller.vst3")
 
 
+def doc(stage, dist):
+    # A plug-in's own data beside its controls: saved, loaded, three threads at once, as tests/doc/run.sh.
+    project = stage / "doc-kit"
+    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    for member in members:
+        shutil.copytree(ROOT / member, project / member)
+    shutil.copytree(ROOT / "tests/doc/tape", project / "tape")
+    names = ", ".join(f'"{name}"' for name in (*members, "tape"))
+    (project / "workspace.blood").write_text(
+        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+    run("blood.exe", "pkg", "lock", "--offline", cwd=project)
+    plugin = bundle(stage, dist, "tape", project) / "Contents/x86_64-win/tape.vst3"
+    driver = stage / "doc.exe"
+    run("clang.exe", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        ROOT / "tests/doc/doc.c", "-o", driver, cwd=stage)
+    run(driver, plugin, "4000", "8")
+    run(driver, plugin, "write", stage / "doc.song")
+    run(driver, plugin, "open", stage / "doc.song")
+
+
 def hear(stage):
     # The same listening as hear.sh: a short piece through the plug-in, two sounds and a picture.
     folder = stage / "hear"
@@ -391,6 +427,7 @@ def main():
         listen(stage, dist)
     if args.check:
         life(stage, dist)
+        doc(stage, dist)
         checks(stage)
 
 

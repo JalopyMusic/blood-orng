@@ -227,6 +227,27 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 
 Export `orng_tail` as well if the sound rings on after the input ends.
 
+### Save data of your own in the song
+
+The controls are saved for you. A recording, a pattern or a list of clips is yours: export the eleven `orng_doc_` functions, all or none, beside `orng_open`. Your data is a document: a number you give out, 0 for the empty one. A document never changes once it is made, and you count who holds it.
+
+Off the sound thread:
+
+- `orng_doc_begin(size: u64) -> u64`, `orng_doc_feed(loader: u64, data: [u8]) -> i32` and `orng_doc_end(loader: u64, keep: i32) -> u64` make a document from the bytes in a song. The size comes from a file that somebody may have damaged: answer 0 to refuse it. With `keep` 0 the song did not fit: free what you built and answer 0.
+- `orng_doc_size(doc: u64) -> u64` and `orng_doc_read(doc: u64, offset: u64, mut out: [u8]) -> u64` give the bytes to a save.
+- `orng_doc_hold(doc: u64) -> u64` counts one more holder, `orng_doc_drop(doc: u64)` one fewer. Free it at none.
+- `orng_doc_seal(memory: u64) -> u64` comes when the sound has stopped or is about to be closed. Finish what is unfinished, a take that was still running for one, and answer like `orng_doc_made`. It may wait for a disk.
+
+On the sound thread, so without asking for memory, freeing or waiting:
+
+- `orng_doc_use(memory: u64, doc: u64) -> u64` brings a loaded document, once, in the same block as that song's controls. Answer with one document you no longer need: the one before, `doc` itself if you keep your own, or 0. It is dropped for you on another thread.
+- `orng_doc_made(memory: u64) -> u64` is asked after each block: a document you made since, counted once more for its new holder, or 0.
+- `orng_doc_back(memory: u64, doc: u64)` returns one of those that a newer one overtook before anybody read it.
+
+`memory` is what `orng_open` returned. The newest document is kept beside your sound and not inside it. So a save waits for no block, a new sample rate keeps the document, and one load is one step. [`tests/doc/tape`](tests/doc/tape/main.blood) is a small tape recorder that does all of this, and the top of [`pkg/vst3/edge/saved.blood`](pkg/vst3/edge/saved.blood) has the bytes in the song.
+
+Not there yet: the host is not told that the project changed when your sound makes a new document, the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
+
 ### Listen to parts of it
 
 ```sh

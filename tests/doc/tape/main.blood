@@ -1,0 +1,343 @@
+namespace tape
+
+// A tape recorder for the test of saved data, tests/doc. While Record is on
+// it writes what comes in to a take; when Record goes off the take is its
+// document, which it plays in a loop under the sound that passes through.
+//
+// A document is plain memory: who holds it, how many bytes, how much room,
+// then the bytes as a song has them: "TAPE0001" and the samples as f64.
+// A take begins with the first sample of the document the sound had when the
+// take began, so the test can tell which song a take comes from.
+//
+// The sound never frees. It records into one of six shells; a shell that
+// nobody else holds any more is written again. A loaded document that a take
+// or another load has replaced goes back to the edge the next time the sound
+// takes one. One thing is a toy on purpose: a tape that begins with -1 it
+// will not play. It keeps its own then, which the test needs to see.
+const PROCESSOR: [u8; 16] = b"\x5b\x1e\x0c\x77\x9a\x42\x4d\x10\x8e\x3f\x61\xd2\x07\xb9\x4c\x01"
+const CONTROLLER: [u8; 16] = b"\x5b\x1e\x0c\x77\x9a\x42\x4d\x10\x8e\x3f\x61\xd2\x07\xb9\x4c\x02"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.control(900, "Gain", 0.5), orng.vst3.toggle(901, "Record", false), orng.vst3.toggle(902, "Bypass", true)
+]
+
+const REFS: u64 = 0
+const BYTES: u64 = 8
+const ROOM: u64 = 16
+const DATA: u64 = 24
+const MAGIC: u64 = 0x3130303045504154   // "TAPE0001"
+const TAKE: u64 = 4096                  // samples in a take, at most
+const MOST: u64 = 16777216              // samples in a loaded document: 128 MiB
+
+priv extern service Raw {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn read_bytes(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn write_bytes(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn add(p: u64, by: u64, order: i32) -> u64 = "__atomic_fetch_add_8"
+    fn sub(p: u64, by: u64, order: i32) -> u64 = "__atomic_fetch_sub_8"
+    fn load(p: u64, order: i32) -> u64 = "__atomic_load_8"
+    @target(os: "windows") fn host(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os: "windows") fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn count(f: u64, by: i64)
+}
+priv fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }
+priv fn put<T: std.Copy>(at: u64, value: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(value) }
+
+// The test program counts what is alive: memory asked for and not yet freed.
+priv fn alive(by: i64) needs { Raw } {
+    let f = match std.os.target() {
+        .Windows => Raw.symbol(Raw.host(0), c"probe_alive")
+        .MacOs => Raw.find(-2, c"probe_alive")
+        _ => Raw.find(0, c"probe_alive")
+    }
+    if f != 0 { Raw.count(f, by) }
+}
+// And how often a document was offered to the sound.
+priv fn offered() needs { Raw } {
+    let f = match std.os.target() {
+        .Windows => Raw.symbol(Raw.host(0), c"probe_offered")
+        .MacOs => Raw.find(-2, c"probe_offered")
+        _ => Raw.find(0, c"probe_offered")
+    }
+    if f != 0 { Raw.count(f, 1) }
+}
+priv fn fresh(room: u64) -> u64 needs { std.Unsafe, Raw } {
+    let doc = Raw.calloc(1, DATA + room)
+    if doc == 0 { return 0 }
+    put<u64>(doc + REFS, 1)
+    put<u64>(doc + ROOM, room)
+    alive(1)
+    doc
+}
+priv fn let_go(doc: u64) needs { Raw } {
+    if doc != 0 && Raw.sub(doc + REFS, 1, 5) == 1 { Raw.free(doc); alive(-1) }
+}
+priv fn samples(doc: u64) -> u64 needs { std.Unsafe } { if doc == 0 { 0 } else { (get<u64>(doc + BYTES) - 8)/8 } }
+priv fn sample(doc: u64, i: u64) -> f64 needs { std.Unsafe } { get<f64>(doc + DATA + 8 + 8*i) }
+priv fn shell() -> u64 needs { std.Unsafe, Raw } {
+    let doc = fresh(8 + 8*TAKE)
+    if doc != 0 { put<u64>(doc + DATA, MAGIC); put<u64>(doc + BYTES, 8) }
+    doc
+}
+
+// Loading, off the audio thread. A loader: the document, how much has come,
+// how much was promised.
+@export("orng_doc_begin")
+pub fn begin(size: u64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        if size < 8 || size % 8 != 0 || size > 8 + 8*MOST { return 0 }
+        let loader = Raw.calloc(1, 24)
+        if loader == 0 { return 0 }
+        let doc = fresh(size)
+        if doc == 0 { Raw.free(loader); return 0 }
+        alive(1)
+        put<u64>(loader, doc)
+        put<u64>(loader + 16, size)
+        loader
+    } }
+}
+@export("orng_doc_feed")
+pub fn feed(loader: u64, data: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Raw } {
+        let fed = get<u64>(loader + 8)
+        if fed + data.len() > get<u64>(loader + 16) { return 0 }
+        let _ = Raw.write_bytes(get<u64>(loader) + DATA + fed, data, data.len())
+        put<u64>(loader + 8, fed + data.len())
+        1
+    } }
+}
+@export("orng_doc_end")
+pub fn end(loader: u64, keep: i32) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let doc = get<u64>(loader)
+        let size = get<u64>(loader + 16)
+        let good = keep == 1 && get<u64>(loader + 8) == size && get<u64>(doc + DATA) == MAGIC
+        Raw.free(loader)
+        alive(-1)
+        if good {
+            put<u64>(doc + BYTES, size)
+            // Every sample a number a tape could hold.
+            for i in 0..samples(doc) {
+                let x = sample(doc, i)
+                if !(x >= -1000000.0 && x <= 1000000.0) { good = false; break }
+            }
+        }
+        if !good { let_go(doc); return 0 }
+        doc
+    } }
+}
+@export("orng_doc_size")
+pub fn size(doc: u64) -> u64 { provide { std.Unsafe } { get<u64>(doc + BYTES) } }
+@export("orng_doc_read")
+pub fn read(doc: u64, offset: u64, mut out: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let bytes = get<u64>(doc + BYTES)
+        if offset >= bytes { return 0 }
+        let n = if bytes - offset < out.len() { bytes - offset } else { out.len() }
+        let _ = Raw.read_bytes(mut out, doc + DATA + offset, n)
+        n
+    } }
+}
+@export("orng_doc_hold")
+pub fn hold(doc: u64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } { let _ = Raw.add(doc + REFS, 1, 5); doc } }
+}
+@export("orng_doc_drop")
+pub fn drop(doc: u64) { provide { std.Unsafe } { provide { Raw } { let_go(doc) } } }
+
+// The sound.
+struct Sound {
+    doc: u64, at: u64          // what it plays, and where in it
+    take: u64, filled: u64     // the shell it records into
+    recording: bool, changed: bool
+    parked: [u64; 8]           // shells to write again, and a loaded one on its way back
+}
+priv fn park(mut s: Sound, doc: u64) -> bool {
+    if doc == 0 { return true }
+    for i in 0..8 { if s.parked[i] == 0 { s.parked[i] = doc; return true } }
+    false
+}
+priv fn places(s: Sound) -> u32 {
+    let free = 0u32
+    for i in 0..8 { if s.parked[i] == 0 { free += 1 } }
+    free
+}
+// A parked document that nobody else holds and that is big enough is a shell again.
+priv fn find_take(mut s: Sound) needs { std.Unsafe, Raw } {
+    if s.take != 0 { return }
+    for i in 0..8 {
+        let doc = s.parked[i]
+        if doc != 0 && Raw.load(doc + REFS, 5) == 1 && is_shell(doc) {
+            s.take = doc
+            s.parked[i] = 0
+            return
+        }
+    }
+}
+priv fn is_shell(doc: u64) -> bool needs { std.Unsafe } { get<u64>(doc + ROOM) == 8 + 8*TAKE }
+priv fn finish(mut s: Sound) needs { std.Unsafe, Raw } {
+    s.recording = false
+    if s.take == 0 || places(s) == 0 { return }
+    put<u64>(s.take + DATA, MAGIC)
+    put<u64>(s.take + BYTES, 8 + 8*s.filled)
+    let old = s.doc
+    s.doc = s.take
+    s.take = 0
+    s.at = 0
+    s.changed = true
+    let _ = park(mut s, old)
+    find_take(mut s)
+}
+priv fn tick(mut s: Sound, f: orng.vst3.Frame, p: [f64]) -> orng.vst3.Stereo needs { std.Unsafe, Raw } {
+    {
+        let on = p[1] >= 0.5
+        if on && !s.recording {
+            find_take(mut s)
+            if s.take != 0 {
+                s.recording = true
+                put<f64>(s.take + DATA + 8, if samples(s.doc) != 0 { sample(s.doc, 0) } else { 0.0 })
+                s.filled = 1
+            }
+        }
+        if on && s.recording && s.filled < TAKE {
+            put<f64>(s.take + DATA + 8 + 8*s.filled, f.left)
+            s.filled += 1
+        }
+        if !on && s.recording { finish(mut s) }
+        let n = samples(s.doc)
+        let played = if n != 0 { sample(s.doc, s.at % n) } else { 0.0 }
+        s.at += 1
+        orng.vst3.Stereo { left: f.left*p[0] + played, right: f.right*p[0] + played }
+    }
+}
+
+@export("orng_open")
+pub fn open(_rate: f64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let sound = Sound { doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,
+                            parked: [shell(), shell(), shell(), shell(), shell(), 0, 0, 0] }
+        orng.vst3.hold<Sound>(move sound)
+    } }
+}
+@export("orng_clear")
+pub fn clear(memory: u64) {
+    provide { std.Unsafe } { provide { Raw } {
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            if s.recording { finish(mut s) }
+            s.at = 0
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+        }
+    } }
+}
+@export("orng_close")
+pub fn close(memory: u64) {
+    provide { std.Unsafe } { provide { Raw } {
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            let_go(s.doc)
+            let_go(s.take)
+            for i in 0..8 { let_go(s.parked[i]) }
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+        }
+        orng.vst3.let_go<Sound>(memory)
+    } }
+}
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
+    provide { std.Unsafe } { provide { Raw } {
+        orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes,
+            |mut s, f, p, _notes| tick(mut s, f, p))
+    } }
+}
+
+// The audio thread: no memory asked for or given back in any of these.
+/// Takes `doc` as its own and answers with one for the edge to give up.
+@export("orng_doc_use")
+pub fn take_over(memory: u64, doc: u64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        offered()
+        if samples(doc) != 0 && sample(doc, 0) == -1.0 { return doc } // it keeps its own
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            let old = s.doc
+            s.doc = doc
+            s.at = 0
+            s.recording = false // a take of the song before ends without a trace
+            // A loaded one that a take replaced earlier, or the one replaced now.
+            let give = 0u64
+            for i in 0..8 {
+                let parked = s.parked[i]
+                if parked != 0 && !is_shell(parked) { give = parked; s.parked[i] = 0; break }
+            }
+            if old != 0 {
+                if give == 0 && !is_shell(old) { give = old }
+                else if !park(mut s, old) { alive(1000000) } // nowhere to put it: the test sees that
+            }
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+            return give
+        }
+        doc
+    } }
+}
+priv fn newest(mut s: Sound) -> u64 needs { std.Unsafe, Raw } {
+    if !s.changed { return 0 }
+    s.changed = false
+    if s.doc == 0 { return 0 }
+    let _ = Raw.add(s.doc + REFS, 1, 5)
+    s.doc
+}
+@export("orng_doc_made")
+pub fn made(memory: u64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            let doc = newest(mut s)
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+            return doc
+        }
+        0
+    } }
+}
+@export("orng_doc_back")
+pub fn back(memory: u64, doc: u64) {
+    provide { std.Unsafe } { provide { Raw } {
+        // The sound still holds it, as what it plays or in a parking place.
+        if Raw.sub(doc + REFS, 1, 5) != 1 { return }
+        let _ = Raw.add(doc + REFS, 1, 5)
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            if !park(mut s, doc) { alive(1000000) } // nowhere to put it: the test sees that
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+        }
+    } }
+}
+/// Switched off, no block runs: a take that was running is the document now.
+@export("orng_doc_seal")
+pub fn seal(memory: u64) -> u64 {
+    provide { std.Unsafe } { provide { Raw } {
+        let taken = std.hot.try_box_take<Sound>(memory)
+        if taken is .Some(s) {
+            if s.recording { finish(mut s) }
+            let doc = newest(mut s)
+            let _ = std.hot.try_box_put<Sound>(memory, move s)
+            return doc
+        }
+        0
+    } }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Tape", b"Gain", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}

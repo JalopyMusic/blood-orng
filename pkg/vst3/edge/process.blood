@@ -50,6 +50,7 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     }
 
     apply_pending(u)
+    let own = get<u32>(c + HAS_DOC) != 0 && get<u64>(u + MEMORY) != 0
     let controls = count(c)
     let state = u + STATE + 8*controls
     let before = get<f64>(state)
@@ -62,6 +63,7 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
     }
     if done == 0 { return NO }
+    if own { give_docs(u, get<u64>(u + MEMORY)) }
     for j in 0..controls {
         if get<u32>(u + LANES + 12*j + 4) != 0 { put<u64>(u + NEWS + 8*j, get<u64>(u + NEWS + 8*j) + 1) }
     }

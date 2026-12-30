@@ -106,7 +106,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: false, window: c""
         })
     }
 }

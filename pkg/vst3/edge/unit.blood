@@ -32,7 +32,8 @@ const HAS_LIFE: u64 = 26228    // it wants to know when a processor comes and go
 const HAS_TOUCH: u64 = 26232   // and which control a hand has left
 const HAS_METERS: u64 = 26236
 const HAS_METER_PAINT: u64 = 26240
-const CARD_BYTES: u64 = 26248
+const HAS_DOC: u64 = 26248     // it has data of its own to save, see saved.blood
+const CARD_BYTES: u64 = 26256
 
 // Unit   one processor or one controller. It starts with a face for each
 //        interface: the address of a table, then the address of the unit.
@@ -80,7 +81,13 @@ const READINGS: u64 = 7496     // room for one set
 const ASK_AGAIN: u64 = 7752    // nobody answered, not before this time
 const UI_THREAD: u64 = 7760    // Windows controllers need not use the process's first thread
 const LOOKING: u64 = 7768      // somebody reads or changes WAITING
-const UNIT_BYTES: u64 = 7776
+const KEPT: u64 = 7776         // the document a save writes: one reference, 0 for the empty one. Under LOOKING
+const KEPT_NUMBER: u64 = 7784  // the serial of the load it comes from. Under LOOKING
+const STREAMING: u64 = 7796    // a document is being read from a host or written to one
+const TAKEN: u64 = 7800        // audio thread: the serial of the last load the sound was offered
+const DOCS_OUT: u64 = 7808     // documents the sound has made, audio to main
+const SPARE: u64 = 7920        // a document the sound gave back, for the main thread to give up
+const UNIT_BYTES: u64 = 7928
 
 fn on_ui(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     if std.os.target() is .Windows {
@@ -150,6 +157,7 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     put<f64>(u + RATE, 44100.0)
     orng.native.mailbox_start(u + SNAPSHOT)
     orng.native.mailbox_start(u + PENDING)
+    docs_start(u + DOCS_OUT)
     for j in 0..count(c) { put<f64>(u + STATE + 8*j, get<f64>(c + CONTROLS + PARAM_BYTES*j + PARAM_VALUE)) }
     publish(u)
     u
@@ -218,7 +226,8 @@ fn unit_drop(u: u64) -> u32 needs { std.Unsafe, orng.native.Native, orng.native.
     unlink(u)
     drop_meters(u)
     let memory = get<u64>(u + MEMORY)
-    if memory != 0 { orng.native.Plugin.close(memory) }
+    if memory != 0 { seal_docs(u, memory); orng.native.Plugin.close(memory) }
+    forget_docs(u)
     orng.native.Native.free(get<u64>(u + IO))
     let c = card(u)
     orng.native.Native.free(u)
@@ -240,8 +249,8 @@ fn post(u: u64, box: u64, from: u64, serial: u64) needs { std.Unsafe, orng.nativ
 }
 fn publish(u: u64) needs { std.Unsafe, orng.native.Native } { post(u, u + SNAPSHOT, u + STATE, 0) }
 
-/// Take over a preset that the main thread has loaded.
-fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native } {
+/// Take over a preset that the main thread has loaded, and its document with it.
+fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let next = orng.native.mailbox_latest(u + PENDING)
     let serial = get<u64>(next)
     if serial == orng.native.Native.load_8(u + APPLIED, 5) { return }
@@ -256,6 +265,7 @@ fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native } {
     if settle { put<f64>(u + STATE + 8*n, get<f64>(u + STATE + 8*bypass(u))) }
     publish(u)
     orng.native.Native.store_8(u + APPLIED, serial, 5)
+    take_loaded(u, next, serial)
 }
 fn bypass(u: u64) -> u64 needs { std.Unsafe } { get<i32>(card(u) + BYPASS).to_u64() }
 
@@ -277,7 +287,10 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
     if values == 0 { return broken() }
     defer orng.native.Native.free(values)
     let data = values + 8*n
+    let own = get<u32>(card(u) + HAS_DOC) != 0 && get<u32>(u + IS_CONTROLLER) == 0
+    let pinned = [0u64; 3]
     if save {
+        if own { stream_docs(u) }
         // Host state calls share the main thread. Give back what was loaded or
         // shown, even while the audio thread has not taken it over.
         // First what still waits, then the last block: one that comes in between
@@ -286,27 +299,61 @@ fn transfer(u: u64, stream: u64, save: bool) -> i32
         for j in 0..n { let _ = still_waiting(u, j) }
         let _ = orng.native.Native.copy(values, held(u) + 8, 8*n)
         for j in 0..n { if shown_value(u, j) is .Some(v) { put<f64>(values + 8*j, v) } }
+        // The document in the same look as its controls: a load on another
+        // thread comes wholly before this save or wholly after it.
+        if own { pinned = pin_kept(u) }
         looked(u)
-        if orng.native.Plugin.packet(values, n, data, size, 1) == 0 { return NO }
+        if own { unpin_old(u, pinned) }
+        if orng.native.Plugin.packet(values, n, data, size, 1) == 0 {
+            if own { let _ = save_doc(u, 0, pinned) }
+            return NO
+        }
     }
     let call = orng.native.method(stream, if save { STREAM_WRITE } else { STREAM_READ })
     let at = 0u64
+    let moved = true
     while at < size {
         let done = 0i32
         let left = (size - at).to_i32()
-        if orng.native.Native.move_bytes(call, stream, data + at, left, mut done) != OK { return NO }
-        if done <= 0 || done > left { return NO }
+        if orng.native.Native.move_bytes(call, stream, data + at, left, mut done) != OK || done <= 0 || done > left {
+            moved = false
+            break
+        }
         at = at + done.to_u64()
     }
-    if save { return OK }
+    if save {
+        if own { return save_doc(u, if moved { stream } else { 0 }, pinned) }
+        return if moved { OK } else { NO }
+    }
+    if !moved { return NO }
     if orng.native.Plugin.packet(values, n, data, size, 0) == 0 { return NO }
+    // One load, one step: the whole stream is read and checked before the
+    // controls or the document change.
+    let doc = 0u64
+    let twin = 0u64
+    if own {
+        let .Some(loaded) = load_doc(u, stream) else { return NO }
+        doc = loaded
+        if doc != 0 {
+            twin = orng.native.Plugin.doc_hold(doc)
+            if twin == 0 { orng.native.Plugin.doc_drop(doc); return NO }
+        }
+    }
     look(u)
     let _ = orng.native.Native.copy(u + RESTORED + 8, values, 8*n)
     let serial = get<u64>(u + RESTORED) + 1
     put<u64>(u + RESTORED, serial)
+    // The document travels in the message of its controls, so that no block
+    // gets one without the other.
+    let left = if own { keep_loaded(u, doc, serial) } else { [0u64; 2] }
+    if own { offer_loaded(u, twin) }
     post(u, u + PENDING, values, serial)
+    let unread = if own { unread_loaded(u) } else { 0 }
     none_waiting(u)
     looked(u)
+    for old in left { if old != 0 { orng.native.Plugin.doc_drop(old) } }
+    if unread != 0 { orng.native.Plugin.doc_drop(unread) }
+    if own { drop_spare(u) }
     if get<u32>(u + IS_CONTROLLER) != 0 { apply_pending(u) }
     if (std.os.target() is .MacOs || std.os.target() is .Windows) { recalled(u) }
     OK

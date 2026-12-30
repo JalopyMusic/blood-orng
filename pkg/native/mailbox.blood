@@ -21,6 +21,8 @@ pub fn mailbox_start(box: u64) needs { std.Unsafe, Native } {
     put<u32>(box + BACK, 1)
     Native.store_4(box + MIDDLE, 2, 5)
 }
+/// One of the three slots, for whoever knows that the other thread stands still.
+pub fn mailbox_slot(box: u64, i: u64) -> u64 { box + SLOT*i }
 /// Where the sender writes its next message.
 pub fn mailbox_draft(box: u64) -> u64 needs { std.Unsafe } { box + SLOT*get<u32>(box + BACK).to_u64() }
 pub fn mailbox_send(box: u64) needs { std.Unsafe, Native } {

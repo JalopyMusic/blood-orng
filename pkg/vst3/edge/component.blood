@@ -113,11 +113,13 @@ pub fn active(this: u64, on: u8) -> i32 {
         if get<u32>(card(u) + HAS_MEMORY) == 0 { return OK }
         let old = get<u64>(u + MEMORY)
         put<u64>(u + MEMORY, 0)
-        if old != 0 { orng.native.Plugin.close(old) }
+        if old != 0 { seal_docs(u, old); orng.native.Plugin.close(old) }
         if on == 0 { return OK }
         let memory = orng.native.Plugin.open(get<f64>(u + RATE))
         put<u64>(u + MEMORY, memory)
-        if memory != 0 { OK } else { NO }
+        if memory == 0 { return NO }
+        hand_kept(u, memory)
+        OK
     }
 }
 @c_fn("oe3_save")

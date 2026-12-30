@@ -1,0 +1,350 @@
+namespace orng.vst3edge
+
+// A plug-in's own data beside its controls: a recording, a pattern, clips.
+// Here it is a document: a number the plug-in gives out, 0 for the empty one,
+// and bytes when a host saves. A document never changes once it is made. The
+// plug-in counts who holds it (orng_doc_hold, orng_doc_drop).
+//
+// The edge keeps the one a save writes, beside the sound and not inside it.
+// So a save waits for no block, the document outlives a new rate and a new
+// orng_open, and the newest wins.
+//
+//   main thread                           audio thread
+//   load: orng_doc_begin, _feed, _end     before a block: orng_doc_use
+//   save: orng_doc_size, _read            after a block:  orng_doc_made
+//   switched off: orng_doc_seal           overtaken:      orng_doc_back
+//
+// Nothing on the audio thread asks for memory, gives it back, waits or copies
+// the data. orng_doc_drop is never called there. So the sound never frees:
+// when it takes a document with orng_doc_use it answers with one it no longer
+// needs, and the edge gives that up on the main thread.
+//
+// In a song the document follows the controls:
+//   4 bytes  "ODOC"
+//   4 bytes  1, the version of this frame
+//   8 bytes  how many bytes follow
+//   the document's bytes, whose meaning and version are the plug-in's
+//   8 bytes  XXH64 of them, seed 0
+// All numbers little-endian. A song that ends after the controls has the
+// empty document. Anything else that does not fit is refused whole.
+// The length comes straight from a file that somebody may have damaged: a
+// plug-in answers orng_doc_begin with 0 for a size it does not want, and
+// should not reserve a large one before the bytes have come.
+const DOC_TAG: u32 = 0x434F444F
+const DOC_VERSION: u32 = 1
+const DOC_CHUNK: u64 = 65536   // no call sees more of a document at once
+
+// A loaded document crosses to the audio thread in the message that carries
+// its controls (PENDING in unit.blood), in the part of a slot that only the
+// other direction uses: the document, then whether somebody still has to take
+// it or give it up.
+const PENDING_DOC: u64 = orng.native.MAILBOX_NEWS
+const WAITS: u64 = 1           // for the receiver
+const SPENT: u64 = 2           // the receiver left it: the sender gives it up
+
+// What the sound makes crosses back the same way, in a box of its own: three
+// slots, one the sender's, one the receiver's, the third changes hands in one
+// step. A slot: the serial of the load the sound had, the document, its state.
+const DOC_SLOT: u64 = 32
+const SLOT_DOC: u64 = 8
+const DOC_FRONT: u64 = 96
+const DOC_BACK: u64 = 100
+const DOC_MIDDLE: u64 = 104
+const DOC_FRESH: u32 = 4
+
+fn docs_start(box: u64) needs { std.Unsafe, orng.native.Native } {
+    put<u32>(box + DOC_FRONT, 0)
+    put<u32>(box + DOC_BACK, 1)
+    orng.native.Native.store_4(box + DOC_MIDDLE, 2, 5)
+}
+/// Empty a place: a document and after it its state. The document that was
+/// still in it, which nobody took.
+priv fn docs_clear(place: u64) -> u64 needs { std.Unsafe } {
+    if get<u64>(place + 8) == 0 { return 0 }
+    let doc = get<u64>(place)
+    put<u64>(place + 8, 0)
+    put<u64>(place, 0)
+    doc
+}
+/// The sender. Gives back a document that was overtaken unread, for the
+/// sender to hand back, or 0.
+priv fn docs_send(box: u64, serial: u64, doc: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let to = box + DOC_SLOT*get<u32>(box + DOC_BACK).to_u64()
+    put<u64>(to, serial)
+    put<u64>(to + SLOT_DOC, doc)
+    put<u64>(to + SLOT_DOC + 8, WAITS)
+    let back = orng.native.Native.swap_4(box + DOC_MIDDLE, get<u32>(box + DOC_BACK) | DOC_FRESH, 5) & ~DOC_FRESH
+    put<u32>(box + DOC_BACK, back)
+    docs_clear(box + DOC_SLOT*back.to_u64() + SLOT_DOC)
+}
+/// The receiver: go on to a newer message, if one has come.
+priv fn docs_next(box: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    if (orng.native.Native.load_4(box + DOC_MIDDLE, 5) & DOC_FRESH) == 0 { return false }
+    put<u32>(box + DOC_FRONT, orng.native.Native.swap_4(box + DOC_MIDDLE, get<u32>(box + DOC_FRONT), 5) & ~DOC_FRESH)
+    true
+}
+priv fn docs_front(box: u64) -> u64 needs { std.Unsafe } { box + DOC_SLOT*get<u32>(box + DOC_FRONT).to_u64() }
+
+// KEPT belongs to whoever looks (LOOKING in unit.blood), for a few words at
+// a time and never while a document is read or fed. STREAMING is taken
+// before it.
+// One save or load of a document at a time, so a plug-in's reading and
+// feeding need no care for threads.
+priv fn stream_docs(u: u64) needs { std.Unsafe, orng.native.Native } {
+    while orng.native.Native.swap_4(u + STREAMING, 1, 5) != 0 { let _ = orng.native.Native.give_way() }
+}
+priv fn streamed_docs(u: u64) needs { std.Unsafe, orng.native.Native } { orng.native.Native.store_4(u + STREAMING, 0, 5) }
+
+/// Under LOOKING. What the sound has made since becomes the kept document.
+/// Gives back the one to give up: the kept one before, or what was made of a
+/// song that a load has replaced since.
+priv fn collect_made(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let box = u + DOCS_OUT
+    if !docs_next(box) { return 0 }
+    let slot = docs_front(box)
+    if get<u64>(slot + SLOT_DOC + 8) != WAITS { return 0 }
+    let serial = get<u64>(slot)
+    let doc = docs_clear(slot + SLOT_DOC)
+    if serial < get<u64>(u + KEPT_NUMBER) { return doc }
+    let old = get<u64>(u + KEPT)
+    put<u64>(u + KEPT, doc)
+    old
+}
+
+/// Audio thread, before a block: the controls of a load have just been taken
+/// over from the message `next`. Its document goes to the sound in the same
+/// block.
+fn take_loaded(u: u64, next: u64, serial: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_DOC) == 0 || get<u32>(u + IS_CONTROLLER) != 0 { return }
+    let place = next + PENDING_DOC
+    let memory = get<u64>(u + MEMORY)
+    if get<u64>(place + 8) != WAITS || memory == 0 { return }
+    // The sound answers with a document it no longer needs: the one before,
+    // or this one if it keeps its own. Either way the load counts as taken:
+    // what the sound makes from here on is kept.
+    put<u64>(u + TAKEN, serial)
+    let spare = orng.native.Plugin.doc_use(memory, get<u64>(place))
+    put<u64>(place, 0)
+    put<u64>(place + 8, 0)
+    if spare != 0 {
+        // The main thread fetches it at its next visit. One that still waits
+        // there goes the long way, with this slot.
+        let waiting = orng.native.Native.swap_8(u + SPARE, spare, 5)
+        if waiting != 0 {
+            put<u64>(place, waiting)
+            put<u64>(place + 8, SPENT)
+        }
+    }
+}
+
+/// Main thread, under LOOKING, before the controls of a load are posted: its
+/// document goes into the same message.
+fn offer_loaded(u: u64, doc: u64) needs { std.Unsafe } {
+    let place = orng.native.mailbox_draft(u + PENDING) + PENDING_DOC
+    put<u64>(place, doc)
+    put<u64>(place + 8, WAITS)
+}
+/// And after: the slot that came back may hold a document that no block took.
+fn unread_loaded(u: u64) -> u64 needs { std.Unsafe } {
+    docs_clear(orng.native.mailbox_draft(u + PENDING) + PENDING_DOC)
+}
+// The audio thread stands still, and LOOKING is held, because one of the
+// slots is the draft of whoever loads. What waits in the messages comes out,
+// for the caller to give up once LOOKING is free.
+priv fn unhook_loaded(u: u64, all: bool) -> [u64; 3] needs { std.Unsafe } {
+    let out = [0u64; 3]
+    for i in 0..3u64 {
+        let place = orng.native.mailbox_slot(u + PENDING, i) + PENDING_DOC
+        if all || get<u64>(place + 8) == SPENT { out[i] = docs_clear(place) }
+    }
+    out
+}
+
+/// Audio thread, after a block.
+fn give_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let made = orng.native.Plugin.doc_made(memory)
+    if made == 0 { return }
+    let unread = docs_send(u + DOCS_OUT, get<u64>(u + TAKEN), made)
+    if unread != 0 { orng.native.Plugin.doc_back(memory, unread) }
+}
+
+/// Main thread. What the sound gave back when it took a document.
+fn drop_spare(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let spare = orng.native.Native.swap_8(u + SPARE, 0, 5)
+    if spare != 0 { orng.native.Plugin.doc_drop(spare) }
+}
+
+/// Main thread, the sound has just been opened and no block runs: it gets the
+/// kept document, whatever rate it was made at.
+fn hand_kept(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_DOC) == 0 { return }
+    // A load on another thread comes wholly before this or wholly after.
+    look(u)
+    let kept = get<u64>(u + KEPT)
+    let doc = if kept != 0 { orng.native.Plugin.doc_hold(kept) } else { 0 }
+    put<u64>(u + TAKEN, get<u64>(u + KEPT_NUMBER))
+    let unread = unhook_loaded(u, true) // a load that no block saw is in the kept document
+    looked(u)
+    for old in unread { if old != 0 { orng.native.Plugin.doc_drop(old) } }
+    drop_spare(u)
+    if doc == 0 { return } // a sound just opened is empty
+    let spare = orng.native.Plugin.doc_use(memory, doc)
+    if spare != 0 { orng.native.Plugin.doc_drop(spare) }
+}
+
+/// Main thread, no block runs and the sound is about to be closed. It may
+/// finish what is unfinished, and wait for a disk to do so.
+fn seal_docs(u: u64, memory: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_DOC) == 0 { return }
+    let last = orng.native.Plugin.doc_seal(memory)
+    look(u)
+    let before = collect_made(u)
+    let other = last
+    if last != 0 && get<u64>(u + TAKEN) >= get<u64>(u + KEPT_NUMBER) {
+        other = get<u64>(u + KEPT)
+        put<u64>(u + KEPT, last)
+    }
+    // What the audio thread left for later, now that it stands still.
+    let left = unhook_loaded(u, false)
+    looked(u)
+    if before != 0 { orng.native.Plugin.doc_drop(before) }
+    if other != 0 { orng.native.Plugin.doc_drop(other) }
+    drop_spare(u)
+    for old in left { if old != 0 { orng.native.Plugin.doc_drop(old) } }
+}
+
+/// The unit goes, and nobody else is here.
+fn forget_docs(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if get<u32>(card(u) + HAS_DOC) == 0 { return }
+    drop_spare(u)
+    let kept = get<u64>(u + KEPT)
+    put<u64>(u + KEPT, 0)
+    if kept != 0 { orng.native.Plugin.doc_drop(kept) }
+    for old in unhook_loaded(u, true) { if old != 0 { orng.native.Plugin.doc_drop(old) } }
+    for i in 0..3u64 {
+        let doc = docs_clear(u + DOCS_OUT + DOC_SLOT*i + SLOT_DOC)
+        if doc != 0 { orng.native.Plugin.doc_drop(doc) }
+    }
+}
+
+/// A load has read and checked everything. Under LOOKING. Gives back up to
+/// two documents to give up.
+fn keep_loaded(u: u64, doc: u64, serial: u64) -> [u64; 2] needs { std.Unsafe, orng.native.Native } {
+    let old = get<u64>(u + KEPT)
+    put<u64>(u + KEPT, doc)
+    put<u64>(u + KEPT_NUMBER, serial)
+    let made = collect_made(u) // of the song before: its serial keeps it out
+    [old, made]
+}
+
+// As many bytes as the stream has, up to n.
+priv fn pull_bytes(stream: u64, to: u64, n: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    let call = orng.native.method(stream, STREAM_READ)
+    let at = 0u64
+    while at < n {
+        let done = 0i32
+        let left = (n - at).to_i32()
+        if orng.native.Native.move_bytes(call, stream, to + at, left, mut done) != OK { break }
+        if done <= 0 || done > left { break }
+        at = at + done.to_u64()
+    }
+    at
+}
+priv fn push_bytes(stream: u64, from: u64, n: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let call = orng.native.method(stream, STREAM_WRITE)
+    let at = 0u64
+    while at < n {
+        let done = 0i32
+        let left = (n - at).to_i32()
+        if orng.native.Native.move_bytes(call, stream, from + at, left, mut done) != OK { return false }
+        if done <= 0 || done > left { return false }
+        at = at + done.to_u64()
+    }
+    true
+}
+priv fn sum_bytes(mut sum: std.hash.Xxh64, mut piece: [u8], from: u64, n: u64) needs { orng.native.Native } {
+    let at = 0u64
+    while at < n {
+        let m = if n - at < piece.len() { n - at } else { piece.len() }
+        let _ = orng.native.Native.read_bytes(mut piece, from + at, m)
+        sum.update(piece[..m])
+        at = at + m
+    }
+}
+
+/// A save, inside the look that copies its controls: the kept document, held
+/// for this save, so that a block or a load meanwhile cannot take it away.
+/// The document or 0, whether it could not be held, and one to give up.
+fn pin_kept(u: u64) -> [u64; 3] needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let old = collect_made(u)
+    let kept = get<u64>(u + KEPT)
+    let doc = if kept != 0 { orng.native.Plugin.doc_hold(kept) } else { 0 }
+    [doc, if kept != 0 && doc == 0 { 1 } else { 0 }, old]
+}
+fn unpin_old(u: u64, pinned: [u64; 3]) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if pinned[2] != 0 { orng.native.Plugin.doc_drop(pinned[2]) }
+    drop_spare(u)
+}
+/// After the controls: the frame with the document that pin_kept held. Ends
+/// the save that stream_docs began. A stream of 0: only that.
+fn save_doc(u: u64, stream: u64, pinned: [u64; 3]) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    defer streamed_docs(u)
+    let doc = pinned[0]
+    let room = if stream != 0 && pinned[1] == 0 { orng.native.Native.calloc(1, DOC_CHUNK) } else { 0 }
+    let whole = room != 0 && write_doc(doc, stream, room)
+    if room != 0 { orng.native.Native.free(room) }
+    if doc != 0 { orng.native.Plugin.doc_drop(doc) }
+    if whole { OK } else { NO }
+}
+priv fn write_doc(doc: u64, stream: u64, room: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let size = if doc != 0 { orng.native.Plugin.doc_size(doc) } else { 0 }
+    put<u32>(room, DOC_TAG)
+    put<u32>(room + 4, DOC_VERSION)
+    put<u64>(room + 8, size)
+    if !push_bytes(stream, room, 16) { return false }
+    let sum = std.hash.Xxh64.new(0)
+    let piece = [0u8; 4096]
+    let at = 0u64
+    while at < size {
+        let want = if size - at < DOC_CHUNK { size - at } else { DOC_CHUNK }
+        if orng.native.Plugin.doc_read(doc, at, room, want) != want { return false }
+        sum_bytes(mut sum, mut piece, room, want)
+        if !push_bytes(stream, room, want) { return false }
+        at = at + want
+    }
+    put<u64>(room, sum.finish())
+    push_bytes(stream, room, 8)
+}
+
+/// What follows the controls in a song: a document, 0 for the empty one, or
+/// none if it does not fit. Nothing has changed then.
+fn load_doc(u: u64, stream: u64) -> Option<u64> needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let room = orng.native.Native.calloc(1, DOC_CHUNK)
+    if room == 0 { return .None }
+    defer orng.native.Native.free(room)
+    stream_docs(u)
+    defer streamed_docs(u)
+    let head = pull_bytes(stream, room, 16)
+    if head == 0 { return .Some(0) } // a song from before there were documents
+    if head != 16 || get<u32>(room) != DOC_TAG || get<u32>(room + 4) != DOC_VERSION { return .None }
+    let size = get<u64>(room + 8)
+    let loader = 0u64
+    if size != 0 {
+        loader = orng.native.Plugin.doc_begin(size)
+        if loader == 0 { return .None }
+    }
+    let sum = std.hash.Xxh64.new(0)
+    let piece = [0u8; 4096]
+    let whole = true
+    let at = 0u64
+    while at < size {
+        let want = if size - at < DOC_CHUNK { size - at } else { DOC_CHUNK }
+        if pull_bytes(stream, room, want) != want || orng.native.Plugin.doc_feed(loader, room, want) == 0 { whole = false; break }
+        sum_bytes(mut sum, mut piece, room, want)
+        at = at + want
+    }
+    if whole && (pull_bytes(stream, room, 8) != 8 || get<u64>(room) != sum.finish()) { whole = false }
+    if size == 0 { return if whole { .Some(0) } else { .None } }
+    let doc = orng.native.Plugin.doc_end(loader, if whole { 1 } else { 0 })
+    if whole && doc != 0 { .Some(doc) } else { .None }
+}
