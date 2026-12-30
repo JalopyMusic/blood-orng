@@ -32,6 +32,7 @@ part listen sh examples/listen.sh ${mode:+"$mode"}
 wait
 part gameinput sh examples/gameinput/check.sh
 part rude sh tests/rude/run.sh "$logs/rude"
+part new python3 -EsB tests/new/run.py
 part native python3 -EsB tests/native/run.py
 if test "$(uname -s)-$(uname -m)" = Linux-x86_64; then
     part cpu python3 -EsB tests/cpu/run.py build/dualgain.vst3 build/listen/glint.vst3 build/listen/stairwell.vst3
