@@ -54,9 +54,9 @@ sh examples/listen.sh --universal
 
 Each VST3 contains both architectures. Copy the entire bundle, including the engine in `Contents/Frameworks`. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the engine first, then the bundle.
 
-A project made with an earlier `new.py` stops with a message about `allow_ffi`. Write `Dep { name: "orng.vst3", allow_ffi: true }` in its `starter/package.blood`.
+A project made with an earlier `new.py` needs one change when it takes over the new `pkg` folder. Write `Dep { name: "orng.vst3", allow_ffi: true }` in its `starter/package.blood`. Without it the build stops with a message about `allow_ffi`.
 
-The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 14.8.7 and 26.6.2. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
+The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
 
 One real-time limitation remains. On both architectures, the first call to Blood on a fresh audio thread allocated 1,712 bytes for thread-local storage. We measured no heap calls in the next 10,000 blocks at 64 or 128 frames. A DAW can change threads.
 

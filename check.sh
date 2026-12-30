@@ -45,7 +45,7 @@ for result in "$logs"/*.result; do
     if test "$(cat "$result")" != ok; then bad=1; tail -n 5 "$logs/$name.log"; fi
 done
 grep 'percent Blood' "$logs/native.log" || true
-echo "Intel Mac: NOT TESTED on this machine."
+if test -n "$mode"; then echo "Intel Mac: NOT TESTED on this machine."; fi
 if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
     echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
 fi

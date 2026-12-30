@@ -12,7 +12,7 @@ No dates here. A line moves up when it works on a real machine.
 
 ## Being built
 
-- **Older Macs.** Both Mac slices target macOS 13. The oldest system tested is 14.8.7 on Apple silicon. Testing on 13 and removing a first-call allocation on new audio threads remain open.
+- **Older Macs.** Both Mac slices target macOS 13. The oldest systems tested are 13.7.4 on Apple silicon, in a virtual Mac, and 26.6.2 on Intel. An older system on an Intel Mac and removing a first-call allocation on new audio threads remain open.
 
 - **Windows.** Not supported yet. You cannot build a Windows plug-in from this repository today. It goes on the list above when one builds and reopens in a DAW on a real Windows PC.
 - **Logic.** Logic loads Audio Units and ORNG makes VST3, so nothing you build here opens in Logic yet. We are building the Audio Unit side.
