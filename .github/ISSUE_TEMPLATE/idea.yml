@@ -1,5 +1,5 @@
 name: A question or an idea
-description: Ask how to do something, or tell us what ORNG should do next.
+description: Ask how to do something, or tell us what ORNG should do next. No patch needed.
 labels: [question]
 body:
   - type: textarea
@@ -9,3 +9,8 @@ body:
       description: The plug-in you have in mind and where you are stuck, or what you would change. Rough is fine.
     validations:
       required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: How would you notice that it is better?
+      description: What you would hear, see or no longer have to do. A number if you have one. Skip this for a question.

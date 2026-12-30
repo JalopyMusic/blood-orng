@@ -33,6 +33,11 @@ When the sound is ready, finish like this:
 
 6. For memory beyond 256 numbers follow `examples/stairwell/main.blood`: allocate in `orng_open`, never in the callback. For a window follow `examples/glint`, with several knobs `examples/duet`. After editing `pkg/vst3/edge` or either example, run the listen and editor checks in [WINDOWS.md](WINDOWS.md#check-a-change) on Windows. On Mac or Linux run `sh examples/listen.sh`. On Mac also run `sh tests/window/run.sh` with an absolute path to a new folder.
 
-7. For a change to this repository read [CONTRIBUTING.md](CONTRIBUTING.md) and run the full checks for your platform in step 3 there. Put its real output in the pull request. Say what you did not run.
+7. If you had to change a file under `pkg/` to get a plug-in right, the kit was wrong and the next person will meet it too. Tell your person in one sentence and offer to give the repair back. If they want that, work in a clone of this repository:
+   - Choose one number that shows the fault. `python3 give.py --new NAME` (`py -3` on Windows) starts a program in `checks/NAME` that prints it. Run it before you repair anything. It must exit 1.
+   - Repair, commit both, and say in the commit message what was wrong and how a person notices it.
+   - `python3 give.py NAME --with "your name and version"` measures without and with the change, runs the full checks for your platform and writes the report. If it stops, it says what to do. Do not weaken the measurement to get past it.
+   - Show your person the whole output. It is public for ever, with the author line of the commit. Send it only after their yes. Without a patch, offer to file [the idea](https://github.com/JalopyMusic/blood-orng/issues/new?template=idea.yml) in their words.
+   - [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
 
 Only run trusted bundles. Offline tests cover no DAW project or visible editor. Report which platforms and hosts you actually checked. Review every public change for contributor credit, notices and unintended personal paths, logs or generated files. Use synthetic inputs in reports.

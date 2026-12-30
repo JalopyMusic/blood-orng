@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit's remarks are advice. A maintainer decides.
+language: en-US
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: false
+  poem: false
+  path_instructions:
+    - path: '**/*.blood'
+      instructions: Blood is a young language. Do not report syntax you do not know. Look for allocation, locks or I/O while a block is processed, and for tests that cannot fail.
+    - path: 'checks/**'
+      instructions: Each program must exit 1 when the thing it measures is wrong. Say so if it can never fail.
+    - path: 'pkg/vst3/edge/**'
+      instructions: Called by a DAW from several threads. Look for lifetime, bounds and reference counts.

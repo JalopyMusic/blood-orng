@@ -39,6 +39,7 @@ part new python3 -EsB tests/new/run.py
 part life sh tests/life/run.sh "$logs/life"
 part native python3 -EsB tests/native/run.py
 part callbacks python3 -EsB tests/native/callbacks.py
+part give python3 -EsB tests/give/run.py
 if test "$(uname -s)-$(uname -m)" = Linux-x86_64; then
     part cpu python3 -EsB tests/cpu/run.py build/dualgain.vst3 build/listen/glint.vst3 build/listen/stairwell.vst3
 fi
@@ -65,4 +66,5 @@ if test -f "$logs/mac.result" && test "$(cat "$logs/mac.result")" = ok; then
     echo "Copy $logs/transfer to an Intel Mac and run sh run.sh inside it."
 fi
 if ! test -e "$logs/sounds.result"; then echo "sounds: not run, it needs one download. python3 sounds/run.py"; fi
+if test "$bad" -eq 0 && test -e .git && test -z "${ORNG_GIVE:-}"; then echo 'Repaired something others would meet too? python3 give.py --help'; fi
 exit "$bad"

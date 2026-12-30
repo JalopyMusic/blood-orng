@@ -4,10 +4,25 @@ You need Git and [Blood 0.0.28](README.md#build-and-reopen-the-vst3-on-apple-sil
 
 1. Fork the repository, clone your fork and make a branch.
 2. Make one change. Small is good. A typo, a missing install step or a host you tried all count.
-3. On Windows run `.\build.cmd --check` and, for editor changes, the [Windows window test](WINDOWS.md#check-a-change). On Mac or Linux run `sh check.sh` with Python 3.9 or later available as `python3`. It takes one to five minutes, longer on a Mac because it builds for both processors. It needs no network and opens no audio device. For anything in `pkg/vst3/edge` on a Mac, run `sh check.sh --window`. New code is Blood. If something needs C, the check asks for the reason in [reasons.txt](tests/native/reasons.txt).
-4. Open a pull request. Say what you saw before and what you see now, with your system and host.
+3. Pick **one number that should change**: a level in dB, an error in cents, a count, a time. `python3 give.py --new hiss` starts a small program in `checks/hiss` that prints it. See it say no before you repair anything. Nothing wrong, but nothing would notice if it broke? Then plant a fault and show that your program notices: `python3 give.py --help`.
+4. Commit the repair and the program. In the message, say what was wrong and how a person notices it.
+5. Run `python3 give.py hiss`. It measures without and with your change, runs the full checks (`sh check.sh`, or `.\build.cmd --check` on Windows), looks for private paths and addresses and writes the report. It takes one to five minutes, needs Python 3.9 or later and the network only to find your starting point, and **sends nothing**. Read it, then open the pull request with the three commands it prints.
 
-GitHub runs the same checks on a Mac, Linux and Windows after we have looked at your change and let them start. Send your own output all the same. We read it, then run the checks again on our side before anything is merged.
+A change of text only needs `python3 give.py --words`. For anything in `pkg/vst3/edge` also run `sh check.sh --window` on a Mac or the [window test](WINDOWS.md#check-a-change) on Windows. GitHub runs the same checks on a Mac, Linux and Windows after we have looked at your change and let them start.
+
+## No patch, only an idea
+
+Good. [Tell us](https://github.com/JalopyMusic/blood-orng/issues/new?template=idea.yml) what you are making and what is in the way. We answer with a design, a no with the reason, or our own patch with your name on it.
+
+## You and your agent
+
+Changes made with a coding agent are as welcome as those made by hand. Most of ORNG is made that way. Three things we ask, because a patch is quick to make and slow to check:
+
+- **A person wants it.** You have read the report and can say in your own words what was wrong.
+- **One change, one number.** Up to three open pull requests at a time.
+- **Say what you did not check.** That costs you nothing with us. A claim that turns out untrue does.
+
+Whoever sends it, we first describe the fault ourselves and write our own measurement. Then we run yours and ours, without and with the change, and answer with both numbers.
 
 ## What to expect from us
 
@@ -15,7 +30,7 @@ We answer every issue and pull request. The answer says what we ran and what we 
 
 For a pull request the answer is a yes, a no with the reason, or the exact change that would make it a yes.
 
-Your commit keeps your name as its author. If we have to finish your change ourselves, you stay on it as co-author.
+Your commit keeps your name as its author, and the release note says in your words what got better. If we have to finish your change ourselves, you stay on it as co-author.
 
 ## Where to start
 
@@ -31,7 +46,7 @@ Open an issue first and describe the plug-in you are trying to make. [ROADMAP.md
 
 ## The code
 
-- New code is Blood. Shell and Python are for tools. C is for tests, and for what Blood cannot do yet. Give the reason in tests/native/reasons.txt.
+- New code is Blood. Shell and Python are for tools. C is for tests, and for what Blood cannot do yet. Give the reason in [reasons.txt](tests/native/reasons.txt), `check.sh` asks for it.
 - Nothing may allocate, lock or do I/O while a block is processed.
 - A fix comes with a test that fails without it.
 - Send only work you may give away. Do not copy from GPL code or from an SDK with other terms. Name a paper or measurement if your code rests on one.

@@ -323,6 +323,7 @@ def checks(stage):
     run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3",
         OUT / "listen/glint.vst3", OUT / "listen/stairwell.vst3")
     run(sys.executable, "-I", "tests/new/run.py")
+    run(sys.executable, "-I", "tests/give/run.py")
     game = stage / "game.exe"
     build(stage, "gameinput.main", game)
     run(sys.executable, "-I", "examples/gameinput/check.py", game)
