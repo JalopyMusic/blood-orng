@@ -4,7 +4,7 @@ name: check
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, next]  # A candidate waits on next. The same commit goes to main when all four machines are green.
 permissions:
   contents: read
 concurrency:
