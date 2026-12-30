@@ -8,7 +8,8 @@ root = pathlib.Path(__file__).resolve().parents[2]
 late = {"ignore_cleanup_errors": True} if sys.platform == "win32" else {}
 room = tempfile.TemporaryDirectory(prefix="orng-new-", **late)
 folder = pathlib.Path(room.name).resolve()
-build = ["cmd.exe", "/c", "build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
+# With .\, because windows.py keeps Windows from finding programs in the current folder by name alone.
+build = ["cmd.exe", "/c", ".\\build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
 # The sound test in a new project belongs to the gain effect. The echo brings other sound.
 for name, more, test in (("plain", [], ["--test"]), ("echo", ["--from", "stairwell"], [])):
     project = folder / name
