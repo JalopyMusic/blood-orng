@@ -10,7 +10,10 @@ export logs out
 cat > "$logs/one.sh" <<'ONE'
 name=$1
 set --
-if test "$name" = host; then set -- plan 48000 128 1000 64; fi
+case $name in
+    host) set -- plan 48000 128 1000 64 ;;
+    midiplay) set -- "$logs/midiplay.mid" ;;
+esac
 if blood build "$name.main" --release --offline --frozen --db "$out/checks-db/$name" -o "$logs/$name" >"$logs/$name.log" 2>&1 &&
     "$logs/$name" "$@" >>"$logs/$name.log" 2>&1; then
     # A planted fault: one note ends a frame late. The program must notice.

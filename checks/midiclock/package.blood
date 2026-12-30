@@ -1,0 +1,5 @@
+Package {
+    name: "midiclock"
+    entry: "midiclock.main"
+    deps: [Dep { name: "orng.midi" }]
+}

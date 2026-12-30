@@ -1,0 +1,28 @@
+namespace midilearn
+
+// Learn a reversed fader for the selected drawbar. Reopen a show with the
+// physical fader in the wrong place. Wait until it crosses the saved value.
+pub fn main() -> u8 {
+    let focus = orng.midi.Focus { source: 11, generation: 3, target: 52 }
+    let cc = orng.midi.Message { status: 0xb4, a: 7, b: 120 }
+    let learnt = orng.midi.learn_cc(focus, 0, .Pickup, cc) ?? return 1
+    let reversed = orng.midi.Binding { low: 10000, high: 2000, ..learnt }
+    let bytes = orng.midi.save_binding(reversed) ?? return 2
+    let saved = orng.midi.load_binding(bytes) ?? return 3
+    if saved != reversed { return 4 }
+    let knob = orng.midi.mapping(saved, 4) ?? return 5
+    if orng.midi.move_cc(mut knob, focus, 0, cc, 6000) != .Skip { return 6 }
+    let here = orng.midi.Focus { generation: 4, ..focus }
+    if orng.midi.move_cc(mut knob, here, 0, cc, 6000) != .Waiting { return 7 }
+    let near = orng.midi.Message { b: 65, ..cc }
+    if orng.midi.move_cc(mut knob, here, 0, near, 6000) != .Waiting { return 8 }
+    let center = orng.midi.Message { b: 64, ..cc }
+    if orng.midi.move_cc(mut knob, here, 0, center, 6000) != .Set(6000) { return 9 }
+    let zero = orng.midi.Message { b: 0, ..cc }
+    if orng.midi.move_cc(mut knob, here, 0, zero, 6000) != .Set(10000) { return 10 }
+    // The host changed this drawbar. Do not jump when the player touches it.
+    if orng.midi.move_cc(mut knob, here, 0, cc, 9000) != .Waiting { return 11 }
+    bytes[11] = bytes[11] ^ 1
+    if orng.midi.load_binding(bytes) is .Some(_) { return 12 }
+    0
+}

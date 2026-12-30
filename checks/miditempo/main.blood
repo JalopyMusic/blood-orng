@@ -1,0 +1,34 @@
+namespace miditempo
+
+// Timestamp jitter and a brief USB stall, followed by eight clocks in a
+// batch. Every received pulse still advances the transport exactly once.
+pub fn main() -> u8 {
+    let speed = orng.midi.tracker(500000) ?? return 1
+    let transport = orng.midi.follower()
+    if orng.midi.follow(mut transport, orng.midi.Message { status: 0xfa }) != .Start { return 2 }
+    let last = 0u64
+    for i in 0..384 {
+        let j = if i >= 160 && i < 168 { 168u64 } else { i }
+        let delay = (j * 7919) % 12001
+        let at = 1000000 + j * 625000 / 24 + delay
+        let m = orng.midi.Message { status: 0xf8, tick: at }
+        if orng.midi.follow(mut transport, m) != .BeatClock(i) { return 3 }
+        let state = orng.midi.track_clock(mut speed, m)
+        if i >= 96 {
+            if state != .Measured { return 4 }
+            let rate = orng.midi.estimate(speed) ?? return 5
+            if rate.milli_bpm < 95000 || rate.milli_bpm > 97000 { return 6 }
+        }
+        last = at
+    }
+    if orng.midi.stalled(mut speed, last + 499999) { return 7 }
+    if !orng.midi.stalled(mut speed, last + 500000) { return 8 }
+    if orng.midi.estimate(speed) is .Some(_) { return 9 }
+    for i in 0..49 {
+        let m = orng.midi.Message { status: 0xf8, tick: last + 501000 + i * 500000 / 24 }
+        let _ = orng.midi.track_clock(mut speed, m)
+    }
+    let next = orng.midi.estimate(speed) ?? return 10
+    if next.milli_bpm != 120000 { return 11 }
+    0
+}

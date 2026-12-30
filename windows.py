@@ -201,7 +201,8 @@ def checks(stage):
     def check(path):
         exe = stage / (path.name + ".exe")
         build(stage, path.name + ".main", exe, "--release")
-        run(exe, *(["plan", "48000", "128", "1000", "64"] if path.name == "host" else []))
+        words = {"host": ["plan", "48000", "128", "1000", "64"], "midiplay": [stage / "midiplay.mid"]}
+        run(exe, *words.get(path.name, []))
         if path.name == "fmcarry" and not subprocess.run([exe, "late"]).returncode:
             sys.exit("fmcarry missed a late note.")
     programs = sorted(path for path in (ROOT / "checks").iterdir() if path.is_dir())

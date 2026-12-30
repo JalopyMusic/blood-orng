@@ -1,0 +1,22 @@
+namespace midiname
+
+// UTF-8 characters may straddle two MIDI packets. Reassemble the whole
+// keyboard label before showing it. An instance ID has tighter limits.
+pub fn main() -> u8 {
+    let title = "Rack keys 01 🎹 + pédale"
+    let text = std.bytes.of_str(title)
+    let packets = orng.midi.label_packets(.EndpointName, text) ?? return 1
+    if packets.len() != 2 || packets[0].words[3] != 0x303120f0 { return 2 }
+    if packets[1].words[0] != 0xfc039f8e { return 3 }
+    let reader = orng.midi.label_reader(.EndpointName) ?? return 4
+    if orng.midi.read_label(mut reader, packets[0]) != .More { return 5 }
+    let other = orng.midi.label_packets(.BlockName(2), text) ?? return 6
+    if orng.midi.read_label(mut reader, other[0]) != .Other { return 7 }
+    if orng.midi.read_label(mut reader, packets[1]) is .Ready(decoded) {
+        if decoded != title { return 8 }
+    } else { return 9 }
+    if orng.midi.label_packets(.Instance, text) is .Some(_) { return 10 }
+    let serial = orng.midi.label_packets(.Instance, std.bytes.of_str("RK-019")) ?? return 11
+    if serial.len() != 1 || serial[0].words != [0xf004524bu32, 0x2d303139, 0, 0] { return 12 }
+    0
+}

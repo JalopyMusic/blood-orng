@@ -1,0 +1,24 @@
+namespace mididump
+
+// Two editors dump data on one UMP group, interleaved by a router.
+pub fn main() -> u8 {
+    let a = [0u8, 125, 0, 3, 0x80, 0xff, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    let b = [0u8, 125, 0, 7]
+    let alpha = orng.midi.Flow { group: 5, stream: .Some(41) }
+    let beta = orng.midi.Flow { group: 5, stream: .Some(42) }
+    let first = orng.midi.fragment(alpha, a, 0) ?? return 1
+    let other = orng.midi.fragment(beta, b, 0) ?? return 2
+    let last = orng.midi.fragment(alpha, a, 13) ?? return 3
+    if first.words[0] != 0x551e2900 || last.words[0] != 0x5533290d { return 4 }
+    let lane = orng.midi.assembler(alpha) ?? return 5
+    let bytes = [0u8; 15]
+    if orng.midi.assemble(mut lane, first, mut bytes) != .More { return 6 }
+    if orng.midi.assemble(mut lane, other, mut bytes) != .Unrelated { return 7 }
+    let second = orng.midi.assembler(beta) ?? return 11
+    let bbytes = [0u8; 4]
+    if orng.midi.assemble(mut second, other, mut bbytes) != .Complete(4) || bbytes != b { return 12 }
+    if orng.midi.assemble(mut lane, last, mut bytes) != .Complete(15) { return 8 }
+    if bytes != a { return 9 }
+    if orng.midi.assemble(mut lane, last, mut bytes) != .Sequence { return 10 }
+    0
+}

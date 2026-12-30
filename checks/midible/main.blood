@@ -1,0 +1,65 @@
+namespace midible
+
+// Synthetic BLE characteristic payloads. No radio access or device pairing.
+// The first packet crosses both timestamp boundaries. MIDI clocks can sit
+// between running-status messages, but each new packet needs a full status.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let radio = orng.midi.ble_reader(44, 20) ?? return 1
+        let keys = [
+            orng.midi.Message { status: 0x92, a: 44, b: 100, tick: 8190 },
+            orng.midi.Message { status: 0x92, a: 45, b: 90, tick: 8190 },
+            orng.midi.Message { status: 0xf8, tick: 8191 },
+            orng.midi.Message { status: 0x92, a: 44, b: 0, tick: 8193 }
+        ]
+        let wire = [0u8; 20]
+        let bytes = [orng.midi.Stamped {}; 40]
+        let encoded = orng.midi.pack_ble(keys, mut wire)?
+        let expected = [0xbfu8, 0xfe, 0x92, 44, 100, 45, 90, 0xff, 0xf8, 0x81, 44, 0]
+        if encoded.messages != 4 || std.bytes.cmp(wire[..encoded.size], expected) != .Equal { return 2 }
+        let n = orng.midi.receive_ble(mut radio, 44, 100, expected, mut bytes)?
+        if n != 10 { return 3 }
+        let p = orng.midi.parser()
+        let dump = [0u8; 20]
+        let count = 0u64
+        for i in 0..n {
+            let s = orng.midi.feed(mut p, bytes[i].byte, bytes[i].ms, mut dump)
+            if s.fault != .Clean { return 4 }
+            if s.message is .Some(m) {
+                if count == 4 || m != keys[count] { return 5 }
+                count += 1
+            }
+        }
+        if count != 4 { return 6 }
+        let n2 = orng.midi.receive_ble(mut radio, 44, 16486, [0x80, 0x83, 0x82, 45, 51], mut bytes)?
+        if n2 != 3 || bytes[0].ms != 24579 || bytes[2].byte != 51 { return 7 }
+        for i in 0..n2 {
+            let s = orng.midi.feed(mut p, bytes[i].byte, bytes[i].ms, mut dump)
+            if s.fault != .Clean { return 11 }
+        }
+        let n3 = orng.midi.receive_ble(mut radio, 44, 16490, [0x80, 0x87, 0xf0, 125, 2], mut bytes)?
+        if n3 != 3 || bytes[0].byte != 0xf0 { return 8 }
+        for i in 0..n3 {
+            let s = orng.midi.feed(mut p, bytes[i].byte, bytes[i].ms, mut dump)
+            if s.fault != .Clean || s.message is .Some(_) { return 12 }
+        }
+        let n4 = orng.midi.receive_ble(mut radio, 44, 16492, [0x80, 3, 0x88, 0xf8, 4, 0x89, 0xf7], mut bytes)?
+        if n4 != 4 || bytes[1].byte != 0xf8 || bytes[3].byte != 0xf7 || bytes[3].ms != 24585 { return 9 }
+        let expected_crc = std.hash.crc32c([125u8, 2, 3, 4])
+        let ready = false
+        for i in 0..n4 {
+            let s = orng.midi.feed(mut p, bytes[i].byte, bytes[i].ms, mut dump)
+            if s.fault != .Clean { return 13 }
+            if s.message is .Some(m) {
+                if m.status == 0xf8 { continue }
+                if m.status != 0xf0 || !orng.midi.verified_dump(dump, m.size, 4, expected_crc) { return 14 }
+                ready = true
+            }
+        }
+        if !ready { return 15 }
+        0
+    } catch { _ => {
+        std.sys.Stdio.eprintln("Bluetooth MIDI packet or timestamp rejected")
+        10
+    } }
+}

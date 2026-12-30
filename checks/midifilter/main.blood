@@ -1,0 +1,49 @@
+namespace midifilter
+
+// Offline cable trace. Allocate only in this example. Validate each full
+// write before appending. These outputs never forward exclusive transfers.
+priv fn route(f: orng.midi.Filter, wire: [u8]) -> Option<Vec<u8>> {
+    let parser = orng.midi.parser()
+    let scratch = [0u8; 1]
+    let buf = [0u8; 3]
+    let running = 0u8
+    let trace = Vec.new<u8>()
+    for i in 0..wire.len() {
+        let s = orng.midi.feed(mut parser, wire[i], i, mut scratch)
+        if s.fault == .Oversize { continue }
+        if s.fault != .Clean { return .None }
+        if s.message is .Some(m) {
+            if !orng.midi.pass(f, 1, m) { continue }
+            let n = orng.midi.encode(m, mut running, mut buf)
+            if n == 0 { return .None }
+            trace.push_bytes(buf[..n])
+        }
+    }
+    .Some(trace)
+}
+
+// Local keys go to the organ. A second cable starts and stops an external
+// transport without passing its clock, changing patches or moving the song.
+pub fn main() -> u8 {
+    let keys = orng.midi.Filter { groups: 2, channels: 1, notes: true, pedals: true, modes: true }
+    let commands = orng.midi.Filter { start: true, resume: true, stop: true }
+    let wire = [0xb0u8, 0, 7, 32, 5, 0xc0, 4, 0xfa, 0x90, 42, 0xf8, 99,
+                0xf8, 42, 0, 0xb0, 64, 127, 64, 0, 0xf2, 25, 0, 0xfc, 0xfb, 0xfc,
+                0xfb, 0xfc, 0xfb, 0xfa, 0x90, 60, 90, 61, 90, 62, 90, 63, 90,
+                0xf0, 125, 1, 2, 0xf7, 0x90, 60, 0, 61, 0, 62, 0, 63, 0,
+                0xb0, 123, 0, 121, 0, 120, 0, 0xfc]
+    let local = route(keys, wire) ?? return 1
+    let remote = route(commands, wire) ?? return 1
+    let expected = [0x90u8, 42, 99, 42, 0, 0xb0, 64, 127, 64, 0, 0x90,
+                    60, 90, 61, 90, 62, 90, 63, 90, 60, 0, 61, 0, 62, 0, 63, 0,
+                    0xb0, 123, 0, 121, 0, 120, 0]
+    if std.bytes.cmp(local, expected) != .Equal { return 2 }
+    if std.bytes.cmp(remote, [0xfa, 0xfc, 0xfb, 0xfc, 0xfb, 0xfc, 0xfb, 0xfa, 0xfc]) != .Equal { return 3 }
+    let cc = orng.midi.Filter { controllers: true, programs: true }
+    let bank = orng.midi.program2(1, 0, 44, .Some(128)) ?? return 4
+    if orng.midi.pass_ump(cc, bank) { return 5 }
+    if !orng.midi.pass_ump(orng.midi.Filter { banks: true, ..cc }, bank) { return 6 }
+    if orng.midi.pass_ump(keys, orng.midi.Ump { words: [0x40903c00, 0, 0, 0] }) { return 7 }
+    if !orng.midi.pass_ump(keys, orng.midi.Ump { words: [0x41903c00, 0, 0, 0] }) { return 8 }
+    0
+}

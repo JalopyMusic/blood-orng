@@ -1,0 +1,27 @@
+namespace midistream
+
+// Read the protocol and capabilities before asking a remote stage rack
+// to switch. Request timestamps in one direction only.
+pub fn main() -> u8 {
+    let query = orng.midi.endpoint_query(17) ?? return 1
+    if query.words != [0xf0000101u32, 17, 0, 0] { return 2 }
+    let rack = orng.midi.Endpoint { blocks: 3, fixed: true, midi1: true, midi2: true, receive_jr: true }
+    let info = orng.midi.endpoint_info(rack) ?? return 3
+    if info.words != [0xf0010101u32, 0x83000302, 0, 0] { return 4 }
+    if orng.midi.stream_control(info) != .Info(rack) { return 5 }
+    let current = orng.midi.Protocol { midi: 1 }
+    let want = orng.midi.Protocol { midi: 2, receive_jr: true }
+    let request = orng.midi.stream_request(want) ?? return 6
+    if request.words != [0xf0050202u32, 0, 0, 0] { return 7 }
+    let reply = orng.midi.answer_stream(rack, current, request) ?? return 8
+    if reply.words != [0xf0060202u32, 0, 0, 0] { return 9 }
+    if orng.midi.stream_control(reply) != .Report(want) { return 10 }
+    // Simulate successful delivery after draining pending music. Commit
+    // exactly the delivered configuration before servicing another request.
+    if orng.midi.stream_control(reply) is .Report(sent) { current = sent }
+    let denied = orng.midi.stream_request(orng.midi.Protocol { midi: 2, transmit_jr: true }) ?? return 11
+    let refusal = orng.midi.answer_stream(rack, current, denied) ?? return 12
+    if orng.midi.stream_control(refusal) != .Report(want) { return 13 }
+    if orng.midi.answer_stream(rack, current, reply) is .Some(_) { return 14 }
+    0
+}

@@ -1,0 +1,54 @@
+namespace miditake
+
+// Disconnect ends this recording with two matching unisons still held and
+// a pedal down. Keep their original attack order, attack times and tempo.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let grid = orng.midi.Grid { rate: 48000, division: 960, micros: 625000, start: 90000 }
+        let input = [
+            orng.midi.Message { status: 0xfa, tick: 90000 },
+            orng.midi.Message { status: 0xb4, a: 64, b: 127, tick: 90000 },
+            orng.midi.Message { status: 0xf8, tick: 90000 },
+            orng.midi.Message { status: 0x94, a: 64, b: 85, tick: 90016 },
+            orng.midi.Message { status: 0x94, a: 64, b: 42, tick: 120000 },
+            orng.midi.Message { status: 0xfe, tick: 125000 }
+        ]
+        let file = orng.midi.take(grid, input, 150000)?
+        if file.ignored != 3 || file.releases != 2 || file.pedals != 1 { return 1 }
+        let plan = orng.midi.schedule(file.bytes, grid.rate, .None, 50)?
+        if plan.len() != 8 || plan[2].frame != 31 || plan[3].frame != 30000 { return 2 }
+        if plan[2].event.b != 85 || plan[3].event.b != 42 { return 3 }
+        if plan[7].frame != 60000 || plan[7].event.tick != 1920 { return 4 }
+        let keys = orng.midi.keys()
+        if !orng.midi.connect(mut keys, 1) { return 5 }
+        for i in 1..7 {
+            let e = plan[i].event
+            let a = orng.midi.play(mut keys, 1, orng.midi.Message { status: e.status, a: e.a, b: e.b })
+            if a == .Stale || a == .Overflow || a == .Invalid { return 6 }
+        }
+        if orng.midi.sounding(keys) != 0 { return 7 }
+        0
+    } catch { _ => {
+        std.sys.Stdio.eprintln("Cannot record or schedule the timed take")
+        8
+    } }
+}
+
+test "keep an archive of a take too dense for local replay" {
+    let grid = orng.midi.Grid { rate: 48000, division: 480, micros: 500000 }
+    let notes: Vec<orng.midi.Message> = []
+    notes.push(orng.midi.Message { status: 0xb0, a: 64, b: 127 })
+    for i in 0..129 {
+        notes.push(orng.midi.Message { status: 0x90, a: 60, b: 80, tick: 100 * i })
+        notes.push(orng.midi.Message { status: 0x80, a: 60, b: 15, tick: 100 * i + 50 })
+    }
+    let refused = try {
+        let _ = orng.midi.take(grid, notes, 13000)?
+        false
+    } catch { e => e == .Overflow }
+    assert refused
+    let saved = orng.midi.archive_take(grid, notes, 13000)?
+    assert saved.excess == .Some(12800)
+    assert saved.pedals == 1 && saved.releases == 0
+    assert orng.midi.schedule(saved.bytes, 48000, .None, 262)?.len() == 262
+}

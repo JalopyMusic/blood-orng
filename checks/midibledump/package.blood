@@ -1,0 +1,5 @@
+Package {
+    name: "midibledump"
+    entry: "midibledump.main"
+    deps: [Dep { name: "orng.midi" }]
+}

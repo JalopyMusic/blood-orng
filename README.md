@@ -173,7 +173,7 @@ Export `orng_tail` as well if the sound rings on after the input ends.
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
 
-Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 41 short programs that use them, one line about each.
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 70 short programs that use them, one line about each.
 
 ### Use one library in your own Blood program
 

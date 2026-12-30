@@ -1,0 +1,69 @@
+namespace midisend
+
+fn play(mut rig: orng.midi.Rig, batch: orng.midi.Batch) -> bool {
+    for i in 0..batch.count {
+        match orng.midi.perform(mut rig, batch.events[i]) {
+            .Applied | .Begin(_) | .Lift(_) => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+// Two independent fingers play the same key. Release the bent finger and
+// reuse its member channel. Late pressure must never reach the new voice.
+pub fn main() -> u8 {
+    let rig = orng.midi.rig()
+    let instrument = orng.midi.zone_sender(32, orng.midi.Zones { upper: 2 }) ?? return 1
+    let setup = orng.midi.zone_setup(mut instrument, 1) ?? return 27
+    for i in 0..setup.count {
+        if orng.midi.perform(mut rig, setup.events[i]) != .Applied { return 2 }
+    }
+    if orng.midi.zones(rig).upper != 2 { return 3 }
+    let initial = orng.midi.FingerAxes { bend: 4096, slide: 37 }
+    let a = orng.midi.strike_finger(mut instrument, 32, 15, 60, 80, initial, 1) ?? return 4
+    if !play(mut rig, a.batch) { return 5 }
+    let b = orng.midi.strike_finger(mut instrument, 32, 15, 60, 100, orng.midi.FingerAxes {}, 1) ?? return 6
+    if !play(mut rig, b.batch) { return 7 }
+    if orng.midi.strike_finger(mut instrument, 32, 15, 61, 100, initial, 2) is .Some(_) { return 8 }
+    let x = orng.midi.expression(rig, 1) ?? return 9
+    let y = orng.midi.expression(rig, 2) ?? return 10
+    if x.semitones != -24.0 || x.slide != 37 || y.semitones != 0.0 || y.slide != 64 { return 11 }
+    let off = orng.midi.lift_finger(mut instrument, a.finger, 11, 3) ?? return 12
+    if !play(mut rig, off) { return 13 }
+    let end = orng.midi.finished(mut rig) ?? return 14
+    if end.id != 1 || end.velocity != 11 { return 15 }
+    let c = orng.midi.strike_finger(mut instrument, 32, 15, 72, 111, orng.midi.FingerAxes {}, 4) ?? return 16
+    if !play(mut rig, c.batch) { return 17 }
+    if orng.midi.shape(mut instrument, a.finger, initial, 5) is .Some(_) { return 18 }
+    if orng.midi.lift_finger(mut instrument, a.finger, 0, 5) is .Some(_) { return 19 }
+    let moved = orng.midi.shape(mut instrument, c.finger, orng.midi.FingerAxes { pressure: 91 }, 5) ?? return 20
+    if !play(mut rig, moved) { return 21 }
+    let next = orng.midi.expression(rig, 3) ?? return 22
+    if next.pressure != 91 || next.semitones != 0.0 || next.slide != 64 { return 23 }
+    for finger in [b.finger, c.finger] {
+        let stop = orng.midi.lift_finger(mut instrument, finger, 0, 6) ?? return 24
+        if !play(mut rig, stop) { return 25 }
+        if orng.midi.finished(mut rig) is .None { return 26 }
+    }
+    0
+}
+
+test "a delayed finger release follows already scheduled manager traffic" {
+    let s = orng.midi.zone_sender(3, orng.midi.Zones { lower: 1 }) ?? return assert false
+    let o = orng.midi.outbox(11) ?? return assert false
+    assert orng.midi.attach_output(mut o, 11, 8)
+    let setup = orng.midi.zone_setup(mut s, 1) ?? return assert false
+    for i in 0..setup.count { assert orng.midi.enqueue(mut o, 8, setup.events[i]) == .Queued }
+    let a = orng.midi.strike_finger(mut s, 3, 0, 60, 100, orng.midi.FingerAxes {}, 10) ?? return assert false
+    assert orng.midi.enqueue_batch(mut o, 8, a.batch) == .Queued
+    assert orng.midi.enqueue(mut o, 8, orng.midi.Message { status: 0xb0, a: 74, b: 80, tick: 20 }) == .Queued
+    assert orng.midi.queue_lift(mut o, 7, mut s, a.finger, 55, 15) == .Stale
+    assert orng.midi.queue_lift(mut o, 8, mut s, a.finger, 55, 15) == .Queued
+    let last = orng.midi.Message { status: 0 }
+    while orng.midi.delivery(mut o) is .Some(d) {
+        assert !d.panic && orng.midi.sent(mut o, d)
+        last = d.message
+    }
+    assert last == orng.midi.Message { status: 0x81, a: 60, b: 55, tick: 20 }
+}

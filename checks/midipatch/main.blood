@@ -1,0 +1,32 @@
+namespace midipatch
+
+// One source, two channels. A bank number is pending until a program arrives.
+pub fn main() -> u8 {
+    let desk = orng.midi.controllers()
+    let cable = orng.midi.parser()
+    let x = [0u8; 1]
+    let bytes = [0xb0u8, 0, 3, 0xb1, 0, 4, 32, 5, 0xc1, 10, 0xb0, 32, 6, 0xc0, 2, 8]
+    let changes = 0u64
+    for i in 0..bytes.len() {
+        let s = orng.midi.feed(mut cable, bytes[i], i, mut x)
+        if s.fault != .Clean { return 1 }
+        if s.message is .Some(m) {
+            if orng.midi.control(mut desk, m) is .Patch(p) {
+                if p.channel == 1 && (p.bank != 517 || p.program != 10 || i != 9) { return 2 }
+                if p.channel == 0 && (p.bank != 390 || i < 14) { return 3 }
+                changes += 1
+            }
+        }
+    }
+    if changes != 3 { return 4 }
+    let out = [0u8; 8]
+    let running = 0xb0u8
+    if orng.midi.patch_bytes(0, 390, 8, mut running, mut out) != 8 { return 5 }
+    if out != [0xb0u8, 0, 3, 0xb0, 32, 6, 0xc0, 8] { return 6 }
+    let volume = orng.midi.Message { status: 0xb0, a: 7, b: 100 }
+    if orng.midi.encode(volume, mut running, mut out) != 3 || out[0] != 0xb0 { return 8 }
+    if orng.midi.current_patch(desk, 0) is .Some(p) {
+        if p.program == 8 && p.bank == 390 { return 0 }
+    }
+    7
+}

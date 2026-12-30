@@ -1,0 +1,5 @@
+Package {
+    name: "midilayers"
+    entry: "midilayers.main"
+    deps: [Dep { name: "orng.midi" }]
+}

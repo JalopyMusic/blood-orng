@@ -1,0 +1,5 @@
+Package {
+    name: "midifind"
+    entry: "midifind.main"
+    deps: [Dep { name: "orng.midi" }]
+}

@@ -1,0 +1,55 @@
+namespace midichase
+
+// A performer jumps into a held phrase. Restore a fresh muted instrument
+// with the active bank, the pending bank and only notes still sounding.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let w = orng.midi.smf(0, 480)?
+        orng.midi.begin_track(mut w)?
+        for m in [
+            orng.midi.Message { status: 0xb0, a: 0, b: 3 },
+            orng.midi.Message { status: 0xb0, a: 32, b: 7 },
+            orng.midi.Message { status: 0xc0, a: 9 },
+            orng.midi.Message { status: 0x90, a: 60, b: 99, tick: 12 },
+            orng.midi.Message { status: 0x90, a: 60, b: 0, tick: 18 },
+            orng.midi.Message { status: 0x90, a: 60, b: 70, tick: 24 },
+            orng.midi.Message { status: 0xb0, a: 64, b: 127, tick: 36 },
+            orng.midi.Message { status: 0x80, a: 60, b: 19, tick: 48 },
+            orng.midi.Message { status: 0xb0, a: 0, b: 11, tick: 60 },
+            orng.midi.Message { status: 0xb0, a: 64, b: 0, tick: 480 }
+        ] {
+            if m.tick == 480 { orng.midi.meta(mut w, 480, 6, b"Jump")? }
+            orng.midi.record(mut w, m)?
+        }
+        orng.midi.end_track(mut w, 960)?
+        let data = orng.midi.finish_file(move w)?
+        let plan = orng.midi.schedule(data, 48000, .None, 20)?
+        let cue = orng.midi.chase(plan, 24000, .Sounding, 20)?
+        if cue.next != 9 || cue.prime.len() != 7 { return 1 }
+        let fresh = orng.midi.rig()
+        let desk = orng.midi.controllers()
+        for i in 0..cue.prime.len() {
+            let m = cue.prime[i]
+            if m.tick != 24000 || (m.status == 0x90 && m.b != 70) { return 2 }
+            let _ = orng.midi.perform(mut fresh, m)
+            let _ = orng.midi.control(mut desk, m)
+            if orng.midi.finished(mut fresh) is .Some(_) { return 3 }
+        }
+        let patch = orng.midi.current_patch(desk, 0) ?? return 4
+        if patch.bank != 391 || patch.program != 9 || orng.midi.controller(desk, 0, 0) != .Some(11) { return 5 }
+        for i in cue.next..plan.len() {
+            if plan[i].frame != 24000 { break }
+            if orng.midi.channel_message(plan[i]) is .Some(m) {
+                if orng.midi.perform(mut fresh, m) != .Applied { return 10 }
+            } else if plan[i].event.status != 0xff { return 11 }
+        }
+        let stop = orng.midi.finished(mut fresh) ?? return 6
+        if stop.id != 1 || stop.velocity != 19 { return 7 }
+        let silent = orng.midi.chase(plan, 24000, .Controllers, 20)?
+        if silent.prime.len() != 5 { return 8 }
+        0
+    } catch { _ => {
+        std.sys.Stdio.eprintln("MIDI file or seek history rejected")
+        9
+    } }
+}

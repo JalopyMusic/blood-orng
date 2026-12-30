@@ -1,0 +1,52 @@
+namespace midibledump
+
+// Educational SysEx from one BLE characteristic to another. Start just
+// before a wrap and complete across small packets, checking every byte.
+// Run on a reliable ordered connection. On reported loss discard the
+// sender, receiver and byte parser. A transport stall can exceed the
+// clock tolerance, so configure it for worst-case delivery jitter.
+priv fn demonstrate(budget: u64) -> u8 needs { std.sys.Stdio } {
+    try {
+        let data = [0u8; 513]
+        data[0] = 125
+        for i in 1..513 { data[i] = ((i * 31) % 128).to_u8() }
+        let expected = std.hash.crc32c(data)
+        let tx = orng.midi.ble_dump(data) ?? return 1
+        let rx = orng.midi.ble_reader(9, 5) ?? return 2
+        let p = orng.midi.parser()
+        let body = [0u8; 513]
+        let packet = [0u8; 512]
+        let out = [orng.midi.Stamped {}; 1024]
+        let complete = false
+        for i in 0..(data.len() + 2) {
+            let now = 8190 + 15 * i
+            let part = orng.midi.send_dump(mut tx, now, mut packet[..budget])?
+            if part.size == 0 || part.size > budget { return 3 }
+            let n = orng.midi.receive_ble(mut rx, 9, now + 3, packet[..part.size], mut out)?
+            for j in 0..n {
+                let e = orng.midi.feed(mut p, out[j].byte, out[j].ms, mut body)
+                if e.fault != .Clean { return 4 }
+                if e.message is .Some(m) {
+                    if complete || !part.done || m.status != 0xf0 || m.size != 513 || m.tick != now { return 5 }
+                    complete = true
+                }
+            }
+            if part.done {
+                if !complete || !orng.midi.verified_dump(body, 513, data.len(), expected) || std.bytes.cmp(body, data) != .Equal { return 6 }
+                return 0
+            }
+        }
+        7
+    } catch { _ => {
+        std.sys.Stdio.eprintln("BLE SysEx transmission or reception failed")
+        8
+    } }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    for budget in [5u64, 13, 20, 512] {
+        let code = demonstrate(budget)
+        if code != 0 { return code }
+    }
+    0
+}

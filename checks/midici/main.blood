@@ -1,0 +1,37 @@
+namespace midici
+
+// Deterministic educational fixtures. Real peers supply fresh random
+// device IDs for each function block when establishing a connection.
+pub fn main() -> u8 {
+    let id = orng.midi.Identity {
+        maker: [125, 0, 0], family: 131, model: 7, revision: [1, 2, 3, 4]
+    }
+    let stage = orng.midi.Peer { muid: 129, identity: id, maximum: 512 }
+    let keys = orng.midi.Peer { muid: 300, identity: id, maximum: 2048, categories: 12, block: 2 }
+    let query = orng.midi.discover(stage, 45) ?? return 1
+    let expected = [126u8, 127, 13, 112, 2, 1, 1, 0, 0, 127, 127, 127, 127,
+        125, 0, 0, 3, 1, 7, 0, 1, 2, 3, 4, 0, 0, 4, 0, 0, 45]
+    if std.bytes.cmp(query, expected) != .Equal { return 2 }
+    let request = orng.midi.discovery(query) ?? return 3
+    if request.peer != stage || request.reply { return 4 }
+    if orng.midi.answer_discovery(keys, query) is .Reply(payload) {
+        let reply = orng.midi.discovery(payload) ?? return 5
+        if reply.peer != keys || reply.path != 45 || !reply.reply { return 6 }
+        if reply.destination != 129 || reply.format != 2 { return 7 }
+        if !orng.midi.supports(reply.peer, .Profiles) || !orng.midi.supports(reply.peer, .Properties) { return 8 }
+        if orng.midi.supports(reply.peer, .Process) { return 9 }
+        if orng.midi.answer_discovery(stage, payload) != .Ignore { return 10 }
+    } else { return 11 }
+    let future = query
+    future[4] = 16
+    if orng.midi.answer_discovery(keys, future) is .UnsupportedVersion(nak) {
+        if nak[3] != 127 || nak[4] != 2 || nak[13] != 112 || nak[14] != 2 { return 15 }
+    } else { return 16 }
+    // Both ends must replace a collided MUID. An invalidation is never echoed.
+    let collision = orng.midi.Peer { muid: 129, ..keys }
+    if orng.midi.answer_discovery(collision, query) is .Replace(notice) {
+        if orng.midi.invalidation(notice) != .Some(129) { return 12 }
+        if orng.midi.answer_discovery(stage, notice) != .Ignore { return 13 }
+    } else { return 14 }
+    0
+}

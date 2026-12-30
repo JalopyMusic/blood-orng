@@ -1,0 +1,43 @@
+namespace midibridge
+
+// The bank buttons of a keyboard into a MIDI 2 rack, then a DIN backup.
+pub fn main() -> u8 {
+    let bridge = orng.midi.translator(6) ?? return 1
+    let bytes = [0xb3u8, 0, 2, 32, 7, 0xc3, 4, 0x93, 64, 127, 64, 0]
+    let parser = orng.midi.parser()
+    let scratch = [0u8; 8]
+    let packets = 0u64
+    for i in 0..bytes.len() {
+        let step = orng.midi.feed(mut parser, bytes[i], i, mut scratch)
+        if step.message is .Some(m) {
+            match orng.midi.upgrade(mut bridge, m) {
+                .Invalid => return 2
+                .Pair(_, _) => return 16
+                .Buffered => { if i != 2 && i != 4 { return 3 } }
+                .Packet(p) => {
+                    let bank = [0x46c30001u32, 0x04000207, 0, 0]
+                    let attack = [0x46934000u32, 0xffff0000, 0, 0]
+                    let off = [0x46834000u32, 0x80000000, 0, 0]
+                    if packets == 0 && p.words != bank { return 4 }
+                    if packets == 1 && p.words != attack { return 5 }
+                    if packets == 2 && p.words != off { return 6 }
+                    let back = orng.midi.downgrade(6, p, i) ?? return 7
+                    if packets == 0 {
+                        if back.count != 3 || back.events[0] != (orng.midi.Message { status: 0xb3, a: 0, b: 2, tick: 6 }) { return 8 }
+                        if back.events[1] != (orng.midi.Message { status: 0xb3, a: 32, b: 7, tick: 6 }) { return 9 }
+                        if back.events[2] != (orng.midi.Message { status: 0xc3, a: 4, tick: 6 }) { return 10 }
+                    }
+                    packets += 1
+                }
+            }
+        }
+    }
+    if packets != 3 { return 11 }
+    let whisper = orng.midi.note2(6, 3, true, 17, 0, 0, 0) ?? return 12
+    let soft = orng.midi.downgrade(6, whisper, 30) ?? return 13
+    if soft.count != 1 || soft.events[0] != (orng.midi.Message { status: 0x93, a: 17, b: 1, tick: 30 }) { return 14 }
+    if orng.midi.downgrade(7, whisper, 30) is .Some(_) { return 15 }
+    let increment = orng.midi.Ump { words: [0x46b36000, 0, 0, 0] }
+    if orng.midi.downgrade(6, increment, 31) is .Some(_) { return 17 }
+    0
+}

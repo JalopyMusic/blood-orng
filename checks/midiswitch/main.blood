@@ -1,0 +1,31 @@
+namespace midiswitch
+
+// Two hosts switch from MIDI 1 to MIDI 2 with timestamps sent from the
+// keyboard to the rack. Drain old notes before either host changes mode.
+pub fn main() -> u8 {
+    let keys = orng.midi.Endpoint { blocks: 1, fixed: true, midi1: true, midi2: true, transmit_jr: true }
+    let rack = orng.midi.Endpoint { blocks: 1, fixed: true, midi1: true, midi2: true, receive_jr: true }
+    let old = orng.midi.Protocol { midi: 1 }
+    let a = orng.midi.stream_link(19, keys, rack, old) ?? return 1
+    let b = orng.midi.stream_link(73, rack, keys, old) ?? return 2
+    let play = orng.midi.Protocol { midi: 2, transmit_jr: true }
+    let change = orng.midi.ask_stream(mut a, 19, play) ?? return 3
+    if orng.midi.current_stream(a) is .Some(_) { return 4 }
+    let request = orng.midi.change_packet(change)
+    if request.words[0] != 0xf0050202 { return 5 }
+    let answer = orng.midi.reply_stream(mut b, 73, request) ?? return 6
+    if orng.midi.current_stream(b) is .Some(_) { return 7 }
+    if !orng.midi.delivered(mut a, change) { return 8 }
+    if orng.midi.current_stream(a) is .Some(_) { return 9 }
+    if !orng.midi.delivered(mut b, answer) { return 10 }
+    if orng.midi.delivered(mut b, answer) { return 11 }
+    if orng.midi.current_stream(b) != .Some(orng.midi.Protocol { midi: 2, receive_jr: true }) { return 12 }
+    let report = orng.midi.change_packet(answer)
+    if orng.midi.observe_stream(mut a, 18, report) != .Stale { return 13 }
+    if orng.midi.observe_stream(mut a, 19, report) != .Accepted { return 14 }
+    if orng.midi.current_stream(a) != .Some(play) { return 15 }
+    let reset = orng.midi.ask_stream(mut a, 19, old) ?? return 16
+    if !orng.midi.close_stream(mut a, 19) { return 17 }
+    if orng.midi.delivered(mut a, reset) || orng.midi.current_stream(a) is .Some(_) { return 18 }
+    0
+}

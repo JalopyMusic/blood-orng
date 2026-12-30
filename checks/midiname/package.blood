@@ -1,0 +1,5 @@
+Package {
+    name: "midiname"
+    entry: "midiname.main"
+    deps: [Dep { name: "orng.midi" }]
+}

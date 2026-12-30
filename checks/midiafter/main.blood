@@ -1,0 +1,35 @@
+namespace midiafter
+
+// Two fingers can share a note number on a conventional MIDI 1 channel.
+// A0 pressure belongs to the key, D0 pressure belongs to the channel.
+pub fn main() -> u8 {
+    let r = orng.midi.rig()
+    for m in [
+        orng.midi.Message { status: 0x90, a: 60, b: 100 },
+        orng.midi.Message { status: 0x90, a: 61, b: 60 },
+        orng.midi.Message { status: 0x90, a: 60, b: 49 },
+        orng.midi.Message { status: 0x91, a: 60, b: 89 },
+        orng.midi.Message { status: 0xd0, a: 40 },
+        orng.midi.Message { status: 0xa0, a: 60, b: 68 }
+    ] {
+        if orng.midi.perform(mut r, m) == .Invalid { return 1 }
+    }
+    for id in [1u64, 3] {
+        let key = orng.midi.expression(r, id) ?? return 2
+        if key.pressure != 40 || key.key_pressure != .Some(68) { return 3 }
+    }
+    let neighbor = orng.midi.expression(r, 2) ?? return 4
+    if neighbor.pressure != 40 || neighbor.key_pressure is .Some(_) { return 5 }
+    let other = orng.midi.expression(r, 4) ?? return 6
+    if other.pressure != 0 || other.key_pressure is .Some(_) { return 7 }
+    let _ = orng.midi.perform(mut r, orng.midi.Message { status: 0xa0, a: 60, b: 0 })
+    let zero = orng.midi.expression(r, 1) ?? return 8
+    if zero.key_pressure != .Some(0) { return 9 }
+    let _ = orng.midi.perform(mut r, orng.midi.Message { status: 0xb0, a: 121 })
+    let reset = orng.midi.expression(r, 1) ?? return 10
+    if reset.key_pressure is .Some(_) || reset.pressure != 0 { return 11 }
+    orng.midi.silence(mut r)
+    let n = 0u64
+    while orng.midi.finished(mut r) is .Some(_) { n += 1 }
+    if n == 4 { 0 } else { 12 }
+}

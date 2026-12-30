@@ -1,0 +1,38 @@
+namespace midinotes
+
+// The first player is still ringing under sustain when the key is reused.
+// Native velocity zero remains a real attack, even on a silent pickup.
+priv fn send(mut part: orng.midi.Part2, head: u32, value: u32) -> orng.midi.Action {
+    let p = orng.midi.Ump { words: [head, value, 0, 0] }
+    orng.midi.play2(mut part, 8, p)
+}
+
+pub fn main() -> u8 {
+    let part = orng.midi.part2(4, 1, 74, 211) ?? return 1
+    if !orng.midi.connect2(mut part, 8) { return 2 }
+    if send(mut part, 0x44613c00, 0x90000001) != .Applied { return 3 }
+    if send(mut part, 0x44913c03, 0x00007801) != .Begin(1) { return 4 }
+    if send(mut part, 0x44113cd3, 0xfeedbeef) != .Applied { return 5 }
+    if send(mut part, 0x44b14000, 0xffffffff) != .Applied { return 6 }
+    if send(mut part, 0x44813c00, 0x81230000) != .Lift(1) { return 7 }
+    if orng.midi.ended2(mut part) is .Some(_) { return 8 }
+    if send(mut part, 0x44f13c03, 0) != .Applied { return 9 }
+    if send(mut part, 0x44913c00, 0xffff0000) != .Begin(2) { return 10 }
+    if send(mut part, 0x44a13c00, 0x12345678) != .Applied { return 11 }
+    let old = orng.midi.tone2(part, 1) ?? return 12
+    let now = orng.midi.tone2(part, 2) ?? return 13
+    if old.attached || old.bend != 0x90000001 || old.pressure != 0 || old.assignable != .Some(0xfeedbeef) { return 14 }
+    if old.on.value != 0x00007801 || orng.midi.pitch79(old) != 0x7801 { return 15 }
+    if !now.attached || now.bend != 0x80000000 || now.pressure != 0x12345678 || now.assignable is .Some(_) { return 16 }
+    if send(mut part, 0x44b14000, 0) != .Applied { return 17 }
+    let release = orng.midi.ended2(mut part) ?? return 18
+    let off = release.tone.off ?? return 19
+    if release.hard || release.tone.id != 1 || off.value != 0x81230000 { return 20 }
+    let mute = orng.midi.Ump { words: [0x44b17800, 0, 0, 0] }
+    if !orng.midi.cut_tails2(part, 8, mute) || orng.midi.cut_tails2(part, 7, mute) { return 25 }
+    if !orng.midi.disconnect2(mut part, 8) { return 21 }
+    let cut = orng.midi.ended2(mut part) ?? return 22
+    if !cut.hard || cut.tone.id != 2 { return 23 }
+    if !orng.midi.connect2(mut part, 9) || send(mut part, 0x44913c00, 0xffff0000) != .Stale { return 24 }
+    0
+}

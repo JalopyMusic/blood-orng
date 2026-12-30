@@ -1,0 +1,5 @@
+Package {
+    name: "midireplug"
+    entry: "midireplug.main"
+    deps: [Dep { name: "orng.midi" }]
+}

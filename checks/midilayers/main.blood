@@ -1,0 +1,41 @@
+namespace midilayers
+
+// Change a split under sustain, then repeat one physical key softly.
+// The second press must lift nothing. The old layered sound must receive
+// both releases at its own pitch and on its original patches.
+pub fn main() -> u8 {
+    let bass = orng.midi.Layer { target: 101, high: 59, shift: -12 }
+    let keys = orng.midi.Layer { target: 102, low: 60, shift: 12 }
+    let pad = orng.midi.Layer { target: 103, low: 54, high: 65, soft: 64 }
+    let song = orng.midi.layers()
+    if !orng.midi.assign(mut song, [bass, keys, pad]) { return 1 }
+    if !orng.midi.mount(mut song, 8) { return 2 }
+    let on = orng.midi.Message { status: 0x90, a: 58, b: 81, tick: 3 }
+    if orng.midi.strike(mut song, 8, on) != .Begin(1) { return 3 }
+    let hit = orng.midi.voicing(song, 1) ?? return 4
+    if hit.count != 2 || hit.notes[0].target != 101 || hit.notes[0].key != 46 { return 5 }
+    if hit.notes[1].target != 103 || hit.notes[1].key != 58 { return 6 }
+    let down = orng.midi.Message { status: 0xb0, a: 64, b: 127, tick: 4 }
+    if orng.midi.strike(mut song, 8, down) != .Applied { return 7 }
+    let lead = orng.midi.Layer { target: 204, soft: 70, shift: 7 }
+    if !orng.midi.assign(mut song, [lead]) { return 8 }
+    if orng.midi.strike(mut song, 8, orng.midi.Message { b: 45, tick: 5, ..on }) != .Begin(2) { return 9 }
+    let ghost = orng.midi.voicing(song, 2) ?? return 10
+    if ghost.count != 0 { return 11 }
+    let off = orng.midi.Message { status: 0x80, a: 58, b: 17, tick: 6 }
+    if orng.midi.strike(mut song, 8, off) != .Lift(2) { return 12 }
+    if orng.midi.strike(mut song, 8, off) != .Lift(1) { return 13 }
+    if orng.midi.releases(mut song) is .Some(_) { return 14 }
+    if orng.midi.strike(mut song, 8, orng.midi.Message { tick: 7, ..on }) != .Begin(3) { return 15 }
+    if orng.midi.strike(mut song, 8, orng.midi.Message { b: 0, tick: 8, ..down }) != .Applied { return 16 }
+    let end = orng.midi.releases(mut song) ?? return 17
+    if end.ending.id != 1 || end.ending.velocity != 17 || end.assignment != hit { return 18 }
+    if orng.midi.releases(mut song) is .Some(_) { return 19 }
+    let reset = orng.midi.Message { status: 0xff }
+    if orng.midi.layer_cut(song, 7, reset) != 0 || orng.midi.layer_cut(song, 8, reset) != 65535 { return 24 }
+    if !orng.midi.unmount(mut song, 8) { return 20 }
+    let cut = orng.midi.releases(mut song) ?? return 21
+    if !cut.ending.hard || cut.ending.id != 3 || cut.assignment.count != 1 { return 22 }
+    if cut.assignment.notes[0].target != 204 || cut.assignment.notes[0].key != 65 { return 23 }
+    0
+}

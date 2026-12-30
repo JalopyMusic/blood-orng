@@ -1,0 +1,44 @@
+namespace midireplug
+
+// A keyboard is unplugged under damper. A stale callback and stale device
+// inventory arrive after the replacement subscription is active.
+pub fn main() -> u8 {
+    let c = orng.midi.cable(10, 72) ?? return 1
+    let board = orng.midi.Source { id: 72, instance: 1 }
+    let own_port = orng.midi.Source { id: 72, instance: 3, own: true }
+    let inputs = [own_port, board]
+    let before = orng.midi.scan(mut c, 1, inputs)
+    let first = orng.midi.subscription(c) ?? return 2
+    if before != .Open(first) { return 3 }
+    let body = [0u8; 4]
+    let seq = [0xfeu8, 0xb0, 64, 127, 0x90, 60, 100, 60, 0, 0xf0, 125]
+    for i in 0..seq.len() {
+        let event = orng.midi.ingest(mut c, first, seq[i], i, mut body)
+        if i == 6 && event != .Event(orng.midi.Message { status: 0x90, a: 60, b: 100, tick: 6 }, .Begin(1)) { return 4 }
+        if i == 8 && event != .Event(orng.midi.Message { status: 0x90, a: 60, tick: 8 }, .Lift(1)) { return 5 }
+        if orng.midi.drain(mut c) is .Some(_) { return 6 }
+    }
+    let replacement = orng.midi.Source { id: 72, instance: 2 }
+    if orng.midi.scan(mut c, 3, [replacement]) != .Cut(first) { return 7 }
+    if orng.midi.subscription(c) is .Some(_) { return 8 }
+    if orng.midi.scan(mut c, 4, [replacement]) != .Draining { return 9 }
+    let e = orng.midi.drain(mut c) ?? return 10
+    if !e.hard || e.id != 1 || e.key != 60 { return 11 }
+    let ready = orng.midi.scan(mut c, 5, [replacement])
+    let second = orng.midi.subscription(c) ?? return 12
+    if second == first || ready != .Open(second) { return 13 }
+    if orng.midi.scan(mut c, 2, inputs) != .Stale { return 14 }
+    if orng.midi.ingest(mut c, first, 0xf7, 1000000, mut body) != .Stale { return 15 }
+    if orng.midi.ingest(mut c, second, 0xfe, 50, mut body) != .Event(orng.midi.Message { status: 0xfe, tick: 50 }, .Applied) { return 16 }
+    if orng.midi.ingest(mut c, second, 0xff, 51, mut body) != .Event(orng.midi.Message { status: 0xff, tick: 51 }, .Applied) { return 26 }
+    if orng.midi.ingest(mut c, second, 0x90, 59, mut body) != .Waiting { return 17 }
+    if orng.midi.ingest(mut c, second, 60, 60, mut body) != .Waiting { return 18 }
+    if orng.midi.ingest(mut c, second, 98, 61, mut body) != .Event(orng.midi.Message { status: 0x90, a: 60, b: 98, tick: 61 }, .Begin(2)) { return 19 }
+    if orng.midi.expired(mut c, first, 999999) { return 20 }
+    if orng.midi.expired(mut c, second, 300060) || !orng.midi.expired(mut c, second, 300061) { return 21 }
+    let cut = orng.midi.drain(mut c) ?? return 22
+    if !cut.hard || cut.id != 2 { return 23 }
+    if orng.midi.scan(mut c, 6, [board, replacement]) != .Ambiguous { return 24 }
+    if orng.midi.scan(mut c, 7, [own_port]) != .Missing { return 25 }
+    0
+}

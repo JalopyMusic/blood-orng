@@ -1,0 +1,34 @@
+namespace midiclock
+
+// Play a whole bar from a song position, one irregular audio callback at a time.
+pub fn main() -> u8 {
+    let line = orng.midi.clock_line(48000, 120000, 13) ?? return 1
+    let sync = orng.midi.follower()
+    let locate = orng.midi.Message { status: 0xf2, a: 4 }
+    if orng.midi.follow(mut sync, locate) != .Locate(24) { return 2 }
+    if orng.midi.follow(mut sync, orng.midi.Message { status: 0xfb }) != .Continue { return 3 }
+    let start = 0u64
+    let sent = 0u64
+    while start < 96013 {
+        let length = if start == 0 { 13u64 } else { 257u64 }
+        let stop = if start + length > 96013 { 96013u64 } else { start + length }
+        loop {
+            match orng.midi.pulse(mut line, start, stop) {
+                .At(offset) => {
+                    let frame = start + offset
+                    if frame >= stop { return 9 }
+                    if frame != 13 + sent * 1000 { return 4 }
+                    let tick = orng.midi.Message { status: 0xf8, tick: frame }
+                    if orng.midi.follow(mut sync, tick) != .BeatClock(24 + sent) { return 5 }
+                    sent += 1
+                }
+                .Later => break
+                _ => return 6
+            }
+        }
+        start = stop
+    }
+    if sent != 96 { return 7 }
+    if orng.midi.follow(mut sync, orng.midi.Message { status: 0xfc, tick: start }) != .Stop { return 8 }
+    0
+}

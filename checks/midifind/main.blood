@@ -1,0 +1,40 @@
+namespace midifind
+
+fn keyboard(muid: u32, model: u16) -> orng.midi.Peer {
+    let identity = orng.midi.Identity { maker: [125, 0, 0], family: 3, model, revision: [0, 1, 0, 0] }
+    orng.midi.Peer { muid, identity, maximum: 512, categories: 4 }
+}
+
+// A second keyboard replies late in the same discovery window with an
+// already-seen ID. Invalidate both. Never expose a transient pairing.
+pub fn main() -> u8 {
+    let local = keyboard(77, 14)
+    let bus = orng.midi.Path { session: 5, group: 2, output: 19, start_ms: 110 }
+    let scan = orng.midi.survey(local, bus) ?? return 1
+    let query = orng.midi.question(mut scan) ?? return 2
+    let a = orng.midi.answer_discovery(keyboard(555, 2), query)
+    let b = orng.midi.answer_discovery(keyboard(555, 3), query)
+    let c = orng.midi.answer_discovery(keyboard(776, 4), query)
+    if a is .Reply(first) {
+        if orng.midi.collect_reply(mut scan, 4, 2, 51, 112, first) != .Stale { return 3 }
+        if orng.midi.collect_reply(mut scan, 5, 2, 51, 113, first) != .Noted { return 4 }
+        if orng.midi.found(scan, 555) is .Some(_) { return 5 }
+    } else { return 6 }
+    if c is .Reply(third) {
+        if orng.midi.collect_reply(mut scan, 5, 2, 53, 500, third) != .Noted { return 7 }
+    } else { return 8 }
+    if orng.midi.finish_survey(mut scan, 5, 3109) { return 9 }
+    if b is .Reply(second) {
+        if orng.midi.collect_reply(mut scan, 5, 2, 52, 3109, second) is .Collision(notice) {
+            if orng.midi.invalidation(notice) != .Some(555) { return 10 }
+        } else { return 11 }
+    } else { return 12 }
+    if !orng.midi.finish_survey(mut scan, 5, 3110) { return 13 }
+    if orng.midi.found(scan, 555) is .Some(_) { return 14 }
+    let winner = orng.midi.found(scan, 776) ?? return 15
+    if winner.input != 53 || winner.peer.identity.model != 4 { return 16 }
+    let lost = orng.midi.invalidate(776, 776) ?? return 17
+    if orng.midi.collect_reply(mut scan, 5, 2, 53, 4111, lost) != .Removed { return 18 }
+    if orng.midi.found(scan, 776) is .Some(_) { return 19 }
+    0
+}

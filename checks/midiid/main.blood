@@ -1,0 +1,19 @@
+namespace midiid
+
+// Identify a model on an already selected port before offering its map.
+// RD-2000 reply from the published MIDI implementation, device ID 16.
+pub fn main() -> u8 {
+    let reply = [126u8, 16, 6, 2, 65, 117, 2, 0, 1, 0, 1, 0, 0]
+    let actual = orng.midi.identify(reply) ?? return 1
+    if actual.device != 16 || actual.identity.maker != [65u8, 0, 0] { return 2 }
+    if actual.identity.family != 373 || actual.identity.model != 128 { return 3 }
+    if actual.identity.revision != [0u8, 1, 0, 0] { return 4 }
+    let all = orng.midi.inquiry(127) ?? return 5
+    if all != [126u8, 127, 6, 1] { return 6 }
+    let echo = orng.midi.answer_inquiry(actual, all) ?? return 7
+    if std.bytes.cmp(reply, echo) != .Equal { return 8 }
+    let other = orng.midi.inquiry(17) ?? return 9
+    if orng.midi.answer_inquiry(actual, other) is .Some(_) { return 10 }
+    if orng.midi.answer_inquiry(actual, reply) is .Some(_) { return 11 }
+    0
+}

@@ -1,0 +1,29 @@
+namespace midiblocks
+
+// Keys and a pad bank share a group. Only the DIN output is a destination.
+// When a dynamic block moves, retire voices on the old route before reuse.
+pub fn main() -> u8 {
+    let e = orng.midi.Endpoint { blocks: 3, fixed: false, midi1: true, midi2: true }
+    let map = orng.midi.topology(7, e) ?? return 1
+    let ask = orng.midi.block_query(255, 3) ?? return 2
+    if ask.words != [0xf010ff03u32, 0, 0, 0] { return 3 }
+    let keys = orng.midi.FunctionBlock { number: 0, direction: 2, hint: 2, first: 1, groups: 2, ci: 2, streams: 4 }
+    let pads = orng.midi.FunctionBlock { number: 1, first: 2, groups: 1, ..keys }
+    let din = orng.midi.FunctionBlock { number: 2, direction: 1, first: 2, groups: 1, midi1: 2 }
+    let a = orng.midi.block_info(keys) ?? return 4
+    if a.words != [0xf0118022u32, 0x01020204, 0, 0] { return 5 }
+    let b = orng.midi.block_info(pads) ?? return 6
+    let c = orng.midi.block_info(din) ?? return 7
+    if orng.midi.describe_block(mut map, 7, c) != .Added { return 8 }
+    if orng.midi.describe_block(mut map, 7, a) != .Added { return 9 }
+    if orng.midi.routes(map, 2) is .Some(_) { return 10 }
+    if orng.midi.describe_block(mut map, 7, b) != .Added { return 11 }
+    let r = orng.midi.routes(map, 2) ?? return 12
+    if r.sources != 3 || r.destinations != 4 { return 13 }
+    let moved = orng.midi.block_info(orng.midi.FunctionBlock { first: 3, ..pads }) ?? return 14
+    if orng.midi.describe_block(mut map, 6, moved) != .Stale { return 15 }
+    if orng.midi.describe_block(mut map, 7, moved) != .Changed(pads) { return 16 }
+    let after = orng.midi.routes(map, 2) ?? return 17
+    if after.sources != 1 || after.destinations != 4 { return 18 }
+    0
+}

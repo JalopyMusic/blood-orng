@@ -1,0 +1,39 @@
+namespace midiplay
+
+// A tempo change coincides with a release. Persist and replay the actual bytes.
+fn exercise(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let w = orng.midi.smf(1, 480)?
+        orng.midi.begin_track(mut w)?
+        orng.midi.tempo(mut w, 0, 500000)?
+        orng.midi.tempo(mut w, 480, 750000)?
+        orng.midi.end_track(mut w, 1440)?
+        orng.midi.begin_track(mut w)?
+        orng.midi.record(mut w, orng.midi.Message { status: 0x90, a: 60, b: 112 })?
+        orng.midi.record(mut w, orng.midi.Message { status: 0x80, a: 60, b: 12, tick: 480 })?
+        orng.midi.record(mut w, orng.midi.Message { status: 0xb0, a: 64, b: 0, tick: 960 })?
+        orng.midi.end_track(mut w, 1440)?
+        let bytes = orng.midi.finish_file(move w)?
+        std.sys.Fs.write(path, bytes)?
+        let file = std.sys.Fs.read(path)?
+        let plan = orng.midi.schedule(file, 48000, .None, 100)?
+        if plan.len() != 7 { return 1 }
+        if plan[2].event.status != 0xff || plan[2].frame != 24000 { return 2 }
+        if plan[3].track != 1 || plan[3].event.status != 0x80 || plan[3].frame != 24000 { return 3 }
+        if plan[4].frame != 60000 || plan[5].frame != 96000 || plan[6].frame != 96000 { return 4 }
+        if orng.midi.seek_event(plan, 24000) != 2 { return 5 }
+        if orng.midi.seek_event(plan, 24001) != 4 { return 6 }
+        if orng.midi.seek_event(plan, 96001) != 7 { return 7 }
+        if orng.midi.port_seek(plan, 24000) != .Some(2) { return 10 }
+        0
+    } catch { _ => {
+        std.sys.Stdio.eprintln("Cannot write, read or schedule the MIDI file")
+        8
+    } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 { return 9 }
+    exercise(args[0])
+}

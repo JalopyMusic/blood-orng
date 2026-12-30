@@ -1,0 +1,5 @@
+Package {
+    name: "midinotes"
+    entry: "midinotes.main"
+    deps: [Dep { name: "orng.midi" }]
+}

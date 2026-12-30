@@ -1,0 +1,35 @@
+namespace miditimecode
+
+// Cue a video deck by device ID. Chase the next two frames across a
+// drop-frame minute, then reverse. No MIDI clock pulses are required.
+pub fn main() -> u8 {
+    let start = orng.midi.Timecode { rate: .Drop, seconds: 59, frames: 28 }
+    let after = orng.midi.Timecode { rate: .Drop, minutes: 1, frames: 2 }
+    if orng.midi.frame_number(start) != .Some(1798) { return 1 }
+    if orng.midi.frame_number(after) != .Some(1800) { return 2 }
+    let locator = orng.midi.full_frame(42, start) ?? return 3
+    if std.bytes.cmp(locator, [127, 42, 1, 1, 64, 0, 59, 28]) != .Equal { return 4 }
+    let reader = orng.midi.mtc_reader(42, 48000, 1600) ?? return 5
+    let message = orng.midi.Message { status: 0xf0, size: 8, tick: 100 }
+    if orng.midi.locate(mut reader, message, locator) != .Located(start) { return 6 }
+    for reverse in [false, true] {
+        let origin = if reverse { after } else { start }
+        let at = if reverse { 12000u64 } else { 4800u64 }
+        let source = orng.midi.time_line(origin, reverse, 48000, at) ?? return 7
+        for i in 0..16 {
+            let m = orng.midi.quarter_frame(source, i) ?? return 8
+            if m.tick != at + i * 48000 * 1001 / 120000 { return 9 }
+            let result = orng.midi.read_quarter(mut reader, m)
+            if i % 8 < 7 {
+                if result != .Piece { return 10 }
+            } else if result is .Cycle(c) {
+                if c.reverse != reverse || (i == 7 && c.label != origin) { return 11 }
+                if c.confirmed != (i == 15) { return 16 }
+                if i == 7 && c.next != (if reverse { start } else { after }) { return 12 }
+            } else { return 13 }
+        }
+    }
+    if !orng.midi.timecode_lost(mut reader, 19606) { return 14 }
+    if orng.midi.timecode_lost(mut reader, 19607) { return 15 }
+    0
+}

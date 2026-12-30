@@ -1,0 +1,5 @@
+Package {
+    name: "midizone"
+    entry: "midizone.main"
+    deps: [Dep { name: "orng.midi" }]
+}

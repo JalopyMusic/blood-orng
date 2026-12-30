@@ -47,5 +47,15 @@ blood build firstbounce.main --release --offline --frozen -o build/firstbounce &
 | midicable | A clock byte in the middle of a note, then a question from a device |
 | midiout | A blocked and replugged MIDI output loses and repeats nothing |
 | midistage | A held pedal survives a change of controller |
+| midifile, midiplay | A MIDI file is written and read again, and a tempo change that falls on a note end keeps its frame. `midiplay` takes the path of a new file |
+| midichase, miditake | A jump into a held phrase restores sound, pedal and notes. A broken off recording gets its missing note ends |
+| miditempo, midiclock, miditimecode | The tempo is found in a jittering clock, a bar plays from a song position, and timecode is chased forwards and backwards |
+| midilearn, midifilter, midilayers | A learned fader waits until it meets the saved value, a filter lets through what it should, and a split may change while notes ring |
+| midinotes, midizone, midisend, midiafter | Two notes on one key stay two notes, with their own bend and pressure, under the pedal too |
+| midipatch, midiid, midireplug | A bank waits for its program, a device says what it is, and a pulled cable leaves no note hanging |
+| midible, midibledump | Bluetooth MIDI packets, also across the wrap of their clock. No radio is used |
+| midiump, midibridge, mididump, midiname | MIDI 2 packets, their way to MIDI 1 and back, long dumps and names in several packets |
+| midici, midifind, midiblocks, midistream, midiswitch | Two MIDI 2 devices find each other, and both change their mode only after the answer has arrived |
+| samerate | State saved at 48 kHz opens there and is refused at 44.1 kHz |
 | limits, nulltest, replace, stream | Compare two sounds with your own idea of "the same", from `orng.judge` |
 | reload, undo, wrongbuild | Saved state opens, goes back and forth, and is refused by another version |

@@ -1,0 +1,16 @@
+namespace samerate
+
+// A gain saved in a project at 48 kHz. The key names everything that must be
+// the same when it is opened again, here also the sample rate.
+pub fn main() -> u8 fails { orng.state.Error } {
+    let key = orng.state.Key { schema: 1, rate: 48000, revision: [7; 32] }
+    let packet = orng.state.seal(key, [64])?
+    let gain = orng.state.open(key, packet)?
+    if gain.len() != 1 || gain[0] != 64 { return 1 }
+    try {
+        let _ = orng.state.open(orng.state.Key { rate: 44100, ..key }, packet)?
+        2
+    } catch {
+        e => if e == orng.state.Error.Rate { 0 } else { 3 },
+    }
+}

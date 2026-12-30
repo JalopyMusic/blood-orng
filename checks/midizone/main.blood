@@ -1,0 +1,34 @@
+namespace midizone
+
+fn send(mut rig: orng.midi.Rig, s: u8, a: u8, b: u8) -> orng.midi.Action {
+    orng.midi.perform(mut rig, orng.midi.Message { status: s, a, b })
+}
+
+// A sustained note must not follow its member channel onto the next key.
+pub fn main() -> u8 {
+    let rig = orng.midi.rig()
+    if send(mut rig, 0xb0, 101, 0) != .Applied { return 1 }
+    if send(mut rig, 0xb0, 100, 6) != .Applied { return 2 }
+    if send(mut rig, 0xb0, 6, 8) != .Applied { return 3 }
+    if send(mut rig, 0xb0, 64, 127) != .Applied { return 4 }
+    if send(mut rig, 0xe1, 0, 32) != .Applied { return 5 }
+    if send(mut rig, 0x91, 60, 88) != .Begin(1) { return 6 }
+    if send(mut rig, 0x81, 60, 18) != .Lift(1) { return 7 }
+    if orng.midi.finished(mut rig) is .Some(_) { return 17 }
+    if send(mut rig, 0xb1, 121, 0) != .Applied { return 18 }
+    if orng.midi.finished(mut rig) is .Some(_) { return 19 }
+    if send(mut rig, 0xe1, 0, 64) != .Applied { return 8 }
+    if send(mut rig, 0x91, 64, 80) != .Begin(2) { return 9 }
+    if send(mut rig, 0xe0, 0, 32) != .Applied { return 10 }
+    if orng.midi.expression(rig, 1) is .Some(x) {
+        if x.semitones != -25.0 { return 11 }
+    } else { return 12 }
+    if orng.midi.expression(rig, 2) is .Some(x) {
+        if x.semitones != -1.0 { return 13 }
+    } else { return 14 }
+    if send(mut rig, 0xb0, 64, 0) != .Applied { return 15 }
+    if orng.midi.finished(mut rig) is .Some(off) {
+        if off.id == 1 && off.velocity == 18 { return 0 }
+    }
+    16
+}

@@ -1,0 +1,28 @@
+namespace midifile
+
+// Write an SMF, reopen it, and locate a release and the trailing rest.
+pub fn main() -> u8 fails { orng.midi.FileError } {
+    let w = orng.midi.smf(1, 480)?
+    orng.midi.begin_track(mut w)?
+    orng.midi.meta(mut w, 0, 0x51, [7, 0xa1, 0x20])?
+    orng.midi.end_track(mut w, 24000)?
+    orng.midi.begin_track(mut w)?
+    orng.midi.record(mut w, orng.midi.Message { status: 0x92, a: 60, b: 117 })?
+    orng.midi.record(mut w, orng.midi.Message { status: 0x92, a: 60, b: 0, tick: 16384 })?
+    orng.midi.end_track(mut w, 24000)?
+    let bytes = orng.midi.finish_file(move w)?
+    let index = orng.midi.read_file(bytes)?
+    if index.format != 1 || index.division != 480 || index.tracks.len() != 2 { return 1 }
+    let track = index.tracks[1]
+    if track.end_tick != 24000 || track.count != 3 { return 2 }
+    let it = orng.midi.events(track)
+    let first = orng.midi.read_event(mut it, bytes)? ?? return 3
+    let last = orng.midi.read_event(mut it, bytes)? ?? return 4
+    if first.tick != 0 || first.status != 0x92 || first.b != 117 { return 5 }
+    if last.tick != 16384 || last.status != 0x92 || last.a != 60 || last.b != 0 { return 6 }
+    if bytes[track.start + 4] != 0x81 || bytes[track.start + 7] != 60 { return 7 }
+    let end = orng.midi.read_event(mut it, bytes)? ?? return 8
+    if end.tick != 24000 || end.status != 0xff || end.a != 0x2f { return 9 }
+    if orng.midi.read_event(mut it, bytes)? is .Some(_) { return 10 }
+    0
+}
