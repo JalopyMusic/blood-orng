@@ -17,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "vst3.h"
+#include "../way.h"
 
 #ifdef LINKED
 extern void *OrngAUFactory(const AudioComponentDescription *);
@@ -40,11 +41,13 @@ typedef struct {
     const float *feed; // interleaved stereo source, or NULL for a constant
     size_t fed;
     float steady;
+    uint64_t heard; // how the thread counted while the unit asked for its input
 } Rig;
 static OSStatus pull(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
                      UInt32 frames, AudioBufferList *io) {
     (void)flags; (void)time; (void)bus;
     Rig *r = context;
+    r->heard = way();
     for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
         float *dst = io->mBuffers[k].mData;
         for (UInt32 i = 0; i < frames; i++) dst[i] = r->feed ? r->feed[2 * (r->fed + i) + k] : r->steady;
@@ -758,6 +761,44 @@ static void test_blocks(void) {
     rig_free(r);
     free(l); free(rr);
 }
+// Numbers too small to hear are zero inside the unit. The host's thread, its input and
+// what listens to the render go on in the host's own way.
+static uint64_t listened[2];
+static OSStatus listen(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *t, UInt32 bus, UInt32 n, AudioBufferList *io) {
+    (void)context; (void)t; (void)bus; (void)n; (void)io;
+    listened[(*flags & kAudioUnitRenderAction_PostRender) != 0] = way();
+    return noErr;
+}
+static void test_tiny_numbers(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    float l[513], rr[513];
+    const float least = 1.1754943508222875e-38f; // the smallest at full precision
+    CHECK(!AudioUnitAddRenderNotify(r->u, listen, NULL), "somebody listens to the render");
+    uint64_t before = plain_way(), ways[] = {before, before | ROUND, before | ROUND | TINY};
+    for (int i = 0; i < 3; i++) {
+        float low = 1, in = 1, up = 0;
+        go(ways[i]);
+        if (plain_gain) {
+            r->steady = 1.5f * least; set(r, continuous[0], 12.5f, 0); rig_render(r, l, rr, 512); low = l[511];
+            r->steady = 0.75f * least; set(r, continuous[0], 50, 0); rig_render(r, l, rr, 512); in = l[511];
+            r->steady = 1.5f * least; set(r, continuous[0], 50, 0); rig_render(r, l, rr, 512); up = l[511];
+        } else rig_render(r, l, rr, 512);
+        uint64_t after = way();
+        OSStatus refused = rig_render(r, l, rr, 513);
+        uint64_t then = way();
+        go(before);
+        CHECK(refused == kAudioUnitErr_TooManyFramesToProcess, "513 frames were taken");
+        if (plain_gain) {
+            CHECK(low == 0 && in == 0, "a number too small to hear gives %g and %g", (double)low, (double)in);
+            CHECK(up == 1.5f * least, "one that is large enough gives %g", (double)up);
+        }
+        CHECK(after == ways[i] && then == ways[i], "the host's thread counted with %llx, and now with %llx, after a refused block %llx",
+              (unsigned long long)ways[i], (unsigned long long)after, (unsigned long long)then);
+        CHECK(listened[0] == ways[i] && listened[1] == ways[i] && (instrument || r->heard == ways[i]), "the host's own functions ran with %llx, %llx and %llx instead of %llx",
+              (unsigned long long)listened[0], (unsigned long long)r->heard, (unsigned long long)listened[1], (unsigned long long)ways[i]);
+    }
+    rig_free(r);
+}
 static void test_two_copies(void) {
     // Every knob differs between the two copies: the first at 10 percent against 90, the next 15 against 85 and so on.
     Edit ea[32], eb[32];
@@ -1297,6 +1338,7 @@ int main(int argc, char **argv) {
     run("hostile-state", test_hostile_state, only);
     run("formats", test_formats, only);
     run("blocks", test_blocks, only);
+    run("tiny-numbers", test_tiny_numbers, only);
     run("two-copies", test_two_copies, only);
     run("after-reset", test_after_reset, only);
     run("preset-order", test_preset_order, only);

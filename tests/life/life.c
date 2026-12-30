@@ -1,5 +1,6 @@
 // life LIBRARY   What a plug-in hears of its host: once when a processor begins, with the
-// host's name, and once when it ends, however the host goes about it.
+// host's name, and once when it ends, however the host goes about it. And that numbers too
+// small to hear are zero inside a block, while the host's thread keeps its own way.
 #ifndef _WIN32
 #include <dlfcn.h>
 #define PROBE
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../abi.h"
+#include "../way.h"
 #define EXPECT(x) do{if(!(x)){printf("FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int made,gone,alive;
 static uint64_t last_gone;
@@ -43,6 +45,55 @@ static double typed(void *e,U id,const char *text){
     W from[128]={0};double v=-1;
     for(size_t i=0;text[i];i++)from[i]=(W)text[i];
     return VT(Controller,e)->parse(e,id,from,&v)==OK?v:-1;
+}
+static struct {const void *vt; double value;} knob;
+static struct {const void *vt;} moves;
+static I k_query(void *p,ID id,void **out){(void)p;(void)id;*out=NULL;return NO_INTERFACE;}
+static U k_hold(void *p){(void)p;return 1;}
+static U k_id(void *p){(void)p;return 700;}
+static I k_one(void *p){(void)p;return 1;}
+static I k_point(void *p,I i,I *at,double *v){(void)p;if(i)return INVALID;*at=0;*v=knob.value;return OK;}
+static void *k_lane(void *p,I i){(void)p;return i?NULL:(void *)&knob;}
+static const Queue knob_table={k_query,k_hold,k_hold,k_id,k_one,k_point,NULL};
+static const Changes moves_table={k_query,k_hold,k_hold,k_one,k_lane,NULL};
+// One block of eight equal frames. What comes out at the end of it, or -1.
+static double block(void *p,int wide,double in,double gain,I frames){
+    double d[2][8];float f[2][8];
+    for(int k=0;k<2;k++)for(int i=0;i<8;i++){d[k][i]=in;f[k][i]=(float)in;}
+    double *dp[2]={d[0],d[1]};float *fp[2]={f[0],f[1]};
+    Audio a={.channels=2},b;if(wide)a.d=dp;else a.f=fp;
+    b=a;knob.vt=&knob_table;knob.value=gain;moves.vt=&moves_table;
+    Block x={.bits=wide,.n=frames,.ni=1,.no=1,.in=&a,.out=&b,.changes=&moves};
+    if(VT(Processor,p)->process(p,&x)!=OK)return -1;
+    return wide?d[1][7]:(double)f[1][7];
+}
+static int tiny(void *f,const Byte *cid){
+    void *c,*p;Layout stereo=STEREO;
+    EXPECT(VT(Factory,f)->create(f,cid,componentID,&c)==OK && VT(Component,c)->init(c,&app)==OK && VT(Component,c)->query(c,processorID,&p)==OK);
+    uint64_t before=plain_way();
+    for(int wide=0;wide<2;wide++){
+        Setup s={.bits=wide,.max=8,.rate=48000};
+        EXPECT(VT(Processor,p)->set(p,&stereo,1,&stereo,1)==OK && VT(Processor,p)->setup(p,&s)==OK);
+        EXPECT(VT(Component,c)->activate(c,0,0,0,1)==OK && VT(Component,c)->activate(c,0,1,0,1)==OK);
+        EXPECT(VT(Component,c)->active(c,1)==OK && VT(Processor,p)->start(p,1)==OK);
+        double least=wide?2.2250738585072014e-308:1.1754943508222875e-38; // the smallest at full precision
+        uint64_t ways[]={before,before|ROUND,before|ROUND|TINY};
+        for(int i=0;i<3;i++){
+            go(ways[i]);
+            // A result that is too small, one that comes in too small, and two that are not.
+            double low=block(p,wide,1.5*least,0.25,8),in=block(p,wide,0.75*least,1,8),up=block(p,wide,1.5*least,1,8),loud=block(p,wide,0.5,0.25,8);
+            uint64_t after=way();
+            double refused=block(p,wide,0.5,0.25,9);uint64_t then=way();
+            go(before);
+            if(low || in){printf("FAIL %d bits: a number too small to hear gives %g and %g inside a block\n",wide?64:32,low,in);return 1;}
+            EXPECT(up>2.9*least && loud==0.25 && refused==-1);
+            if(after!=ways[i] || then!=ways[i]){printf("FAIL the host's thread counted with %llx and now with %llx, after a refused block %llx\n",(unsigned long long)ways[i],(unsigned long long)after,(unsigned long long)then);return 1;}
+        }
+        EXPECT(VT(Processor,p)->start(p,0)==OK && VT(Component,c)->active(c,0)==OK);
+    }
+    VT(Processor,p)->release(p);
+    EXPECT(VT(Component,c)->term(c)==OK && VT(Component,c)->release(c)==0);
+    return 0;
 }
 static int is(const char *want,size_t n){return told_n==n && !memcmp(told,want,n);}
 #ifdef _WIN32
@@ -113,6 +164,7 @@ int main(int n,char **v){
     NEW(c);EXPECT(VT(Component,c)->release(c)==0 && made==10 && gone==10); // never began
     EXPECT(VT(Factory,f)->create(f,b.cid,controllerID,&e)==OK && VT(Controller,e)->init(e,&app)==OK);
     EXPECT(VT(Controller,e)->term(e)==OK && VT(Controller,e)->release(e)==0 && made==10 && gone==10 && !alive);
+    if(tiny(f,a.cid))return 1;
     EXPECT(app.refs==1);
     VT(Factory,f)->release(f);
 #ifdef _WIN32
@@ -120,5 +172,6 @@ int main(int n,char **v){
 #endif
     free(told);
     puts("life: one beginning and one end for each processor, with the host's name. Each knob speaks its own unit");
+    puts("life: numbers too small to hear are zero inside a block, and the host's thread is left as it was");
     return 0;
 }

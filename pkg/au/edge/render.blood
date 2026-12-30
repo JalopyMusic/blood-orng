@@ -159,6 +159,10 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
             return PARAM
         }
     }
+    // From here on no code of the host runs in here, so its thread counts our way.
+    let counting = orng.native.tiny_is_zero()
+    if FAULT == 12 { counting.back() } // planted 12: numbers too small to hear stay
+    defer { if FAULT != 13 { counting.back() } } // planted 13: the host's thread is not put back
     let work = g64(u + IO)
     if silent {
         let _ = orng.native.Native.fill(work, 0, 16*n)

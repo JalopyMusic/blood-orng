@@ -5,7 +5,10 @@ namespace orng.vst3edge
 pub fn process(this: u64, block: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Loop } {
         if block == 0 { return invalid() }
-        run(unit(this), get<Block>(block))
+        let counting = orng.native.tiny_is_zero()
+        let done = run(unit(this), get<Block>(block))
+        counting.back()
+        done
     }
 }
 

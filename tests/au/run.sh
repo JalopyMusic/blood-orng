@@ -120,6 +120,8 @@ for pkg in dualgain glint stairwell; do
         if test "$check" = panic && test "$(sed -n 1p "$out/$pkg-au/identity")" != instrument; then continue; fi
         # The same code in every unit: once is enough.
         if test "$check" = change-after-load && test "$pkg" != dualgain; then continue; fi
+        # Only a plain gain shows a single tiny number.
+        if test "$fault" = 12 && test "$pkg" != dualgain; then continue; fi
         ORNG_FAULT="$fault" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-fault$fault" >"$out/$pkg-fault$fault.build" 2>&1 || { cat "$out/$pkg-fault$fault.build"; exit 1; }
         if "$out/$pkg-host" "$out/$pkg-fault$fault/$pkg.component/Contents/MacOS/$pkg" "$vst3" "$check" >"$out/$pkg-fault$fault.log" 2>&1; then
             say "FAIL not noticed: $what (fault $fault, check $check)"; status=1
@@ -136,6 +138,8 @@ for pkg in dualgain glint stairwell; do
 7|blocks|a block longer than the agreed limit is rendered
 8|preset-order|a change that was waiting lands on top of a preset loaded later
 9|panic|all notes off is one message for each key, so a panic button fills the queue
+12|tiny-numbers|numbers too small to hear stay as they are
+13|tiny-numbers|the host's thread does not get its own way of counting back
 21|change-after-load|a change sent right after a load is taken by a block that has not got that load yet
 FAULTS
     if test "$pkg" = dualgain; then

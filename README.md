@@ -227,6 +227,8 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 
 Export `orng_tail` as well if the sound rings on after the input ends.
 
+An echo that dies away ends in numbers far too small to hear, and Intel and AMD processors are slow with them. While your sound runs they count as zero, on every system, as a VST3 and as an Audio Unit. You need no code of your own for that.
+
 ### Save data of your own in the song
 
 The controls are saved for you. A recording, a pattern or a list of clips is yours: export the eleven `orng_doc_` functions, all or none, beside `orng_open`. Your data is a document: a number you give out, 0 for the empty one. A document never changes once it is made, and you count who holds it.

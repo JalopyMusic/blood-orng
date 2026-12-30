@@ -56,6 +56,11 @@ pub extern service Native {
     @indirect fn knob(f: u64, panel: u64, index: i32, mut to: Knob) -> i32
     @indirect fn adjust(f: u64, panel: u64, index: i32, event: i32, x: i32) -> i32
 
+    // How the thread counts, see tiny.blood. Windows has a call of its own.
+    fn floats(@ptr mut to: [u64]) -> i32 = "fegetenv"
+    fn use_floats(@ptr from: [u64]) -> i32 = "fesetenv"
+    @target(os: "windows") fn windows_floats(mut now: u32, new: u32, mask: u32) -> i32 = "_controlfp_s"
+
     @target(os: "macos") fn is_main() -> i32 = "pthread_main_np"
     @target(os: "macos") fn find(where: i64, name: std.ffi.CStr) -> u64 = "dlsym"
 }

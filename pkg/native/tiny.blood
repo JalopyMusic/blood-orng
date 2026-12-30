@@ -1,0 +1,43 @@
+namespace orng.native
+
+// An echo that dies away ends in numbers far too small to hear. Processors from
+// Intel and AMD take many times longer over each of them, so silence can cost
+// more than music. While a block runs they count as zero. The thread belongs to
+// the host, so it gets its own setting back.
+priv const ARM: u64 = 0x1000000           // one switch for what goes in and what comes out
+priv const INTEL: u64 = 0x804000000000    // two of them, in the upper half of a word
+priv const WINDOWS: u32 = 0x1000000
+priv const WINDOWS_MASK: u32 = 0x3000000
+
+/// How a thread counted before `tiny_is_zero`.
+@derive(Copy)
+pub struct Counting { priv words: [u64; 4], priv windows: u32, priv changed: bool }
+
+/// From here on this thread takes numbers too small to hear for zero.
+pub fn tiny_is_zero() -> Counting needs { Native } {
+    let old = Counting { words: [0; 4], windows: 0, changed: false }
+    if std.os.target() is .Windows {
+        let now = 0u32
+        if Native.windows_floats(mut now, 0, 0) != 0 || (now & WINDOWS_MASK) == WINDOWS { return old }
+        old.windows = now
+        old.changed = Native.windows_floats(mut now, WINDOWS, WINDOWS_MASK) == 0
+        return old
+    }
+    let arm = std.os.host_cpu() is .Aarch64
+    // Where each C library keeps the processor's own word.
+    let place = if std.os.target() is .MacOs { if arm { 1u64 } else { 0 } } else if arm { 0 } else { 3 }
+    let bits = if arm { ARM } else { INTEL }
+    if Native.floats(mut old.words) != 0 || (old.words[place] & bits) == bits { return old }
+    let new = old.words
+    new[place] = new[place] | bits
+    old.changed = Native.use_floats(new) == 0
+    old
+}
+/// As before.
+pub fn Counting.back(old: Counting) needs { Native } {
+    if !old.changed { return }
+    if std.os.target() is .Windows {
+        let now = 0u32
+        let _ = Native.windows_floats(mut now, old.windows, WINDOWS_MASK)
+    } else { let _ = Native.use_floats(old.words) }
+}

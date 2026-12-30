@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..11 or 21 plants a fault (22 only pauses where 21 breaks), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..13 or 21 plants a fault (22 only pauses where 21 breaks), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
@@ -46,7 +46,7 @@ if test "${ORNG_AU_TRACE:-0}" = 1; then
     trace=true
     echo "Trace build: it writes down what the host sends. Not for release." >&2
 fi
-case "$fault" in [0-9] | 10 | 11 | 21 | 22) ;; *) echo "ORNG_FAULT is a number from 0 to 11, or 21 or 22." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-3] | 21 | 22) ;; *) echo "ORNG_FAULT is a number from 0 to 13, or 21 or 22." >&2; exit 2 ;; esac
 case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;

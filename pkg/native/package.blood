@@ -7,6 +7,7 @@ Package {
             "calloc", "free", "memcpy", "memset", "__atomic_*", "pthread_main_np", "pthread_mutex_*",
             "pthread_self", "sched_yield", "dlsym", "orng_*", "@indirect",
             "onw_*", "objc_*", "class_*", "ivar_getOffset", "object_getClass", "sel_registerName", "CF*", "CG*", "clock_gettime_nsec_np",
+            "fegetenv", "fesetenv", "_controlfp_s",
             "NSView", "NSNotificationCenter", "NSGraphicsContext", "NSApp", "NSWindowDidResignKeyNotification",
             "kCGColorSpaceSRGB", "kCFRunLoopCommonModes", "alloc", "initWithFrame:", "retain", "release",
             "isKindOfClass:", "bounds", "window", "superview", "addSubview:", "removeFromSuperview", "setNeedsDisplay:",
