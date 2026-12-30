@@ -42,6 +42,9 @@ verify() {
             save/4) echo "No editable continuous control was found. Add a knob in starter/main.blood." >&2 ;;
             save/8) echo "The control edits did not reach the controller before saving." >&2 ;;
             save/14) echo "A knob shows one number and tells the host another." >&2 ;;
+            save/15) echo "A switch or stepped control did not take its other position." >&2 ;;
+            open/16) echo "A switch or stepped control was lost by saving and reopening." >&2 ;;
+            open/17) echo "A switch or stepped control changed during the first audio block." >&2 ;;
             open/9) echo "The saved control values were missing before the first audio block." >&2 ;;
             open/11) echo "The restored controls changed during the first audio block." >&2 ;;
             open/12) echo "Saving again produced different state bytes." >&2 ;;

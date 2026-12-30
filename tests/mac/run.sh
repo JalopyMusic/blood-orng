@@ -25,7 +25,7 @@ dir=$(mktemp -d "$PWD/run.XXXXXX")
 verify() {
     ./recall open "$PWD/dualgain.vst3" "$1/gain.state"
     ./listen open "$PWD/glint.vst3" "$PWD/stairwell.vst3" "$1"
-    for f in gain.state glint.state stairwell.state save.wav; do cmp "$dir/$f" "$1/$f"; done
+    for f in gain.state gain.state.switches glint.state stairwell.state save.wav; do cmp "$dir/$f" "$1/$f"; done
     cmp "$dir/save.wav" "$1/open.wav"
 }
 verify "$dir"
@@ -34,7 +34,7 @@ if test -d "$other"; then
     echo "$here opened $other state. Both renders and all three packets match."
 fi
 if test -d "$here"; then
-    for f in gain.state glint.state stairwell.state save.wav; do cmp "$dir/$f" "$here/$f"; done
+    for f in gain.state gain.state.switches glint.state stairwell.state save.wav; do cmp "$dir/$f" "$here/$f"; done
 else
     mv "$dir" "$here"
 fi

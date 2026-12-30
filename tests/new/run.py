@@ -112,6 +112,43 @@ if sys.platform != "win32":
         if len(list((folder / name / f"build/{name}.vst3/Contents/Resources/Licenses").glob("OFL-*.txt"))) != 3: sys.exit(f"The licenses of the letters are missing in the plug-in: {name}")
     print("A new project with a finished window works in a hand.")
 
+# A project with a switch of its own. If its saved bytes forget the switches, the build has to stop and name the first one.
+project = folder / "switch"
+subprocess.run([sys.executable, "-I", root / "new.py", project, "My Switch", "Example Audio", "com.example.switch"], check=True)
+main, bank = project / "starter/main.blood", project / "pkg/vst3/exporter/bank.blood"
+def change(path, *pairs):
+    text = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        if text.count(old) != 1: sys.exit(f"{path.name} has another shape now, update this test: {old}")
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+change(main, ("orng.vst3.Control; 3]", "orng.vst3.Control; 4]"),
+       ('orng.vst3.toggle(102, "Bypass", true)', 'orng.vst3.toggle(103, "Flip", false),\n    orng.vst3.toggle(102, "Bypass", true)'))
+if subprocess.run(build, cwd=project).returncode: sys.exit("A new project with a switch of its own does not build.")
+change(bank, ("put(mut data, 28+12*i, values[i].to_bits(), 8)",
+              "put(mut data, 28+12*i, (if controls[i].switched { controls[i].initial } else { values[i] }).to_bits(), 8)"))
+done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+if not done.returncode or "Flip did not come back." not in done.stdout + done.stderr:
+    sys.exit(f"A plug-in that forgets its switches got through, exit {done.returncode}.")
+print("A forgotten switch stops the build.")
+
+# The recorder of tests/doc with a switch that learns: while it is on, every block changes the data
+# the song keeps, and the first one makes it far larger. That is healthy, so the check has to let it through.
+project = folder / "learn"
+subprocess.run([sys.executable, "-I", root / "new.py", project, "My Learn", "Example Audio", "com.example.learn"], check=True)
+main, manifest = project / "starter/main.blood", project / "starter/package.blood"
+ids = re.findall(r"^const (?:PROCESSOR|CONTROLLER).*$", main.read_text(encoding="utf-8"), re.M)
+tape = (root / "tests/doc/tape/main.blood").read_text(encoding="utf-8")
+for old, new in zip(re.findall(r"^const (?:PROCESSOR|CONTROLLER).*$", tape, re.M), ids): tape = tape.replace(old, new)
+main.write_text(re.sub(r"^namespace tape$", "namespace learn", tape, flags=re.M), encoding="utf-8")
+manifest.write_text((root / "tests/doc/tape/package.blood").read_text(encoding="utf-8").replace('name: "tape"', 'name: "learn"'), encoding="utf-8")
+change(main, ("put<f64>(s.take + DATA + 8, if samples(s.doc) != 0 { sample(s.doc, 0) } else { 0.0 })",
+              "put<f64>(s.take + DATA + 8, if samples(s.doc) != 0 { sample(s.doc, 0) + 1.0 } else { 1.0 })"),
+       ("        if !on && s.recording { finish(mut s) }\n",
+        "        if on && s.recording && s.filled >= 3 { s.filled = 200; finish(mut s) }\n        if !on && s.recording { finish(mut s) }\n"))
+if subprocess.run(build, cwd=project).returncode: sys.exit("The check stops a healthy plug-in that learns while a switch is on.")
+print("A switch that learns gets through.")
+
 # After a change of the sound, --build-only builds it and leaves the checked plug-in alone, and the sound test notices.
 def sums(bundle):
     return {p.relative_to(bundle).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in bundle.rglob("*") if p.is_file()}

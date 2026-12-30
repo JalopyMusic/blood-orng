@@ -3,7 +3,7 @@ namespace recall
 const PROCESSOR: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x44\xc7\x35\x80"
 const CONTROLLER: [u8; 16] = b"\x85\x54\x74\x2a\x58\xd1\x43\x0a\x99\xe3\x68\x98\xb8\xd7\x93\x14"
 
-// Skip switches and read-only parameters, wherever the effect places them.
+// The smooth controls, wherever the effect places them. Switches have their own part below.
 fn knobs(fx: orng.vst3host.Instance) -> Vec<u32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
     let ids: Vec<u32> = []
@@ -11,6 +11,33 @@ fn knobs(fx: orng.vst3host.Instance) -> Vec<u32>
         if p.steps == 0 && !p.read_only && !p.bypass { ids.push(p.id) }
     }
     ids
+}
+
+// Switches and stepped controls, the Bypass among them. They get a saved state of their own,
+// so that the sounds in check/sound.blood keep the plain one.
+fn switches(fx: orng.vst3host.Instance) -> Vec<orng.vst3host.Parameter>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let list: Vec<orng.vst3host.Parameter> = []
+    for p in fx.parameters()? {
+        if !p.read_only && (p.steps != 0 || p.bypass) { list.push(p.clone()) }
+    }
+    list
+}
+
+// The other end of its range, which every step count allows.
+fn turned(p: orng.vst3host.Parameter) -> f64 { if p.initial == 0.0 { 1.0 } else { 0.0 } }
+
+// True if each one stands where the check put it. Names the first that does not.
+fn stand(fx: orng.vst3host.Instance, trouble: str) -> bool
+    needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    for p in switches(fx)? {
+        if fx.controller_value(p.id)? != turned(p) {
+            let name = p.title()
+            std.sys.Stdio.write_out("$name $trouble\n")?
+            return false
+        }
+    }
+    true
 }
 
 fn target(index: u64) -> f64 {
@@ -72,6 +99,16 @@ fn run(mut fx: orng.vst3host.Instance, synth: bool)
     if synth { fx.play([], mut out)? } else { fx.process([0.75, -0.25, -0.5, 0.125], mut out)? }
 }
 
+// What a DAW would put into the song. A plug-in may add data of its own, up to a megabyte here.
+fn saved(mut fx: orng.vst3host.Instance) -> Vec<u8>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let room = Vec.filled(1048576, 0u8)
+    let n = fx.save(mut room)?
+    let packet: Vec<u8> = []
+    packet.push_bytes(room[..n])
+    packet
+}
+
 fn save(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let classes = orng.vst3host.scan(path)?
@@ -87,11 +124,11 @@ fn save(path: str, file: str) -> u8
         run(mut fx, synth)?
     }
     if !settings(fx)? { return 8 }
-    let data = [0u8; 512]
-    let n = fx.save(mut data)?
-    let packet: Vec<u8> = []
-    packet.push_bytes(data[..n])
-    std.sys.Fs.write(file, packet)?
+    std.sys.Fs.write(file, saved(mut fx)?)?
+    for p in switches(fx)? { fx.edit(p.id, turned(p))? }
+    run(mut fx, synth)?
+    if !stand(fx, "did not take its other position.")? { return 15 }
+    std.sys.Fs.write("$file.switches", saved(mut fx)?)?
     let count = ids.len()
     if count == 1 {
         std.sys.Stdio.write_out("Saved one control at 25% at 48 kHz.\n")?
@@ -103,8 +140,23 @@ fn save(path: str, file: str) -> u8
     0
 }
 
+// A fresh plug-in with the saved switches: right at once, the same bytes when saved again, still right after sound.
+fn reopen_switches(path: str, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let data = std.sys.Fs.read("$file.switches")?
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
+    defer orng.vst3host.Instance.close(move fx)
+    if !stand(fx, "did not come back.")? { return 16 }
+    // Before any sound: with a switch such as Learn on, a plug-in may add to its own data in every block.
+    if std.bytes.cmp(saved(mut fx)?, data) != .Equal { return 12 }
+    run(mut fx, synth)?
+    if !stand(fx, "changed during the first audio block.")? { return 17 }
+    0
+}
+
 fn reopen(path: str, file: str) -> u8
-    needs { std.sys.Fs, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let data = std.sys.Fs.read(file)?
     let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
     let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
@@ -113,10 +165,8 @@ fn reopen(path: str, file: str) -> u8
     if !settings(fx)? { return 9 }
     run(mut fx, synth)?
     if !settings(fx)? { return 11 }
-    let next = [0u8; 512]
-    let n = fx.save(mut next)?
-    if std.bytes.cmp(next[..n], data) != .Equal { return 12 }
-    0
+    if std.bytes.cmp(saved(mut fx)?, data) != .Equal { return 12 }
+    reopen_switches(path, file)?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
