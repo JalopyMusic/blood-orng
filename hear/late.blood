@@ -23,12 +23,12 @@ fn four(numbers: [u32; 4]) -> str {
 fn advice(told: [u32; 4], heard: [u32; 4]) -> str {
     let said = four(told)
     if same(heard) && heard[0] == 0 {
-        return "the sound is not late, and the music program is told $said, so this track plays too early. Take orng_latency out of starter/main.blood and starter/package.blood."
+        return "the sound is not late, and the music program is told $said, so this track plays too early. Take orng_latency out of starter/main.blood."
     }
     let real = four(heard)
     let n = heard[0]
     let line = if same(heard) { "pub fn latency(_rate: f64) -> u32 { $n }" } else { "pub fn latency(rate: f64) -> u32, worked out from rate," }
-    "the sound comes out late: $real. The music program is told $said, so this track plays out of time with the others. In starter/main.blood write @export(\"orng_latency\") $line and name \"orng_latency\" in the symbols of starter/package.blood. Only an echo or a delay that a person asked for stays as it is."
+    "the sound comes out late: $real. The music program is told $said, so this track plays out of time with the others. In starter/main.blood write @export(\"orng_latency\") $line. Only an echo or a delay that a person asked for stays as it is."
 }
 
 // Nothing if the plug-in does not start at this rate.

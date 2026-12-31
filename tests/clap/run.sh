@@ -40,7 +40,46 @@ fi
 asan=detect_leaks=0:abort_on_error=0 # a finding ends the run with an exit code, not with an abort
 status=0
 say() { printf '%s\n' "$*"; }
-# A planted fault is caught when the host ends with its own verdict, 1. A host
+# What the test host has to say about each planted fault. Another red line does not count.
+sentence() { # fault number, check
+    case $1/$2 in
+        1/*) echo "mixed block sizes: left differs from the VST3" ;;
+        2/* | 5/*) echo "control 1*[0-9]* shows .* at once" ;;
+        3/*) echo "hostile song accepted: one flipped bit" ;;
+        4/*) echo "parameter 702 at 0 shows" ;;
+        6/*) echo "after reset the plug-in does not sound like a fresh one" ;;
+        7/*) echo "changes in one block the knob shows" ;;
+        8/*) echo "a note released at frame 200 does not sound" ;;
+        9/*) echo "a stopped plug-in does not hear a change" ;;
+        10/*) echo "right differs from the VST3" ;;
+        12/*) echo "the number left open: not the sound of a plain release" ;;
+        13/*) echo "two releases for every key and a new note in one block" ;;
+        14/*) echo "does not answer 1 (go on)" ;;
+        15/* | 17/*) echo "after a take the CLAP plug-in saves" ;;
+        16/*) echo "the loaded tape does not play" ;;
+        18/random-songs) echo "after step .* the song has .* or other ones" ;;
+        18/*) echo "a damaged song was taken: one byte of the data changed" ;;
+        19/*) echo "had the controls of one song and the tape of another" ;;
+        21/*) echo "a number too small to hear gives" ;;
+        22/*) echo "the host's thread counted with" ;;
+        23/*) echo "the first was destroyed: 0 ends" ;;
+        24/*) echo "one new plug-in, and it was told 2 times" ;;
+        25/* | 27/*) echo "a take was made and the plug-in asked the host for no turn" ;;
+        26/* | 33/*) echo "after a take and the turn on the main thread the project is marked 0 times" ;;
+        28/*) echo "the sound stopped with a take the host had not heard of" ;;
+        29/*) echo "blocks and a knob with no take" ;;
+        30/*) echo "parameter 100 at 0.875 shows" ;;
+        31/* | 32/*) echo "a sound was offered a document before orng_join_sound" ;;
+        34/*) echo "a song loaded over a take marked the project" ;;
+        40/*) echo "are not the input 0 samples late" ;;
+        41/*) echo "are not the input 153 samples late" ;;
+        42/*) echo "switched off, .* are not the input 152 samples late" ;;
+        43/*) echo "after a reset .* samples of old sound" ;;
+        52/latency) echo "after a stop alone .* samples of old sound" ;;
+        *) echo "no sentence for fault $1" ;;
+    esac
+}
+# A planted fault is caught when the host ends with its own verdict, 1, and says that sentence. A host
 # that fell over, or could not begin, has said nothing about the fault.
 planted() { # fault number, check, what was broken, log, then the host and its arguments
     p_fault=$1 p_check=$2 p_what=$3 p_log=$4; shift 4
@@ -48,7 +87,9 @@ planted() { # fault number, check, what was broken, log, then the host and its a
     "$@" >"$p_log" 2>&1 || p_code=$?
     case $p_code in
         0) say "FAIL not noticed: $p_what (fault $p_fault, check $p_check)"; status=1 ;;
-        1) say "caught by $p_check: $p_what" ;;
+        1)
+            if grep -q "FAIL.*$(sentence "$p_fault" "$p_check")" "$p_log"; then say "caught by $p_check: $p_what"
+            else say "FAIL not noticed for its own reason: $p_what (fault $p_fault, check $p_check), see $p_log"; status=1; fi ;;
         *) say "FAIL the test host ended with $p_code and no verdict: $p_what (fault $p_fault, check $p_check), see $p_log"; status=1 ;;
     esac
 }
@@ -157,8 +198,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller "$tests/drone" tests/doc/tape "$out/kit/"
-sed 's/members: \[/members: ["teller", "drone", "tape", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller "$tests/drone" tests/doc/tape tests/late/latecomer "$out/kit/"
+sed 's/members: \[/members: ["teller", "drone", "tape", "latecomer", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_CLAP_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -190,6 +231,35 @@ vst3=$(vst3_of "$out/drone-vst3" drone)
 grep -v '^PASS' "$out/drone-plain.log"
 drone 14 "$out/drone-fault14"
 planted 14 tail "under a held key the host is told that the tail decides" "$out/drone-fault14.log" "$out/host" "$(clap_of "$out/drone-fault14" drone)" "$vst3" org.example.drone tail
+
+say "== a sound that comes out late: the plug-in of tests/late"
+late() { # fault number, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" sh pkg/clap/edge/plugin.sh latecomer org.example.latecomer "$2") >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+late 0 "$out/late-clap"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh latecomer org.example.latecomer "$out/late-vst3") >"$out/late-vst3.log" 2>&1 || { cat "$out/late-vst3.log"; exit 1; }
+vst3=$(vst3_of "$out/late-vst3" latecomer)
+"$out/host" "$(clap_of "$out/late-clap" latecomer)" "$vst3" org.example.latecomer >"$out/late-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/late-plain.log"
+grep -q '48000 Hz: 156 samples late' "$out/late-plain.log" || { say "FAIL the latecomer does not tell 156 samples at 48 kHz"; status=1; }
+# The same with a tenth of a second.
+cp "$out/kit/latecomer/main.blood" "$out/latecomer.blood"
+for folder in "$out/kit" "$out/kit-workspace"; do sed 's/rate\*0.001/rate*0.1/' "$out/latecomer.blood" >"$folder/latecomer/main.blood"; done
+late 0 "$out/long-clap"
+"$out/host" "$(clap_of "$out/long-clap" latecomer)" "$vst3" org.example.latecomer latency >"$out/long-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/long-plain.log"
+grep -q '48000 Hz: 4908 samples late' "$out/long-plain.log" || { say "FAIL the long one does not tell 4908 samples at 48 kHz"; status=1; }
+for folder in "$out/kit" "$out/kit-workspace"; do cp "$out/latecomer.blood" "$folder/latecomer/main.blood"; done
+late 40 "$out/late-fault40"
+planted 40 latency "a late plug-in tells 0" "$out/late-fault40.log" "$out/host" "$(clap_of "$out/late-fault40" latecomer)" "$vst3" org.example.latecomer latency
+late 41 "$out/late-fault41"
+planted 41 latency "it tells one sample too many" "$out/late-fault41.log" "$out/host" "$(clap_of "$out/late-fault41" latecomer)" "$vst3" org.example.latecomer latency
+late 42 "$out/late-fault42"
+planted 42 latency "switched off it is not late" "$out/late-fault42.log" "$out/host" "$(clap_of "$out/late-fault42" latecomer)" "$vst3" org.example.latecomer latency
+late 52 "$out/late-fault52"
+planted 52 latency "a stop without a reset leaves old sound waiting" "$out/late-fault52.log" "$out/host" "$(clap_of "$out/late-fault52" latecomer)" "$vst3" org.example.latecomer latency
+late 43 "$out/late-fault43"
+planted 43 latency "a reset leaves old sound waiting" "$out/late-fault43.log" "$out/host" "$(clap_of "$out/late-fault43" latecomer)" "$vst3" org.example.latecomer latency
 
 say "== data of its own: the tape recorder of tests/doc, in the song of a CLAP plug-in and of a VST3"
 tape() { # fault number, sanitizer, new folder

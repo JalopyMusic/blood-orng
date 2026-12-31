@@ -7,7 +7,7 @@ namespace orng.clap.edge
 // headers of CLAP 1.2.9 (github.com/free-audio/clap, MIT): entry.h, plugin.h,
 // host.h, process.h, events.h, audio-buffer.h, stream.h,
 // factory/plugin-factory.h and ext/params.h, state.h, audio-ports.h,
-// note-ports.h, tail.h. No code of theirs.
+// note-ports.h, tail.h, latency.h. No code of theirs.
 
 /// Planted faults for tests/clap/run.sh. 0 in everything that ships.
 const FAULT: u32 = 0
@@ -42,7 +42,8 @@ const C_NOTE_PORTS: u64 = 512  // clap_plugin_note_ports: two
 const C_PLUGIN: u64 = 528      // the ten functions of clap_plugin, copied into each plug-in
 const C_DESCRIPTION: u64 = 608 // what orng_describe wrote: two class ids, two names, the kind
 const C_CONTROLS: u64 = 776    // 32 times the VST3's ParameterInfo, as orng_controls writes it
-const CARD_BYTES: u64 = 26120
+const C_LATENCY: u64 = 26120   // clap_plugin_latency: one
+const CARD_BYTES: u64 = 26128
 
 // A plug-in begins with clap_plugin: the descriptor, a word of ours, ten functions.
 const CARD: u64 = 96
@@ -73,7 +74,9 @@ const HELD: u64 = 6584         // eight bytes for each
 const DOCS: u64 = 8632         // a plug-in's own data: pkg/native/docs.blood keeps it here, 216 bytes
 const MADE: u64 = 8848        // the plug-in's own number for this one, from create to destroy
 const IS_MADE: u64 = 8856
-const UNIT_BYTES: u64 = 8864
+const DELAY: u64 = 8864        // how many samples late the sound is, for any thread
+const DRY: u64 = 8872          // the untouched sound, just as late: pkg/native/late.blood. 0 for one that is in time
+const UNIT_BYTES: u64 = 8880
 
 // Who owns the controls. While a plug-in is not active the main thread does:
 // it reads and writes STATE. While it is active the audio thread does. The main

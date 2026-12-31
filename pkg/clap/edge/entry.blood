@@ -29,6 +29,7 @@ pub extern service Own {
     @c_symbol("orng_clap_ports") fn ports() -> std.ffi.CFn<fn(u64, bool) -> u32>
     @c_symbol("orng_clap_port") fn port() -> std.ffi.CFn<fn(u64, u32, bool, u64) -> bool>
     @c_symbol("orng_clap_tail") fn tail() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("orng_clap_latency") fn latency() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("orng_clap_note_ports") fn note_ports() -> std.ffi.CFn<fn(u64, bool) -> u32>
     @c_symbol("orng_clap_note_port") fn note_port() -> std.ffi.CFn<fn(u64, u32, bool, u64) -> bool>
 }
@@ -128,6 +129,7 @@ fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Uns
     p64(c + C_PORTS, Own.ports().raw())
     p64(c + C_PORTS + 8, Own.port().raw())
     p64(c + C_TAIL, Own.tail().raw())
+    p64(c + C_LATENCY, Own.latency().raw())
     p64(c + C_NOTE_PORTS, Own.note_ports().raw())
     p64(c + C_NOTE_PORTS + 8, Own.note_port().raw())
     c

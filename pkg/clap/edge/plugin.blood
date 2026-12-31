@@ -59,6 +59,7 @@ fn rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if FAULT != 6 { // planted: a reset leaves the sound's memory as it was
         let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
         if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) }
+        if g64(u + DRY) != 0 && FAULT != 43 { orng.native.late_rest(g64(u + DRY)) } // planted 43: old sound waits on
     }
     pf(fade, step(gf(u + STATE + 8*bypass(c))))
 }
@@ -94,6 +95,7 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
     p64(u + MEMORY, 0)
     orng.native.Native.free(g64(u + IO))
     p64(u + IO, 0)
+    p64(u + DRY, 0)
     p32(u + MAX, 0)
 }
 
@@ -124,7 +126,13 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         // One piece of memory: the block's sound, the host's changes as events
         // and as points, the notes.
         let frames = most.to_u64()
-        let io = orng.native.Native.calloc(2*frames + 6*MAX_EVENTS + 4*MAX_EVENTS + 2*MAX_CONTROLS + 6*MAX_NOTES, 8)
+        let words = 2*frames + 6*MAX_EVENTS + 4*MAX_EVENTS + 2*MAX_CONTROLS + 6*MAX_NOTES
+        // How late the sound is at this rate. The host asks once this has ended,
+        // so nobody has to be told of a change. An instrument has nothing to hold back.
+        let late = orng.native.Plugin.latency(rate)
+        if !orng.native.late_fits(late, rate) { return false }
+        let hold = late != 0 && !instrument(c)
+        let io = orng.native.Native.calloc(words + if hold { orng.native.late_bytes(late, frames)/8 } else { 0 }, 8)
         if io == 0 { return false }
         let memory = 0u64
         if g32(c + C_HAS) & 1 != 0 {
@@ -139,6 +147,11 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         p64(u + POINTS, io + 8*(2*frames + 6*MAX_EVENTS))
         p64(u + NOTES, io + 8*(2*frames + 10*MAX_EVENTS + 2*MAX_CONTROLS))
         p64(u + MEMORY, memory)
+        p64(u + DRY, if hold { io + 8*words } else { 0 })
+        // Planted 42: the untouched sound is not held back.
+        if hold { orng.native.late_open(io + 8*words, if FAULT == 42 { 0 } else { late }) }
+        // Planted 40: it says it is in time. Planted 41: one sample too many.
+        orng.native.Native.store_4(u + DELAY, if FAULT == 40 { 0 } else if FAULT == 41 { late + 1 } else { late }, ORDER)
         pf(u + RATE, rate)
         p32(u + MAX, most)
         rest(u)
@@ -163,7 +176,11 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
     }
 }
 @c_fn("orng_clap_start_processing") pub fn start_processing(u: u64) -> bool { u != 0 }
-@c_fn("orng_clap_stop_processing") pub fn stop_processing(_u: u64) { }
+/// A stop forgets the sound as a reset does. Some hosts stop and start again without one,
+/// and nothing old may come out then. Planted 52: only a reset forgets.
+@c_fn("orng_clap_stop_processing") pub fn stop_processing(u: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } { if u != 0 && FAULT != 52 { rest(u) } }
+}
 @c_fn("orng_clap_reset") pub fn reset(u: u64) {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } { if u != 0 { rest(u) } }
 }
@@ -180,6 +197,7 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         if same_text(id, b"clap.state") { return c + C_STATE }
         if same_text(id, b"clap.audio-ports") { return c + C_PORTS }
         if g32(c + C_HAS) & 2 != 0 && same_text(id, b"clap.tail") { return c + C_TAIL }
+        if same_text(id, b"clap.latency") { return c + C_LATENCY }
         if instrument(c) && same_text(id, b"clap.note-ports") { return c + C_NOTE_PORTS }
         0
     }
@@ -218,4 +236,7 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
 }
 @c_fn("orng_clap_tail") pub fn tail(u: u64) -> u32 {
     provide { std.Unsafe, orng.native.Plugin } { if u == 0 { 0 } else { orng.native.Plugin.tail(gf(u + RATE)) } }
+}
+@c_fn("orng_clap_latency") pub fn latency(u: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native } { if u == 0 { 0 } else { orng.native.Native.load_4(u + DELAY, ORDER) } }
 }

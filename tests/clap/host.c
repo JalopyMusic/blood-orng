@@ -120,6 +120,7 @@ typedef struct { uint32_t (*count)(const Plugin *, bool input); bool (*get)(cons
 typedef struct { uint32_t id, dialects, preferred; char name[256]; } NotePortInfo;
 typedef struct { uint32_t (*count)(const Plugin *, bool input); bool (*get)(const Plugin *, uint32_t, bool input, NotePortInfo *); } NotePorts;
 typedef struct { uint32_t (*get)(const Plugin *); } Tail;
+typedef Tail Latency;
 _Static_assert(sizeof(ParamInfo) == 1320 && sizeof(PortInfo) == 288 && sizeof(Value) == 56 && sizeof(Note) == 40 &&
                sizeof(Midi) == 24 && sizeof(Plugin) == 96 && sizeof(Buffer) == 32 && sizeof(Process) == 64, "CLAP's records");
 
@@ -907,6 +908,73 @@ static void test_reset(void) {
     free(input);
     rig_free(r); rig_free(fresh);
 }
+// Is what came out the input, late by `told`? Counts the samples that are not, from `from` on.
+static uint32_t not_late(float *in[2], float *out[2], uint32_t told, uint32_t from, uint32_t to) {
+    uint32_t wrong = 0;
+    for (uint32_t i = from; i < to; i++) wrong += out[0][i] != in[0][i - told] || out[1][i] != in[1][i - told];
+    return wrong;
+}
+// How late the sound is. Switched off that has one answer: the input, late by the number told.
+static void test_latency(void) {
+    const double rates[] = {44100, 48000, 96000};
+    for (int k = 0; k < 3; k++) {
+        Rig *r = rig_new(rates[k], 512);
+        const Latency *latency = r ? r->p->extension(r->p, "clap.latency") : NULL;
+        CHECK(latency, "it has no clap.latency");
+        if (!latency) { rig_free(r); break; }
+        uint32_t told = latency->get(r->p);
+        CHECK(told <= rates[k], "%u samples are more than a second", told);
+        printf("  %g Hz: %u samples late\n", rates[k], told);
+        if (instrument || !bypass_id || told > rates[k]) { rig_free(r); continue; }
+        // Always as long as the delay and a good piece more, however long it is.
+        uint32_t frames = told + 16384;
+        float *input = noise(frames), *in[2], *out[2];
+        for (int c = 0; c < 2; c++) { in[c] = malloc(frames * sizeof(float)); out[c] = malloc(frames * sizeof(float)); }
+        split(input, frames, in[0], in[1]);
+        set(r, bypass_id, 1);
+        // Blocks of odd sizes. The first frames may still be fading.
+        const uint32_t sizes[] = {512, 1, 64, 333, 7, 256};
+        for (uint32_t i = 0, at = 0; at < frames; i++) {
+            uint32_t n = sizes[i % 6] < frames - at ? sizes[i % 6] : frames - at;
+            rig_block(r, in[0] + at, in[1] + at, out[0] + at, out[1] + at, n, NULL, 0);
+            at += n;
+        }
+        uint32_t wrong = not_late(in, out, told, told + 64, frames);
+        CHECK(!wrong, "switched off, %u of the samples are not the input %u samples late", wrong, told);
+        CHECK(get(r, bypass_id) == 1, "the host reads Bypass as %g", get(r, bypass_id));
+        // A reset forgets what waits: silence in is silence out for longer than the delay.
+        // So does a stop alone: some hosts begin again without a reset and without a new activate.
+        float zero[512] = {0}, l[512], rr[512];
+        for (int way = 0; way < 2; way++) {
+            rig_block(r, in[0], in[1], out[0], out[1], 512, NULL, 0);
+            if (way) { r->p->stop(r->p); CHECK(r->p->start(r->p), "it does not start again after a stop"); } else r->p->reset(r->p);
+            int old = 0;
+            for (uint32_t at = 0; at < told + 512; at += 512) {
+                rig_block(r, zero, zero, l, rr, 512, NULL, 0);
+                for (int i = 0; i < 512; i++) old += l[i] != 0 || rr[i] != 0;
+            }
+            CHECK(!old, "after a %s %d samples of old sound come out", way ? "stop alone" : "reset", old);
+        }
+        // Wrong changes of a knob and of Bypass, every third block. A host cannot make the plug-in
+        // refuse a block with them: both are taken alike, and the sound stays the input, as late.
+        const double values[] = {1e9, NAN, 2, INFINITY};
+        const uint32_t places[] = {0, 64, 4000000000u};
+        r->p->reset(r->p);
+        uint32_t blocks = frames / 64;
+        for (uint32_t i = 0; i < blocks; i++) {
+            Any change = value_event(places[i / 3 % 3], i % 2 ? bypass_id : continuous[0], values[i / 3 % 4]);
+            int32_t said = rig_block(r, in[0] + 64 * i, in[1] + 64 * i, out[0] + 64 * i, out[1] + 64 * i, 64, &change, i % 3 == 0);
+            CHECK(said != 0, "a block with %g at %u for control %u is refused", change.v.value, change.h.time, change.v.id);
+        }
+        wrong = not_late(in, out, told, told, 64 * blocks);
+        CHECK(!wrong, "after wrong changes %u of the samples are not the input %u samples late", wrong, told);
+        CHECK(get(r, bypass_id) == 1, "after wrong changes the host reads Bypass as %g", get(r, bypass_id));
+        CHECK(latency->get(r->p) == told, "the number changed while it was active");
+        for (int c = 0; c < 2; c++) { free(in[c]); free(out[c]); }
+        free(input);
+        rig_free(r);
+    }
+}
 static void test_two_copies(void) {
     Rig *a = rig_new(48000, 512), *b = rig_new(48000, 512);
     uint32_t id = continuous[0];
@@ -1666,6 +1734,7 @@ int main(int argc, char **argv) {
     run("blocks", test_blocks, only);
     run("tiny-numbers", test_tiny_numbers, only);
     run("reset", test_reset, only);
+    run("latency", test_latency, only);
     run("two-copies", test_two_copies, only);
     run("life", test_life, only);
     run("notes", test_notes, only);

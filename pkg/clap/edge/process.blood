@@ -185,6 +185,9 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
     let used = (g32(ranges + 12*(controls - 1)) + g32(ranges + 12*(controls - 1) + 4)).to_u64()
     let state = u + STATE + 8*controls
     let memory = g64(u + MEMORY)
+    let dry = g64(u + DRY)
+    let off = bypass(c)
+    if dry != 0 && !orng.native.late_before(dry, work, n, state, u + STATE + 8*off, ranges + 12*off, points) { return 0 }
     let ok = if memory != 0 {
         orng.native.Plugin.process_held(memory, state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
             ranges, 3*controls, points, used, g64(u + NOTES), g64(u + NOTE_WORDS))
@@ -192,6 +195,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
         orng.native.Plugin.process(state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
             ranges, 3*controls, points, used, g64(u + NOTES), g64(u + NOTE_WORDS))
     }
+    if dry != 0 { orng.native.late_after(dry, work, n, state, u + STATE + 8*off, ranges + 12*off, points, ok != 0) }
     if ok == 0 { return 0 }
     if FAULT != 7 { // planted: what found no room is forgotten
         for j in 0..controls {

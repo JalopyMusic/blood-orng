@@ -42,24 +42,24 @@ build "$work/kit" plain
 hear plain
 says plain 0 "the music program knows: 152 samples at 44100 Hz, 156 at 48000, 204 at 96000, 300 at 192000"
 if test "${FAULTS:-yes}" = no; then exit 0; fi
-planted() { # NAME FILE SED WHAT
+planted() { # NAME FILE SED WHAT SENTENCE
     cp -R "$work/kit" "$work/$1-kit"
     sed "$3" "$2" >"$work/$1-kit/$2"
     if cmp -s "$2" "$work/$1-kit/$2"; then echo "FAIL could not plant: $4" >&2; exit 1; fi
     build "$work/$1-kit" "$1"
     rc=0; hear "$1" >"$work/$1.heard" 2>&1 || rc=$?
-    if test "$rc" != 1; then echo "FAIL not noticed (exit $rc): $4" >"$work/$1.verdict"; else echo "caught: $4: $(grep -m 1 FAIL "$work/$1.heard")" >"$work/$1.verdict"; fi
+    if test "$rc" != 1 || ! grep -q "FAIL.*$5" "$work/$1.heard"; then echo "FAIL not noticed (exit $rc): $4" >"$work/$1.verdict"; else echo "caught: $4: $(grep -m 1 FAIL "$work/$1.heard")" >"$work/$1.verdict"; fi
 }
-planted zero pkg/vst3/edge/component.blood 's/store_4(u + LATE, late, 5)/store_4(u + LATE, 0, 5)/' "it tells 0" & a=$!
-planted more pkg/vst3/edge/component.blood 's/store_4(u + LATE, late, 5)/store_4(u + LATE, late + 1, 5)/' "it tells one too many" & b=$!
+planted zero pkg/vst3/edge/component.blood 's/store_4(u + LATE, late, 5)/store_4(u + LATE, 0, 5)/' "it tells 0" "it tells 0 and has to tell 152" & a=$!
+planted more pkg/vst3/edge/component.blood 's/store_4(u + LATE, late, 5)/store_4(u + LATE, late + 1, 5)/' "it tells one too many" "it tells 153 and has to tell 152" & b=$!
 wait "$a"; wait "$b"
-planted dry pkg/vst3/edge/component.blood 's/late_open(io + 8\*words, late)/late_open(io + 8*words, 0)/' "switched off it is not late" & a=$!
-planted step pkg/native/late.blood 's/clamp(-FADE_STEP, FADE_STEP)/clamp(-1.0, 1.0)/' "Bypass jumps where the plug-in is loud" & b=$!
+planted dry pkg/vst3/edge/component.blood 's/late_open(io + 8\*words, late)/late_open(io + 8*words, 0)/' "switched off it is not late" "switched off: not the input, 152 samples late" & a=$!
+planted step pkg/native/late.blood 's/clamp(-FADE_STEP, FADE_STEP)/clamp(-1.0, 1.0)/' "Bypass jumps where the plug-in is loud" "switching Bypass does not fade" & b=$!
 wait "$a"; wait "$b"
-planted trace pkg/native/late.blood 's/if !done {/if done \&\& !done {/' "a refused block is kept" & a=$!
-planted rule pkg/native/late.blood 's/if !sound_lane(points, lane, n) {/if late_bytes(0, 0) == 0 {/' "a switch out of its range is taken" & b=$!
+planted trace pkg/native/late.blood 's/if !done {/if done \&\& !done {/' "a refused block is kept" "a refused block is heard later" & a=$!
+planted rule pkg/native/late.blood 's/if !sound_lane(points, lane, n) {/if late_bytes(0, 0) == 0 {/' "a switch out of its range is taken" "a change of control 102 at -1 of 300 to 1 is taken" & b=$!
 wait "$a"; wait "$b"
-planted old pkg/vst3/edge/unit.blood '/late_rest(/d' "a stop leaves old sound in it"
+planted old pkg/vst3/edge/unit.blood '/late_rest(/d' "a stop leaves old sound in it" "old sound after a stop"
 says zero 0 "LOOK: the sound comes out late: 152 samples at 44100 Hz, 156 at 48000, 204 at 96000, 300 at 192000. The music program is told 0 samples"
 says more 6 "FAIL: switched off"
 says dry 6 "FAIL: switched off"
