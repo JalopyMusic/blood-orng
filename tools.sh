@@ -4,6 +4,9 @@ case "$(uname -s)-$(uname -m)" in
     Darwin-arm64|Linux-x86_64|Linux-aarch64) ;;
     *) echo "Use Apple silicon on macOS 15 or later, or Linux on x86_64 or arm64." >&2; exit 2 ;;
 esac
+# blood may be a link to the real one, as in ~/.local/bin. Its other files lie beside the real one.
+link=$(command -v blood || true)
+if test -L "$link"; then PATH="$(dirname "$(readlink -f "$link")"):$PATH"; export PATH; fi
 # A whole release on PATH comes first. If one of its files is missing there, the one from get.sh counts.
 parts="std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt"
 whole=yes

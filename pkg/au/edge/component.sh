@@ -99,12 +99,14 @@ if test ! -d "$ws"; then
     while read -r member; do
         for folder in $member; do # a member may be a pattern such as examples/*
             test -d "$folder" || continue
-            mkdir -p "$ws/$(dirname "$folder")"
-            cp -R "$folder" "$ws/$folder"
+            # One member may lie inside another. The source may be read-only, this copy is written to.
+            mkdir -p "$ws/$folder"
+            cp -R "$folder/." "$ws/$folder/"
+            chmod -R u+w "$ws/$folder"
         done
     done < "$stage/members"
     sed 's/members: \[/members: ["orng_wrap", /' workspace.blood > "$ws/workspace.blood"
-    if test -e package.lock; then cp package.lock "$ws/"; fi
+    if test -e package.lock; then cp package.lock "$ws/"; chmod u+w "$ws/package.lock"; fi
     mkdir "$ws/orng_wrap"
 fi
 grep -q 'members: \["orng_wrap", ' "$ws/workspace.blood" || { echo "workspace.blood has no members list on one line." >&2; exit 2; }
@@ -176,7 +178,8 @@ case "$kind" in
     instrument) type=aumu; tag=Synth ;;
     *) echo "$pkg is neither an effect nor an instrument." >&2; exit 2 ;;
 esac
-dist=$(dirname "$(command -v blood)")
+# The command may be a link, as in ~/.local/bin. Blood's own files lie beside the real one.
+dist=$(dirname "$(readlink -f "$(command -v blood)")")
 root="$stage/$pkg.component/Contents"
 licenses="$root/Resources/Licenses"
 mkdir -p "$root/MacOS" "$licenses/Blood"

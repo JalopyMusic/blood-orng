@@ -32,7 +32,8 @@ case "$bin/$mode/${EDGE_CHECK:-}" in
 esac
 mkdir "$3"
 stage=$(cd "$3" && pwd)
-dist=$(dirname "$(command -v blood)")
+# The command may be a link, as in ~/.local/bin. Blood's own files lie beside the real one.
+dist=$(dirname "$(readlink -f "$(command -v blood)")")
 root="$stage/$pkg.vst3/Contents"
 licenses="$root/Resources/Licenses"
 mkdir -p "$root/$bin" "$licenses/Blood"
@@ -96,8 +97,10 @@ mkdir "$work"
 while read -r member; do
     for folder in $member; do # a member may be a pattern such as examples/*
         test -d "$folder" || continue
-        mkdir -p "$work/$(dirname "$folder")"
-        cp -R "$folder" "$work/$folder"
+        # One member may lie inside another. The source may be read-only, this copy is written to.
+        mkdir -p "$work/$folder"
+        cp -R "$folder/." "$work/$folder/"
+        chmod -R u+w "$work/$folder"
     done
 done < "$stage/members"
 sed 's/members: \[/members: ["orng_wrap", /' workspace.blood > "$work/workspace.blood"
@@ -107,7 +110,7 @@ own=$(grep -l "^ *name: \"$pkg\"" "$work"/*/package.blood "$work"/*/*/package.bl
 version=$(sed -n 's/^ *version: *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' "$own" | head -n 1)
 if test -z "$version"; then echo "Write the version of $pkg as three numbers, such as 1.0.0, in its package.blood." >&2; exit 2; fi
 sed "s/^priv const VERSION: .*/priv const VERSION: [u8] = b\"$version\"/" "$edge/factory.blood" > "$work/$edge/factory.blood"
-if test -e package.lock; then cp package.lock "$work/"; fi
+if test -e package.lock; then cp package.lock "$work/"; chmod u+w "$work/package.lock"; fi
 mkdir "$work/orng_wrap"
 stub() { # NAME "PARAMETERS" "-> RESULT { VALUE }"   for what the plug-in leaves out
     has "$1" || printf '@c_fn("%s") pub fn %s(%s) %s\n' "$1" "$1" "$2" "$3" >> "$work/orng_wrap/wrap.blood"

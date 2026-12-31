@@ -39,7 +39,9 @@ def setup():
     if git and subprocess.run([git, "config", "--global", "--list"], env=ENV | {"GIT_CONFIG_GLOBAL": "NUL"}, capture_output=True).returncode:
         print("NOTE: Blood cannot fetch a library with this Git (unable to access 'NUL'). Update Git for Windows to 2.56.0(2) or newer: "
               "https://gitforwindows.org/ Building goes on, it does not need it.", flush=True)
+    # The command may be a link. Blood's own files lie beside the real one, so that one goes first.
     dist = Path(exe).resolve().parent.parent
+    ENV["PATH"] = str(Path(exe).resolve().parent) + os.pathsep + ENV["PATH"]
     for leaf in ("share/blood/std-store", "LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         if not (dist / leaf).exists():
             sys.exit(f"Missing {leaf} in {dist}. Extract the whole Blood archive.")
@@ -147,7 +149,8 @@ def wrap(work, name, header, project=ROOT):
         for member in project.glob(pattern):
             if member.is_dir():
                 # One member may lie inside another, as pkg/au/edge does in pkg/au.
-                shutil.copytree(member, root / member.relative_to(project), dirs_exist_ok=True)
+                # The source may be read-only, this copy is written to: copyfile leaves that mark behind.
+                shutil.copytree(member, root / member.relative_to(project), dirs_exist_ok=True, copy_function=shutil.copyfile)
     text = workspace[:members.start(1)] + '"orng_wrap", ' + workspace[members.start(1):]
     (root / "workspace.blood").write_text(text, encoding="utf-8")
     # The version stands once, in the plug-in's own package.blood.
@@ -494,6 +497,7 @@ def checks(stage):
     run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3",
         OUT / "listen/glint.vst3", OUT / "listen/stairwell.vst3")
     run(sys.executable, "-I", "tests/new/run.py")
+    run(sys.executable, "-I", "tests/place/run.py")
     run(sys.executable, "-I", "tests/git/run.py")
     run(sys.executable, "-I", "tests/give/run.py")
     game = stage / "game.exe"
