@@ -13,7 +13,7 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+git clone --branch v0.4.0 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
 sh get.sh
 python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
@@ -33,7 +33,7 @@ For Dual Gain or a project made with `new.py`, use `.\build.cmd` instead of `sh 
 
 ## Build and reopen the VST3 on Apple silicon
 
-Use an Apple silicon Mac with macOS 15 or later and Git. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Full Xcode also works.
+Use an Apple silicon Mac with macOS 15 or later and Git. Install Apple’s Command Line Tools with `xcode-select --install` if needed. It returns at once and opens a window: click Install there and wait until it is done. Full Xcode also works.
 
 Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) from Terminal. These commands download the Apple silicon release, check its SHA-256 and unpack it in a new directory. Keep the entire directory together so `blood` can find `std-store` and its license files.
 
@@ -81,7 +81,7 @@ Each VST3 contains both architectures in one file. Copy the entire bundle. The p
 
 To move a project made with an earlier `new.py` to this kit, make a new project in another place with this kit's `new.py`. Give it the same folder name, title, company and identifier, and the same `--maker` if you gave one: a DAW takes an Audio Unit with another maker code for another plug-in. Then replace its `starter` and `check` folders with yours. They hold your sound and both IDs, so a DAW opens old songs with the new build. Do not copy the old `pkg` folder. Packages you added yourself go along and into `members` in `workspace.blood`. If the build stops with a message about `allow_ffi`, write `Dep { name: "orng.vst3", allow_ffi: true }` in `starter/package.blood`.
 
-The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
+The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. In the virtual Mac with macOS 14.8.7, small test programs also opened the compressor, drum and patch page VST3 plug-ins that `new.py` makes with 0.3.0, turned every knob and pressed every drum pad in their windows, played them, saved them and opened the saved state again. Sound and saved bytes were the same as on 26.6.2. The boxes and cables of the patch page were not moved, and no DAW ran there. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
 
 One real-time limitation remains. On both architectures, the first call to Blood on a fresh audio thread allocated 1,712 bytes for thread-local storage. We measured no heap calls in the next 10,000 blocks at 64 or 128 frames. A DAW can change threads.
 
@@ -171,7 +171,7 @@ Add `--from one-knob` to start with a single Mix knob, `--from stairwell` to sta
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.
-- The offline check edits every writable continuous control, skipping switches. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
+- The offline check edits every writable continuous control. Every switch, the Bypass too, goes to its other position in a second saved state. Keep at least one knob and a Bypass switch. The [sound test](check/sound.blood) belongs to your effect. Adapt its edits and expected samples to your design.
 - [Exporter](pkg/vst3/exporter) handles controls, automation, bypass and state. The [edge](pkg/vst3/edge) is what a DAW talks to: factory, processor, controller and window, in Blood like the rest. A plug-in that draws no window of its own gets none, and the host shows its controls. [bundle.sh](pkg/vst3/edge/bundle.sh), or [windows.py](windows.py) on Windows, joins your package and the edge into one program.
 - The [offline host library](pkg/vst3/host) is Blood. It loads plug-ins through CoreFoundation on Mac, `LoadLibraryExW` on Windows and `dlopen` on Linux. [calls.c](pkg/vst3/host/calls.c) holds one line of C for each kind of call into a plug-in, which Blood does not yet let a downloaded package make by itself. The edge has its own [record layouts](pkg/vst3/edge/steinberg.blood). No separate VST SDK download is needed. If you already have [Steinberg’s validator](https://github.com/steinbergmedia/vst3sdk), run `validator -e "$PWD/build/dualgain.vst3"` from the original checkout.
 
@@ -359,7 +359,7 @@ A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape com
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.3.0 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.4.0 --name orng.sound --path pkg/sound
 ```
 
 It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.

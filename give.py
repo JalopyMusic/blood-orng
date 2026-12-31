@@ -247,7 +247,7 @@ def main():
                  'Measure the thing that was wrong. If this is a new part, let the program use it. If all was right and your check is there to keep it so, plant a fault: python3 give.py --help')
         if args.plant and not before['built']:
             stop('With the planted fault it does not build. Plant one that builds and gives a wrong number.\n' + before['log'])
-        print('The measurement is right. Now the full checks. On GitHub they take about two minutes on Linux, four to seven on a Mac and five to six on Windows.\n'
+        print('The measurement is right. Now the full checks. On GitHub they take three to five minutes on Linux and seven to twelve on a Mac or on Windows.\n'
               'A busy or small computer needs longer, we have seen more than ten. Let them finish, a line comes every minute.', flush=True)
         with ThreadPoolExecutor(1) as pool:
             whole = pool.submit(subprocess.run, CHECK, cwd=ROOT, env=os.environ | {'ORNG_GIVE': '1'}, capture_output=True, encoding='utf-8', errors='replace')

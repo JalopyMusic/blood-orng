@@ -1,5 +1,5 @@
 #!/bin/sh
-# sh check.sh            Everything a pull request has to pass, side by side. One to five minutes.
+# sh check.sh            Everything a pull request has to pass, side by side. On GitHub's machines three to twelve minutes.
 # sh check.sh --window   Also the Mac window with its planted faults.
 # sh check.sh --vst3 PATH   Check one trusted bundle, including REAPER if installed.
 # sh check.sh --au       Also the Mac Audio Unit with its planted faults. About five minutes more.
