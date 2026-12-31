@@ -68,6 +68,20 @@ fn mix(mut s: Sound, dry: orng.vst3.Stereo, k: [f64], song: orng.synth.Song) -> 
 // other channel is one finger. Today this builds as a VST3; the Audio Unit and CLAP do not take it yet.
 """
 
+# The end of each shape whose sound function gets a Block.
+BLOCK = """\
+@export("orng_clear")
+pub fn sound_clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { RESET }) }
+@export("orng_close")
+pub fn sound_close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_block")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+}
+"""
+
 SIDE = """\
 // side | another track that the sound listens to: a second input, for ducking and the like | sidechain duck key input track block listen
 // Put this in starter/main.blood in place of `stereo` and of `process` with its @export line. The rest stays.
@@ -89,21 +103,36 @@ fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) ->
 pub fn sound_open(rate: f64) -> u64 {
     orng.vst3.hold<Sound>(Sound { level: 0.0, down: 1.0 - (-500.0/rate).exp(), up: 1.0 - (-7.0/rate).exp() })
 }
-@export("orng_clear")
-pub fn sound_clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.level = 0.0 }) }
-@export("orng_close")
-pub fn sound_close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+"""
 
-@export("orng_block")
-pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
-               ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
-    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+NOTES = "// Notes that come in: while b.next_note() is .Some(note) { note.on, note.key, note.velocity }\n"
+BOTH = "// Both the song and a second input: orng.vst3.SIDE | orng.vst3.SONG\n"
+
+SONG = """\
+// song | the tempo and the place of the song, for echoes, tremolos and wobbles in time | tempo beat bar meter bpm sync transport block
+// Put this in starter/main.blood in place of `stereo` and of `process` with its @export line. The rest stays.
+// A tremolo in eighth notes. While the song stands, or its beat is not told, it runs on a clock of its own.
+struct Sound { own: f64, depth: [f64; 2] }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.SONG }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    // What the music program does not tell has `has_` false and is 0. Choose here what happens then.
+    let tempo = if b.song.has_tempo { b.song.tempo } else { 120.0 }
+    s.own = if b.song.plays && b.song.has_beat { b.song.beat } else { s.own + tempo/(60.0*f.rate) }
+    let depth = orng.vst3.eased(mut s.depth, 0, p[0], f.rate)
+    let gain = 1.0 - depth*(0.5 - 0.5*(2.0*std.f64.TAU*s.own).cos())
+    orng.vst3.Stereo { left: f.left*gain, right: f.right*gain }
 }
-// Notes that come in: while b.next_note() is .Some(note) { note.on, note.key, note.velocity }
+
+// Before playback, never during it: what is dear to work out, and memory.
+@export("orng_open")
+pub fn sound_open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(Sound { own: 0.0, depth: [0.0; 2] }) }
 """
 
 def fitted(body):
-    """`memory` or `side` for the sound of this very project, which may have another name or this shape already."""
+    """`memory`, `side` or `song` for the sound of this very project, which may have another name or this shape already."""
     text = (root / "starter/main.blood").read_text(encoding="utf-8")
     now = re.search(r"^fn (\w+)\(mut _?(\w+): (\[f64\]|Sound), f: orng\.vst3\.Frame", text, re.M)
     if now is None: return body
@@ -124,7 +153,8 @@ def examples():
         for name, what, words, body in re.findall(r'^// (\w+) \| ([^\n|]*) \| ([^\n]*)\ntest "show \w+" \{\n(.*?)^\}', text, re.M | re.S):
             found[name] = what, words, re.sub(r"^    (assert .*\n)?", "", body, flags=re.M)
         if folder == FOLDERS[0]:
-            for shape in (MEMORY, SIDE, SYNTH):
+            block = lambda shape, reset, last: shape + BLOCK.replace("RESET", reset) + last
+            for shape in (MEMORY, block(SIDE, "s.level = 0.0", NOTES), block(SONG, "s.own = 0.0; s.depth = [0.0; 2]", BOTH), SYNTH):
                 head, body = shape.split("\n", 1)
                 name, what, words = head[3:].split(" | ")
                 found[name] = what, words, body
@@ -169,7 +199,7 @@ def main(asked):
     where = ["pkg/synth"] if name == "synth" else FOLDERS # only a project made with --from keys has that folder
     lines = [line for one in listed for line in functions(one, where)]
     if lines: print("\n".join(lines) + "\n")
-    print((fitted(body) if name in ("memory", "side") else body).rstrip())
+    print((fitted(body) if name in ("memory", "side", "song") else body).rstrip())
     return 0
 
 if __name__ == "__main__":

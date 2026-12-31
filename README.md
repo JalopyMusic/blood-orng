@@ -297,6 +297,12 @@ A kick drum that makes room for itself in the bass needs an effect with a second
 
 The music program shows the input as Sidechain. While nothing is connected `on` is false and both sides are 0. CLAP has no word for that: there a music program may send silence, and then `on` is true. A track with one channel is given on both sides.
 
+### Follow the song's tempo
+
+An echo or a tremolo in time needs the tempo. Return `orng.vst3.SONG` from `orng_wants`, or `orng.vst3.SIDE | orng.vst3.SONG` for both, and your `Block` has `b.song`: `tempo`, `beat`, `bar`, `upper` and `lower`, and whether it `plays`. While the song plays and the host tells both tempo and beat, `beat` moves on with every sample. `python3 show.py song` prints a tremolo that does it.
+
+Not every music program tells everything. What it leaves out is 0, and `has_tempo`, `has_beat`, `has_bar` or `has_meter` is false. The kit never makes up 120: you choose what your sound does then. A program may also tell the tempo and not the beat. Then count one yourself from `b.song.tempo` and `f.rate`.
+
 ### Save data of your own in the song
 
 The controls are saved for you. A recording, a pattern or a list of clips is yours: export the eleven `orng_doc_` functions, all or none, beside `orng_open`. Your data is a document: a number you give out, 0 for the empty one. A document never changes once it is made, and you count who holds it.

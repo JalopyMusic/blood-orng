@@ -1054,6 +1054,57 @@ static void test_side(void) {
     free(noisy);
     rig_free(r);
 }
+// The song as CLAP tells it. Beats and seconds are whole numbers there, 2 to the 31st for one.
+typedef struct {
+    Header h; uint32_t flags; int64_t beat, second; double tempo, faster; int64_t loop[4], bar; int32_t bar_number; uint16_t upper, lower;
+} Transport;
+_Static_assert(sizeof(Transport) == 104, "CLAP's transport");
+#define BEATS(x) ((int64_t)((x) * 2147483648.0))
+enum { TELL_TEMPO = 1, TELL_BEAT = 2, TELL_METER = 8, TELL_PLAYS = 16, TELL_ALL = 27 };
+// What the plug-in of tests/song says about number `what`: the beat, the tempo, the bar, the meter, whether it plays.
+static bool told_song(Rig *r, int what, const Transport *t, float *out[2]) {
+    static float quiet[SIDE_MOST];
+    float *in[2] = {quiet, quiet};
+    Buffer ib = {in, NULL, 2, 0, 0}, ob = {out, NULL, 2, 0, 0};
+    set(r, continuous[0], what / 4.0);
+    List list = {NULL, 0};
+    Events ev = {&list, list_size, list_get};
+    Process pr = {0, SIDE_MOST, t, &ib, &ob, 1, 1, &ev, &nowhere};
+    return r->p->process(r->p, &pr) != 0;
+}
+static void test_song(void) {
+    if (strcmp(plugin_id, "org.example.songteller")) { printf("  not run: only the plug-in of tests/song says what it hears of the song\n"); return; }
+    Rig *r = rig_new(48000, SIDE_MOST);
+    CHECK(r != NULL, "it does not open");
+    if (!r) return;
+    float a[SIDE_MOST], b[SIDE_MOST], *out[2] = {a, b};
+    const uint32_t n = SIDE_MOST;
+    Transport t = {.h = {sizeof t, 0, 0, 9, 0}, .flags = TELL_ALL, .beat = BEATS(1.5), .tempo = 90, .bar = BEATS(-4), .upper = 7, .lower = 8};
+    for (int k = 0; k < 3; k++) { // each block a jump, and another tempo
+        t.beat = BEATS(1.5 + 3 * k); t.tempo = k == 1 ? 180 : 90;
+        CHECK(told_song(r, 0, &t, out), "refused");
+        uint32_t wrong = 0;
+        for (uint32_t i = 0; i < n; i++) wrong += a[i] != (float)(1.5 + 3 * k + i * t.tempo / (60 * 48000.)) || b[i] != 1;
+        CHECK(!wrong, "the beat is wrong at %u samples of block %d, it begins with %.9g", wrong, k, a[0]);
+    }
+    CHECK(told_song(r, 1, &t, out) && level(out, n, 90, 1), "the tempo is %g", a[0]);
+    CHECK(told_song(r, 2, &t, out) && level(out, n, -4, 1), "the bar began at %g", a[0]);
+    CHECK(told_song(r, 3, &t, out) && level(out, n, 708, 1), "the meter is %g", a[0]);
+    CHECK(told_song(r, 4, &t, out) && level(out, n, 0, 1), "it does not play");
+    t.beat = BEATS(2); t.flags = TELL_ALL & ~TELL_PLAYS;
+    CHECK(told_song(r, 0, &t, out) && level(out, n, 2, 1), "a song that stands moves on");
+    CHECK(told_song(r, 4, &t, out) && level(out, n, 0, 0), "a song that stands plays");
+    t.flags = TELL_PLAYS | TELL_TEMPO;
+    CHECK(told_song(r, 0, &t, out) && level(out, n, 0, 0), "a beat nobody told");
+    CHECK(told_song(r, 3, &t, out) && level(out, n, 0, 0), "a meter nobody told");
+    t.flags = TELL_PLAYS | TELL_BEAT;
+    CHECK(told_song(r, 1, &t, out) && level(out, n, 0, 0), "a tempo nobody told: %g", a[0]);
+    for (int what = 0; what < 5; what++) CHECK(told_song(r, what, NULL, out) && level(out, n, 0, 0), "no song, and number %d says %g", what, a[0]);
+    const double bad[] = {0, -120, NAN, INFINITY, 1e9};
+    t.flags = TELL_ALL;
+    for (int k = 0; k < 5; k++) { t.tempo = bad[k]; CHECK(told_song(r, 1, &t, out) && level(out, n, 0, 0), "a tempo of %g is believed", bad[k]); }
+    rig_free(r);
+}
 static void test_two_copies(void) {
     Rig *a = rig_new(48000, 512), *b = rig_new(48000, 512);
     uint32_t id = continuous[0];
@@ -1816,6 +1867,7 @@ int main(int argc, char **argv) {
     run("latency", test_latency, only);
     run("refused", test_refused, only);
     run("side", test_side, only);
+    run("song", test_song, only);
     run("two-copies", test_two_copies, only);
     run("life", test_life, only);
     run("notes", test_notes, only);

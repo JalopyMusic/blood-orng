@@ -34,6 +34,27 @@ pub fn give(io: [f64], mut to: [f32], k: u64) {
 @export("orng_clap_tame")
 pub fn tame(mut io: [f64]) { for i in 0..io.len() { if !(io[i] >= -1000.0 && io[i] <= 1000.0) { io[i] = 0.0 } } }
 
+/// The song's tempo and place into the plug-in's list. Places in CLAP's transport event, from
+/// events.h: flags 16, the beat 24, the seconds 32, tempo 40, the bar's beat 88, meter 100 and
+/// 102. Beats and seconds are whole numbers there, 2 to the 31st for one.
+fn hear_song(u: u64, p: u64) needs { std.Unsafe } {
+    let parts = g64(u + PARTS)
+    let t = g64(p + 16)
+    if g32(card(u) + C_WANTS) & orng.native.WANTS_SONG == 0 || t == 0 || g32(t) < 104 {
+        if FAULT != 47 { orng.native.parts_no_song(parts) } // planted 47: the song that was told last stays
+        return
+    }
+    let flags = g32(t + 16)
+    let said = 0u32
+    for pair in [[1u32, orng.native.SONG_TEMPO], [2, orng.native.SONG_BEAT | orng.native.SONG_BAR], [8, orng.native.SONG_METER],
+                 [16, orng.native.SONG_PLAYS], [32, orng.native.SONG_RECORDS]] {
+        if flags & pair[0] != 0 { said = said | pair[1] }
+    }
+    let unit = if FAULT == 48 { 1073741824.0f64 } else { 2147483648.0f64 } // planted 48: a beat is taken for two
+    let second = if flags & 4 != 0 { orng.native.get<i64>(t + 32).to_f64()/2147483648.0 } else { 0.0 }
+    orng.native.parts_song(parts, said, (second*gf(u + RATE) + 0.5).floor().to_i64(), gf(t + 40), orng.native.get<i64>(t + 24).to_f64()/unit,
+        orng.native.get<i64>(t + 88).to_f64()/unit, orng.native.get<u16>(t + 100).to_i64(), orng.native.get<u16>(t + 102).to_i64())
+}
 /// The second input into the plug-in's list. CLAP has no word for "nothing is
 /// connected": a host leaves the input out, or sends silence. Hosts also give
 /// one channel or none, and all of that is taken.
@@ -195,7 +216,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
     } else {
         for k in 0..2u64 { Loop.take(work, 2*n, g64(from + 8*k), n, k) }
     }
-    if g64(u + PARTS) != 0 { hear_side(u, p, n) }
+    if g64(u + PARTS) != 0 { hear_side(u, p, n); hear_song(u, p) }
     let ranges = u + RANGES
     for j in 0..controls { p32(ranges + 4*(3*j + 2), if j == bypass(c) { 2 } else { one(switched(c, j)) }) }
     let points = g64(u + POINTS)

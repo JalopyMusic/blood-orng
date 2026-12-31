@@ -1,5 +1,5 @@
 """python3 tests/show/run.py   Does the one page for agents hold, and does show.py show every building block?
-The page has to stay short, its Blood has to compile, and the shapes `memory` and `side` have to build as a plug-in.
+The page has to stay short, its Blood has to compile, and the shapes `memory` and `side` have to build as a plug-in, `song` has to compile.
 The examples of show.py are tests of their packages, so `blood test` runs them."""
 import os, pathlib, re, subprocess, sys, tempfile
 
@@ -104,11 +104,14 @@ with tempfile.TemporaryDirectory(prefix="orng-show-", **late) as room:
     build = ["cmd.exe", "/c", ".\\build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
     done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode: sys.exit("The shape of show.py memory, with the Blood of AGENTS.md, does not build:\n" + (done.stdout + done.stderr)[-3000:])
-    # The same project again, now with a second input.
-    start = first.index("fn stereo(")
-    other = first[:start] + known["side"][2] + first[first.index("\n}\n", start) + 3:]
-    start = other.index('@export("orng_process_many")')
-    main.write_text(other[:start] + other[other.index("\n}\n", start) + 3:], encoding="utf-8")
+    # The same project again, now with the song, which only has to compile, and with a second input.
+    for shape in ("song", "side"):
+        start = first.index("fn stereo(")
+        other = first[:start] + known[shape][2] + first[first.index("\n}\n", start) + 3:]
+        start = other.index('@export("orng_process_many")')
+        main.write_text(other[:start] + other[other.index("\n}\n", start) + 3:], encoding="utf-8")
+        checked = subprocess.run(["blood", "check", "--offline", "--frozen", "--db", project / "check-db"], cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if checked.returncode: sys.exit(f"The shape of show.py {shape} does not compile:\n{(checked.stdout + checked.stderr)[-3000:]}")
     side = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if side.returncode: sys.exit("The shape of show.py side does not build:\n" + (side.stdout + side.stderr)[-3000:])
     if sys.platform != "win32":
@@ -118,4 +121,4 @@ with tempfile.TemporaryDirectory(prefix="orng-show-", **late) as room:
         done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
         said = done.stdout + done.stderr
         if not done.returncode or "eesed" not in said or "starter/main.blood:" not in said: sys.exit(f"A build with a wrong name, exit {done.returncode}, does not say where:\n{said[-1500:]}")
-print(f"The page has {len(page)} characters. {len(known)} blocks have an example. The shapes of a sound with memory and of one with a second input build.")
+print(f"The page has {len(page)} characters. {len(known)} blocks have an example. The shapes of a sound with memory and of one with a second input build, the one with the song compiles.")

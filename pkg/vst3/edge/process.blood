@@ -71,6 +71,7 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     if dry != 0 && !orng.native.late_before(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS)) { return NO }
     let done = if get<u32>(c + HAS_BLOCK) != 0 {
         hear_side(u, c, d, n)
+        hear_song(u, c, d)
         orng.native.Plugin.block(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes, get<u64>(u + PARTS), get<u64>(u + PARTS_N))
     } else if get<u32>(c + HAS_MEMORY) != 0 {
@@ -169,6 +170,20 @@ priv fn gather_notes(u: u64, events: u64) -> Option<u64> needs { std.Unsafe, orn
         words = words + 6
     }
     .Some(words)
+}
+
+/// The song's tempo and place into the plug-in's list.
+priv fn hear_song(u: u64, c: u64, d: Block) needs { std.Unsafe } {
+    let parts = get<u64>(u + PARTS)
+    if parts == 0 { return }
+    if d.context == 0 || get<u32>(c + WANTS) & orng.native.WANTS_SONG == 0 { orng.native.parts_no_song(parts); return }
+    let s = get<Song>(d.context)
+    let said = 0u32
+    for pair in [[SONG_PLAYS, orng.native.SONG_PLAYS], [SONG_RECORDS, orng.native.SONG_RECORDS], [HAS_TEMPO, orng.native.SONG_TEMPO],
+                 [HAS_BEAT, orng.native.SONG_BEAT], [HAS_BAR, orng.native.SONG_BAR], [HAS_METER, orng.native.SONG_METER]] {
+        if s.flags & pair[0] != 0 { said = said | pair[1] }
+    }
+    orng.native.parts_song(parts, said, s.sample, s.tempo, s.beat, s.bar, s.upper.to_i64(), s.lower.to_i64())
 }
 
 /// The second input into the plug-in's list. It counts as connected when the host

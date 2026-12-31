@@ -1,15 +1,52 @@
 namespace orng.vst3
 
 // A sound function that hears more than its own input. orng_wants says what it
-// is after, added up: `SIDE`. orng_block stands in place of orng_process_held
+// is after, added up: `SIDE | SONG`. orng_block stands in place of orng_process_held
 // and hands everything on to render_block.
 /// A second input: another track that this one listens to.
 pub const SIDE: u32 = 1
+/// The song: tempo, beat, bar and meter, as far as the music program tells them.
+pub const SONG: u32 = 2
 
 /// One sample of the second input. While nothing is connected `on` is false and
 /// both are 0. One channel is given on both sides.
 @derive(Copy)
 pub struct Side { pub on: bool = false, pub left: f64 = 0.0, pub right: f64 = 0.0 }
+
+/// The song at this sample. What the music program does not say has `has_` false
+/// and is 0. The kit never makes up a tempo. While the song plays and the host tells both
+/// tempo and beat, `beat` moves on with every sample. A program may tell the tempo and
+/// not the beat: then count one yourself from song.tempo and f.rate.
+@derive(Copy)
+pub struct Song {
+    pub plays: bool = false
+    pub has_tempo: bool = false
+    /// Quarter notes for each minute.
+    pub tempo: f64 = 0.0
+    pub has_beat: bool = false
+    /// Quarter notes since the song began. Below 0 before it, in a count-in.
+    pub beat: f64 = 0.0
+    pub has_bar: bool = false
+    /// The beat at which this bar began.
+    pub bar: f64 = 0.0
+    pub has_meter: bool = false
+    /// 6 and 8 for six eighths.
+    pub upper: u32 = 0
+    pub lower: u32 = 0
+}
+// One row as the edge writes it, pkg/native/parts.blood. Nothing for one that breaks a rule:
+// a number that cannot be, or one that is not marked as told and is not 0.
+priv fn song_of(row: [f64]) -> Option<Song> {
+    if row.len() != 8 || row[1] != 5.0 || !integer(row[2], 0.0, 127.0) || !integer(row[7], 0.0, 1048575.0) { return .None }
+    let said = row[2].to_u32()
+    let meter = row[7].to_u32()
+    let s = Song { plays: said & 1 != 0, has_tempo: said & 8 != 0, tempo: row[4], has_beat: said & 16 != 0, beat: row[5],
+                   has_bar: said & 32 != 0, bar: row[6], has_meter: said & 64 != 0, upper: meter/1024, lower: meter%1024 }
+    if !(s.tempo >= 0.0 && s.tempo <= 10000.0 && s.beat.is_finite() && s.bar.is_finite()) ||
+        s.has_tempo == (s.tempo == 0.0) || (!s.has_beat && s.beat != 0.0) || (!s.has_bar && s.bar != 0.0) ||
+        (if s.has_meter { s.upper == 0 || s.lower == 0 } else { meter != 0 }) { return .None }
+    .Some(s)
+}
 
 /// A key that goes down or comes up at this sample.
 @derive(Copy)
@@ -22,6 +59,7 @@ priv const AT_ONCE: u64 = 256
 /// further field, so no sound function has to change.
 pub struct Block {
     pub side: Side = Side {}
+    pub song: Song = Song {}
     // Made only in a block that brings notes: clearing it takes longer than a small sound.
     priv notes: Option<[Note; 256]> = .None
     priv count: u64 = 0
@@ -115,11 +153,20 @@ pub fn render_block<T: std.Storable>(memory: u64, mut state: [f64], mut io: [f64
     if side.n != 0 && side.n != io.len() { return 0 }
     let b = Block {}
     b.side.on = side.n != 0
+    let song = part_of(parts, pairs, 1)
+    if song.n != 0 {
+        let .Some(told) = song_of(parts[song.from..song.from + song.n]) else { return 0 }
+        b.song = told
+    }
+    let first = b.song.beat
+    // How far one sample moves the song on. A song that stands stays where it is.
+    let step = if b.song.plays && b.song.has_tempo && b.song.has_beat { b.song.tempo/(60.0*rate) } else { 0.0 }
     render_held<T>(memory, mut state, mut io, rate, mut values, ranges, points, notes, |mut sound, f, p, events| {
         if side.n != 0 {
             b.side.left = finite(parts[side.from + 2*f.offset])
             b.side.right = finite(parts[side.from + 2*f.offset + 1])
         }
+        b.song.beat = first + f.offset.to_f64()*step
         if events.len() != 0 || b.count != 0 { b.take(events) }
         tick(mut sound, f, p, mut b)
     })

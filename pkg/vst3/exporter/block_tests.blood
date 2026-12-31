@@ -35,7 +35,7 @@ test "what is no number in the second input is silence" {
 }
 
 test "a pair that this kit does not know is left alone" {
-    assert with([2.0, 5.0, 4.0, 9.0, 1.0, 1.0, 10.0, 2.0, 20.0, 99.0], []) == .Some((true, 3.0, 30.0, 0))
+    assert with([4.0, 9.0, 4.0, 0.0, 0.0, 0.0, 0.0, 13.0, 1.0, 1.0, 10.0, 2.0, 20.0, 99.0], []) == .Some((true, 3.0, 30.0, 0))
 }
 
 test "a list that breaks a rule refuses the block" {
@@ -99,4 +99,35 @@ test "every end arrives with the number of its note, or the block is refused" {
         assert b.next_note().is_none()
     }
     for many in [257u64, 258, 1000, 2048] { assert with([], crowd(many, 0)) == .None && with([], crowd(many, 100)) == .None }
+}
+
+// Two frames with this row of the song: refused, or the song at the second one.
+priv fn song_with(row: [f64; 8]) -> Option<Song> {
+    let memory = hold<Heard>(Heard { on: false, left: 0.0, right: 0.0, notes: 0 })
+    let state = [0.0f64; 4]
+    let io = [0.0f64; 4]
+    let values = [0.5f64, 0.0]
+    let list = [2.0f64, 0.0, 0.0, 5.0, 8.0, row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]]
+    let song = Song {}
+    let done = render_block<Heard>(memory, mut state, mut io, 48000.0, mut values, [0u32, 0, 0, 0, 0, 2], [], [], mut list,
+        |mut _s, _f, _p, mut b| { song = b.song; Stereo { left: 0.0, right: 0.0 } })
+    let_go<Heard>(memory)
+    if done == 1 { .Some(song) } else { .None }
+}
+
+test "of the song only what is told is there, and what is not told is 0" {
+    // Everything: plays 1, there 4, tempo 8, beat 16, bar 32, meter 64.
+    let .Some(all) = song_with([0.0, 5.0, 125.0, 0.0, 120.0, 2.0, 0.0, 6152.0]) else { assert false; return }
+    assert all.plays && all.has_tempo && all.tempo == 120.0 && all.upper == 6 && all.lower == 8 && all.beat > 2.0
+    // A beat without a tempo stays where it is.
+    let .Some(still) = song_with([0.0, 5.0, 21.0, 0.0, 0.0, 2.0, 0.0, 0.0]) else { assert false; return }
+    assert still.has_beat && !still.has_tempo && still.beat == 2.0
+    // A number that nobody told, in each place, and meters that are none: 4 over 0, 0 over 4.
+    assert song_with([0.0, 5.0, 5.0, 0.0, 120.0, 0.0, 0.0, 0.0]).is_none()
+    assert song_with([0.0, 5.0, 5.0, 0.0, 0.0, 1.0, 0.0, 0.0]).is_none()
+    assert song_with([0.0, 5.0, 5.0, 0.0, 0.0, 0.0, 1.0, 0.0]).is_none()
+    assert song_with([0.0, 5.0, 5.0, 0.0, 0.0, 0.0, 0.0, 4100.0]).is_none()
+    assert song_with([0.0, 5.0, 69.0, 0.0, 0.0, 0.0, 0.0, 4096.0]).is_none()
+    assert song_with([0.0, 5.0, 69.0, 0.0, 0.0, 0.0, 0.0, 4.0]).is_none()
+    assert song_with([0.0, 5.0, 13.0, 0.0, 0.0, 0.0, 0.0, 0.0]).is_none()
 }
