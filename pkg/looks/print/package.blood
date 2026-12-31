@@ -1,1 +1,1 @@
-Package { name: "print", version: "0.4.3", caps: [], deps: [Dep { name: "orng.hands" }, Dep { name: "orng.draw" }, Dep { name: "orng.window" }, Dep { name: "orng.referee" }] }
+Package { name: "print", version: "0.4.4", caps: [], deps: [Dep { name: "orng.hands" }, Dep { name: "orng.draw" }, Dep { name: "orng.window" }, Dep { name: "orng.referee" }] }

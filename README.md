@@ -13,7 +13,7 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
 
 ```sh
-git clone --branch v0.4.3 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+git clone --branch v0.4.4 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
 sh get.sh
 python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
@@ -329,7 +329,7 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
 
-Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has 73 short programs that use them, one line about each.
+Each has a readme with a small program to start from. To use one in a project made with `new.py`, copy its folder into your `pkg/`, add it to `members` in `workspace.blood` and to `deps` in `starter/package.blood`. [`checks`](checks) has more than 70 short programs that use them, one line about each.
 
 `orng.draw` needs `orng.hands`, so take both. `orng.page` needs those two, `orng.field` and `orng.song`. [Holdfast](examples/holdfast) is drawn with them. The next chapter shows how a window works that does everything itself.
 
@@ -367,7 +367,7 @@ A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape com
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.4.3 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.4.4 --name orng.sound --path pkg/sound
 ```
 
 It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
