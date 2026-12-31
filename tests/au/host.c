@@ -1282,6 +1282,46 @@ static void test_panic(void) {
     rig_free(late);
     rig_free(r);
 }
+// ---- Listeners that come and go ----
+// A listener takes another one off the list, as a host does when it closes a
+// view, and frees what that one hung on: the one that is off is not called.
+typedef struct { void *other; int calls; } Remover;
+static int off_list_calls;
+static void off_list(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)c; (void)u; (void)id; (void)s; (void)e;
+    off_list_calls++;
+}
+static void removes(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)s; (void)e;
+    Remover *h = c;
+    h->calls++;
+    if (h->other) { AudioUnitRemovePropertyListenerWithUserData(u, id, off_list, h->other); free(h->other); h->other = NULL; }
+}
+static void test_listeners(void) {
+    float l[64], rr[64];
+    Rig *r = rig_new(48000, 2, 64);
+    CHECK(r, "no unit");
+    if (!r) return;
+    rig_render(r, l, rr, 64);
+    CFDictionaryRef song = class_info(r->u);
+    CHECK(song, "no state");
+    if (!song) { rig_free(r); return; }
+    Remover remover = {.other = calloc(1, sizeof(int))};
+    CHECK(!AudioUnitAddPropertyListener(r->u, P(ClassInfo), removes, &remover) && !AudioUnitAddPropertyListener(r->u, P(ClassInfo), off_list, remover.other), "listeners");
+    off_list_calls = 0;
+    CHECK(!set_class_info(r->u, song), "the song was refused");
+    CHECK(remover.calls == 1, "at a load the first listener heard %d times, not once", remover.calls);
+    CHECK(off_list_calls == 0, "a load called a listener that was off the list, %d times", off_list_calls);
+    // Hung on again, it hears again.
+    void *again = calloc(1, sizeof(int));
+    CHECK(!AudioUnitAddPropertyListener(r->u, P(ClassInfo), off_list, again), "listener");
+    CHECK(!set_class_info(r->u, song), "the song was refused");
+    CHECK(remover.calls == 2 && off_list_calls == 1, "a listener hung on again: the first heard %d times and it %d, not 2 and 1", remover.calls, off_list_calls);
+    AudioUnitRemovePropertyListenerWithUserData(r->u, P(ClassInfo), off_list, again);
+    free(again);
+    CFRelease(song);
+    rig_free(r);
+}
 static void run(const char *name, void (*test)(void), const char *only) {
     if (only && strcmp(only, name)) return;
     int before = failures;
@@ -1377,6 +1417,7 @@ int main(int argc, char **argv) {
     run("close-during-render", test_close_during_render, only);
     run("threads", test_threads, only);
     run("change-after-load", test_change_after_load, only);
+    run("listeners", test_listeners, only);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }

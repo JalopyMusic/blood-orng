@@ -164,6 +164,7 @@ for pkg in dualgain glint stairwell; do
 13|tiny-numbers|the host's thread does not get its own way of counting back
 14|state|a loaded state leaves every switch where it was
 21|change-after-load|a change sent right after a load is taken by a block that has not got that load yet
+41|listeners|a listener that was taken off the list is still called
 FAULTS
     if test "$pkg" = dualgain; then
         # 22 is no fault: only the pause of 21, in which a host can load a state

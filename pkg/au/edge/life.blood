@@ -211,7 +211,24 @@ fn drop_listeners(u: u64, id: u32, call: u64, context: u64, any: bool) needs { s
         0
     }
 }
+/// Is this listener still on the list? Asked right before each call: a listener
+/// may take another one off the list and free what that one hangs on.
+fn listens(u: u64, id: u32, call: u64, context: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    // Planted 41: a listener that was taken off the list is still called.
+    if FAULT == 41 { return true }
+    let there = false
+    let _ = orng.native.Native.lock(u + GATE)
+    for i in 0..64u64 {
+        let l = g64(u + LISTENERS) + 24*i
+        if g32(l) == id && g64(l + 8) == call && g64(l + 16) == context { there = true; break }
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+    there
+}
 /// Tell the listeners of one property. They are called outside the gate.
+/// A listener cannot close its unit from in here: Apple's dispose waits for the
+/// call on the unit that it would come from (measured on macOS 14 and 26, it
+/// never comes back).
 fn changed(u: u64, id: u32, scope: u32, element: u32) needs { std.Unsafe, orng.native.Native, Apple } {
     let calls = [0u64; 64]
     let contexts = [0u64; 64]
@@ -225,7 +242,7 @@ fn changed(u: u64, id: u32, scope: u32, element: u32) needs { std.Unsafe, orng.n
     }
     let _ = orng.native.Native.unlock(u + GATE)
     for i in 0..64u64 {
-        if calls[i] != 0 { Apple.tell(calls[i], contexts[i], g64(u + SELF), id, scope, element) }
+        if calls[i] != 0 && listens(u, id, calls[i], contexts[i]) { Apple.tell(calls[i], contexts[i], g64(u + SELF), id, scope, element) }
     }
 }
 // The render thread reads one finished list: older, count, 16 of call and
