@@ -258,7 +258,9 @@ The first process turns the knobs, saves them and plays in blocks of 480 samples
 
 ## Use the sound library
 
-[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage and a fast Fourier transform (FFT). `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
+[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage, a fast Fourier transform (FFT) and a spectrum analyser. `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
+
+**An analyser in your window.** Keep an `orng.sound.Spectrum` with your sound, give it each sample, and let `orng_meters` return `seen.read(mut out)`. The window of an effect gets up to 32 readings, which is room for the 31 third octaves. Each shows the strongest tone in it, so noise reads lower than on a level meter. If all 31 entries of `live` are zero, draw the curve at rest. Otherwise draw each band at `1.0 + live[i]/120.0`, with 0 dB at full height. Measured at ten sample rates from 8 to 192 kHz, a new tone of 1 kHz is within 6 dB after 0.08 s at most, and one of 25 Hz after 0.4 s: below 300 Hz it takes a longer look to tell 25 Hz from 31.5. A tone just under half the sample rate can take longer and read low. On an M-series Mac it takes about 0.3 % of the time there is at 48 kHz.
 
 A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. That is enough for a filter. An echo needs more, and Stairwell shows how to keep it.
 

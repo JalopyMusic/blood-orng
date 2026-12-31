@@ -1,0 +1,233 @@
+namespace orng.sound
+
+// Play sines at these frequencies and levels for some seconds and read the picture.
+priv fn picture(mut s: Spectrum, rate: Rate, seconds: f64, tones: [(f64, f64)]) -> Vec<f64> {
+    let hz = rate.hz().to_f64()
+    for i in 0..(seconds * hz).to_u64() {
+        let x = 0.0
+        for t in tones { x += t.1 * std.f64.sin(std.f64.TAU * t.0 * i.to_f64() / hz) }
+        s.step(x)
+    }
+    let out = Vec.filled(s.bands(), 0.0f64)
+    assert s.read(mut out) == s.bands().to_i32()
+    out
+}
+
+priv fn highest(p: [f64]) -> u64 {
+    let best = 0u64
+    for i in 0..p.len() { if p[i] > p[best] { best = i } }
+    best
+}
+
+test "spectrum: every third octave reads its own full sine as 0 dB" {
+    for hz in [44100u32, 48000, 96000] {
+        let rate = Rate.new(hz)?
+        for band in 0..31 {
+            let s = Spectrum.new(rate, 31)
+            let tone = 20.0 * std.f64.pow(10.0, band.to_f64() / 10.0)
+            let p = picture(mut s, rate, 0.9, [(tone, 1.0)])
+            assert highest(p) == band
+            assert p[band].abs() < 0.1
+        }
+    }
+}
+
+test "spectrum: 25 and 31.5 Hz are two tones, each in its band" {
+    for hz in [44100u32, 48000, 96000] {
+        let rate = Rate.new(hz)?
+        for (a, b) in [(1.0f64, 0.0f64), (0.0, 1.0)] {
+            let s = Spectrum.new(rate, 31)
+            let p = picture(mut s, rate, 1.0, [(25.0, a), (31.5, b)])
+            let (own, other) = if a > 0.0 { (p[1], p[2]) } else { (p[2], p[1]) }
+            assert own.abs() < 0.1 && other < -20.0
+        }
+        let s = Spectrum.new(rate, 31)
+        let p = picture(mut s, rate, 1.0, [(25.0, 0.5), (31.5, 0.1)])
+        assert (p[1] + 6.02).abs() < 0.5 && (p[2] + 20.0).abs() < 0.8
+    }
+}
+
+test "spectrum: a tone reads the same between two bins, and with many bands" {
+    let rate = Rate.new(48000)?
+    for step in 0..9 {
+        let tone = 1000.0 + 1.5 * step.to_f64()
+        for bands in [10u64, 31, 200, 672] {
+            let s = Spectrum.new(rate, bands)
+            let p = picture(mut s, rate, 0.2, [(tone, 0.25)])
+            let top = highest(p)
+            assert (p[top] + 12.04).abs() < 0.1
+            assert (top.to_f64() / (bands - 1).to_f64() - Spectrum.place(tone)).abs() <= 0.51 / (bands - 1).to_f64()
+        }
+    }
+}
+
+test "spectrum: high sound does not fold down into the long window" {
+    for hz in [44100u32, 48000, 88200, 192000] {
+        let rate = Rate.new(hz)?
+        let every = thin(hz.to_f64()).every
+        let s = Spectrum.new(rate, 31)
+        // The long window's own rate, and 40 Hz beside it: without the averages this reads as 40 Hz.
+        let p = picture(mut s, rate, 1.2, [(hz.to_f64() / every.to_f64() + 40.0, 1.0)])
+        for i in 0..11 { assert p[i] < -90.0 }
+    }
+}
+
+test "spectrum: rises at once, falls as told, and forgets" {
+    let rate = Rate.new(48000)?
+    let s = Spectrum.new(rate, 31)
+    s.fall(20.0)
+    let p = picture(mut s, rate, 0.5, [(1000.0, 1.0)])
+    assert p[17].abs() < 0.1
+    let later = picture(mut s, rate, 1.0, [])
+    assert (later[17] + 18.5).abs() < 1.6           // one second less the time the sine needs to leave the window
+    s.clear()
+    let out = [0.0f64; 31]
+    let n = s.read(mut out)
+    assert n == 31
+    for x in out { assert x == -120.0 }
+    let few = [7.0f64; 4]
+    let written = s.read(mut few)
+    assert written == 4 && few[3] == -120.0
+}
+
+test "spectrum: a broken number counts as silence and spoils no picture" {
+    let rate = Rate.new(48000)?
+    for bad in [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY, 1.0e300] {
+        let s = Spectrum.new(rate, 31)
+        for _ in 0..100 { s.step(if bad == 1.0e300 { std.f64.NAN } else { bad }) }
+        let p = picture(mut s, rate, 0.08, [(1000.0, 1.0)])
+        assert p[17].abs() < 0.5
+        s.step(bad)
+        for _ in 0..2 * 48000 { s.step(0.0) }
+        let q = picture(mut s, rate, 1.0, [(25.0, 1.0)])
+        assert q[1].abs() < 0.1
+    }
+}
+
+test "spectrum: a tone at a quarter of the sample rate, where the transform folds" {
+    for hz in [44100u32, 48000] {
+        let rate = Rate.new(hz)?
+        let s = Spectrum.new(rate, 31)
+        let p = picture(mut s, rate, 0.2, [(hz.to_f64() / 4.0, 1.0)])
+        assert p[highest(p)].abs() < 0.1 && highest(p) == std.f64.round(30.0 * Spectrum.place(hz.to_f64() / 4.0)).to_u64()
+    }
+}
+
+test "spectrum: many points make a smooth slope, not stairs" {
+    let rate = Rate.new(48000)?
+    let s = Spectrum.new(rate, 672)
+    let p = picture(mut s, rate, 1.0, [(60.0, 1.0)])
+    let top = highest(p)
+    for i in top - 8..top { assert p[i + 1] > p[i] }
+}
+
+test "spectrum: a tone in the last bins below half the sample rate" {
+    for hz in [8000u32, 16000, 22050, 32000] {
+        let rate = Rate.new(hz)?
+        let probe = Spectrum.new(rate, 31)
+        for back in [0.5f64, 1.0, 1.5, 2.0, 2.5, 3.0] {
+            let s = Spectrum.new(rate, 31)
+            let tone = 0.5 * hz.to_f64() - back * probe.short.bin
+            let p = picture(mut s, rate, 0.4, [(tone, 1.0)])
+            assert highest(p) == std.f64.round(30.0 * Spectrum.place(tone)).to_u64()
+            // Half a bin below the top a tone mixes with its own mirror image.
+            assert p[highest(p)].abs() < if back == 0.5 { 0.5 } else { 0.1 }
+        }
+    }
+}
+
+// What README says of 1 kHz and 25 Hz: within 6 dB of the new tone, whenever it begins between two pictures.
+// A tone that never comes ends the search after a second.
+priv fn slowest(hz: u32, tone: f64, starts: u64) -> f64 {
+    let worst = 0.0
+    for start in 0..starts {
+        let s = Spectrum.new(Rate.new(hz) catch { InvalidRate { .. } => { return 1.0e9 } }, 31)
+        let band = std.f64.round(30.0 * Spectrum.place(tone)).to_u64()
+        for _ in 0..start * s.hop / starts { s.step(0.0) }
+        let i = 0u64
+        while s.shown[band] < -6.0 && i < hz.to_u64() {
+            s.step(std.f64.sin(std.f64.TAU * tone * i.to_f64() / hz.to_f64()))
+            i += 1
+        }
+        worst = std.f64.max(worst, i.to_f64() / hz.to_f64())
+    }
+    worst
+}
+
+test "spectrum: few bands, a constant level is no tone, and both windows serve one band" {
+    for hz in [8000u32, 44100, 48000, 96000] {
+        let rate = Rate.new(hz)?
+        for bands in [2u64, 3, 31] {
+            let s = Spectrum.new(rate, bands)
+            s.fall(1000.0)          // the click of its beginning is a sound, let it go
+            for _ in 0..hz.to_u64() { s.step(1.0) }
+            let p = Vec.filled(bands, 0.0f64)
+            assert s.read(mut p) == bands.to_i32()
+            for x in p { assert x < -100.0 }
+        }
+        for tone in [25.0f64, 290.0, 299.0, 301.0, 310.0, 600.0] {
+            let s = Spectrum.new(rate, 2)
+            let p = picture(mut s, rate, 1.0, [(tone, 1.0)])
+            assert p[0].abs() < 0.1
+        }
+    }
+}
+
+test "spectrum: no tone falls between the two windows" {
+    for hz in [8000u32, 32000, 44100, 48000, 96000] {
+        let rate = Rate.new(hz)?
+        for bands in [31u64, 200, 672] {
+            for step in 0..9 {
+                let tone = 299.0 + 0.25 * step.to_f64()
+                let s = Spectrum.new(rate, bands)
+                let p = picture(mut s, rate, 0.9, [(tone, 1.0)])
+                let top = highest(p)
+                assert p[top].abs() < 0.1
+                assert (top.to_f64() / (bands - 1).to_f64() - Spectrum.place(tone)).abs() <= 1.01 / (bands - 1).to_f64()
+            }
+        }
+    }
+}
+
+test "spectrum: a tone right on the edge of a band beside the border of the windows" {
+    for hz in [8000u32, 32000, 44100, 48000] {
+        let rate = Rate.new(hz)?
+        let tried = 0u64
+        for bands in 20..673 {
+            if tried == 12 { break }
+            let i = std.f64.round(std.f64.log10(15.0) / DECADES * (bands - 1).to_f64() + 0.5)
+            let edge = LOW * std.f64.pow(10.0, DECADES * (i - 0.5) / (bands - 1).to_f64())
+            if (edge - 300.0).abs() > 0.5 { continue }
+            tried += 1
+            let s = Spectrum.new(rate, bands)
+            let p = picture(mut s, rate, 0.9, [(edge, 1.0)])
+            assert p[highest(p)].abs() < 0.1
+        }
+        assert tried == 12
+    }
+}
+
+test "spectrum: a new tone shows in time at every usual rate" {
+    for hz in [8000u32, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 192000] {
+        let short = slowest(hz, 1000.0, 12)
+        let long = slowest(hz, 25.0, 3)
+        assert short < 0.08 && long < 0.4
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn run(mut s: Spectrum, mut out: [f64]) {
+    for i in 0..20000 {
+        s.step((i % 100).to_f64() * 0.01)
+        if i % 64 == 0 { let n = s.read(mut out); assert n == 200 }
+    }
+}
+
+test "spectrum: asks for no memory after new, at every rate" {
+    for hz in [8000u32, 11025, 44100, 384000] {
+        let s = Spectrum.new(Rate.new(hz)?, 200)
+        let out = [0.0f64; 200]
+        run(mut s, mut out)
+        for x in out { assert x >= -120.0 && x < 12.0 }
+    }
+}

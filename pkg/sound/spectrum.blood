@@ -1,0 +1,267 @@
+namespace orng.sound
+
+priv const LOW: f64 = 20.0
+priv const DECADES: f64 = 3.0           // 20 Hz to 20 kHz
+priv const FLOOR: f64 = -120.0
+priv const LONG_BELOW: f64 = 300.0      // up to here the long window looks, above it the short one
+priv const LEAST: f64 = 10.0            // below lies what a constant level leaves in the window
+priv const SLICE: u64 = 16              // samples between two portions of the work
+
+// One window over the newest samples. `size` samples, `gain` brings a full sine to 1 in every bin.
+priv struct Look {
+    plan: Transform
+    hann: Vec<f64>
+    ring: Vec<f64>
+    at: u64
+    start: u64
+    re: Vec<f64>
+    im: Vec<f64>
+    gain: Vec<f64>
+    bin: f64            // Hz from one bin to the next
+}
+
+priv fn look(size: u64, hz: f64) -> Look {
+    let v = Look {
+        plan: planned(size), hann: Vec.filled(size, 0.0), ring: Vec.filled(2 * size, 0.0), at: 0, start: 0,
+        re: Vec.filled(size / 2, 0.0), im: Vec.filled(size / 2, 0.0), gain: Vec.filled(size / 2, 4.0 / size.to_f64()),
+        bin: hz / size.to_f64()
+    }
+    for n in 0..size { v.hann[n] = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * n.to_f64() / size.to_f64()) }
+    v
+}
+
+priv fn Look.push(mut v: Look, x: f64) {
+    v.ring[v.at] = x
+    v.at = (v.at + 1) & (v.ring.len() - 1)
+}
+
+// Pieces of 1024 samples at most, so that no single one is long.
+priv fn Look.cuts(v: Look) -> u64 { std.num.max(v.hann.len() / 1024, 1) }
+priv fn Look.pieces(v: Look) -> u64 { 2 * v.cuts() + v.plan.pieces() }
+
+priv fn Look.piece(mut v: Look, i: u64) {
+    let cuts = v.cuts()
+    let size = v.hann.len()
+    if i < cuts {
+        if i == 0 { v.start = v.at + size }     // the ring holds twice the window, so this is `size` samples ago
+        let part = size / 2 / cuts
+        for n in i * part..(i + 1) * part {
+            let from = (v.start + 2 * n) & (2 * size - 1)
+            v.plan.here.re[n] = v.hann[2 * n] * v.ring[from]
+            v.plan.here.im[n] = v.hann[2 * n + 1] * v.ring[(from + 1) & (2 * size - 1)]
+        }
+        return
+    }
+    let j = i - cuts
+    if j < v.plan.pieces() { v.plan.piece(j); return }
+    let part = size / 4 / cuts
+    let k = j - v.plan.pieces()
+    v.plan.split(k * part, (k + 1) * part + (if k + 1 == cuts { 1 } else { 0 }), mut v.re, mut v.im, 0)
+}
+
+priv fn Look.level(v: Look, k: u64) -> f64 {
+    // Behind the last bin lies half the sample rate, where a tone mixes with its own mirror image and says nothing.
+    // It is stored in bin 0, which holds two real numbers: a constant level is the other.
+    if k == v.re.len() { return 0.0 }
+    if k == 0 { return 0.5 * v.re[0].abs() * v.gain[0] }
+    let re = v.re[k]
+    let im = v.im[k]
+    (re * re + im * im).sqrt() * v.gain[k]
+}
+
+// The strongest tone from `from` to `to` Hz. A tone between two bins shows in both, weaker. From how much weaker
+// follows where it lies and how strong it is, exactly so for one steady tone in this window.
+priv fn Look.loudest(v: Look, from: f64, to: f64) -> f64 {
+    let last = v.re.len() - 1      // its neighbour above is half the sample rate
+    let a = std.f64.ceil(from / v.bin).to_u64()
+    if a > last { return 0.0 }
+    let b = std.num.min(std.f64.ceil(to / v.bin).to_u64(), last + 1)      // bins a..b lie in the band
+    let best = 0.0
+    if a >= b {
+        // Narrower than a bin: read between its neighbours.
+        let place = 0.5 * (from + to) / v.bin
+        let k = std.num.min(place.to_u64(), last)
+        best = blend(v.level(k), v.level(k + 1), place - k.to_f64())
+    }
+    let k = std.num.max(a, 2) - 1
+    let before = v.level(k - 1)
+    let here = v.level(k)
+    while k <= std.num.min(b, last) {
+        let after = v.level(k + 1)
+        if k >= a && k < b { best = std.f64.max(best, here) }
+        if here > before && here >= after {
+            let up = after > before
+            let r = (if up { after } else { before }) / here
+            let off = std.f64.clamp((2.0 * r - 1.0) / (1.0 + r), 0.0, 0.5)
+            let hz = v.bin * (k.to_f64() + if up { off } else { -off })
+            if hz >= from && hz < to { best = std.f64.max(best, here * scallop(off)) }
+        }
+        before = here
+        here = after
+        k += 1
+    }
+    best
+}
+
+// How much a tone `off` bins beside a bin is stronger than that bin says, for Hann's window.
+priv fn scallop(off: f64) -> f64 {
+    if off < 1.0e-6 { return 1.0 }
+    let x = std.f64.PI * off
+    x * (1.0 - off * off) / std.f64.sin(x)
+}
+
+// Take the sound down to a rate near 3 kHz for the long window. Six moving averages of `every` samples, one after
+// another: what would fold back below 300 Hz lies next to their zeros, more than 100 dB down.
+priv struct Thin {
+    every: u64
+    shape: Vec<f64>
+    sums: [f64; 6]
+    phase: u64
+}
+
+priv fn thin(rate: f64) -> Thin {
+    let every = 1u64
+    while rate / (2 * every).to_f64() >= 2500.0 { every *= 2 }
+    let shape = Vec.filled(6 * every, 0.0f64)
+    shape[0] = 1.0
+    for _ in 0..6 {
+        let sum = 0.0
+        let old = shape.clone()
+        for n in 0..shape.len() {
+            sum += old[n]
+            if n >= every { sum -= old[n - every] }
+            shape[n] = sum
+        }
+    }
+    let total = 0.0
+    for n in 0..shape.len() { total += shape[n] }
+    for n in 0..shape.len() { shape[n] /= total }
+    Thin { every, shape, sums: [0.0; 6], phase: 0 }
+}
+
+priv fn Thin.step(mut t: Thin, x: f64) -> Option<f64> {
+    for j in 0..6 { t.sums[j] += x * t.shape[(5 - j) * t.every + t.phase] }
+    t.phase += 1
+    if t.phase < t.every { return .None }
+    t.phase = 0
+    let out = t.sums[0]
+    for j in 0..5 { t.sums[j] = t.sums[j + 1] }
+    t.sums[5] = 0.0
+    .Some(out)
+}
+
+// What the averages take from a tone at `hz`.
+priv fn Thin.loss(t: Thin, hz: f64, rate: f64) -> f64 {
+    let x = std.f64.PI * hz / rate
+    if t.every == 1 || x < 1.0e-9 { return 1.0 }
+    let one = std.f64.sin(x * t.every.to_f64()) / (t.every.to_f64() * std.f64.sin(x))
+    one * one * one * one * one * one
+}
+
+/// A spectrum analyser for one channel: which tones are in the sound, and how loud. It changes nothing.
+/// It does a small share of a fast Fourier transform (FFT) every 16 samples and has a new picture 60 times a second.
+/// A band shows its strongest tone, not the sum of all in it. So a sine reads the same with 10 bands and with 500,
+/// and noise reads lower than on a level meter.
+/// Measured: a new tone of 1 kHz is within 6 dB after 0.08 s, one of 25 Hz after 0.4 s, for below 300 Hz the look is
+/// longer. A tone just under half the sample rate can take longer and read low.
+pub struct Spectrum {
+    priv short: Look
+    priv long: Look
+    priv thin: Thin
+    priv shown: Vec<f64>
+    priv edges: Vec<f64>
+    priv fall: f64          // dB for each picture
+    priv hop: u64
+    priv count: u64
+    priv done: u64
+}
+
+/// Control thread. `bands` points from 20 Hz to 20 kHz in even musical steps, 2 to 672. 31 are the third octaves:
+/// 20, 25, 31.5 Hz and so on. `orng_meters` brings 32 numbers to the window of an effect and 672 to that of an instrument.
+pub fn Spectrum.new(rate: Rate, bands: u64) -> Spectrum {
+    let hz = rate.hz().to_f64()
+    let size = 512u64
+    while size.to_f64() < 0.06 * hz { size *= 2 }
+    let n = std.num.clamp(bands, 2, 672)
+    let thin = thin(hz)
+    let s = Spectrum {
+        short: look(size, hz), long: look(2048, hz / thin.every.to_f64()), thin,
+        shown: Vec.filled(n, FLOOR), edges: Vec.filled(n + 1, 0.0),
+        fall: 0.0, hop: 0, count: 0, done: 0
+    }
+    let slices = std.f64.round(hz / 60.0 / SLICE.to_f64()).to_u64()
+    s.hop = SLICE * slices
+    for i in 0..n + 1 {
+        s.edges[i] = LOW * std.f64.pow(10.0, DECADES * (i.to_f64() - 0.5) / (n - 1).to_f64())
+    }
+    for k in 0..s.long.gain.len() { s.long.gain[k] /= s.thin.loss(k.to_f64() * s.long.bin, hz) }
+    s.edges[0] = std.f64.max(s.edges[0], LEAST)
+    s.fall(30.0)
+    s
+}
+
+/// How many dB a band falls in a second after its tone has gone, 1 to 1000. 30 at first. It rises at once.
+pub fn Spectrum.fall(mut s: Spectrum, db_per_second: f64) {
+    let hz = s.short.bin * s.short.hann.len().to_f64()
+    s.fall = bounded(db_per_second, 1.0, 1000.0, 30.0) * s.hop.to_f64() / hz
+}
+
+pub fn Spectrum.bands(s: Spectrum) -> u64 { s.shown.len() }
+
+/// Sound thread, once for each sample. A number that is none counts as silence.
+pub fn Spectrum.step(mut s: Spectrum, x: f64) {
+    let v = bounded(x, -1.0e6, 1.0e6, 0.0)
+    s.short.push(v)
+    if s.thin.step(v) is .Some(w) { s.long.push(w) }
+    s.count += 1
+    if s.count % SLICE != 0 { return }
+    let total = s.short.pieces() + s.long.pieces() + s.shown.len()
+    let due = total * s.count / s.hop
+    while s.done < due {
+        s.piece(s.done)
+        s.done += 1
+    }
+    if s.count == s.hop {
+        s.count = 0
+        s.done = 0
+    }
+}
+
+priv fn Spectrum.piece(mut s: Spectrum, i: u64) {
+    let a = s.short.pieces()
+    let b = a + s.long.pieces()
+    if i < a { s.short.piece(i); return }
+    if i < b { s.long.piece(i - a); return }
+    let k = i - b
+    let from = s.edges[k]
+    let to = s.edges[k + 1]
+    // The short window begins one Hz early: a tone right on the border may lie just above it for the long window and just
+    // below it for the short one, and then no band would have it.
+    let level = if from < LONG_BELOW { s.long.loudest(from, std.f64.min(to, LONG_BELOW)) } else { 0.0 }
+    let first = if from < LONG_BELOW + 1.0 { LONG_BELOW - 1.0 } else { from }
+    if to > LONG_BELOW { level = std.f64.max(level, s.short.loudest(first, to)) }
+    let db = if level > 1.0e-6 { 20.0 * std.f64.log10(level) } else { FLOOR }
+    s.shown[k] = std.f64.max(db, std.f64.max(s.shown[k] - s.fall, FLOOR))
+}
+
+/// The newest picture in dB, from the lowest band to the highest: a sine from -1 to 1 reads 0, nothing reads -120.
+/// Answers how many numbers it wrote, so `orng_meters` can be this one line. Same thread as `step`.
+pub fn Spectrum.read(s: Spectrum, mut out: [f64]) -> i32 {
+    let n = std.num.min(s.shown.len(), out.len())
+    for i in 0..n { out[i] = s.shown[i] }
+    n.to_i32()
+}
+
+/// Silence, as after `new`. Asks for no memory.
+pub fn Spectrum.clear(mut s: Spectrum) {
+    for i in 0..s.short.ring.len() { s.short.ring[i] = 0.0 }
+    for i in 0..s.long.ring.len() { s.long.ring[i] = 0.0 }
+    for i in 0..s.shown.len() { s.shown[i] = FLOOR }
+    s.thin.sums = [0.0; 6]
+    s.thin.phase = 0
+    s.count = 0
+    s.done = 0
+}
+
+/// For the window: where a frequency lies in the picture, 0 for 20 Hz and 1 for 20 kHz. Band i of n lies at i/(n-1).
+pub fn Spectrum.place(hz: f64) -> f64 { std.f64.log10(bounded(hz, 1.0, 1.0e6, LOW) / LOW) / DECADES }

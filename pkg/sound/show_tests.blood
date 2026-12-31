@@ -166,3 +166,16 @@ test "show Transform" {
     fft.inverse(re, im, mut x)                            // the input again
     assert (loud - 1.0).abs() < 1.0e-12
 }
+
+// Spectrum | a spectrum analyser: which tones are in the sound, for a curve in the window | analyser analyzer fft frequency meter bands third octave eq
+test "show Spectrum" {
+    let rate = orng.sound.Rate.new(48000)?
+    let seen = orng.sound.Spectrum.new(rate, 31)          // 31 third octaves from 20 Hz to 20 kHz. Build it in orng_open
+    seen.fall(30.0)                                       // dB per second after a tone has gone
+    for i in 0..9600 { seen.step(0.5*std.f64.sin(std.f64.TAU*1000.0*i.to_f64()/48000.0)) }   // each sample, after your effect
+    let live = [0.0f64; 32]
+    let n = seen.read(mut live)                           // all of orng_meters. dB, a full sine is 0. In the window they are `live`
+    let across = orng.sound.Spectrum.place(1000.0)        // the window: 1 kHz lies here, 0 left, 1 right. Band i at i/30
+    // Page.plot draws lines, Page.curve the curve: 1.0 + live[i]/120.0 high, or at rest if all of live is 0.0
+    assert n == 31 && (live[17] + 6.0).abs() < 0.5 && (across - 17.0/30.0).abs() < 0.001
+}
