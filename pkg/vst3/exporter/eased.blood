@@ -1,0 +1,16 @@
+namespace orng.vst3
+
+/// A knob without steps. A hand's turn can reach a plug-in as one value for each
+/// block. A sound that multiplies by p[0] then jumps at every block, and a pure
+/// tone can crackle. This follows p[0] and is there after about 25 ms:
+///     let left = orng.vst3.eased(mut own, 0, p[0], f.rate)
+/// `own` is the first argument of your sound function. It keeps two numbers from `place` on,
+/// so the next knob takes place 2. The first sample starts at the knob, not at zero.
+/// Leave it out where a drawn line has to land on its exact sample.
+pub fn eased(mut own: [f64], place: u64, to: f64, rate: f64) -> f64 {
+    if place >= own.len() || place + 1 >= own.len() || !to.is_finite() || !rate.is_finite() || rate <= 0.0 { return to }
+    if own[place+1] == 0.0 { own[place] = to; own[place+1] = 1.0; return to }
+    let far = to - own[place]
+    own[place] = if far.abs() < 0.0000001 { to } else { own[place] + far*(200.0/rate).min(1.0) }
+    own[place]
+}

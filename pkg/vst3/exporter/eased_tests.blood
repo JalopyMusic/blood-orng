@@ -1,0 +1,32 @@
+namespace orng.vst3
+
+test "eased: starts at the knob, moves without a step, and arrives exactly" {
+    for rate in [44100.0f64, 48000.0, 192000.0] {
+        let own = [0.0f64; 4]
+        assert eased(mut own, 2, 0.25, rate) == 0.25 && own[0] == 0.0
+        let last = 0.25
+        let most = 0.0f64
+        for i in 0..rate.to_u64() {
+            let x = eased(mut own, 2, 0.75, rate)
+            assert x >= last && x <= 0.75
+            most = most.max(x - last)
+            last = x
+            if i == (rate*0.025).to_u64() { assert x > 0.745 }
+        }
+        assert last == 0.75 && most < 0.0024
+    }
+}
+
+test "eased: without room or with a broken number it does nothing" {
+    let own = [0.0f64; 1]
+    assert eased(mut own, 0, 0.5, 48000.0) == 0.5 && own[0] == 0.0
+    let two = [0.0f64; 2]
+    let huge = 1.0f64/own[0].min(0.0).abs()
+    assert !huge.is_finite()
+    for rate in [0.0f64, -48000.0, huge, -huge, huge - huge] {
+        two = [0.25f64, 1.0]
+        assert eased(mut two, 0, 0.5, rate) == 0.5 && two[0] == 0.25
+    }
+    for place in [1u64, 2, 18446744073709551614, 18446744073709551615] { assert eased(mut two, place, 0.5, 48000.0) == 0.5 }
+    assert two[0] == 0.25 && two[1] == 1.0
+}

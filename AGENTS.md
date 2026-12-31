@@ -9,6 +9,7 @@ cd ../mycomp && sh build.sh                                   # build, check, pl
 ```
 
 - Write the sound in `stereo` in `starter/main.blood`. One struct of up to 31 knobs and the Bypass switch is above it. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows real units, and `knob_log` does times and frequencies. Nothing in `pkg/vst3/edge` has to change for that.
+- **A knob turned by hand can arrive in steps,** one for each block, and a sound that multiplies by it can crackle. Write `let level = orng.vst3.eased(mut own, 0, p[0], f.rate)` and use `level`, with `own` as the name of the first argument of `stereo`. Each such knob keeps two numbers there: 0, then 2, then 4, beside what your sound keeps itself.
 - **They want an instrument with pads, a drum machine, something to hit?** Add `--from pads` to the `new.py` line, and `--look` with one of the looks below. The project then begins as a drum instrument: eight pads that play in its window, four knobs, a display, and the sounds in `starter/main.blood`.
 - **They want a window they can see and touch?** Add `--look enamel`, `cream`, `print`, `poster` or `device` to the `new.py` line. The project then begins as a compressor with a finished window, and `sh look.sh` in it shows you pictures and says what does not work under a hand. [pkg/looks](pkg/looks/README.md) has the steps.
 - Pick starting values that do something good at once. A plug-in that seems to do nothing gets thrown away.
