@@ -144,3 +144,48 @@ fn spread(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
     for i in 0..2u32 { out.push(orng.hands.choice(2, i, "Wave", ["Sine", "Triangle"][i.to_u64()], orng.hands.area(row.x + i.to_f64()*200.0, row.y, 100.0, 40.0), values[2])) }
     out
 }
+
+// Good: a meter and the light of a pad that run from 0 to 1, so both are full at 3 already.
+fn drum(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (up, down) = orng.hands.area(0.0, 0.0, w, h).inset(12.0).top(h*0.5, 12.0)
+    let out = two(w, h, values)
+    for i in 0..2u64 { out[i].area = up.cell(2, 1, 12.0, i, 0) }
+    let (pad, meter) = down.left(down.w*0.5, 12.0)
+    out.push(orng.hands.pad(1060, "Kick", pad, 0.0))
+    out.push(orng.hands.control(1100, .Meter, "Level", "0 to 1", meter, 0.0))
+    out
+}
+fn lamp(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) { lamps(mut c, at, h, live[0].clamp(0.0, 1.0)) }
+// The same in dB below full, from -60 to 0.
+fn below(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) { lamps(mut c, at, h, ((live[0] + 60.0)/60.0).clamp(0.0, 1.0)) }
+fn lamps(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, lit: f64) {
+    quiet(mut c, at[..2], h, [])
+    let on = if orng.hands.held(h, 1060, -1) { 1.0 } else { lit }
+    c.fill(at[2].area, 6.0, orng.draw.mix(0x304050, 0xffd080, on), 1.0)
+    if orng.hands.focused(h, 1060, -1) { c.border(at[2].area, 6.0, 3.0, 0xffffff, 1.0) }
+    c.text("Kick", at[2].area, 14.0, .Bold, .Center, 0x101010)
+    let m = at[3].area
+    c.fill(m, 0.0, 0x101010, 1.0)
+    c.fill(orng.hands.area(m.x, m.y, m.w*lit, m.h), 0.0, 0x30ff60, 1.0)
+}
+test "a meter and a pad's light that run from 0 to 1" { assert verdict(orng.window.Window { width: 420.0, height: 260.0, values: [0.5f64, 0.5], items: drum, paint: lamp }) == "" }
+test "a meter and a pad's light from -60 to 0 dB" { assert verdict(orng.window.Window { width: 420.0, height: 260.0, values: [0.5f64, 0.5], items: drum, paint: below }) == "" }
+
+// A meter from 0 to 12 dB, and beside it the light of a pad from 0 to 1 that is full at 3 already.
+fn both(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    lamps(mut c, at, h, 0.0)
+    let (pad, m) = (at[2].area, at[3].area)
+    c.fill(orng.hands.area(m.x, m.y, m.w*(live[0]/12.0).clamp(0.0, 1.0), m.h), 0.0, 0x30ff60, 1.0)
+    c.fill(orng.hands.area(pad.x + 6.0, pad.y + 6.0, 24.0, 10.0), 0.0, orng.draw.mix(0x103050, 0xffef70, live[1].clamp(0.0, 1.0)), 1.0)
+}
+fn lit(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let out = drum(w, h, values)
+    out.push(orng.hands.control(1101, .Meter, "Kick light", "0 to 1", out[2].area, 0.0))
+    out
+}
+test "a light that nobody paints again is named, though a meter beside it moves" {
+    let win = orng.window.Window { width: 420.0, height: 260.0, values: [0.5f64, 0.5], items: drum, paint: both, local: true }
+    let words = verdict(win)
+    assert words.contains("live[1]") && words.contains("local")
+    assert verdict(orng.window.Window { items: lit, ..win }) == ""
+}

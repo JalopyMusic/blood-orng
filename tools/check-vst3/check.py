@@ -163,7 +163,7 @@ def run():
 
     def steinberg():
         if not tool:
-            raise ValueError("set VALIDATOR to the Steinberg validator executable")
+            raise ValueError("no Steinberg validator on PATH or in VALIDATOR. It comes with their SDK, see What you need in tools/check-vst3/README.md")
         report["tools"]["validator"] = sha(tool)
         text = command("validator", [tool, "-e", bundle])
         counts = re.findall(r"Result:\s*(\d+) tests passed, (\d+) tests failed", text)

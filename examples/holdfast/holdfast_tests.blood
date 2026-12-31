@@ -34,6 +34,9 @@ test "the window and the host mean the same by every position" {
     for i in 0..win.values.len() {
         assert list[i].id == i.to_u32() && list[i].name == CONTROLS[i].name
         assert (win.values[i] - CONTROLS[i].initial).abs() < 0.001
+        // A switch has no number to compare: its position is all it says. It has to be one on both sides.
+        assert (list[i].role == .Toggle) == CONTROLS[i].switched
+        if CONTROLS[i].switched { continue }
         for at in [0.0f64, 0.3, 0.7, 1.0] { assert (enamel.compressor.real(i, at) - orng.vst3.real(CONTROLS[i], at)).abs() < 0.000001 }
     }
 }

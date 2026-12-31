@@ -71,6 +71,13 @@ The class IDs differ between the starter and check/main.blood.
 No editable continuous control was found. Add a knob in starter/main.blood.
 The control edits did not reach the controller before saving.
 A knob shows one number and tells the host another.
+The host could not open the finished plug-in. If no other line above says why, look at CONTROLS in starter/main.blood: 2 to 32 controls, each with an ID of its own and a start inside its range, and one switch with true at the end, as the starter has it. That true means the bypass of the host, not switched on.
+The host could not start the processor or controller. Check the instrument or effect kind, its audio and note ports, and orng_open if you use it.
+The plug-in refused a value of one of its own controls. Look at CONTROLS and orng_text in starter/main.blood.
+The plug-in refused a block of sound. Look first at the function with orng_process in its name in starter/main.blood: a 0 from it refuses the block.
+The sound holds something that is no number. Look for a division by zero or a filter that runs away.
+The plug-in refused to save its settings or to take them back. Look at orng_packet in starter/main.blood.
+The check itself could not use the plug-in as it asked to. That is more likely a fault of the kit than yours: please run sh report.sh.
 The saved control values were missing before the first audio block.
 The restored controls changed during the first audio block.
 Saving again produced different state bytes.

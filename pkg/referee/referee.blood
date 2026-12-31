@@ -218,23 +218,30 @@ fn still(a: orng.hands.Area, b: orng.hands.Area) -> bool { a.x == b.x && a.y == 
 pub fn shown(win: orng.window.Window) -> str {
     let u = sits(win, win.width, win.height)
     let base = u.picture(win, 3.0)
-    if win.sound && seen(base[..], u.picture(win, 9.0)[..]) < 20 { return "the picture does not follow what the sound does" }
-    if win.sound && win.local {
-        // A plug-in paints meter 1 again when level 1 changes, and nothing else.
+    // Decibels taken away move a meter from 3 to 9, a level from 0 to 1 moves from 0 to 0.5, one in dB below full from -40 to -20.
+    if win.sound {
+        let moved = false
+        // A plug-in paints meter 1 again when level 1 changes, and nothing else. A meter may run in one range and a light in another, so each is asked in all.
         let meters: Vec<orng.hands.Area> = [c.area for c in u.sees(win) if c.role == .Meter]
-        for k in 0..8u64 {
-            let live = Vec.filled(64, 3.0f64)
-            live[k] = 9.0
-            let mine: Vec<orng.hands.Area> = [meters[i] for i in 0..meters.len() if i == k]
-            if strays(base[..], u.heard(win, live[..], 1.0, 0, 0, u.w.to_u32(), u.h.to_u32())[..], u, mine[..]) is .Some(at) { return "the window says it is local, but live[${k}] changes the picture at ${at.0}, ${at.1}, outside the .Meter in the list that belongs to it" }
+        for (a, b) in [(3.0f64, 9.0f64), (0.0, 0.5), (-40.0, -20.0)] {
+            let calm = u.picture(win, a)
+            if seen(calm[..], u.picture(win, b)[..]) >= 20 { moved = true }
+            if !win.local { continue }
+            for k in 0..8u64 {
+                let live = Vec.filled(64, a)
+                live[k] = b
+                let mine: Vec<orng.hands.Area> = [meters[i] for i in 0..meters.len() if i == k]
+                if strays(calm[..], u.heard(win, live[..], 1.0, 0, 0, u.w.to_u32(), u.h.to_u32())[..], u, mine[..]) is .Some(at) { return "the window says it is local, but live[${k}] changes the picture at ${at.0}, ${at.1}, outside the .Meter in the list that belongs to it" }
+            }
         }
+        if !moved { return "the picture does not follow what the sound does. Let a meter or a light move with live[0]: nothing did when every number in live went from 3 to 9, from 0 to 0.5 or from -40 to -20" }
     }
     for c in places(u.finds(win)[..]) {
         let t = sits(win, win.width, win.height)
         if !edits(c) {
             let (x, y) = middle(c)
             t.points(win, .Press, 0, x, y)
-            if seen_at(base[..], t.near(win, 3.0, c.area)[..], u, c.area) < 20 && seen(base[..], t.picture(win, 3.0)[..]) < 20 { return "nobody can see that ${c.id} is held" }
+            if seen_at(base[..], t.near(win, 3.0, c.area)[..], u, c.area) < 20 && seen(base[..], t.picture(win, 3.0)[..]) < 20 && seen(u.picture(win, 0.0)[..], t.picture(win, 0.0)[..]) < 20 && seen(u.picture(win, -60.0)[..], t.picture(win, -60.0)[..]) < 20 { return "nobody can see that ${c.id} is held" } // at 3 its light may be full
             continue
         }
         let i = c.id.to_u64()

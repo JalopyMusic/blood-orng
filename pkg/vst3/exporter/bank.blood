@@ -20,6 +20,8 @@ pub fn control(id: u32, name: str, initial: f64) -> Control {
     Control { id, name: name.clone(), initial, switched: false, bypass: false, low: 0.0, high: 0.0, even: false, unit: "", decimals: 0 }
 }
 
+/// A switch, off at the start. `bypass` is true for exactly one of them, the one that
+/// is the bypass of the host. A plug-in without it does not open.
 pub fn toggle(id: u32, name: str, bypass: bool) -> Control {
     Control { id, name: name.clone(), initial: 0.0, switched: true, bypass, low: 0.0, high: 0.0, even: false, unit: "", decimals: 0 }
 }

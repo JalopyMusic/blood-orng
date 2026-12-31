@@ -51,6 +51,13 @@ verify() {
             open/12) echo "Saving again produced different state bytes." >&2 ;;
             sound/5|sound/6|sound/7|sound/10|sound/13)
                 echo "The bundle built and reopened. If you intended this sound, update check/sound.blood." >&2 ;;
+            */18) echo "The host could not open the finished plug-in. If no other line above says why, look at CONTROLS in starter/main.blood: 2 to 32 controls, each with an ID of its own and a start inside its range, and one switch with true at the end, as the starter has it. That true means the bypass of the host, not switched on." >&2 ;;
+            */19) echo "The host could not start the processor or controller. Check the instrument or effect kind, its audio and note ports, and orng_open if you use it." >&2 ;;
+            */20) echo "The plug-in refused a value of one of its own controls. Look at CONTROLS and orng_text in starter/main.blood." >&2 ;;
+            */21) echo "The plug-in refused a block of sound. Look first at the function with orng_process in its name in starter/main.blood: a 0 from it refuses the block." >&2 ;;
+            */22) echo "The sound holds something that is no number. Look for a division by zero or a filter that runs away." >&2 ;;
+            */23) echo "The plug-in refused to save its settings or to take them back. Look at orng_packet in starter/main.blood." >&2 ;;
+            */24) echo "The check itself could not use the plug-in as it asked to. That is more likely a fault of the kit than yours: please run sh report.sh." >&2 ;;
             *) echo "Offline $1 failed (exit $rc)." >&2 ;;
         esac
         exit "$rc"

@@ -169,14 +169,28 @@ fn reopen(path: str, file: str) -> u8
     reopen_switches(path, file)?
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
-    fails { std.sys.IoError, orng.vst3host.Error } {
+fn act(what: str, path: str, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    if what == "save" { return save(path, file)? }
+    if what == "open" { return reopen(path, file)? }
+    if what == "sound" { return sound(path, std.sys.Fs.read(file)?)? }
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() != 3 { return 2 }
+    // Each number has its sentence in build.sh.
     provide { orng.vst3host.Bridge } {
-        if args[0] == "save" { return save(args[1], args[2])? }
-        if args[0] == "open" { return reopen(args[1], args[2])? }
-        if args[0] == "sound" { return sound(args[1], std.sys.Fs.read(args[2])?)? }
+        act(args[0], args[1], args[2]) catch {
+            orng.vst3host.Error.Module | orng.vst3host.Error.Class => 18
+            orng.vst3host.Error.Instance | orng.vst3host.Error.Layout => 19
+            orng.vst3host.Error.Edit => 20
+            orng.vst3host.Error.Render => 21
+            orng.vst3host.Error.NonFinite => 22
+            orng.vst3host.Error.State => 23
+            orng.vst3host.Error.Path | orng.vst3host.Error.Ambiguous | orng.vst3host.Error.Shape | orng.vst3host.Error.Pending => 24
+            _ => ?
+        }
     }
-    2
 }
