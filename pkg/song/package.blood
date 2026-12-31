@@ -1,6 +1,6 @@
 Package {
     name: "orng.song"
-    version: "0.4.2"
+    version: "0.4.3"
     caps: []
     deps: [Dep { name: "orng.draw" }, Dep { name: "orng.hands" }, Dep { name: "orng.field" }]
 }
