@@ -120,6 +120,8 @@ fn rings(values: [f64], rate: f64) -> u32 {
     let release = orng.vst3.real(KNOBS[RELEASE], values[RELEASE])/1000.0
     (rate*(release + if values[ECHO] > 0.0 { 10.5 } else { 0.05 })).to_u32()
 }
+// The host switched the synth off, or a block of sound was refused: silence, from the sound's own thread.
+// So set to zero what `sound` made, and ask for nothing new here.
 fn clear(mut s: Sound) {
     s.left.clear()
     s.right.clear()

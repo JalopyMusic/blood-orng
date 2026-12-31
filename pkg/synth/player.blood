@@ -455,6 +455,9 @@ pub fn close<T: std.Storable>(memory: u64) -> i32 {
 
 /// orng_inst_reset: the host switched the plug-in off. Every note ends, the
 /// wheels are at rest. `clear` empties what is yours, such as an echo.
+/// The edge may also call it between two blocks of sound, when it refused a
+/// block: so nothing here asks for memory, takes a lock or waits, and `clear`
+/// may not either. It only sets to zero what `sound` made.
 pub fn reset<T: std.Storable>(memory: u64, clear: |mut T|) -> i32 {
     let p = std.hot.try_box_take<Player>(memory) ?? return 0
     p.rig = orng.midi.rig()
