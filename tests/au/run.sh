@@ -152,6 +152,8 @@ for pkg in dualgain glint stairwell; do
         if test "$check" = change-after-load && test "$pkg" != dualgain; then continue; fi
         # Only a plain gain shows a single tiny number.
         if test "$fault" = 12 && test "$pkg" != dualgain; then continue; fi
+        # An effect has an input, and all take it the same way.
+        if test "$fault" = 15 && test "$pkg" != dualgain; then continue; fi
         # Every unit takes its switches the same way.
         if test "$fault" = 14 && test "$pkg" != dualgain; then continue; fi
         ORNG_FAULT="$fault" sh "$edge/component.sh" "$pkg" "music.jalopy.orng.$pkg" "$out/$pkg-fault$fault" >"$out/$pkg-fault$fault.build" 2>&1 || { cat "$out/$pkg-fault$fault.build"; exit 1; }
@@ -167,6 +169,7 @@ for pkg in dualgain glint stairwell; do
 8|preset-order|a change that was waiting lands on top of a preset loaded later
 9|panic|all notes off is one message for each key, so a panic button fills the queue
 12|tiny-numbers|numbers too small to hear stay as they are
+15|blocks|a channel the host did not give keeps what lay there a block ago
 13|tiny-numbers|the host's thread does not get its own way of counting back
 14|state|a loaded state leaves every switch where it was
 21|change-after-load|a change sent right after a load is taken by a block that has not got that load yet
@@ -189,8 +192,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller tests/late/latecomer tests/doc/tape "$out/kit/"
-sed 's/members: \[/members: ["teller", "latecomer", "tape", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener "$out/kit/"
+sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -377,6 +380,52 @@ if "$out/dualgain-host" "$out/fulltape-au/fulltape.component/Contents/MacOS/full
 else
     say "FAIL with a full tape from the first block on, see $out/fulltape.log"; grep FAIL "$out/fulltape.log" | head -n 5; status=1
 fi
+
+say "== a second input: the plug-in of tests/side, which gives back what it hears there, and the kit's ducker"
+export ORNG_AU_WORKSPACE="$out/kit-workspace"
+side() { # package, fault number, sanitizer or nothing, new folder
+    (cd "$out/kit" && ORNG_FAULT="$2" ORNG_AU_SANITIZE="$3" sh pkg/au/edge/component.sh "$1" "org.example.$1" "$4") >"$4.log" 2>&1 || { cat "$4.log"; exit 1; }
+}
+side listener 0 "" "$out/side-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh listener org.example.listener "$out/side-vst3") >"$out/side-vst3.log" 2>&1 || { cat "$out/side-vst3.log"; exit 1; }
+vst3="$out/side-vst3/listener.vst3/Contents/MacOS/listener"
+"$out/dualgain-host" "$out/side-au/listener.component/Contents/MacOS/listener" "$vst3" >"$out/side-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/side-plain.log"
+grep -q 'heard sample for sample in blocks of' "$out/side-plain.log" || { say "FAIL the second input was not heard sample for sample, see $out/side-plain.log"; status=1; }
+# The second input is pulled into buffers of the unit or of the host, and copied into the plug-in's list.
+side listener 0 asan "$out/side-asan-unit"
+clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+    "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/side-asan-unit/unit.a" $linked -o "$out/side-asan"
+if ASAN_OPTIONS=$asan "$out/side-asan" linked "$vst3" >"$out/side-asan.log" 2>&1; then
+    say "address sanitizer clean: $(tail -n 1 "$out/side-asan.log")"
+else
+    say "FAIL under the address sanitizer, see $out/side-asan.log"; tail -n 5 "$out/side-asan.log"; status=1
+fi
+side listener 0 tsan "$out/side-tsan-unit"
+clang $flags -O1 -fsanitize=thread -DLINKED -I"$tests" "$tests/host.c" "$tests/atomics.c" "$out/dualgain-vst3-tsan.o" \
+    -Wl,-force_load,"$out/side-tsan-unit/unit.a" $linked -o "$out/side-tsan"
+if "$out/side-tsan" linked "$vst3" >"$out/side-tsan.log" 2>&1 && ! grep -q 'ThreadSanitizer' "$out/side-tsan.log"; then
+    say "thread sanitizer clean: $(tail -n 1 "$out/side-tsan.log")"
+else
+    say "FAIL under the thread sanitizer, see $out/side-tsan.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/side-tsan.log" || tail -n 5 "$out/side-tsan.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    side listener "$fault" "" "$out/side-fault$fault"
+    planted "$fault" "$check" "$what" "$out/side-fault$fault.log" "$out/dualgain-host" "$out/side-fault$fault/listener.component/Contents/MacOS/listener" "$vst3" "$check"
+done <<FAULTS
+49|side|what was heard last stays when nothing is connected
+50|side|both channels land on the left
+51|side|what is no number gets in
+15|side|a channel the host did not give keeps what lay there a block ago
+FAULTS
+# The ducker: every check of the host, and while the second input is loud its sound is clearly quieter.
+side ducker 0 "" "$out/ducker-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh ducker org.example.ducker "$out/ducker-vst3") >"$out/ducker-vst3.log" 2>&1 || { cat "$out/ducker-vst3.log"; exit 1; }
+"$out/dualgain-host" "$out/ducker-au/ducker.component/Contents/MacOS/ducker" "$out/ducker-vst3/ducker.vst3/Contents/MacOS/ducker" >"$out/ducker.log" 2>&1 || status=1
+grep -v '^PASS' "$out/ducker.log" | grep -E 'FAIL|second called Sidechain'
+quieter=$(sed -n 's/.*With it loud the sound is \([0-9.]*\) times.*/\1/p' "$out/ducker.log")
+case "$quieter" in 0.[0-4]*) say "the ducker: all checks of the host, and $quieter times as loud while the second input is loud" ;;
+    *) say "FAIL the ducker is '$quieter' times as loud while its second input is loud; less than half was expected, see $out/ducker.log"; status=1 ;; esac
 
 say "== a product made with new.py, by a vendor with an ampersand"
 unset ORNG_AU_WORKSPACE

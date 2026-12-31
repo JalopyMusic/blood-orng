@@ -65,6 +65,7 @@ typedef struct {
     const float *feed; // interleaved stereo source, or NULL for a constant
     size_t fed;
     float steady;
+    int gives; // a host that fills so many channels only and says so, or 0 for all
     uint64_t heard; // how the thread counted while the unit asked for its input
 } Rig;
 static OSStatus pull(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
@@ -72,6 +73,7 @@ static OSStatus pull(void *context, AudioUnitRenderActionFlags *flags, const Aud
     (void)flags; (void)time; (void)bus;
     Rig *r = context;
     r->heard = way();
+    if (r->gives) io->mNumberBuffers = (UInt32)r->gives;
     for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
         float *dst = io->mBuffers[k].mData;
         for (UInt32 i = 0; i < frames; i++) dst[i] = r->feed ? r->feed[2 * (r->fed + i) + k] : r->steady;
@@ -860,6 +862,26 @@ static void test_blocks(void) {
     CHECK(!rig_render(r, l, rr, 4096) && rig_render(r, l, rr, 4097) == kAudioUnitErr_TooManyFramesToProcess, "the new limit holds");
     CHECK(stands(r, id, 100), "values survive stop and start");
     rig_free(r);
+    // A host that gives one channel where two were agreed: the other is silence, not what lay there a block ago.
+    if (!instrument) {
+        float *in = noise(576), *quiet = malloc(2 * 576 * 4);
+        static float out[2][2][64];
+        memcpy(quiet, in, 2 * 576 * 4);
+        for (int i = 512; i < 576; i++) quiet[2 * i + 1] = 0;
+        bool ran = true;
+        for (int w = 0; w < 2; w++) {
+            Rig *q = rig_new(48000, 2, 512);
+            if (!q) { ran = false; break; }
+            q->feed = w ? quiet : in;
+            ran = ran && !rig_render(q, l, rr, 512);
+            q->gives = w ? 0 : 1;
+            ran = ran && !rig_render(q, out[w][0], out[w][1], 64);
+            rig_free(q);
+        }
+        CHECK(ran, "a host that gives one channel of two is refused");
+        CHECK(!memcmp(out[0], out[1], sizeof out[0]), "one channel given where two were agreed: the other is not silence");
+        free(in); free(quiet);
+    }
     free(l); free(rr);
 }
 // Numbers too small to hear are zero inside the unit. The host's thread, its input and
@@ -930,7 +952,8 @@ static void test_two_copies(void) {
         CHECK(!rig_render(ra, al + at, ar + at, 64) && !rig_render(rb, bl + at, br + at, 64), "render");
     }
     CHECK(stands(ra, continuous[0], 10) && stands(rb, continuous[0], 90), "each copy keeps its own value: %g and %g", get(ra, continuous[0]), get(rb, continuous[0]));
-    CHECK(first_difference(al, bl, n) >= 0, "two copies with different settings sound the same");
+    float *first = calloc((size_t)n, 4);
+    bool deaf = false; // its knobs change nothing that can be heard, in the VST3 neither
     for (int which = 0; which < 2; which++) {
         double held[32];
         defaults(held);
@@ -938,8 +961,12 @@ static void test_two_copies(void) {
         CHECK(play_vst3(v, which ? &b : &a, input, 2, held, vl, vr), "VST3 twin");
         long d = first_difference(which ? bl : al, vl, n);
         CHECK(d < 0, "copy %d differs from a VST3 alone with the same settings at frame %ld", which + 1, d);
+        if (!which) memcpy(first, vl, (size_t)n * 4);
+        else deaf = first_difference(first, vl, n) < 0;
         v3_close(v);
     }
+    free(first);
+    CHECK(deaf || first_difference(al, bl, n) >= 0, "two copies with different settings sound the same");
     // A state loaded into one does not reach the other, and closing one leaves the other whole.
     CFDictionaryRef state = class_info(ra->u);
     CHECK(!set_class_info(rb->u, state) && stands(rb, continuous[0], 10), "state from the first into the second");
@@ -949,7 +976,7 @@ static void test_two_copies(void) {
     rig_free(ra);
     rb->feed = NULL; // the noise is used up: a constant from here
     CHECK(!rig_render(rb, bl, br, 64) && stands(rb, continuous[0], 10), "the second copy after the first closed");
-    if (failures == before) printf("  two copies, rendered in turn: each equals a VST3 alone with its settings\n");
+    if (failures == before) printf("  two copies, rendered in turn: each equals a VST3 alone with its settings%s\n", deaf ? ". The settings of this plug-in change nothing that is heard, so that the two differ is not shown" : "");
     rig_free(rb);
     free(input); free(al); free(ar); free(bl); free(br); free(vl); free(vr);
 }
@@ -1192,7 +1219,7 @@ static void test_properties(void) {
     CHECK(AudioUnitGetProperty(r->u, P(MaximumFramesPerSlice), G, 0, &word, &size), "too little room for the answer");
     CHECK(AudioUnitSetProperty(r->u, P(ElementCount), G, 0, &word, sizeof word) == kAudioUnitErr_PropertyNotWritable, "writing a read-only property");
     size = sizeof word;
-    CHECK(!AudioUnitGetProperty(r->u, P(ElementCount), kAudioUnitScope_Input, 0, &word, &size) && word == (instrument ? 0u : 1u), "inputs");
+    CHECK(!AudioUnitGetProperty(r->u, P(ElementCount), kAudioUnitScope_Input, 0, &word, &size) && (word == (instrument ? 0u : 1u) || (!instrument && word == 2)), "inputs: %u", (unsigned)word);
     Float64 seconds = -1;
     size = sizeof seconds;
     CHECK(!AudioUnitGetProperty(r->u, P(Latency), G, 0, &seconds, &size) && fabs(seconds * 48000 - (double)v3_latency(told)) < 1e-6,
@@ -1452,6 +1479,203 @@ static void late_heard(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitSc
     (void)u; (void)s; (void)e;
     if (id == P(Latency)) ++*(int *)c;
 }
+// ---- A second input ----
+// What a host does with input 1 of an effect that asks for one. The sound is looked at only for the plug-in
+// of tests/side, which gives back what it hears there and nothing else, and 7 and -7 while nothing is there.
+enum { SIDE_MOST = 512 };
+typedef struct {
+    const float *left, *right; // what the second input carries
+    size_t at;
+    long calls, wrong_bus;
+    OSStatus answer;
+    float own[2][SIDE_MOST]; // a host that brings its own buffers puts them in here
+    bool brings;
+    int gives; // so many channels only, and it says so; 0 for all
+} Beside;
+static OSStatus pull_beside(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
+                            UInt32 frames, AudioBufferList *io) {
+    (void)flags; (void)time;
+    Beside *b = context;
+    b->calls++;
+    if (bus != 1) b->wrong_bus++;
+    if (b->answer) return b->answer;
+    if (b->gives) io->mNumberBuffers = (UInt32)b->gives;
+    for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
+        if (b->brings) { io->mBuffers[k].mData = b->own[k]; io->mBuffers[k].mDataByteSize = frames * 4; }
+        float *dst = io->mBuffers[k].mData;
+        if (!dst) return kAudioUnitErr_InvalidParameter;
+        memcpy(dst, (k ? b->right : b->left) + b->at, frames * 4);
+    }
+    b->at += frames;
+    return noErr;
+}
+// A unit with both inputs set up; the second with `channels` channels, at `side_rate`, and its own buffers or the unit's.
+static AudioUnit side_unit(Rig *main_in, Beside *b, int channels, double side_rate, bool brings, OSStatus *switched_on) {
+    AudioUnit u;
+    if (AudioComponentInstanceNew(component, &u)) return NULL;
+    AudioStreamBasicDescription f = format(48000, 2), g = format(side_rate, channels);
+    UInt32 frames = SIDE_MOST, no = 0;
+    AURenderCallbackStruct cb = {pull, main_in}, sc = {pull_beside, b};
+    OSStatus s = AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f);
+    s |= AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f);
+    s |= AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 1, &g, sizeof g);
+    s |= AudioUnitSetProperty(u, P(SetRenderCallback), kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    if (b) s |= AudioUnitSetProperty(u, P(SetRenderCallback), kAudioUnitScope_Input, 1, &sc, sizeof sc);
+    if (brings) s |= AudioUnitSetProperty(u, P(ShouldAllocateBuffer), kAudioUnitScope_Input, 1, &no, sizeof no);
+    s |= AudioUnitSetProperty(u, P(MaximumFramesPerSlice), G, 0, &frames, sizeof frames);
+    if (b) b->brings = brings;
+    if (s) { AudioComponentInstanceDispose(u); return NULL; }
+    *switched_on = AudioUnitInitialize(u);
+    return u;
+}
+static OSStatus side_render(AudioUnit u, double *time, float *left, float *right, UInt32 frames) {
+    struct { AudioBufferList list; AudioBuffer second; } io = {.list.mNumberBuffers = 2};
+    io.list.mBuffers[0] = (AudioBuffer){1, frames * 4, left};
+    io.list.mBuffers[1] = (AudioBuffer){1, frames * 4, right};
+    AudioTimeStamp t = {.mSampleTime = *time, .mFlags = kAudioTimeStampSampleTimeValid};
+    AudioUnitRenderActionFlags flags = 0;
+    *time += frames;
+    return AudioUnitRender(u, &flags, &t, 0, frames, &io.list);
+}
+static bool level(const float *l, const float *r, UInt32 n, float left, float right) {
+    for (UInt32 i = 0; i < n; i++) if (l[i] != left || r[i] != right) return false;
+    return true;
+}
+static void test_side(void) {
+    Rig feed = {.steady = 0.25f}; // the first input: a constant, which the plug-in of tests/side does not give back
+    UInt32 count = 0, size = sizeof count;
+    OSStatus on = -1;
+    AudioUnit plain = side_unit(&feed, NULL, 2, 48000, false, &on);
+    if (!plain) { // one input, or none
+        Rig *r = rig_new(48000, 2, 512);
+        AudioStreamBasicDescription f = format(48000, 2);
+        CHECK(r && !AudioUnitGetProperty(r->u, P(ElementCount), kAudioUnitScope_Input, 0, &count, &size) && count == (instrument ? 0u : 1u), "inputs: %u", (unsigned)count);
+        CHECK(r && AudioUnitSetProperty(r->u, P(StreamFormat), kAudioUnitScope_Input, 1, &f, sizeof f) == kAudioUnitErr_InvalidElement, "a format for an input that is not there was taken");
+        printf("  not run: this plug-in did not ask for a second input, and the unit has none\n");
+        rig_free(r);
+        return;
+    }
+    // What the host is told about it.
+    CFStringRef name = NULL;
+    AudioStreamBasicDescription seen = {0}, third = format(48000, 2);
+    size = sizeof count;
+    CHECK(!AudioUnitGetProperty(plain, P(ElementCount), kAudioUnitScope_Input, 0, &count, &size) && count == 2, "inputs: %u", (unsigned)count);
+    size = sizeof name;
+    CHECK(!AudioUnitGetProperty(plain, P(ElementName), kAudioUnitScope_Input, 1, &name, &size) && name && CFEqual(name, CFSTR("Sidechain")), "the second input is not called Sidechain");
+    if (name) CFRelease(name);
+    name = NULL; size = sizeof name;
+    CHECK(!AudioUnitGetProperty(plain, P(ElementName), kAudioUnitScope_Input, 0, &name, &size) && name && CFEqual(name, CFSTR("Input")), "the first input is not called Input");
+    if (name) CFRelease(name);
+    size = sizeof seen;
+    CHECK(!AudioUnitGetProperty(plain, P(StreamFormat), kAudioUnitScope_Input, 1, &seen, &size) && seen.mSampleRate == 48000 && seen.mChannelsPerFrame == 2, "the format of the second input: %.0f Hz, %u channels", seen.mSampleRate, (unsigned)seen.mChannelsPerFrame);
+    CHECK(AudioUnitSetProperty(plain, P(StreamFormat), kAudioUnitScope_Input, 2, &third, sizeof third) == kAudioUnitErr_InvalidElement, "a third input was taken");
+    CHECK(on == noErr, "with nothing connected to the second input the unit is not switched on: %d", (int)on);
+    // Is it the plug-in that gives back what it hears? Nothing connected: 7 and -7.
+    float l[SIDE_MOST], r[SIDE_MOST];
+    double time = 0;
+    bool listener = !on && !side_render(plain, &time, l, r, 64) && level(l, r, 64, 7, -7);
+    AudioComponentInstanceDispose(plain);
+    // Another rate than the output's is not switched on, and three channels are not taken.
+    Beside b = {0};
+    AudioUnit odd = side_unit(&feed, &b, 2, 44100, false, &on);
+    CHECK(odd && on != noErr, "a second input at 44100 Hz beside sound at 48000 Hz was switched on");
+    if (odd) AudioComponentInstanceDispose(odd);
+    CHECK(!side_unit(&feed, &b, 3, 48000, false, &on), "a second input with three channels was taken");
+    if (!listener) {
+        // Any other plug-in: how loud its sound is with the second input loud, against silent but connected.
+        // A sentence, not a verdict: what a plug-in does with that input is its own business.
+        static float full[SIDE_MOST], none[SIDE_MOST];
+        double heard[2] = {0, 0};
+        for (int i = 0; i < SIDE_MOST; i++) full[i] = i % 2 ? 0.9f : -0.9f;
+        for (int loud = 0; loud < 2; loud++) {
+            b = (Beside){.left = loud ? full : none, .right = loud ? full : none};
+            AudioUnit u = side_unit(&feed, &b, 2, 48000, false, &on);
+            CHECK(u && !on, "no unit with both inputs connected");
+            time = 0;
+            for (int k = 0; u && !on && k < 16; k++) {
+                b.at = 0;
+                CHECK(!side_render(u, &time, l, r, SIDE_MOST), "a block with both inputs was refused");
+                if (k >= 8) for (int i = 0; i < SIDE_MOST; i++) heard[loud] += fabs(l[i]) + fabs(r[i]);
+            }
+            if (u) AudioComponentInstanceDispose(u);
+        }
+        printf("  two inputs, the second called Sidechain. With it loud the sound is %.3f times as loud as with it silent\n", heard[0] > 0 ? heard[1] / heard[0] : -1.0);
+        printf("  not run: only the plug-in of tests/side gives back what it hears there, sample for sample\n");
+        return;
+    }
+    float *noisy = noise(8 * SIDE_MOST), *sl = calloc(8 * SIDE_MOST, 4), *sr = calloc(8 * SIDE_MOST, 4);
+    for (long i = 0; i < 8 * SIDE_MOST; i++) { sl[i] = noisy[2 * i]; sr[i] = noisy[2 * i + 1]; }
+    static const UInt32 sizes[] = {64, 1, 512, 17, 333};
+    for (int brings = 0; brings < 2; brings++) {
+        const char *who = brings ? "the host's buffers" : "the unit's buffers";
+        b = (Beside){.left = sl, .right = sr};
+        AudioUnit u = side_unit(&feed, &b, 2, 48000, brings, &on);
+        CHECK(u && !on, "%s: no unit", who);
+        if (!u || on) { if (u) AudioComponentInstanceDispose(u); continue; }
+        time = 0;
+        for (int k = 0; k < 5; k++) {
+            UInt32 n = sizes[k];
+            size_t was = b.at;
+            long calls = b.calls;
+            CHECK(!side_render(u, &time, l, r, n) && !memcmp(l, sl + was, n * 4) && !memcmp(r, sr + was, n * 4), "%s, %u frames: it does not hear the second input", who, (unsigned)n);
+            CHECK(b.calls == calls + 1 && !b.wrong_bus, "%s: the second input was asked %ld times in a block, %ld times with another number than 1", who, b.calls - calls, b.wrong_bus);
+            // The host says for one block that nothing is connected: nothing old is heard.
+            b.answer = kAudioUnitErr_NoConnection;
+            CHECK(!side_render(u, &time, l, r, n) && level(l, r, n, 7, -7), "%s, %u frames: the host said that nothing is connected, and something old is heard", who, (unsigned)n);
+            b.answer = noErr;
+        }
+        // Taken away for good, and connected again.
+        AURenderCallbackStruct none = {NULL, NULL}, again = {pull_beside, &b};
+        CHECK(!AudioUnitSetProperty(u, P(SetRenderCallback), kAudioUnitScope_Input, 1, &none, sizeof none), "taking the second input away was refused");
+        CHECK(!side_render(u, &time, l, r, 64) && level(l, r, 64, 7, -7), "%s: the second input was taken away, and something old is heard", who);
+        CHECK(!AudioUnitSetProperty(u, P(SetRenderCallback), kAudioUnitScope_Input, 1, &again, sizeof again), "connecting the second input again was refused");
+        size_t was = b.at;
+        CHECK(!side_render(u, &time, l, r, 64) && !memcmp(l, sl + was, 64 * 4) && !memcmp(r, sr + was, 64 * 4), "%s: connected again, it does not hear the second input", who);
+        // One channel given where two were agreed: the other is silence, not what was there a block ago.
+        was = b.at;
+        b.gives = 1;
+        float other = 0;
+        CHECK(!side_render(u, &time, l, r, 64) && !memcmp(l, sl + was, 64 * 4), "%s: a host that gives one channel of two is not heard", who);
+        for (int i = 0; i < 64; i++) other = fmaxf(other, fabsf(r[i]));
+        CHECK(other == 0, "%s: one channel given where two were agreed, and the other is %g, not silence", who, (double)other);
+        b.gives = 0;
+        // An error of the second input is the block's error, as with the first.
+        b.answer = kAudioUnitErr_InvalidParameter;
+        CHECK(side_render(u, &time, l, r, 64) == kAudioUnitErr_InvalidParameter, "%s: an error of the second input was swallowed", who);
+        b.answer = noErr;
+        // What is no number is silence, and its neighbour is untouched.
+        float *bl = malloc(64 * 4), *br = malloc(64 * 4);
+        memcpy(bl, sl, 64 * 4); memcpy(br, sr, 64 * 4);
+        bl[3] = NAN; br[5] = INFINITY; bl[7] = -INFINITY; br[9] = 2000;
+        b.left = bl; b.right = br; b.at = 0;
+        CHECK(!side_render(u, &time, l, r, 64) && l[3] == 0 && r[5] == 0 && l[7] == 0 && r[9] == 0 && l[4] == bl[4] && r[3] == br[3], "%s: what is no number, or no possible level, gets in", who);
+        free(bl); free(br);
+        AudioComponentInstanceDispose(u);
+    }
+    // A host that never looked at the second input: its rate is still the 44100 Hz of a fresh unit. The unit is
+    // switched on all the same, and what is connected there later at that other rate is not heard, nor asked.
+    Rig *bare = rig_new(48000, 2, 512);
+    b = (Beside){.left = sl, .right = sr};
+    AURenderCallbackStruct later = {pull_beside, &b};
+    CHECK(bare && !rig_render(bare, l, r, 64) && level(l, r, 64, 7, -7), "a host that set up one input only: no unit, or something is heard beside it");
+    if (bare) {
+        CHECK(!AudioUnitSetProperty(bare->u, P(SetRenderCallback), kAudioUnitScope_Input, 1, &later, sizeof later), "connecting later was refused");
+        CHECK(!rig_render(bare, l, r, 64) && level(l, r, 64, 7, -7) && !b.calls, "a second input at another rate, connected later, is heard or asked (%ld times)", b.calls);
+    }
+    rig_free(bare);
+    // One channel is given on both sides.
+    b = (Beside){.left = sl, .right = sr};
+    AudioUnit mono = side_unit(&feed, &b, 1, 48000, false, &on);
+    CHECK(mono && !on, "a second input with one channel was not taken");
+    if (mono && !on) {
+        time = 0;
+        CHECK(!side_render(mono, &time, l, r, 333) && !memcmp(l, sl, 333 * 4) && !memcmp(r, sl, 333 * 4), "one channel is not given on both sides");
+    }
+    if (mono) AudioComponentInstanceDispose(mono);
+    printf("  two inputs, the second called Sidechain: heard sample for sample in blocks of 64, 1, 512, 17 and 333, from the unit's buffers and the host's;\n"
+           "  not connected, taken away, refused for one block, or one channel short: nothing old is heard; one channel on both sides; no number becomes silence\n");
+    free(noisy); free(sl); free(sr);
+}
 static double seconds_late(AudioUnit u) {
     Float64 seconds = -1;
     UInt32 size = sizeof seconds;
@@ -1551,7 +1775,9 @@ static void test_delay(void) {
                     for (long k = 0; k < 512; k++) l[at + k] = rr[at + k] = 0.25f; // what a host may have left in its buffers
                     if (rig_render(&bare, l + at, rr + at, 512)) { CHECK(0, "a block with nothing connected was refused"); break; }
                 }
-                for (long k = 0; k < 2048 && loud < 0; k++) if (l[k] != 0 || rr[k] != 0) loud = k;
+                // A plug-in that tells no delay switches itself off, and one that sounds without any input
+                // fades out as it likes: its first block is not looked at.
+                for (long k = late ? 0 : 512; k < 2048 && loud < 0; k++) if (l[k] != 0 || rr[k] != 0) loud = k;
                 CHECK(loud < 0, "nothing connected and switched off: frame %ld is %.9g, not silence", loud, l[loud < 0 ? 0 : loud]);
                 AudioComponentInstanceDispose(open);
             }
@@ -1601,10 +1827,12 @@ static void test_delay(void) {
             memset(input, 0, sizeof(float) * 2 * (size_t)frames);
             input[2 * 100] = input[2 * 100 + 1] = 0.5f;
             r->feed = input;
-            long peak = 0;
+            long peak = 0, as_high = 0;
             for (at = 0; at < frames; at += 512) if (rig_render(r, l + at, rr + at, at + 512 <= frames ? 512 : (UInt32)(frames - at))) break;
             for (long k = 0; k < frames; k++) if (fabs(l[k]) > fabs(l[peak])) peak = k;
-            if (l[peak] == 0) printf("  at %.0f Hz, switched on: an impulse gives silence, so its place is not measured\n", rate);
+            for (long k = 0; k < frames; k++) if (fabs(l[k]) == fabs(l[peak])) as_high++;
+            if (l[peak] != 0 && as_high > 1) printf("  at %.0f Hz: told %ld samples; switched off exactly as late; switched on an impulse leaves no single highest place (%ld frames are as high), so it is not measured\n", rate, late, as_high);
+            else if (l[peak] == 0) printf("  at %.0f Hz, switched on: an impulse gives silence, so its place is not measured\n", rate);
             else if (peak - 100 == late) printf("  at %.0f Hz: told %ld samples (%.6f ms); switched off the input comes out exactly as late; switched on an impulse is highest %ld samples late\n", rate, late, 1000 * seconds, peak - 100);
             else printf("  at %.0f Hz: told %ld samples; switched off exactly as late. LOOK: switched on an impulse is highest %ld samples late, not %ld. Right for an echo; otherwise orng_latency should say %ld\n", rate, late, peak - 100, late, peak - 100);
             rig_free(r);
@@ -2168,6 +2396,7 @@ int main(int argc, char **argv) {
     run("delay", test_delay, only);
     run("saved-data", test_saved_data, only);
     run("told", test_told, only);
+    run("side", test_side, only);
     if (atomic_load(&unowned)) { failures++; printf("  FAIL a sound was offered a document before orng_join_sound, %lld times\n", (long long)atomic_load(&unowned)); }
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;

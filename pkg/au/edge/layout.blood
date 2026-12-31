@@ -109,7 +109,17 @@ const DOCS: u64 = 6952
 const MADE: u64 = 7168     // the plug-in's own number for this unit, from open to close
 const IS_MADE: u64 = 7176
 const TOLD: u64 = 7184     // the clock that tells the listeners of a take, or 0: told.blood
-const UNIT_BYTES: u64 = 7192
+// What the sound of a plug-in with orng_block hears beside its input (orng_wants, pkg/native/parts.blood).
+// An effect that asks for a second input has input 1 beside input 0.
+const WANTS: u64 = 7192
+const SIDE_ALLOCATE: u64 = 7196 // who allocates its buffers, as ALLOCATE
+const SIDE_IN: u64 = 7200       // its stream format, 40 bytes. Control threads, under the gate.
+const SIDE_FEED: u64 = 7240     // where it comes from, as FEED. Shared.
+const SIDE_SOURCE: u64 = 7248   // a buffer list of two, for its pull
+const SIDE_FLAGS: u64 = 7288
+const SIDE_CHANNELS: u64 = 7292 // render thread: its channels since the unit was switched on
+const PARTS_N: u64 = 7296       // how many numbers the list for orng_block has since the unit was switched on, 0: none
+const UNIT_BYTES: u64 = 7304
 /// In a key message in place of the velocity: every pressed key of this channel lets go.
 const ALL_KEYS: f64 = -2.0
 
@@ -128,6 +138,7 @@ const TAIL_TIME: u32 = 20
 const BYPASS_EFFECT: u32 = 21
 const LAST_RENDER_ERROR: u32 = 22
 const RENDER_CALLBACK: u32 = 23
+const ELEMENT_NAME: u32 = 30
 const PRESENT_PRESET: u32 = 36
 const SHOULD_ALLOCATE: u32 = 51
 const INSTRUMENT_COUNT: u32 = 1000
@@ -164,6 +175,11 @@ fn one(yes: bool) -> u32 { if yes { 1 } else { 0 } }
 fn count(u: u64) -> u64 needs { std.Unsafe } { g32(u + COUNT).to_u64() }
 fn bypass(u: u64) -> u64 needs { std.Unsafe } { g32(u + BYPASS).to_u64() }
 fn effect(u: u64) -> bool needs { std.Unsafe } { g32(u + KIND) == 0 }
+fn sided(u: u64) -> bool needs { std.Unsafe } { effect(u) && g32(u + WANTS) & orng.native.WANTS_SIDE != 0 }
+/// An instrument has no input, an effect one, or two when it asked for a second.
+fn inputs(u: u64) -> u32 needs { std.Unsafe } { if !effect(u) { 0 } else if sided(u) { 2 } else { 1 } }
+/// orng_block makes its sound.
+fn blocks(u: u64) -> bool needs { std.Unsafe } { g32(u + REAL) & 32 != 0 }
 // A control record as orng_controls fills it: id, three texts of 128 letters,
 // steps at 772, first value at 776, flags at 788.
 fn control(u: u64, i: u64) -> u64 needs { std.Unsafe } { g64(u + CONTROLS) + CONTROL_BYTES * i }

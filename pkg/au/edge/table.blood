@@ -95,7 +95,8 @@ pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsa
     p64(u + 8, Own.close().raw())
     p64(u + 16, Own.lookup().raw())
     let _ = orng.native.Native.copy(u + WHAT, wanted, 20)
-    p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join))
+    p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join) + 32*one(features.block))
+    p32(u + WANTS, if features.block { orng.native.Plugin.wants() } else { 0 })
     // Planted 26: the sound never gets a loaded document. 27: a take never
     // reaches a save. 28: the check sum of a document is not compared. 29: a
     // block looks for a loaded document a second time, after a pause. 30 is

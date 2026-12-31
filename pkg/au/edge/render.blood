@@ -103,7 +103,12 @@ fn take_recall(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.nati
 pub extern service Loop {
     fn take(io: u64, io_n: u64, from: u64, from_n: u64, k: u64) = "orng_au_take"
     fn give(io: u64, io_n: u64, to: u64, to_n: u64, k: u64, mix: bool) = "orng_au_give"
+    fn tame(io: u64, io_n: u64) = "orng_au_tame"
 }
+/// What is no number, or no possible level, is silence: one such number would
+/// stay for good in whatever follows this sound.
+@export("orng_au_tame")
+pub fn tame(mut io: [f64]) { for i in 0..io.len() { if !(io[i] >= -1000.0 && io[i] <= 1000.0) { io[i] = 0.0 } } }
 @overflow(wrap) @export("orng_au_take")
 pub fn take(mut io: [f64], from: [f32], k: u64) {
     let n = from.len()
@@ -121,6 +126,17 @@ pub fn give(io: [f64], mut to: [f32], k: u64, mix: bool) {
         for i in 0..n { to[i] = io[2*i + k].to_f32() }
     }
 }
+/// How many of the `most` channels of a list the host has filled in this block, each alone in a buffer
+/// of `n` frames. A host may give fewer than were agreed. More than `most` as the answer: one of them
+/// cannot be read. Planted 15: all of them count, also those it did not give.
+fn given(list: u64, most: u64, n: u64) -> u64 needs { std.Unsafe } {
+    let said = g32(list).to_u64()
+    let got = if said < most && FAULT != 15 { said } else { most }
+    for k in 0..got {
+        if g32(list + 8 + 16*k) != 1 || g64(list + 16 + 16*k) == 0 || g32(list + 12 + 16*k).to_u64() < 4*n { return most + 1 }
+    }
+    got
+}
 fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Lanes, Loop } {
     let channels = g32(u + CHANNELS).to_u64()
     let n = frames.to_u64()
@@ -129,6 +145,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     let planes = g64(u + PLANES)
     let source = u + SOURCE
     let silent = true
+    let fed = 0u64 // how many channels of the input the host gave in this block
     if effect(u) {
         let feed = orng.native.Native.load_8(u + FEED, ORDER)
         p32(source, channels.to_u32())
@@ -147,9 +164,36 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         if pulled != 0 && pulled != NO_CONNECTION { return pulled }
         silent = pulled != 0
         if !silent {
-            for k in 0..channels {
-                if g64(source + 16 + 16*k) == 0 || g32(source + 12 + 16*k).to_u64() < 4*n { return PARAM }
-            }
+            fed = given(source, channels, n)
+            if fed > channels { return PARAM }
+        }
+    }
+    // The second input, when the plug-in asked for one and the host has connected it.
+    // `beside` is how many frames of it this block has: all, or none.
+    let beside = 0u64
+    let beside_fed = 0u64
+    let second = u + SIDE_SOURCE
+    let lanes = g32(u + SIDE_CHANNELS).to_u64()
+    if sided(u) && lanes != 0 {
+        let feed = orng.native.Native.load_8(u + SIDE_FEED, ORDER)
+        p32(second, lanes.to_u32())
+        for k in 0..lanes {
+            p32(second + 8 + 16*k, 1)
+            p32(second + 12 + 16*k, (4*n).to_u32())
+            p64(second + 16 + 16*k, if g32(u + SIDE_ALLOCATE) != 0 { planes + 4*max*(4 + k) } else { 0 })
+        }
+        let pulled = NO_CONNECTION
+        p32(u + SIDE_FLAGS, 0)
+        if feed != 0 && g64(feed) != 0 {
+            pulled = Apple.pull(g64(feed), g64(feed + 8), u + SIDE_FLAGS, time, 1, frames, second)
+        } else if feed != 0 && g64(feed + 16) != 0 {
+            pulled = Apple.render(g64(feed + 16), u + SIDE_FLAGS, time, g32(feed + 24), frames, second)
+        }
+        if pulled != 0 && pulled != NO_CONNECTION { return pulled }
+        if pulled == 0 {
+            beside_fed = given(second, lanes, n)
+            if beside_fed > lanes { return PARAM }
+            beside = n
         }
     }
     for k in 0..channels {
@@ -170,7 +214,25 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     if silent {
         let _ = orng.native.Native.fill(work, 0, 16*n)
     } else {
-        for k in 0..2u64 { Loop.take(work, 2*n, g64(source + 16 + 16*(k % channels)), n, k) }
+        for k in 0..2u64 {
+            // A channel the host did not give is silence, never what lay in its place a block ago.
+            if k % channels < fed { Loop.take(work, 2*n, g64(source + 16 + 16*(k % channels)), n, k) }
+            else { for i in 0..n { pf(work + 8*(2*i + k), 0.0) } }
+        }
+    }
+    // Into the plug-in's list, one channel of it on both sides. Connected and silent is there, as zeros;
+    // not connected is not there, and nothing of an older block stays in its place.
+    if parts(u) != 0 {
+        if beside != 0 {
+            let to = orng.native.parts_side(parts(u), n)
+            for k in 0..2u64 {
+                if k % lanes < beside_fed { Loop.take(to, 2*n, g64(second + 16 + 16*(k % lanes)), n, if FAULT == 50 { 0 } else { k }) } // planted 50: both on the left
+                else { for i in 0..n { pf(to + 8*(2*i + k), 0.0) } }
+            }
+            if FAULT != 51 { Loop.tame(to, 2*n) } // planted 51: what is no number gets in
+        } else if FAULT != 49 { // planted 49: what was heard last stays
+            orng.native.parts_no_side(parts(u))
+        }
     }
 
     let resets = orng.native.Native.load_4(u + RESETS, ORDER)
@@ -266,7 +328,9 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     let off = u + STATE + 8*bypass(u)
     let lane = ranges + 12*bypass(u)
     if waiting != 0 && !orng.native.late_before(waiting, work, n, fade, off, lane, points) { return CANNOT }
-    let ok = if memory != 0 {
+    let ok = if blocks(u) {
+        orng.native.Plugin.block(memory, u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now, parts(u), g64(u + PARTS_N))
+    } else if memory != 0 {
         orng.native.Plugin.process_held(memory, u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
     } else {
         orng.native.Plugin.process(u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)

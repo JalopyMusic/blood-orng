@@ -83,6 +83,8 @@ fn gone(u: u64) needs { std.Unsafe, orng.native.Plugin } {
         p32(u + ALLOCATE + 4, 1)
         plain_format(u + IN)
         plain_format(u + OUT)
+        plain_format(u + SIDE_IN)
+        p32(u + SIDE_ALLOCATE, 1)
         learn_delay(u)
         trace_open(u)
         measure(u)
@@ -142,6 +144,8 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
         if g64(u + IO) == 0 {
             if effect(u) && (gf(u + IN) != gf(u + OUT) || g32(u + IN + 28) != g32(u + OUT + 28)) {
                 status = FORMAT
+            } else if sided(u) && gf(u + SIDE_IN) != gf(u + OUT) && side_connected(u) {
+                status = FORMAT // something is connected there at another rate. One or two channels, whatever the first input has
             } else if !orng.native.late_fits(orng.native.Native.load_4(u + LATE, ORDER), gf(u + OUT)) && FAULT != 48 {
                 status = FAILED // later than a second: such a plug-in is not switched on. Planted 48: it is
             } else {
@@ -150,9 +154,10 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
                 let max = g32(u + MAX).to_u64()
                 let late = orng.native.Native.load_4(u + LATE, ORDER)
                 let waiting = if effect(u) && late != 0 { orng.native.late_bytes(late, max)/8 } else { 0 }
-                let io = orng.native.Native.calloc(2*max + 6*events + 8*events + 6*notes + waiting, 8)
+                let more = if blocks(u) { orng.native.parts_words(g32(u + WANTS), max) } else { 0 }
+                let io = orng.native.Native.calloc(2*max + 6*events + 8*events + 6*notes + more + waiting, 8)
                 p64(u + IO, io)
-                p64(u + PLANES, orng.native.Native.calloc(4*max, 4))
+                p64(u + PLANES, orng.native.Native.calloc((if sided(u) { 6 } else { 4 })*max, 4))
                 let held = true
                 // The one place that may allocate the plug-in's own memory.
                 if g32(u + REAL) & 1 != 0 && io != 0 && g64(u + PLANES) != 0 {
@@ -168,6 +173,11 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
                     p64(u + NOTES, io + 8*(2*max + 14*events))
                     pf(u + RATE, gf(u + OUT))
                     p32(u + CHANNELS, g32(u + OUT + 28))
+                    // A host that never looked at the second input left its rate alone: then nothing is heard
+                    // there for as long as the unit is switched on, whatever is connected later.
+                    p32(u + SIDE_CHANNELS, if gf(u + SIDE_IN) == gf(u + OUT) { g32(u + SIDE_IN + 28) } else { 0 })
+                    p64(u + PARTS_N, more)
+                    if parts(u) != 0 { orng.native.parts_open(parts(u), g32(u + WANTS), max) }
                     p64(u + EVENT_WORDS, 0)
                     p64(u + NOTE_WORDS, 0)
                     // planted 46: switched off, the sound is not held back
@@ -330,7 +340,12 @@ fn change_taps(u: u64, call: u64, context: u64, add: bool) -> i32 needs { std.Un
 }
 /// Where an effect gets its input: a callback, or another unit's output.
 /// A record of pull, context, source, bus, older.
-fn set_feed(u: u64, pull: u64, context: u64, source: u64, bus: u32) -> i32 needs { std.Unsafe, orng.native.Native } {
+/// Something is connected to the second input. Under the gate.
+fn side_connected(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let feed = orng.native.Native.load_8(u + SIDE_FEED, ORDER)
+    feed != 0 && (g64(feed) != 0 || g64(feed + 16) != 0)
+}
+fn set_feed(u: u64, element: u32, pull: u64, context: u64, source: u64, bus: u32) -> i32 needs { std.Unsafe, orng.native.Native } {
     let next = orng.native.Native.calloc(1, 40)
     if next == 0 { return MEMORY_FULL }
     p64(next, pull)
@@ -340,7 +355,7 @@ fn set_feed(u: u64, pull: u64, context: u64, source: u64, bus: u32) -> i32 needs
     let _ = orng.native.Native.lock(u + GATE)
     p64(next + 32, g64(u + FEEDS))
     p64(u + FEEDS, next)
-    orng.native.Native.store_8(u + FEED, next, ORDER)
+    orng.native.Native.store_8(u + (if element == 1 { SIDE_FEED } else { FEED }), next, ORDER)
     let _ = orng.native.Native.unlock(u + GATE)
     0
 }

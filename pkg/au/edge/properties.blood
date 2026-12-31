@@ -34,6 +34,10 @@ fn about(u: u64, id: u32, scope: u32, element: u32) -> About needs { std.Unsafe 
     } else if id == ELEMENT_COUNT {
         size = 4
         place = 0
+    } else if id == ELEMENT_NAME {
+        if !sided(u) { return refuse(INVALID_PROPERTY) }
+        size = 8
+        place = 1
     } else if id == PARAMETER_LIST {
         size = if scope != 0 { 0 } else { (4*count(u)).to_u32() }
         place = 0
@@ -71,8 +75,8 @@ fn about(u: u64, id: u32, scope: u32, element: u32) -> About needs { std.Unsafe 
     if id == PARAMETER_INFO {
         if slot(u, element) == MAX_CONTROLS { return refuse(INVALID_PARAMETER) }
     } else if id != ELEMENT_COUNT && id != PARAMETER_LIST {
-        // One element per scope, and an instrument has no input at all.
-        if element != 0 || (scope == 1 && !effect(u)) { return refuse(INVALID_ELEMENT) }
+        // One output. An instrument has no input at all, an effect one or two.
+        if (scope == 1 && element >= inputs(u)) || (scope != 1 && element != 0) { return refuse(INVALID_ELEMENT) }
     }
     About { status: 0, size: size, writable: write }
 }
@@ -109,8 +113,14 @@ fn delay_seconds(u: u64) -> f64 needs { std.Unsafe, orng.native.Native } {
 /// the same piece of memory. 0: nothing is held back.
 fn held_back(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
     if !effect(u) || g64(u + IO) == 0 || orng.native.Native.load_4(u + LATE, ORDER) == 0 { return 0 }
-    g64(u + IO) + 8*(2*g32(u + MAX).to_u64() + 14*(MAX_EVENTS + MAX_CONTROLS))
+    behind(u) + 8*g64(u + PARTS_N)
 }
+/// Behind the block's lists, in the same piece of memory.
+fn behind(u: u64) -> u64 needs { std.Unsafe } {
+    g64(u + IO) + 8*(2*g32(u + MAX).to_u64() + 14*(MAX_EVENTS + MAX_CONTROLS) + (if effect(u) { 0 } else { 6*MAX_NOTES }))
+}
+/// The list that orng_block gets beside its sound, laid out by orng.native's parts.blood. 0: there is none.
+fn parts(u: u64) -> u64 needs { std.Unsafe } { if g64(u + IO) == 0 || g64(u + PARTS_N) == 0 { 0 } else { behind(u) } }
 /// Apple's number for the unit a knob names, or 26 for one Apple has no number for:
 /// then the host shows the letters themselves. A switch never comes here.
 fn unit_number(letters: u64, n: u64) -> u32 needs { std.Unsafe } {
@@ -168,16 +178,19 @@ fn parameter_info(u: u64, i: u64, p: u64) needs { std.Unsafe, orng.native.Native
         if id == CLASS_INFO { return save_state(u, out) }
         let input = scope == 1
         let _ = orng.native.Native.lock(u + GATE)
-        let f = if input { u + IN } else { u + OUT }
-        let feed = orng.native.Native.load_8(u + FEED, ORDER)
+        let second = input && element == 1
+        let f = if second { u + SIDE_IN } else if input { u + IN } else { u + OUT }
+        let feed = orng.native.Native.load_8(u + (if second { SIDE_FEED } else { FEED }), ORDER)
         if id == STREAM_FORMAT {
             let _ = orng.native.Native.copy(out, f, 40)
         } else if id == SAMPLE_RATE {
             pf(out, gf(f))
         } else if id == SHOULD_ALLOCATE {
-            p32(out, g32(u + ALLOCATE + (if input { 0 } else { 4 })))
+            p32(out, g32(u + (if second { SIDE_ALLOCATE } else if input { ALLOCATE } else { ALLOCATE + 4 })))
         } else if id == ELEMENT_COUNT {
-            p32(out, one(!input || effect(u)))
+            p32(out, if input { inputs(u) } else { 1 })
+        } else if id == ELEMENT_NAME { // the host lets go of it
+            p64(out, Apple.retain(Apple.constant(if second { c"Sidechain" } else { c"Input" })))
         } else if id == MAX_FRAMES {
             p32(out, g32(u + MAX))
         } else if id == BYPASS_EFFECT {
@@ -217,7 +230,7 @@ fn parameter_info(u: u64, i: u64, p: u64) needs { std.Unsafe, orng.native.Native
     }
 }
 /// Stream format, sample rate, block limit and who allocates. Under the gate.
-fn set_shape(u: u64, id: u32, input: bool, from: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
+fn set_shape(u: u64, id: u32, input: bool, second: bool, from: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
     let busy = g64(u + IO) != 0
     if id == MAX_FRAMES {
         let max = g32(from)
@@ -228,11 +241,11 @@ fn set_shape(u: u64, id: u32, input: bool, from: u64) -> i32 needs { std.Unsafe,
     }
     if id == SHOULD_ALLOCATE {
         if busy { return INITIALIZED }
-        p32(u + ALLOCATE + (if input { 0 } else { 4 }), one(g32(from) != 0))
+        p32(u + (if second { SIDE_ALLOCATE } else if input { ALLOCATE } else { ALLOCATE + 4 }), one(g32(from) != 0))
         return 0
     }
     if id != STREAM_FORMAT && id != SAMPLE_RATE { return INVALID_PROPERTY }
-    let now = if input { u + IN } else { u + OUT }
+    let now = if second { u + SIDE_IN } else if input { u + IN } else { u + OUT }
     let next = orng.native.Native.calloc(1, 40)
     if next == 0 { return MEMORY_FULL }
     let _ = orng.native.Native.copy(next, if id == SAMPLE_RATE { now } else { from }, 40)
@@ -264,20 +277,20 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
     } else if id == BYPASS_EFFECT {
         direct(u, bypass(u), if g32(from) != 0 { 1.0 } else { 0.0 })
     } else if id == RENDER_CALLBACK {
-        status = set_feed(u, g64(from), g64(from + 8), 0, 0)
+        status = set_feed(u, element, g64(from), g64(from + 8), 0, 0)
     } else if id == MAKE_CONNECTION {
         let source = g64(from)
-        if g32(from + 12) != 0 || source == g64(u + SELF) { return INVALID_ELEMENT }
+        if g32(from + 12) != element || source == g64(u + SELF) { return INVALID_ELEMENT }
         if source != 0 { // take the other unit's output format as this input's
             let f = orng.native.Native.calloc(1, 48)
             if f == 0 { return MEMORY_FULL }
             p32(f + 40, 40)
             status = Apple.property(source, STREAM_FORMAT, 2, g32(from + 8), f, f + 40)
-            if status == 0 { status = set_value(u, STREAM_FORMAT, 1, 0, f, 40) }
+            if status == 0 { status = set_value(u, STREAM_FORMAT, 1, element, f, 40) }
             orng.native.Native.free(f)
             if status != 0 { return status }
         }
-        status = set_feed(u, 0, 0, source, g32(from + 8))
+        status = set_feed(u, element, 0, 0, source, g32(from + 8))
     } else if id == PRESENT_PRESET {
         let name = g64(from + 8)
         if orng.native.get<i32>(from) >= 0 || name == 0 || Apple.kind_of(name) != Apple.string_kind() { return INVALID_VALUE }
@@ -289,7 +302,7 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
         let _ = orng.native.Native.lock(u + GATE)
         let rate = gf(u + OUT)
         let before = delay_seconds(u)
-        status = set_shape(u, id, scope == 1, from)
+        status = set_shape(u, id, scope == 1, scope == 1 && element == 1, from)
         // A new rate is set while nothing plays: the one moment to ask again.
         if status == 0 && gf(u + OUT) != rate { learn_delay(u) }
         late = delay_seconds(u) != before

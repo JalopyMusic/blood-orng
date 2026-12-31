@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..48 plants a fault (15 to 20 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..51 plants a fault (16 to 20 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
@@ -46,7 +46,7 @@ if test "${ORNG_AU_TRACE:-0}" = 1; then
     trace=true
     echo "Trace build: it writes down what the host sends. Not for release." >&2
 fi
-case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-8]) ;; *) echo "ORNG_FAULT is a number from 0 to 48." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-9] | 5[0-1]) ;; *) echo "ORNG_FAULT is a number from 0 to 51." >&2; exit 2 ;; esac
 case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;
@@ -72,7 +72,9 @@ tail=false
 if has orng_inst_open || has orng_inst_process; then
     echo "$pkg hears everything through orng_inst_, and the Audio Unit does not carry that yet. Build the VST3." >&2; exit 2
 fi
-if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
+block=false
+if has orng_block || has orng_wants; then all orng_wants orng_block orng_open orng_clear orng_close; memory=true; block=true
+elif has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
 # It wants to know when a unit begins and ends: both names, as in the VST3 build.
 life=false
@@ -131,7 +133,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: $doc, edits: false, join: $join, own_window: false, items: false, inst: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: $doc, edits: false, join: $join, own_window: false, items: false, inst: false, block: $block, window: c""
         })
     }
 }
