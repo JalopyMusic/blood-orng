@@ -1,6 +1,7 @@
 """Copy the starter and its offline check into a new, independent workspace."""
 from pathlib import Path
 import argparse, sys
+import html
 import re
 import shlex
 import uuid
@@ -12,8 +13,8 @@ parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
 parser.add_argument("--maker", help="four letters or digits with a capital: your Audio Unit maker code. "
                     "Made from the vendor name if left out")
-parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell", "patchbay", "pads"), default="starter",
-                    help="what to copy: the gain effect (default), an effect with one Mix knob, the echo in examples/stairwell, examples/patchbay with boxes and cables in its window, or a drum instrument with eight pads in its window")
+parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell", "patchbay", "pads", "web-pads"), default="starter",
+                    help="gain (default), one Mix knob, echo, patchbay, or eight drums with a native window (pads) or a local web page (web-pads, Mac VST3)")
 parser.add_argument("--body", metavar="NAME", help="the colors of a window with --look device, else one that your identifier picks")
 parser.add_argument("--look", choices=("cream", "device", "enamel", "poster", "print"),
                     help="a finished window in this look: a compressor, or with --from pads the drum instrument. pkg/looks/README.md shows them")
@@ -59,11 +60,12 @@ files = [
     "clap.sh", "tests/clap/host.c",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
-for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge"):
+for folder in ("hear", "pkg/sound", "pkg/native", "pkg/web", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge"):
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
-                    if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
+                    if p.suffix in (".blood", ".c", ".h", ".m", ".sh", ".js") and p.name[0] != ".")
 
-base = f"examples/{args.base}" if args.base in ("stairwell", "patchbay") else "examples/potlid" if args.base == "pads" else "examples/holdfast" if args.look else "starter"
+web = args.base == "web-pads"
+base = f"examples/{args.base}" if args.base in ("stairwell", "patchbay") else "examples/potlid" if args.base == "pads" or web else "examples/holdfast" if args.look else "starter"
 old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast"), "examples/potlid": ("potlid", "Potlid"), "examples/patchbay": ("patchbay", "Patchbay")}.get(base, ("dualgain", "Dual Gain"))
 # Where a file of the project comes from, when that is not its own place in the kit.
 # case, field, print, small print, lit, glass, knob, its cap, its pointer, four pads. Two makers should not get the same box.
@@ -83,6 +85,16 @@ if args.body and args.look != "device":
     parser.error("--body belongs to --look device.")
 moved = {}
 LETTERS = [f"pkg/draw/OFL-{letters}.txt" for letters in ("ArchivoBlack", "Inter", "ShareTechMono")]
+if web:
+    parts = ["pkg/draw", "pkg/hands"]
+    for folder in parts:
+        files += sorted(p.relative_to(source).as_posix() for p in (source / folder).glob("*.blood")
+                        if not p.name.endswith("_tests.blood"))
+    files += LETTERS
+    moved = {f"web/{p}": f"{base}/web/{p}" for p in ("index.html", "main.css", "main.js")}
+    moved["starter/fallback.blood"] = f"{base}/web/fallback.blood.in"
+    moved["starter/package.blood"] = f"{base}/web/package.blood.in"
+    files += [p for p in moved if p not in files]
 if args.look:
     look = f"pkg/looks/{args.look}"
     parts = ["pkg/draw", "pkg/hands", "pkg/window", "pkg/referee"] + (["pkg/panel"] if args.look == "device" else [])
@@ -130,9 +142,11 @@ def transform(path, text):
         return text.replace('b"Jalopy Music"', f'b"{args.vendor}"')
     if path == "workspace.blood":
         more = "".join(f', "{p}"' for p in [*parts, "look", "pictures"]) if args.look else ""
+        if web:
+            more = "".join(f', "{p}"' for p in parts)
         if args.base == "patchbay":
             more = "".join(f', "{p}"' for p in PAGE) + ', "pictures"'
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge", "starter", "check", "hear"' + more + "]", text)
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge", "starter", "check", "hear"' + more + "]", text)
     if path == "look.sh":
         return once(text, "pkg=dualgain", "pkg=" + name)
     if path == "pictures/main.blood" and args.base == "patchbay":
@@ -150,9 +164,14 @@ def transform(path, text):
     if path == "windows.py":
         return once(once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"'), "music.jalopy.orng.dualgain", args.identifier)
     if path == "build.sh":
+        if web:
+            tools = 'if test "${ORNG_TALK:-}" = all; then . ./tools.sh; else . ./tools.sh >/dev/null; fi\n'
+            text = once(text, tools, tools + 'if test "$(uname -s)" = Darwin; then export ORNG_WEB=web; fi\n')
         return once(once(text, "pkg=dualgain", "pkg=" + name), "music.jalopy.orng.dualgain", args.identifier)
     if path == "clap.sh":
         return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)
+    if path == "web/index.html":
+        return text.replace("Potlid", html.escape(args.title))
     if path == "au.sh":
         text = once(text, "maker=OrnG", "maker=" + maker) # the vendor comes from the VST3 edge
         return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)
@@ -202,7 +221,7 @@ def notes_for_agents():
 Read NOTES.md first. It says what the person wants and what was tried.
 
 - `python3 show.py` lists the building blocks, `python3 show.py Split` shows one with an example. On Windows write `py -3` for `python3`.
-- On a new computer run `sh get.sh` once. It puts about 250 MB into the home folder, on Linux up to 150 MB more. Deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. Tell your person afterwards. For Windows see https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md and ask before its setup.
+- On a new computer run `sh get.sh` once. Blood takes about 250 MB in the home folder, and Linux may also download compiler packages. Deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. Tell your person afterwards. For Windows see https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md and ask before its setup.
 {window}
 """ + page[page.index("## The sound\n"):]
 
@@ -223,7 +242,7 @@ ENTRIES = """- **The ID of an entry in the list is its place in `CONTROLS`** in 
 """
 WINDOW_NOTES = WINDOW_NOTES.replace("FACE", {
     "compressor": "- `look/compressor.blood`: `items` says what is where, `paint` draws from that list, `real` and `words` say what a value means. " + PARTS + " For something that is played, start again with `--from pads`: its pads play notes.\n" + ENTRIES,
-    "pads": """- `starter/window.blood`: `NAMES` and `KEYS` are the pads and the notes they play, `KIND` their colors, `split` and `place` say what is where. `listed` lists it, `painted` draws from that list, `words` says what a value means, `shape` runs the real sound for the display. """ + PARTS + """
+    "pads": """- `starter/window.blood` gives the pads their `NAMES` and colors (`KIND`). The notes they play are `KEYS` in `starter/main.blood`. `split` and `place` say what is where. `listed` lists it, `painted` draws from that list, `words` says what a value means, `shape` runs the real sound for the display. """ + PARTS + """
 - For fewer pads or knobs, shorten these lists with `COUNT`, and `DRUMS` and `CONTROLS` in `starter/main.blood`, and give the rest more room in `split` and `place`.
 - **A pad in the window plays a note.** Its ID is `NOTES` + the note, and the sound hears it in `notes` like a keyboard or a drum pad. The music program does not record it.
 """ + ENTRIES,
@@ -262,6 +281,8 @@ for p in files:
 data["AGENTS.md"] = notes_for_agents()
 if args.look or args.base == "patchbay":
     data["WINDOW.md"] = WINDOW_NOTES if args.look else PAGE_NOTES
+if web:
+    data["AGENTS.md"] = (source / base / "web/AGENTS.md.in").read_text(encoding="utf-8").replace("PACKAGE", name).replace("TITLE", args.title)
 data["CLAUDE.md"] = "@AGENTS.md\n"
 data["NOTES.md"] = f"""# {args.title}: what we know so far
 
@@ -278,6 +299,11 @@ for path, content in data.items():
     dest = target / path
     dest.parent.mkdir(exist_ok=True, parents=True)
     dest.write_text(content, encoding="utf-8")
-sound = "starter/main.blood" + (", the window in WINDOW.md" if "WINDOW.md" in data else "")
-print(f"Created {target}\nThe sound is in {sound}. AGENTS.md there says what the kit's own page says.\nNext:")
-print(f'cd "{target}"\n.\\build.cmd' if sys.platform == "win32" else f"cd {shlex.quote(str(target))} && sh build.sh")
+if web:
+    print(f"Created {target}\nThe web page is for Mac VST3 only. On an Apple silicon Mac run sh build.sh there.\n"
+          "On Windows x64 run .\\build.cmd for native knobs. On Linux run sh build.sh for host controls.\n"
+          "Play the drums with notes from your music program on all three. See AGENTS.md for setup.")
+else:
+    sound = "starter/main.blood" + (", the window in WINDOW.md" if "WINDOW.md" in data else "")
+    print(f"Created {target}\nThe sound is in {sound}. AGENTS.md there says what the kit's own page says.\nNext:")
+    print(f'cd "{target}"\n.\\build.cmd' if sys.platform == "win32" else f"cd {shlex.quote(str(target))} && sh build.sh")

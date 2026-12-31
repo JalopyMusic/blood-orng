@@ -67,6 +67,20 @@ elif test -n "$mode"; then part au sh au.sh --universal; fi
 if test "${1:-}" = --clap; then part clap sh tests/clap/run.sh "$logs/clap"; else part clap sh clap.sh; fi
 wait
 part checks sh checks/run.sh
+if test -n "$mode"; then
+    # pads.sh runs the bridge check when Node is present. new.py needs a folder outside the kit.
+    command -v node >/dev/null || echo "NOT RUN tests/web/bridge.js: Node is missing."
+    part web python3 -IB -c '
+from pathlib import Path
+import subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(prefix="orng-web-") as folder:
+    work = Path(folder).resolve() / "pads"
+    subprocess.run(["sh", "tests/web/pads.sh", work], check=True)
+    subprocess.run([sys.executable, "-IB", "tests/web/offline.py", work / "host", work / "effect/duet.vst3", "offline"], check=True)
+'
+else
+    echo "NOT RUN tests/web: the web editor check needs an Apple silicon Mac."
+fi
 if test -n "$mode"; then part pack packed "${1:-}"; fi
 wait
 # The programs in sounds need one download, Blood's audio package. GitHub's machines (CI) run them, at home you decide.

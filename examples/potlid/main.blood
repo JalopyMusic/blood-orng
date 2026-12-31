@@ -1,6 +1,8 @@
 namespace potlid
 
-// Eight drums made of sines and noise. Its sound is here, its window in window.blood. A pad in the window plays the same note as a drum pad or a keyboard, see `notes` in the window.
+// Eight drums made of sines and noise. The window and a keyboard play the same notes.
+const KEYS: [u32; 8] = [36, 38, 39, 37, 42, 46, 45, 56]
+const SHOWN: f64 = 0.4 // seconds in the display
 
 // Permanent class identities. Give each new product its own pair.
 const PROCESSOR: [u8; 16] = b"\x5a\x17\xc4\x80\x9b\x3e\x42\xd1\xb7\x6d\x05\xf8\x21\x9c\x73\xea"
@@ -17,7 +19,7 @@ const CONTROLS: [orng.vst3.Control; 5] = [
 const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
 
 // One drum: a tone that falls from `hz` times 1 + `bend` to `hz`, a second one at `ratio`, and noise above `edge`.
-// `ring` is how many seconds it takes to fall to a third. The keys and names are in window.blood, in the same order.
+// `ring` is how many seconds it takes to fall to a third. The keys above follow this order.
 @derive(Copy)
 struct Drum { hz: f64, bend: f64, fall: f64, ratio: f64, tone: f64, noise: f64, edge: f64, ring: f64 }
 const DRUMS: [Drum; 8] = [

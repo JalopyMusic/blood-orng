@@ -15,7 +15,7 @@ for name in good $faults; do
     cp -R LICENSE STEINBERG-LICENSE.txt tools.sh pkg "$work/$name/"
     cp -R examples/plane "$work/$name/examples/"
     cp tests/window/own/window.blood "$work/$name/examples/plane/window.blood"
-    echo 'Workspace { members: ["pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "examples/plane"], toolchain: "0.0.28" }' >"$work/$name/workspace.blood"
+    echo 'Workspace { members: ["pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge", "examples/plane"], toolchain: "0.0.28" }' >"$work/$name/workspace.blood"
 done
 python3 -EsB - "$work" <<'P'
 import re, sys

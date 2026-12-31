@@ -88,14 +88,18 @@ fn rest_meters(u: u64) needs { std.Unsafe, orng.native.Native } {
 
 /// The window's side, main thread, the controller's unit.
 fn send_action(u: u64, row: [u64; 8]) needs { std.Unsafe, orng.native.Native } {
-    if !plays(card(u)) && get<u8>(card(u) + KIND) != INSTRUMENT { return }
+    let _ = queue_action(u, row)
+}
+fn queue_action(u: u64, row: [u64; 8]) -> bool needs { std.Unsafe, orng.native.Native } {
+    if !plays(card(u)) && get<u8>(card(u) + KIND) != INSTRUMENT { return false }
     if get<u64>(u + METERS) == 0 { put<u64>(u + METERS, ask_meters(u)) }
     let m = get<u64>(u + METERS)
-    if m == 0 || orng.native.Native.load_4(m + ROWS_LOST, 5) != 0 { return }
+    if m == 0 || orng.native.Native.load_4(m + ROWS_LOST, 5) != 0 { return false }
     let next = get<u32>(m + ROW_NEXT)
-    if next - orng.native.Native.load_4(m + ROW_FIRST, 5) >= MOST_ROWS { orng.native.Native.store_4(m + ROWS_LOST, 1, 5); return }
+    if next - orng.native.Native.load_4(m + ROW_FIRST, 5) >= MOST_ROWS { orng.native.Native.store_4(m + ROWS_LOST, 1, 5); return false }
     put<[u64; 8]>(m + ROWS + ROW_BYTES*(next % MOST_ROWS).to_u64(), row)
     orng.native.Native.store_4(m + ROW_NEXT, next + 1, 5)
+    true
 }
 fn let_all_go(u: u64) needs { std.Unsafe, orng.native.Native } {
     if get<u64>(u + METERS) != 0 { send_action(u, [LET_GO, 0, 0, 0, 0, 0, 0, 0]) } // else no row was ever sent

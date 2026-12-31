@@ -62,16 +62,23 @@ if test -n "$build"; then
     if test "$kinds" != vst3 && ! sh au.sh --universal; then stop "The Audio Unit is not good. Repair it, or pack the plug-in without it: sh pack.sh --vst3-only"; fi
 fi
 
+both_macs() {
+    arches=$(lipo -archs "$1")
+    case " $arches " in
+        *" arm64 "*) ;; *) stop "$1 leaves out Macs with Apple silicon. Run sh pack.sh without --as-built." ;;
+    esac
+    case " $arches " in
+        *" x86_64 "*) ;; *) stop "$1 leaves out Intel Macs. Run sh pack.sh without --as-built." ;;
+    esac
+}
 for kind in $kinds; do
     made="build/$pkg.$kind"
     test -d "$made" || stop "There is no $made. Run sh pack.sh without --as-built."
     if test -e "$made/Contents/Resources/NOT-CHECKED.txt"; then stop "This is a quick build that nobody checked. Run sh pack.sh without --as-built."; fi
-    case " $(lipo -archs "$made/Contents/MacOS/$pkg") " in
-        *" arm64 "*) ;; *) stop "$made leaves out Macs with Apple silicon. Run sh pack.sh without --as-built." ;;
-    esac
-    case " $(lipo -archs "$made/Contents/MacOS/$pkg") " in
-        *" x86_64 "*) ;; *) stop "$made leaves out Intel Macs. Run sh pack.sh without --as-built." ;;
-    esac
+    both_macs "$made/Contents/MacOS/$pkg"
+    for library in "$made"/Contents/Frameworks/*; do
+        if test -f "$library"; then both_macs "$library"; fi
+    done
     inside=$(plutil -extract CFBundleShortVersionString raw "$made/Contents/Info.plist")
     test "$inside" = "$version" || stop "$made says version $inside, starter/package.blood says $version. Run sh pack.sh without --as-built."
 done
@@ -90,12 +97,12 @@ xattr -cr "$work/root"
 chmod -R u=rwX,go=rX "$work/root"
 for_logic="It does not work in Logic or GarageBand."
 if test -z "$certificate"; then
-    codesign --verify --strict --all-architectures "$vst3"
+    codesign --verify --deep --strict --all-architectures "$vst3"
     mkdir "$work/$file"
     ditto "$vst3" "$work/$file/$title.vst3"
     place="Drag" line=
     if test "$kinds" != vst3; then
-        codesign --verify --strict --all-architectures "$unit"
+        codesign --verify --deep --strict --all-architectures "$unit"
         ditto "$unit" "$work/$file/$title.component"
         for_logic="It has two files: one for Logic and GarageBand, one for other music programs."
         place="For Logic and GarageBand drag \"$title.component\" into the folder Components.
@@ -120,10 +127,16 @@ TEXT
 else
     # The signature carries a time from Apple, so it stays good after the certificate has ended.
     echo "Signing. If macOS asks for your keychain's password, that is the certificate."
-    for bundle in "$work"/root/*/*; do
-        codesign --force --timestamp --options runtime --sign "Developer ID Application: $certificate" "$bundle" 2> "$work/sign.txt" ||
+    sign_code() {
+        codesign --force --timestamp --options runtime --sign "Developer ID Application: $certificate" "$1" 2> "$work/sign.txt" ||
             { cat "$work/sign.txt" >&2; exit 1; }
-        codesign --verify --strict --all-architectures "$bundle"
+    }
+    for bundle in "$work"/root/*/*; do
+        for library in "$bundle"/Contents/Frameworks/*; do
+            if test -f "$library"; then sign_code "$library"; fi
+        done
+        sign_code "$bundle"
+        codesign --verify --deep --strict --all-architectures "$bundle"
     done
     pkgbuild --analyze --root "$work/root" "$work/parts.plist" >/dev/null
     # Otherwise the installer looks for an older copy anywhere on the disk and replaces that one.

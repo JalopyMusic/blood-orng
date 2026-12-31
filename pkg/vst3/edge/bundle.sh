@@ -112,6 +112,15 @@ if test -z "$version"; then echo "Write the version of $pkg as three numbers, su
 sed "s/^priv const VERSION: .*/priv const VERSION: [u8] = b\"$version\"/" "$edge/factory.blood" > "$work/$edge/factory.blood"
 if test -e package.lock; then cp package.lock "$work/"; chmod u+w "$work/package.lock"; fi
 mkdir "$work/orng_wrap"
+if test -n "${ORNG_WEB:-}"; then
+    if ! $editor || $own_window || test "$bin" != MacOS; then
+        echo "A page needs the regular Mac editor as its fallback." >&2; exit 2
+    fi
+    sed 's/pub const ENABLED: bool = false/pub const ENABLED: bool = true/' pkg/web/adapter.blood >"$work/pkg/web/adapter.blood"
+    grep -q '^pub const ENABLED: bool = true$' "$work/pkg/web/adapter.blood" || {
+        echo "Could not enable the page editor." >&2; exit 2
+    }
+fi
 stub() { # NAME "PARAMETERS" "-> RESULT { VALUE }"   for what the plug-in leaves out
     has "$1" || printf '@c_fn("%s") pub fn %s(%s) %s\n' "$1" "$1" "$2" "$3" >> "$work/orng_wrap/wrap.blood"
 }
@@ -283,5 +292,8 @@ cat > "$root/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$version</string>
 </dict></plist>
 PLIST
+if test -n "${ORNG_WEB:-}"; then
+    sh pkg/web/pack.sh "$ORNG_WEB" "$root" "${pkg}_$build" "$mode"
+fi
 codesign --force --sign - "$stage/$pkg.vst3"
 codesign --verify --all-architectures --strict --verbose=2 "$stage/$pkg.vst3"

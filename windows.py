@@ -515,7 +515,7 @@ def starter(stage, dist, sound):
 def life(stage, dist):
     # A test plug-in tells this host what name it heard and when it was released.
     project = stage / "life-kit"
-    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    members = ("pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge")
     for member in members:
         shutil.copytree(ROOT / member, project / member)
     shutil.copytree(ROOT / "tests/life/teller", project / "teller")
@@ -533,7 +533,7 @@ def life(stage, dist):
 def doc(stage, dist):
     # A plug-in's own data beside its controls: saved, loaded, three threads at once, as tests/doc/run.sh.
     project = stage / "doc-kit"
-    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    members = ("pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge")
     for member in members:
         shutil.copytree(ROOT / member, project / member)
     shutil.copytree(ROOT / "tests/doc/tape", project / "tape")
@@ -566,7 +566,7 @@ def doc(stage, dist):
 def inst(stage, dist):
     # An instrument that hears everything, as tests/inst/run.sh, without its window.
     project = stage / "inst-kit"
-    members = ("pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge")
+    members = ("pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge")
     for member in members:
         shutil.copytree(ROOT / member, project / member)
     shutil.copytree(ROOT / "tests/inst/witness", project / "witness")

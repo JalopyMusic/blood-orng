@@ -1,0 +1,48 @@
+namespace potlid
+
+// Native controls while the page starts and if the browser fails.
+// The same size in points sets the page's viewport.
+const WIDTH: i32 = 640
+const HEIGHT: i32 = 432
+const KNOBS: i32 = 4
+
+@export("orng_editor_size")
+pub fn size(mut points: [i32]) -> i32 {
+    if points.len() != 2 { return 0 }
+    points[0] = WIDTH
+    points[1] = HEIGHT
+    1
+}
+
+@export("orng_gesture")
+pub fn input(mut dial: orng.vst3.Dial, event: i32, x: i32, y: i32, current: f64) -> u32 {
+    orng.vst3.gesture(mut dial, event, x, y, current)
+}
+
+@export("orng_focus")
+pub fn focus(event: i32, x: i32, y: i32, now: i32) -> i32 {
+    if event != orng.vst3.PRESS { return orng.vst3.tab(event, x, now, KNOBS) }
+    if x < 0 || x >= WIDTH || y < 135 || y >= 290 { return -1 }
+    x / (WIDTH/KNOBS)
+}
+
+@export("orng_paint_many")
+pub fn paint(mut rgb: [u32], w: u32, h: u32, values: [f64], focus: i32) -> i32 {
+    if w == 0 || h == 0 || values.len() < KNOBS.to_u64() { return 0 }
+    let c = orng.draw.canvas(mut rgb, w, h, w.to_f64()/WIDTH.to_f64(), 0, 0, w, h)
+    let area = c.area()
+    c.fill(area, 0.0, 0x19252a, 1.0)
+    let step = WIDTH.to_f64()/KNOBS.to_f64()
+    for j in 0..KNOBS.to_u64() {
+        let left = step*j.to_f64()
+        let x = left + step*0.5
+        c.arc(x, 198.0, 44.0, 5.0, -0.375, 0.375, 0x536268, 1.0)
+        c.arc(x, 198.0, 44.0, 5.0, -0.375, values[j]*0.75-0.375, 0xeab67b, 1.0)
+        c.circle(x, 198.0, 35.0, if focus == j.to_i32() { 0x607479 } else { 0x36464b }, 1.0)
+        let t = (values[j]*0.75-0.375)*std.f64.TAU
+        c.line(x, 198.0, x + 31.0*t.sin(), 198.0 - 31.0*t.cos(), 3.0, 0xffffff, 1.0)
+        c.text(CONTROLS[j].name, orng.hands.area(left, 250.0, step, 32.0), 16.0, .Bold, .Center, 0xffffff)
+    }
+    c.text("Play notes from a keyboard or the track", orng.hands.area(0.0, 344.0, area.w, 32.0), 15.0, .Regular, .Center, 0xc9dad9)
+    1
+}

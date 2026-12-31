@@ -1,0 +1,41 @@
+namespace orng.web
+
+// The packager sets this in its private copy only for an opted-in editor.
+pub const ENABLED: bool = false
+
+pub extern service Loader {
+    @indirect fn open(f: u64, parent: u64, view: u64, call: u64) -> u64
+    @target(os: "macos") fn location(code: u64, @ptr mut info: [u64]) -> i32 = "dladdr"
+    @target(os: "macos") fn load(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    @target(os: "macos") fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os: "macos") fn release(lib: u64) -> i32 = "dlclose"
+}
+
+/// Called on the UI thread only, once the native child is safely attached.
+/// The host may remove the view while the browser is still starting up.
+pub fn attach(parent: u64, view: u64, call: u64) -> Option<(u64,u64)> needs { std.Unsafe, Loader } {
+    if !ENABLED || parent == 0 || view == 0 || call == 0 { return .None }
+    if !(std.os.target() is .MacOs) { return .None }
+    let info = [0u64; 4]
+    if Loader.location(call, mut info) == 0 || info[0] == 0 { return .None }
+    let path = [0u8; 4096]
+    let suffix = b"../Frameworks/owb.dylib\0"
+    let slash = 0u64
+    for i in 0..path.len() {
+        let b = std.ffi.Ptr.from_raw<u8>(info[0] + i).read()
+        if b == 0 { break }
+        path[i] = b
+        if b == 47 { slash = i + 1 }
+    }
+    if path[0] != 47 || slash == 0 || slash + suffix.len() > path.len() { return .None }
+    for i in 0..suffix.len() { path[slash + i] = suffix[i] }
+    // NOW | LOCAL | NODELETE | FIRST. Late completions still need their code.
+    let lib = Loader.load(path, 0x186)
+    if lib == 0 { return .None }
+    defer { let _ = Loader.release(lib) }
+    let start = Loader.symbol(lib, c"owb_open")
+    let end = Loader.symbol(lib, c"owb_close")
+    if start == 0 || end == 0 { return .None }
+    let handle = Loader.open(start, parent, view, call)
+    if handle == 0 { .None } else { .Some((handle,end)) }
+}

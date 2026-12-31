@@ -78,7 +78,7 @@ if test "$(uname -s)" = Linux; then
                 echo "clang 16 or newer and lld are missing. Install them with this system's package program." >&2
                 exit 2
             fi
-            echo "Fetching clang and lld from this system's own package source, about 150 MB, into your home folder ..."
+            echo "Fetching clang and lld into your home folder. Space depends on the packages and package lists this system needs."
             fetch() {
                 plan=$(apt-get install -s --no-install-recommends clang lld llvm libc6-dev 2>/dev/null | grep '^Inst' || true)
                 list=$(echo "$plan" | awk '{ print $2 }')

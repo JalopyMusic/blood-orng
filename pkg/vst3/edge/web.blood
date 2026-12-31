@@ -1,0 +1,115 @@
+namespace orng.vst3edge
+
+// Optional page over the regular editor. The browser knows parameter
+// positions and note numbers. Only the controller knows the host's IDs.
+const PAGE_CHANGE: i32 = -12
+priv const PAGE_VISIBLE: u64 = PAGE + 16
+fn page_shown(v: u64) -> bool needs { std.Unsafe } { orng.web.ENABLED && flag(v + PAGE_VISIBLE) }
+
+pub extern service Page {
+    @c_symbol("oe3_page_call") priv fn call() -> std.ffi.CFn<fn(u64, i32, i32, f64, u64) -> i32>
+}
+@c_fn("oe3_page_open")
+fn page_open(v: u64, child: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.web.Loader, Page } {
+        let .Some((handle, close)) = orng.web.attach(child, v, Page.call().raw()) else { return }
+        if get<u64>(v + CHILD) != child || flag(v + CLOSED) { orng.native.Native.dismiss(close, handle); return }
+        put<u64>(v + PAGE, handle)
+        put<u64>(v + PAGE + 8, close)
+    }
+}
+fn page_release(v: u64) needs { std.Unsafe, orng.native.Native } {
+    if !page_shown(v) { return }
+    let u = get<u64>(v + OWNER)
+    if !plays(card(u)) && get<u8>(card(u) + KIND) == INSTRUMENT { let_all_go(u) }
+}
+fn page_close(v: u64) needs { std.Unsafe, orng.native.Native } {
+    let handle = get<u64>(v + PAGE)
+    if handle == 0 { return }
+    page_release(v)
+    put<u64>(v + PAGE, 0)
+    mark(v + PAGE_VISIBLE, false)
+    orng.native.Native.dismiss(get<u64>(v + PAGE + 8), handle)
+}
+priv fn read_control(u: u64, v: u64, i: i32, out: u64) -> i32
+    needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if out == 0 || get<u32>(out) < 608 || i < 0 || i >= get<i32>(card(u) + COUNT) { return 0 }
+    let j = i.to_u64()
+    let p = card(u) + CONTROLS + PARAM_BYTES*j
+    let values = shown_values(u, v)
+    let x = values[j]
+    put<u32>(out, 608)
+    put<i32>(out + 4, get<i32>(p + PARAM_STEPS))
+    put<f64>(out + 8, x)
+    put<f64>(out + 16, get<f64>(p + PARAM_VALUE))
+    put<i32>(out + 24, if editable(u, i) && get<u64>(u + HANDLER) != 0 { 1 } else { 0 })
+    put<i32>(out + 28, if switch(u, i) { 1 } else { 0 })
+    let _ = orng.native.Native.copy(out + 32, p + 4, 254)
+    put<u16>(out + 286, 0)
+    let words = spoken(v, j, x)
+    let _ = orng.native.Native.fill(out + 288, 0, 320)
+    if words != 0 {
+        for k in 0..159u64 {
+            let letter = get<u16>(words + 2*k)
+            if letter == 0 { break }
+            put<u16>(out + 288 + 2*k, letter)
+        }
+    }
+    1
+}
+@c_fn("oe3_page_call")
+pub fn page_call(v: u64, op: i32, i: i32, x: f64, out: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        let u = get<u64>(v + OWNER)
+        if !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v { return 0 }
+        if get<u64>(v + PAGE) == 0 || flag(v + CLOSED) || flag(v + ATTACHING) { return 0 }
+        let _ = view_hold(v)
+        defer { let _ = view_drop(v) }
+        if op == 6 {
+            page_release(v)
+            if page_shown(v) && (flag(v + OPEN) || flag(u + CALLING)) { cancel(v) }
+            return 1
+        }
+        // A browser can exit while the host pumps its own event loop.
+        // Cancel has already requested STOP. Never strand the fallback.
+        if op == 7 && i == 0 { page_release(v); mark(v + PAGE_VISIBLE, false); return 1 }
+        // A note has no host edit. Even a release inside a host call must reach the queue.
+        if op == 8 {
+            if !page_shown(v) || plays(card(u)) || get<u8>(card(u) + KIND) != INSTRUMENT { return 0 }
+            if i < 0 || i > 127 || !x.is_finite() || x < 0.0 || x > 1.0 || out != 0 { return 0 }
+            let row = [1u64, i.to_u64(), x.to_bits(), 0, 0, 0, 0, orng.native.uptime()]
+            return if queue_action(u, row) { 1 } else { 0 }
+        }
+        if flag(u + CALLING) { return 0 }
+        if op == 7 {
+            if flag(v + OPEN) || i != 1 { return 0 }
+            mark(v + PAGE_VISIBLE, true)
+            return 1
+        }
+        if op == 4 { return read_control(u, v, i, out) }
+        if op == 5 && out != 0 {
+            // Read into the edge's own buffer. A companion can take 32 numbers.
+            let n = meters_of(u, v + READINGS_HERE, orng.native.uptime())
+            let count = if n > 32 { 32u64 } else { n.to_u64() }
+            let _ = orng.native.Native.copy(out, v + READINGS_HERE, 8*count)
+            return count.to_i32()
+        }
+        if !page_shown(v) || !editable(u, i) || !x.is_finite() || x < 0.0 || x > 1.0 || out != 0 { return 0 }
+        if op == 1 {
+            if flag(v + OPEN) || get<u64>(u + HANDLER) == 0 { return 0 }
+            let previous = chosen(v)
+            if i != previous { move_to(u, v, i) }
+            let ok = edit(v, own(PRESS, 0)) == DONE && flag(v + OPEN)
+            if !ok && previous != i && !flag(v + CLOSED) && get<u64>(u + PANEL) == v { move_to(u, v, previous) }
+            return if ok { 1 } else { 0 }
+        }
+        if !flag(v + OPEN) || chosen(v) != i { return 0 }
+        if op == 3 { return if edit(v, own(RELEASE, 0)) == DONE { 1 } else { 0 } }
+        if op != 2 { return 0 }
+        let k = record(v, i)
+        let wanted = if switch(u, i) { step(x) } else { x }
+        if wanted == get<f64>(k + DIAL_VALUE) { return 1 }
+        let _ = ask(k, own(ASKED, 0), wanted)
+        if edit(v, own(PAGE_CHANGE, 0)) == DONE { 1 } else { 0 }
+    }
+}

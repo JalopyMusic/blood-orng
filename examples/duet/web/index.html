@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Duet</title>
+<link href="main.css" rel="stylesheet">
+<script src="bridge.js" defer></script>
+<script src="main.js" defer></script></head>
+<body>
+<header>DUET <span>STEREO GAIN</span></header>
+<main>
+<label>Left <output></output><input type="range" min="0" max="1" step=".01"></label>
+<label>Right <output></output><input type="range" min="0" max="1" step=".01"></label>
+<button type="button" aria-pressed="false">Swap channels</button>
+<div class="level"><span>OUTPUT PEAK</span><output id="level" aria-hidden="true">−∞ dB</output>
+<meter aria-label="Output peak" min="0" max="1" value="0"></meter></div>
+</main></body></html>

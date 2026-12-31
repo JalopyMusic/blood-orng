@@ -65,6 +65,17 @@ with tempfile.TemporaryDirectory() as folder:
 
     version = subprocess.check_output(["plutil", "-extract", "CFBundleShortVersionString", "raw", copy / f"build/{pkg}.vst3/Contents/Info.plist"], text=True).strip()
     signed = ("--certificate", WHO, "--notary", "my-profile")
+    bundle = copy / f"build/{pkg}.vst3"
+    library = bundle / "Contents/Frameworks/owb.dylib"
+
+    def check_signatures(log, unit):
+        command = f"codesign --force --timestamp --options runtime --sign Developer ID Application: {WHO} "
+        calls = [line for line in log.splitlines() if line.startswith(command)]
+        check("signed with both certificates", len(calls) == 1 + unit + library.is_file()
+              and f"--timestamp --sign Developer ID Installer: {WHO}" in log, log)
+        if library.is_file():
+            targets = [line.split(".vst3", 1)[1] for line in calls if ".vst3" in line]
+            check("signed the library before the plug-in", targets == ["/Contents/Frameworks/owb.dylib", ""], log)
 
     # A project from somebody who lets nobody else read their files.
     subprocess.run(["chmod", "-R", "go=", copy / "build"], check=True)
@@ -76,7 +87,7 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["ditto", "-x", "-k", made[0], root / "friend"], check=True)
     inside = root / f"friend/Fuzz & Son's No. 2 {version}"
     names = [f"Fuzz & Son's No. 2.{kind}" for kind in ("component", "vst3")]
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *(inside / n for n in names)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", *(inside / n for n in names)], check=True)
     check("only three things in the zip", sorted(p.name for p in inside.iterdir()) == [*names, "Read me first.txt"])
     rights = [x for x in subprocess.check_output(["zipinfo", made[0]], text=True).splitlines() if x[:1] in "d-"]
     check("the friend can read all of it", len(rights) > 5 and all(x[4] == x[7] == "r" for x in rights), "\n".join(rights))
@@ -102,7 +113,7 @@ with tempfile.TemporaryDirectory() as folder:
     code, out, made, log = pack(*signed)
     check("the installer", code == 0 and [p.suffix for p in made] == [".pkg"] and "checked by Apple" in out, out)
     check("leaves nothing lying about", not [*(copy / "build").glob("pack.*")])
-    check("signed with both certificates", log.count(f"--timestamp --options runtime --sign Developer ID Application: {WHO}") == 2 and f"--timestamp --sign Developer ID Installer: {WHO}" in log, log)
+    check_signatures(log, True)
     check("asked Apple, stapled and assessed", all(x in log for x in ("notarytool submit", "--keychain-profile my-profile --wait", "stapler staple", "stapler validate", "spctl --assess --type install")), log)
     subprocess.run(["/usr/bin/xar", f"--dump-toc={root / 'list.xml'}", "-f", made[0]], check=True)
     listed = (root / "list.xml").read_text()
@@ -150,12 +161,21 @@ with tempfile.TemporaryDirectory() as folder:
     code, out, made, log = pack()
     check("a build of another version", code != 0 and not made and "9.9.9" in out, out)
     package.write_text(package.read_text().replace('"9.9.9"', f'"{version}"'))
+    # Exercise a real nested library even when the supplied project has no page.
+    if not library.is_file():
+        subprocess.run(["sh", "pkg/web/pack.sh", "examples/duet/web", bundle / "Contents", "PackTest", "universal"],
+                       cwd=kit, check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", bundle], check=True)
+        code, out, made, log = pack(*signed)
+        check("the installer with a page", code == 0, out)
+        check_signatures(log, True)
     shutil.rmtree(copy / f"build/{pkg}.component")
     for args in ((), signed):
         code, out, made, log = pack("--vst3-only", *args)
         check("the VST3 alone", code == 0 and len(made) == 1, out)
         alone = root / f"alone{len(args)}"
         if args:
+            check_signatures(log, False)
             subprocess.run(["/usr/sbin/pkgutil", "--expand-full", made[0], alone], check=True)
             words = next(alone.glob("Resources/**/end.txt")).read_text(encoding="utf-8")
             check("says what to remove", "Components" not in words, words)
@@ -167,4 +187,15 @@ with tempfile.TemporaryDirectory() as folder:
         check("no Audio Unit in it", [*alone.rglob("*.vst3")] and not [*alone.rglob("*.component")])
     code, out, made, log = pack()
     check("no Audio Unit", code != 0 and not made and f"There is no build/{pkg}.component" in out, out)
+    # Without --deep codesign calls the bundle good, although its library was changed after signing.
+    whole = library.read_bytes()
+    at = whole.rindex(b"OwbPage_")
+    library.write_bytes(whole[:at] + b"X" + whole[at + 1:])
+    code, out, made, log = pack("--vst3-only")
+    check("library changed after signing", code != 0 and not made and "have been modified" in out, out)
+    library.write_bytes(whole)
+    subprocess.run(["lipo", library, "-thin", "arm64", "-output", root / "thin.dylib"], check=True)
+    (root / "thin.dylib").replace(library)
+    code, out, made, log = pack("--vst3-only", *signed)
+    check("library missing Intel", code != 0 and not made and "owb.dylib leaves out Intel" in out and "codesign" not in log, out)
 print(f"pack.sh: {passed} things as they should be.")

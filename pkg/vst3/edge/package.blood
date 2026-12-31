@@ -2,7 +2,7 @@ Package {
     name: "orng.vst3edge"
     version: "0.4.5"
     caps: []
-    deps: [Dep { name: "orng.native", allow_ffi: true }]
+    deps: [Dep { name: "orng.web", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["oe3_*", "@indirect"]
     }

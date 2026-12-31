@@ -38,6 +38,7 @@ pub extern service Native {
     fn give_way() -> i32 = "sched_yield"
 
     // A call into the host: the function's address, the object, the rest.
+    @indirect fn dismiss(f: u64, handle: u64)
     @indirect fn count(f: u64, this: u64) -> i32
     @indirect fn hold(f: u64, this: u64) -> u32
     @indirect fn query(f: u64, this: u64, @ptr id: [u8], mut out: u64) -> i32

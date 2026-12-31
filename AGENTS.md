@@ -14,7 +14,7 @@ cd ../mycomp && sh build.sh
 
 Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor or with `--from pads`. [pkg/looks](pkg/looks/README.md) has the steps.
 
-`get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that it put about 250 MB into their home folder, on Linux up to 150 MB more, and that deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
+`get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that Blood takes about 250 MB in their home folder, that Linux may also download compiler packages, and that deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
 
 The new project has the rest of this page as its own AGENTS.md. You need not read it twice, except after `--from` or `--look`: there "The sound" names another function and which of its numbers are taken.
 

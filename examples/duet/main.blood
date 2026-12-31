@@ -43,7 +43,20 @@ pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
 pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
                ranges: [u32], points: [f64], notes: [f64]) -> i32 {
     if values.len() != CONTROLS.len() || ranges.len() != 3*values.len() { return 0 }
-    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+    let done = orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+    if done != 0 && state.len() > 2 {
+        let peak = 0.0f64
+        for j in 0..io.len() { peak = peak.max(io[j].abs()) }
+        state[2] = peak
+    }
+    done
+}
+
+@export("orng_meters")
+pub fn meters(_memory: u64, state: [f64], mut readings: [f64]) -> i32 {
+    if state.len() < 3 || readings.len() == 0 { return 0 }
+    readings[0] = state[2]
+    1
 }
 
 @export("orng_packet")

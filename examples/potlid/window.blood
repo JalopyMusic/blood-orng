@@ -3,13 +3,11 @@ namespace potlid
 // The window: eight pads that play, four knobs, a display that draws the drum as it will sound. Every mark in it says
 // something: the scales carry their numbers, a pad its note, and one colour is one kind of drum.
 
-const KEYS: [u32; 8] = [36, 38, 39, 37, 42, 46, 45, 56] // the notes the pads play, as most drum kits have them
 const NAMES: [str; 8] = ["Kick", "Snare", "Clap", "Rim", "Hat", "Open hat", "Tom", "Cowbell"]
 const KIND: [u64; 8] = [0, 1, 1, 1, 2, 2, 0, 3] // skins, snares, hats, metal: a colour of the theme for each
 const COUNT: u64 = 4 // knobs: the first of CONTROLS
 const NOTES: u32 = 1000 // the pad with the ID 1036 plays note 36
 const LIGHT: u32 = 2000 // a reading for each pad, then the display: any IDs that no value has
-const SHOWN: f64 = 0.4 // seconds in the display
 
 /// (head, pads, display, knobs). The list and the painter both use it.
 fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area) {

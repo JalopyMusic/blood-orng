@@ -1,0 +1,36 @@
+* { box-sizing: border-box; }
+body {
+    margin: 0; padding: 16px 24px; background: #19252a; color: #f5f0dc;
+    font: 15px system-ui, sans-serif; -webkit-user-select: none; user-select: none;
+}
+header { display: flex; align-items: center; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid #415055; }
+h1 { margin: 0 auto 0 0; font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+meter { width: 108px; flex: none; }
+output { font: 14px ui-monospace, monospace; white-space: nowrap; color: #ffcc90; }
+section { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+#knobs { margin: 16px 0 20px; }
+label { display: grid; justify-items: center; gap: 7px; }
+i {
+    position: relative; width: 68px; height: 68px; border-radius: 50%;
+    background: conic-gradient(from 225deg, #ffcc90 var(--arc), #516167 var(--arc) 270deg, transparent 270deg);
+}
+i::before {
+    content: ""; position: absolute; inset: 6px; border-radius: 50%;
+    background: linear-gradient(#61757b, #35474d); box-shadow: 0 3px 5px #101619;
+}
+i::after {
+    content: ""; position: absolute; left: 32px; top: 9px; width: 4px; height: 19px;
+    background: white; border-radius: 2px; transform-origin: 50% 25px;
+    transform: rotate(calc(var(--arc) - 135deg)); pointer-events: none;
+}
+input { position: absolute; margin: 0; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ns-resize; }
+input, button { touch-action: none; }
+button {
+    display: flex; align-items: end; justify-content: space-between; height: 88px;
+    border: 0; border-radius: 8px; padding: 13px; font: 600 16px system-ui;
+    background: #bbd6ce; color: #142126; box-shadow: 0 4px #617976; cursor: pointer;
+}
+button:nth-child(-n+4) { background: #ecc08c; box-shadow: 0 4px #906544; }
+button::after { content: attr(data-key); font: 13px ui-monospace, monospace; }
+button:active, button.down { transform: translateY(3px); box-shadow: 0 1px #516167; }
+button:focus-visible, i:focus-within { outline: 2px solid white; outline-offset: 3px; }

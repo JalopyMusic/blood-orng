@@ -202,6 +202,8 @@ You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](
 
 Add `--from one-knob` to start with a single Mix knob, `--from stairwell` to start from the echo below, or `--from patchbay` for an effect with a [patch page](#a-patch-page-with-cables) as its window. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window.
 
+For the same drums with a [local web editor](pkg/web) in a Mac VST3, use `--from web-pads`. Run `sh build.sh` in the generated project. Its `AGENTS.md` explains how the pads, four knobs and display work.
+
 - Edit `stereo` in `starter/main.blood` for DSP. The two normalized gains are `p[0]` and `p[1]`.
 - Set `DISPLAY` in `starter/main.blood` for the unit label and decimal places (0–6) on the 0–100 scale. The host shows whole numbers without a fraction. Rounding affects only the text.
 - Edit `CONTROLS` there for host labels. Left, Right and Bypass have IDs 100, 101 and 102. Adding or removing parameters needs a state migration.

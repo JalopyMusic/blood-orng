@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Potlid</title>
+<link rel="stylesheet" href="main.css">
+<script src="bridge.js" defer></script>
+<script src="main.js" defer></script>
+</head>
+<body>
+<header><h1>Potlid</h1><output id="hit" aria-live="off">—</output><meter min="0" max="1" value="0" aria-label="Drum envelope"></meter></header>
+<main>
+<section id="knobs" aria-label="Sound"></section>
+<section id="pads" aria-label="Drums"></section>
+</main>
+<template id="knob">
+    <label><span></span><i><input type="range" min="0" max="1" step="0.005"></i><output></output></label>
+</template>
+</body>
+</html>

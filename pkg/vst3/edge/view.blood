@@ -62,7 +62,8 @@ const SCALE_FACTOR: u64 = SCALE_FACE + 8
 const SCALE_TABLE: u64 = SCALE_FACE + 16
 priv const METHODS: u64 = SCALE_TABLE + 32
 const DOOR: u64 = METHODS + 120 // for a plug-in that owns its window: memory of door.blood, or zero
-priv const PANEL_BYTES: u64 = DOOR + 8
+const PAGE: u64 = DOOR + 8
+priv const PANEL_BYTES: u64 = PAGE + 24
 priv const WORDS_ROOM: u64 = 160
 // A record starts with the plug-in's Dial. tests/window/knobs.sh compares
 // these numbers with the Dial itself.
@@ -208,7 +209,7 @@ priv fn edit(v: u64, e: Input) -> i32
     let k = record(v, i)
     let before = value(u, id)
     if !flag(v + OPEN) { expire(k) }
-    let actions = ask(k, e, before)
+    let actions = if e.kind == PAGE_CHANGE && page_shown(v) { PERFORM } else { ask(k, e, before) }
     if flag(v + OPEN) && e.kind == PRESS && actions == 0 { // beside the knob, so its release was lost
         cancel(v)
         return IGNORED
@@ -380,6 +381,7 @@ priv fn close_view(v: u64) needs { std.Unsafe, orng.native.Native, orng.native.P
     let child = get<u64>(v + CHILD)
     put<u64>(v + CHILD, 0)
     mark(v + CLOSED, true)
+    page_close(v)
     if child != 0 { orng.native.child_close(child) }
     cancel(v)
     if door(v) != 0 { door_close(v) }
@@ -556,7 +558,8 @@ fn retire(u: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plu
 pub fn view_input(v: u64, event: i32, x: i32, y: i32, time: u64, modifiers: u32, pointer: u32, _cancelled: u32) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         if orng.native.Native.load_4(v + FATE, 5) == PARKED { reap(get<u64>(v + OWNER)); return 0 }
-        if event == CANCEL { cancel(v); return 1 } // the window lost its focus, whoever holds the knob
+        if page_shown(v) && event != CANCEL { return 0 }
+        if event == CANCEL { page_release(v); cancel(v); return 1 } // the window lost its focus, whoever holds the knob
         let e = Input { kind: event, x, y, time: .Some(time), modifiers, pointer }
         // While one finger holds a knob another one does nothing.
         if flag(v + OPEN) && e.pointer != 0 && e.pointer != get<u32>(record(v, chosen(v)) + DIAL_CAPTURED) { return 0 }
@@ -711,6 +714,7 @@ pub fn view_adjust(v: u64, i: i32, event: i32, x: i32) -> i32 {
         if door(v) != 0 || !on_ui(u) || orng.native.Native.load_4(v + FATE, 5) != OURS || !editable(u, i) { return 0 }
         if !flag(u + INITIALIZED) || get<u64>(u + PANEL) != v || get<u64>(v + CHILD) == 0 || get<u64>(u + HANDLER) == 0 { return 0 }
         if flag(v + CLOSED) || flag(v + ATTACHING) || flag(v + OPEN) || flag(u + CALLING) { return 0 }
+        if page_shown(v) { return 0 }
         if event != 0 && (event == TOGGLE) != switch(u, i) { return 0 }
         let _ = view_hold(v)
         let previous = chosen(v)
@@ -822,7 +826,10 @@ pub fn view_attach(v: u64, parent: u64, name: u64) -> i32 {
         let placed = orng.native.child_place(child, parent)
         mark(v + ATTACHING, false)
         // Removed and terminate work in there too. Then the child has gone by now.
-        if placed { mark(v + CLOSED, false) } else { close_view(v) }
+        if placed {
+            mark(v + CLOSED, false)
+            if !all && orng.web.ENABLED { page_open(v, child) }
+        } else { close_view(v) }
         let _ = view_drop(v)
         if placed { OK } else { NO }
     }
@@ -846,6 +853,7 @@ pub fn view_wheel(v: u64, distance: f32) -> i32 {
 @c_fn("oe3_view_key_down")
 pub fn view_key_down(v: u64, character: u16, code: i16, modifiers: i16) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
+        if page_shown(v) { return NO }
         if door(v) != 0 { return door_host_key(v, true, character, code, modifiers) }
         let key = if code == 0 && character == 32 { 7 } else { code } // some hosts send Space as a letter
         let back = key == 2 && modifiers == 1 // Shift-Tab
@@ -918,7 +926,7 @@ pub fn view_can_resize(v: u64) -> i32 {
 pub fn view_focus(v: u64, on: u8) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win } {
         if !on_ui(get<u64>(v + OWNER)) { return NO }
-        if on == 0 { cancel(v) }
+        if on == 0 { page_release(v); cancel(v) }
         OK
     }
 }
