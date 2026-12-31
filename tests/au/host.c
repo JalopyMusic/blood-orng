@@ -26,8 +26,14 @@ static V3 *told; // the VST3's controller says what its host is told about each 
 
 static AudioComponent component;
 static const char *vst3_path, *test_name = "";
-static int failures, instrument, plain_gain;
+static int failures, instrument, plain_gain, has_data, asked_for_tape;
+// A test plug-in with data of its own (tests/doc/tape) counts here what it has alive.
+static atomic_llong living;
+__attribute__((used, visibility("default"))) void probe_alive(long long by) { atomic_fetch_add(&living, by); }
 static AudioUnitParameterID ids[32], continuous[32], bypass_id;
+// The most bytes of one saved state this test keeps. A plug-in with data of its
+// own, a recording for one, saves far more than its controls.
+#define SONG (1 << 20)
 static int id_count, continuous_count;
 #define CHECK(ok, ...) do { if (!(ok)) { failures++; printf("  FAIL %s line %d: ", test_name, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 #define G kAudioUnitScope_Global
@@ -132,16 +138,30 @@ static OSStatus set_class_info(AudioUnit u, CFPropertyListRef plist) {
 }
 static int packet_of(CFDictionaryRef d, uint8_t *out, int capacity) {
     CFDataRef data = d ? CFDictionaryGetValue(d, CFSTR(kAUPresetDataKey)) : NULL;
-    if (!data || CFGetTypeID(data) != CFDataGetTypeID() || CFDataGetLength(data) > capacity) return -1;
+    if (!data || CFGetTypeID(data) != CFDataGetTypeID()) return -1;
+    if (CFDataGetLength(data) > capacity) {
+        printf("  the unit saves %ld bytes, and this test keeps only %d for one state\n", (long)CFDataGetLength(data), capacity);
+        return -1;
+    }
     CFDataGetBytes(data, CFRangeMake(0, CFDataGetLength(data)), out);
     return (int)CFDataGetLength(data);
 }
 static CFMutableDictionaryRef with_packet(CFDictionaryRef d, const uint8_t *bytes, long size) {
     CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(NULL, 0, d);
+    if (size < 0) { // a state that could not be read: the check that read it has said so
+        failures++;
+        printf("  FAIL %s: there is no saved state to offer\n", test_name);
+        size = 0;
+    }
     CFDataRef data = CFDataCreate(NULL, bytes, size);
     CFDictionarySetValue(copy, CFSTR(kAUPresetDataKey), data);
     CFRelease(data);
     return copy;
+}
+static int song_of(V3 *v, uint8_t *out) {
+    int n = v3_save(v, out, SONG);
+    if (n < 0) printf("  the VST3 saved nothing: it failed, or its state is larger than the %d bytes this test keeps\n", SONG);
+    return n;
 }
 static uint32_t crc32c(const uint8_t *p, size_t n) {
     uint32_t c = ~0u;
@@ -402,10 +422,12 @@ static void test_units(void) {
     }
     for (int c = 0; c < id_count; c++) if (switch_id(ids[c])) set(r, ids[c], 0, 0);
     float silence[64] = {0}, out_l[64], out_r[64], *in[2] = {silence, silence}, *out[2] = {out_l, out_r};
-    uint8_t a[512], b[512];
+    static uint8_t a[SONG], b[SONG];
     CHECK(v3_process(v, in, out, 64, points, id_count, NULL, 0), "VST3 block");
+    // A block in the unit too: a plug-in may have data of its own from its first block on.
+    CHECK(!rig_render(r, out_l, out_r, 64), "the unit's block");
     CFDictionaryRef d = class_info(r->u);
-    int na = packet_of(d, a, sizeof a), nb = v3_save(v, b, sizeof b);
+    int na = packet_of(d, a, SONG), nb = song_of(v, b);
     CHECK(d && na > 0 && na == nb && !memcmp(a, b, (size_t)na), "values set in their units save other bytes than the same values in the VST3");
     if (d) CFRelease(d);
     printf("  %d of %d knobs have a range of their own\n", own, continuous_count);
@@ -510,7 +532,7 @@ static void test_automation(void) {
     rig_free(r);
 }
 static void test_state(void) {
-    uint8_t a[512], b[512];
+    static uint8_t a[SONG], b[SONG];
     int before = failures;
     Rig *r = rig_new(48000, 2, 512);
     V3 *v = v3_open(vst3_path, 48000, 512, 2);
@@ -525,8 +547,9 @@ static void test_state(void) {
         points[c] = (V3Point){ids[c], 0, inward(ids[c], plain)};
     }
     CHECK(v3_process(v, in, out, 64, points, id_count, NULL, 0), "VST3 block");
+    CHECK(!rig_render(r, out_l, out_r, 64), "the unit's block"); // as in "units"
     CFDictionaryRef d = class_info(r->u);
-    int na = packet_of(d, a, sizeof a), nb = v3_save(v, b, sizeof b);
+    int na = packet_of(d, a, SONG), nb = song_of(v, b);
     CHECK(d && na > 0 && na == nb && !memcmp(a, b, (size_t)na), "the Audio Unit's state bytes differ from the VST3's (%d against %d bytes)", na, nb);
     printf("  same values: %d state bytes, identical in both formats\n", na);
     CHECK(d && CFDictionaryGetValue(d, CFSTR(kAUPresetNameKey)) && CFDictionaryGetValue(d, CFSTR(kAUPresetVersionKey)) &&
@@ -535,36 +558,36 @@ static void test_state(void) {
     // 2. A state saved by the VST3 opens in a fresh Audio Unit.
     for (int c = 0; c < id_count; c++) points[c].value = switch_id(ids[c]) ? resting(r->u, ids[c]) : 0.3 + 0.6 * c / id_count;
     v3_process(v, in, out, 64, points, id_count, NULL, 0);
-    nb = v3_save(v, b, sizeof b);
+    nb = song_of(v, b);
     Rig *fresh = rig_new(48000, 2, 512);
     CFMutableDictionaryRef from_vst3 = with_packet(d, b, nb);
     CHECK(!set_class_info(fresh->u, from_vst3), "the Audio Unit refused the VST3's state");
     for (int c = 0; c < id_count; c++)
         CHECK(about(get(fresh, ids[c]), switch_id(ids[c]) ? resting(r->u, ids[c]) : to_unit(ids[c], 0.3 + 0.6 * c / id_count)), "control %u after the VST3's state: %g", (unsigned)ids[c], get(fresh, ids[c]));
     CFDictionaryRef again = class_info(fresh->u);
-    na = packet_of(again, a, sizeof a);
-    CHECK(na == nb && !memcmp(a, b, (size_t)nb), "saved again from the Audio Unit, the bytes changed");
+    na = packet_of(again, a, SONG);
+    CHECK(na == nb && na > 0 && !memcmp(a, b, (size_t)nb), "saved again from the Audio Unit, the bytes changed");
     // The same with every switch in its other position, so that a forgotten switch shows. Bypass is one of them: no sound is asked for.
     for (int c = 0; c < id_count; c++) if (switch_id(ids[c])) points[c].value = 1 - resting(r->u, ids[c]);
     v3_process(v, in, out, 64, points, id_count, NULL, 0);
-    uint8_t turned[512], kept[512];
-    int nt = v3_save(v, turned, sizeof turned);
+    static uint8_t turned[SONG], kept[SONG]; // a plug-in with data of its own saves far more than its controls
+    int nt = v3_save(v, turned, SONG);
     Rig *other_way = rig_new(48000, 2, 512);
     CFMutableDictionaryRef from_turned = with_packet(d, turned, nt);
     CHECK(!set_class_info(other_way->u, from_turned), "the Audio Unit refused the VST3's state with its switches turned");
     for (int c = 0; c < id_count; c++) if (switch_id(ids[c]))
         CHECK(get(other_way, ids[c]) == 1 - resting(r->u, ids[c]), "switch %u was turned in the VST3's state and is not here", (unsigned)ids[c]);
     CFDictionaryRef saved = class_info(other_way->u);
-    CHECK(packet_of(saved, kept, sizeof kept) == nt && !memcmp(kept, turned, (size_t)nt), "saved again with its switches turned, the bytes changed");
+    CHECK(packet_of(saved, kept, SONG) == nt && !memcmp(kept, turned, (size_t)nt), "saved again with its switches turned, the bytes changed");
     if (saved) CFRelease(saved);
     CFRelease(from_turned); rig_free(other_way);
     // 3. And back: the Audio Unit's state opens in a fresh VST3, which saves the same bytes.
     V3 *other = v3_open(vst3_path, 48000, 512, 2);
     CHECK(v3_load(other, a, na), "the VST3 refused the Audio Unit's state");
     v3_process(other, in, out, 64, NULL, 0, NULL, 0);
-    uint8_t c2[512];
-    int nc = v3_save(other, c2, sizeof c2);
-    CHECK(nc == na && !memcmp(c2, a, (size_t)na), "after the round trip the VST3 saves other bytes");
+    static uint8_t c2[SONG];
+    int nc = song_of(other, c2);
+    CHECK(nc == na && na > 0 && !memcmp(c2, a, (size_t)na), "after the round trip the VST3 saves other bytes");
     // 4. Through a preset file's two encodings.
     for (int form = 0; form < 2; form++) {
         CFDataRef file = CFPropertyListCreateData(NULL, again, form ? kCFPropertyListBinaryFormat_v1_0 : kCFPropertyListXMLFormat_v1_0, 0, NULL);
@@ -609,19 +632,21 @@ static void test_hostile_state(void) {
     float held = get(r, id);
     CHECK(stands(r, id, 40), "the control shows %g", held);
     CFDictionaryRef good = class_info(r->u);
-    uint8_t packet[512], bad[512], now[512];
-    int n = packet_of(good, packet, sizeof packet);
+    static uint8_t packet[SONG], bad[SONG + 64], now[SONG];
+    int n = packet_of(good, packet, SONG);
     CHECK(good && n > 0, "no state to start from");
     if (!good || n <= 0) return;
+    // The controls come first. A plug-in with data of its own has that after them.
+    int p = has_data ? 28 + 12 * id_count : n;
     uint32_t sum;
-    memcpy(&sum, packet + n - 4, 4);
-    CHECK(sum == crc32c(packet, (size_t)n - 4), "this test no longer knows the packet's checksum");
+    memcpy(&sum, packet + p - 4, 4);
+    CHECK(sum == crc32c(packet, (size_t)p - 4), "this test no longer knows the packet's checksum");
     int value_at = 28, tried = 0, taken = 0;
 #define REFUSED(plist, what) do { \
         CFTypeRef candidate = (plist); tried++; \
         OSStatus status = set_class_info(r->u, candidate); \
         CFDictionaryRef after = class_info(r->u); \
-        int kept = packet_of(after, now, sizeof now); \
+        int kept = packet_of(after, now, SONG); \
         if (!status) taken++; \
         CHECK(status, "hostile state accepted: %s", what); \
         CHECK(kept == n && !memcmp(now, packet, (size_t)n) && get(r, id) == held, "%s changed the unit", what); \
@@ -646,18 +671,18 @@ static void test_hostile_state(void) {
     free(huge);
     memcpy(bad, packet, (size_t)n); bad[value_at + 3] ^= 0x10;
     REFUSED(with_packet(good, bad, n), "one flipped bit in a value");
-    memcpy(bad, packet, (size_t)n); bad[n - 1] ^= 1;
+    memcpy(bad, packet, (size_t)n); bad[p - 1] ^= 1;
     REFUSED(with_packet(good, bad, n), "a wrong checksum");
-    memcpy(bad, packet, (size_t)n); bad[0] ^= 1; seal(bad, n);
+    memcpy(bad, packet, (size_t)n); bad[0] ^= 1; seal(bad, p);
     REFUSED(with_packet(good, bad, n), "another plug-in's class, checksum right");
     double two = 2.0, nan = NAN, minus = -0.25;
-    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &two, 8); seal(bad, n);
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &two, 8); seal(bad, p);
     REFUSED(with_packet(good, bad, n), "a value of 2.0, checksum right");
-    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &nan, 8); seal(bad, n);
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &nan, 8); seal(bad, p);
     REFUSED(with_packet(good, bad, n), "not a number, checksum right");
-    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &minus, 8); seal(bad, n);
+    memcpy(bad, packet, (size_t)n); memcpy(bad + value_at, &minus, 8); seal(bad, p);
     REFUSED(with_packet(good, bad, n), "a negative value, checksum right");
-    memcpy(bad, packet, (size_t)n); bad[16] ^= 7; seal(bad, n);
+    memcpy(bad, packet, (size_t)n); bad[16] ^= 7; seal(bad, p);
     REFUSED(with_packet(good, bad, n), "an unknown packet version, checksum right");
     const void *keys[] = {CFSTR(kAUPresetVersionKey), CFSTR(kAUPresetTypeKey), CFSTR(kAUPresetSubtypeKey), CFSTR(kAUPresetManufacturerKey)};
     for (int k = 0; k < 4; k++) {
@@ -677,6 +702,30 @@ static void test_hostile_state(void) {
     CFPropertyListRef pointer = good;
     CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), G, 0, &pointer, 4), "a wrong size for the property");
     CHECK(AudioUnitSetProperty(r->u, P(ClassInfo), kAudioUnitScope_Input, 0, &pointer, sizeof pointer), "the wrong scope");
+    if (!has_data) {
+        // A song that a later build of this plug-in saved, with data of its own
+        // after the controls: the controls are taken and the data is left, as
+        // the VST3 does. The frame is the VST3's: "ODOC", version 1, eight
+        // bytes, their XXH64.
+        static const uint8_t frame[32] = {'O', 'D', 'O', 'C', 1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 'O', 'R', 'N', 'G', 'D', 'A', 'T', 'A',
+                                          0x13, 0xac, 0x2b, 0x30, 0x27, 0x00, 0xf9, 0xb4};
+        memcpy(bad, packet, (size_t)n); memcpy(bad + n, frame, 32); bad[n + 20] ^= 1;
+        REFUSED(with_packet(good, bad, n + 32), "data of a later build with one bit flipped");
+        memcpy(bad + n, frame, 32);
+        REFUSED(with_packet(good, bad, n + 31), "data of a later build, cut short");
+        REFUSED(with_packet(good, bad, n + 33), "data of a later build and one byte more");
+        set(r, id, part(id, 90), 0);
+        m = with_packet(good, bad, n + 32);
+        CHECK(!set_class_info(r->u, m) && stands(r, id, 40), "a song with data of a later build was refused, or its controls were not taken");
+        CFRelease(m);
+        CFDictionaryRef after = class_info(r->u);
+        CHECK(packet_of(after, now, SONG) == n && !memcmp(now, packet, (size_t)n), "after a song with data of a later build the unit saves other bytes than its controls");
+        if (after) CFRelease(after);
+        V3 *same = v3_open(vst3_path, 48000, 512, 2);
+        CHECK(same && v3_load(same, bad, n + 32), "the VST3 refuses a song with data of a later build: then the two formats differ");
+        if (same) v3_close(same);
+        printf("  a song with data of a later build: the controls taken, the data left, in both formats\n");
+    }
     // A wrong name is only a name: the state itself still loads.
     set(r, id, part(id, 90), 0);
     m = CFDictionaryCreateMutableCopy(NULL, 0, good);
@@ -1546,6 +1595,197 @@ static int too_late(void) {
     printf("PASS too-late: it says %.6f seconds, and AudioUnitInitialize refuses\n", seconds);
     return 0;
 }
+// ---- A plug-in's own data beside its controls (tests/doc/tape: its first switch is Record) ----
+static int state_of(Rig *r, uint8_t *out) {
+    CFDictionaryRef d = class_info(r->u);
+    int n = packet_of(d, out, SONG);
+    if (d) CFRelease(d);
+    return n;
+}
+static OSStatus load_into(Rig *r, const uint8_t *bytes, long n) {
+    CFDictionaryRef d = class_info(r->u);
+    CFMutableDictionaryRef with = with_packet(d, bytes, n);
+    OSStatus s = set_class_info(r->u, with);
+    CFRelease(with);
+    CFRelease(d);
+    return s;
+}
+static double quiet_run(Rig *r, float *left, long frames) {
+    float right[512];
+    double energy = 0;
+    r->feed = NULL;
+    r->steady = 0;
+    for (long at = 0; at < frames; at += 256) rig_render(r, left + at, right, 256);
+    for (long i = 0; i < frames; i++) energy += fabs(left[i]);
+    return energy;
+}
+typedef struct { Rig *r; atomic_bool stop; AudioUnitParameterID record; } Taping;
+static void *keep_taping(void *context) {
+    Taping *t = context;
+    float l[256], r[256];
+    for (int i = 0; !atomic_load(&t->stop); i++) {
+        if (i % 7 == 0) set(t->r, t->record, (i / 7) % 2, 0);
+        rig_render(t->r, l, r, 256);
+    }
+    return NULL;
+}
+// For the last part of the check below: a song whose tape holds `level` after
+// its first sample (which is the first of the tape before) and whose first knob
+// stands at `gain` of its way.
+static int tape_song(Rig *r, AudioUnitParameterID record, double gain, float level, uint8_t *out) {
+    float l[64], rr[64];
+    r->feed = NULL;
+    r->steady = level;
+    set(r, record, 1, 0);
+    for (int i = 0; i < 4; i++) rig_render(r, l, rr, 64);
+    set(r, record, 0, 0);
+    set(r, continuous[0], (float)to_unit(continuous[0], gain), 0);
+    rig_render(r, l, rr, 64);
+    return state_of(r, out);
+}
+static int is(float x, float y) { return fabsf(x - y) < 1e-6f; }
+// With 0.25 coming in, the first song gives 0.5 (knob at nothing, tape of 0.5)
+// and the second 0 (knob fully open, tape of -0.25); the first sample of a tape
+// gives 0 or 0.25. The controls of one with the tape of the other give 0.75 or -0.25.
+typedef struct { Rig *r; atomic_bool stop; atomic_long blocks; long mixed, other; } Whole;
+static void *whole_blocks(void *context) {
+    Whole *t = context;
+    float l[64], r[64];
+    while (!atomic_load(&t->stop)) {
+        if (rig_render(t->r, l, r, 64)) { t->other++; continue; }
+        int mixed = 0, other = 0;
+        for (int i = 0; i < 64; i++) {
+            if (is(l[i], 0.75f) || is(l[i], -0.25f)) mixed = 1;
+            else if (!is(l[i], 0) && !is(l[i], 0.25f) && !is(l[i], 0.5f)) other = 1;
+        }
+        t->mixed += mixed;
+        t->other += other;
+        atomic_fetch_add(&t->blocks, 1);
+    }
+    return NULL;
+}
+static void test_saved_data(void) {
+    if (!has_data) { printf("  not run: this plug-in has no data of its own\n"); return; }
+    if (!asked_for_tape) { printf("  not run: making a recording and loading it back. That check knows only the tape recorder of tests/doc. The saved bytes compared above hold this plug-in's data too\n"); return; }
+    long long alive_before = atomic_load(&living);
+    AudioUnitParameterID record = 0; // the tape's first switch; its second is Bypass
+    for (int i = id_count - 1; i >= 0; i--) if (switch_id(ids[i])) record = ids[i];
+    int packet = 28 + 12 * id_count;
+    uint8_t *a = malloc(SONG), *b = malloc(SONG), *c = malloc(SONG);
+    // 1. A take made in both formats: the same sound, and the same bytes in the song.
+    long frames = 6000;
+    float *input = noise(frames), *ul = calloc((size_t)frames, 4), *ur = calloc((size_t)frames, 4), *vl = calloc((size_t)frames, 4), *vr = calloc((size_t)frames, 4);
+    Edit edits[] = {{300, record, 1}, {2300, record, 0}};
+    Score s = {.edits = edits, .edit_count = 2, .frames = frames, .blocks = mixed_blocks, .block_count = 9};
+    double held[32];
+    defaults(held);
+    Rig *r = rig_new(48000, 2, 512);
+    V3 *v = v3_open(vst3_path, 48000, 512, 2);
+    CHECK(r && v, "could not open both formats");
+    if (!r || !v) return;
+    r->feed = input;
+    CHECK(play_unit(r, &s, ul, ur) && play_vst3(v, &s, input, 2, held, vl, vr), "a block was refused");
+    long d = first_difference(ul, vl, frames);
+    CHECK(d < 0, "while taping, left differs from the VST3 at frame %ld", d);
+    int na = state_of(r, a), nb = v3_save(v, b, SONG);
+    CHECK(na == nb && na > 0 && !memcmp(a, b, (size_t)na), "after a take the Audio Unit saves %d bytes and the VST3 %d, or other ones", na, nb);
+    CHECK(na >= packet + 24 + 8 * 2000, "the take of 2000 samples is not in the %d saved bytes", na);
+    printf("  a take in both formats: every sample equal, and %d saved bytes identical\n", na);
+    // 2. The VST3's song in a fresh Audio Unit: the tape plays, as in a fresh VST3.
+    float heard[1024], wanted_l[1024], wanted_r[1024], zero[1024] = {0};
+    Rig *f = rig_new(48000, 2, 512);
+    V3 *w = v3_open(vst3_path, 48000, 512, 2);
+    CHECK(f && w && !load_into(f, b, nb), "the Audio Unit refused the VST3's song");
+    CHECK(v3_load(w, a, na), "the VST3 refused the Audio Unit's song");
+    double energy = quiet_run(f, heard, 1024);
+    for (long at = 0; at < 1024; at += 256) {
+        float *in[2] = {zero, zero}, *out[2] = {wanted_l + at, wanted_r + at};
+        v3_process(w, in, out, 256, NULL, 0, NULL, 0);
+    }
+    CHECK(energy > 1, "the loaded tape does not play: the sound never got it");
+    d = first_difference(heard, wanted_l, 1024);
+    CHECK(d < 0, "the loaded tape differs from the VST3's at frame %ld", d);
+    CHECK(state_of(f, c) == nb && !memcmp(c, b, (size_t)nb), "saved again after playing, the song changed");
+    CHECK(v3_save(w, c, SONG) == na && !memcmp(c, a, (size_t)na), "the VST3 saves the Audio Unit's song with other bytes");
+    // 3. Loaded and saved at once, before any block: nothing waits for the sound. Then a new sound gets it.
+    float again[1024];
+    Rig *g = rig_new(48000, 2, 512);
+    CHECK(g && !load_into(g, b, nb), "a second unit refused the song");
+    CHECK(state_of(g, c) == nb && !memcmp(c, b, (size_t)nb), "saved right after loading, the song is not the one loaded");
+    CHECK(!AudioUnitUninitialize(g->u) && !AudioUnitInitialize(g->u), "could not stop and start the unit");
+    CHECK(quiet_run(g, again, 1024) > 1 && first_difference(again, heard, 1024) < 0, "after a stop and a start the tape is gone or another");
+    // 4. Whatever does not fit is refused whole: the song stays as it was.
+    struct { const char *what; long at; int change; long size; } bad[] = {
+        {"the last byte is missing", -1, 0, nb - 1}, {"it ends inside the data", -1, 0, packet + 24 + 100},
+        {"another tag", packet, 1, nb}, {"another version of the frame", packet + 4, 1, nb},
+        {"a longer length than there is", packet + 8, 8, nb}, {"one byte of the data changed", packet + 16 + 8 + 8 * 500, 1, nb},
+        {"the check sum changed", nb - 3, 1, nb}, {"one byte more", -1, 0, nb + 1}, {"a frame of ten bytes", -1, 0, packet + 10}};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        memcpy(c, b, (size_t)nb);
+        c[nb] = 0;
+        if (bad[i].at >= 0) c[bad[i].at] = (uint8_t)(c[bad[i].at] + bad[i].change);
+        CHECK(load_into(g, c, bad[i].size) != 0, "a damaged song was taken: %s", bad[i].what);
+        CHECK(state_of(g, c) == nb && !memcmp(c, b, (size_t)nb), "a refused song changed the unit: %s", bad[i].what);
+    }
+    printf("  9 damaged songs refused, the unit's own song untouched each time\n");
+    // 5. A song from before there was data: taken, and it empties the tape.
+    CHECK(!load_into(g, b, packet), "a song with the controls only was refused");
+    CHECK(quiet_run(g, again, 1024) == 0, "a song without data left the old tape playing");
+    CHECK(state_of(g, c) == packet + 24, "after a song without data the unit saves %d bytes, not the empty frame", state_of(g, c));
+    // 6. Songs loaded and saved while the sound runs and tapes.
+    Taping t = {.r = r, .record = record};
+    pthread_t thread;
+    r->feed = NULL;
+    r->steady = 0.25f;
+    pthread_create(&thread, NULL, keep_taping, &t);
+    int refused = 0, unsaved = 0;
+    for (int i = 0; i < 300; i++) {
+        if (i % 3 == 0) refused += load_into(r, b, i % 2 ? nb : packet) != 0;
+        unsaved += state_of(r, c) < packet + 24;
+        usleep(200);
+    }
+    atomic_store(&t.stop, true);
+    pthread_join(thread, NULL);
+    CHECK(!refused && !unsaved, "beside a running sound %d loads were refused and %d saves failed", refused, unsaved);
+    // 7. Two songs loaded in turn without a pause, beside the blocks: every block
+    //    has the controls and the tape of one song, never one of each.
+    Rig *h = rig_new(48000, 2, 512);
+    uint8_t *first = malloc(SONG), *second = malloc(SONG);
+    int n1 = tape_song(h, record, 0.0, 0.5f, first), n2 = tape_song(h, record, 1.0, -0.25f, second);
+    CHECK(n1 > packet + 24 && n2 > packet + 24, "could not make the two songs");
+    if (n1 > 0 && n2 > 0) {
+        CFDictionaryRef plain = class_info(h->u);
+        CFMutableDictionaryRef songs[2] = {with_packet(plain, first, n1), with_packet(plain, second, n2)};
+        float l[64], rr[64];
+        h->steady = 0.25f;
+        CHECK(!set_class_info(h->u, songs[0]) && !rig_render(h, l, rr, 64) && is(l[0], 0) && is(l[40], 0.5f), "this test no longer knows the first song: %g, %g", l[0], l[40]);
+        CHECK(!set_class_info(h->u, songs[1]) && !rig_render(h, l, rr, 64) && is(l[0], 0.25f) && is(l[40], 0), "this test no longer knows the second song: %g, %g", l[0], l[40]);
+        Whole whole = {.r = h};
+        long loads = 0;
+        refused = 0;
+        pthread_create(&thread, NULL, whole_blocks, &whole);
+        // Two seconds, and on a slow or busy machine longer: until there is enough of both to say anything.
+        CFAbsoluteTime begun = CFAbsoluteTimeGetCurrent();
+        for (double spent = 0; spent < 2 || ((loads < 1000 || atomic_load(&whole.blocks) < 1000) && spent < 120); loads++) {
+            refused += set_class_info(h->u, songs[loads % 2]) != 0;
+            spent = CFAbsoluteTimeGetCurrent() - begun;
+        }
+        atomic_store(&whole.stop, true);
+        pthread_join(thread, NULL);
+        long blocks = atomic_load(&whole.blocks);
+        CHECK(!refused && loads >= 1000 && blocks >= 1000, "%ld loads beside %ld blocks in two minutes, %d refused: too few to say anything", loads, blocks, refused);
+        CHECK(!whole.mixed, "%ld of %ld blocks had the controls of one song and the tape of another", whole.mixed, blocks);
+        CHECK(!whole.other, "%ld of %ld blocks gave a sound that neither song gives, or none", whole.other, blocks);
+        if (!whole.mixed && !whole.other) printf("  %ld loads beside %ld blocks: each block had the controls and the tape of one song\n", loads, blocks);
+        CFRelease(songs[0]); CFRelease(songs[1]); CFRelease(plain);
+    }
+    free(first); free(second);
+    rig_free(h);
+    rig_free(r); rig_free(f); rig_free(g);
+    v3_close(v); v3_close(w);
+    CHECK(atomic_load(&living) == alive_before, "%lld pieces of the plug-in's data are still alive after everything closed", atomic_load(&living) - alive_before);
+    free(a); free(b); free(c); free(input); free(ul); free(ur); free(vl); free(vr);
+}
 static void run(const char *name, void (*test)(void), const char *only) {
     if (only && strcmp(only, name)) return;
     int before = failures;
@@ -1561,6 +1801,7 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: host UNIT-PROGRAM|linked VST3-PROGRAM [test]\n"); return 2; }
     vst3_path = argv[2];
     const char *only = argc > 3 ? argv[3] : NULL;
+    asked_for_tape = only && !strcmp(only, "saved-data");
     AudioComponentFactoryFunction factory = NULL;
 #ifdef LINKED
     factory = (AudioComponentFactoryFunction)OrngAUFactory;
@@ -1617,6 +1858,10 @@ int main(int argc, char **argv) {
         rig_render(r, m, rr, 64);
         plain_gain = l[63] == 1.0f && m[63] == 2.0f && l[0] == 1.0f;
     }
+    // Data of its own: the VST3 says so, by a song longer than its controls. Asking
+    // the unit would let one pass that leaves the data out.
+    static uint8_t song[SONG];
+    has_data = song_of(told, song) > 28 + 12 * id_count;
     rig_free(r);
     printf("%s with %d controls, %s\n", instrument ? "instrument" : "effect", id_count, argv[1]);
     if (instrument) {
@@ -1644,6 +1889,7 @@ int main(int argc, char **argv) {
     run("change-after-load", test_change_after_load, only);
     run("listeners", test_listeners, only);
     run("delay", test_delay, only);
+    run("saved-data", test_saved_data, only);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }

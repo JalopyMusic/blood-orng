@@ -43,6 +43,7 @@ fn in_render(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     orng.native.Native.load_8(u + RENDERER, ORDER) == orng.native.Native.thread()
 }
 fn release_buffers(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    seal_docs(u)
     let memory = g64(u + MEMORY)
     if memory != 0 { orng.native.Plugin.close(memory) }
     p64(u + MEMORY, 0)
@@ -87,6 +88,7 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
         quiet(u)
         trace_close(u)
         release_buffers(u)
+        forget_docs(u)
         let feed = g64(u + FEEDS)
         while feed != 0 {
             let older = g64(feed + 32)
@@ -144,6 +146,7 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
                     p64(u + NOTE_WORDS, 0)
                     // planted 46: switched off, the sound is not held back
                     if held_back(u) != 0 { orng.native.late_open(held_back(u), if FAULT == 46 { 0 } else { late }) }
+                    hand_kept(u)
                     orng.native.Native.store_4(u + READY, 1, ORDER)
                 }
             }

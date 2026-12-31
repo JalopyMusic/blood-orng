@@ -132,7 +132,7 @@ To use it, copy the whole bundle to `~/Library/Audio/Plug-Ins/Components/` and r
 | An effect or an instrument | `describe` in `starter/main.blood` |
 | Maker `OrnG` and four characters for the plug-in | `maker` in `au.sh`. `new.py` makes yours from the vendor name, or takes `--maker Abcd`. The four characters come from the class ID, so they stay the same across builds |
 | One parameter for each control, with the VST3 parameter ID | A knob made with `knob` speaks in its own unit, -18 for -18 dB, with the same range as in the VST3. A plain control runs from 0 to 100, a switch is 0 or 1. Bypass is also the host's own bypass |
-| Saved state | The same bytes as the VST3 state, inside Apple's preset dictionary |
+| Saved state | The same bytes as the VST3 state, inside Apple's preset dictionary. Data of your plug-in's own, a recording for one, is in them: a song moves between the two formats with it |
 
 A change that the host sends with a position inside a block lands on that sample, and a scheduled ramp is a straight line. A knob with a bent scale (`knob_log`) tells the host that it cannot ramp: a host ramps in hertz, the knob moves in octaves. REAPER 7.86 also moves such a knob evenly in hertz as an Audio Unit, where it moves the VST3 evenly in octaves; the number it shows is right in both. How exact recorded automation is then depends on the host: REAPER 7.86 gives an Audio Unit one value at the start of each block, where its VST3 gets positions inside the block. So in REAPER a drawn line reaches the Audio Unit as small stairs. `orng.vst3.eased` in your sound function makes a slope of them.
 
@@ -287,7 +287,9 @@ What happens around it:
 
 [`tests/doc/steps`](tests/doc/steps/window.blood) is the tape recorder with such a window, and `sh tests/doc/steps.sh NEW_FOLDER` runs it on a Mac with faults planted in the edge. It has not run on Windows.
 
-Not there yet: on Linux a take with your window closed is told only when the sound stops; on Windows with no window open the edge cannot tell the host's main thread from another and takes the host's word that it calls a controller there, and a host that gives the handler on a thread which then reads no messages gets no look from it: there a take is told when the sound stops, or while your window is open; the Audio Unit saves the controls only, and a build of your plug-in from before you added a document saves such a song without it.
+The Audio Unit saves the document too, in the same bytes, and gives it to your sound in the block that takes the song's controls ([`pkg/au/edge/saved.blood`](pkg/au/edge/saved.blood)). Its window is the host's, so there are no edits and no steps from a window there.
+
+Not there yet: on Linux a take with your window closed is told only when the sound stops; on Windows with no window open the edge cannot tell the host's main thread from another and takes the host's word that it calls a controller there, and a host that gives the handler on a thread which then reads no messages gets no look from it: there a take is told when the sound stops, or while your window is open; in the Audio Unit the host is not told that the project changed when your sound makes a new document, and a build of your plug-in from before you added a document, VST3 or Audio Unit, takes the controls of such a song and saves it without the document. An Audio Unit that was built before ORNG saved documents in Audio Units refuses such a song.
 
 ### Listen to parts of it
 

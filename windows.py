@@ -493,7 +493,8 @@ def hear(stage):
 
 def checks(stage):
     run("blood.exe", "lint", "--frozen", "--db", stage / "lint-db")
-    run("blood.exe", "test", "--engine", "native", "--offline", "--frozen", "--db", stage / "test-db")
+    # With --release as in check.sh: it stops at a wrong index, an overflow and a division by zero too.
+    run("blood.exe", "test", "--release", "--engine", "native", "--offline", "--frozen", "--db", stage / "test-db")
     run(sys.executable, "-I", "tests/unload/run.py", OUT / "dualgain.vst3")
     run(sys.executable, "-I", "tests/save/windows.py", stage / "save", OUT / "dualgain.vst3",
         OUT / "listen/glint.vst3", OUT / "listen/stairwell.vst3")

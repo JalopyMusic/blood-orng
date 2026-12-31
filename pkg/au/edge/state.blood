@@ -1,6 +1,7 @@
 namespace orng.au.edge
 
-// State: the same packet bytes as the VST3 component state, inside Apple's dictionary.
+// State: the same bytes as the VST3 component state, inside Apple's dictionary: the packet of
+// the controls and, for a plug-in with data of its own, the frame with its document (saved.blood).
 // Work memory of 1024 bytes: the packet from 0, the values from 512, one number at 1016.
 
 fn packet_size(u: u64) -> u64 needs { std.Unsafe } { 28 + 12*count(u) }
@@ -22,14 +23,26 @@ fn save_state(u: u64, out: u64) -> i32 needs { std.Unsafe, orng.native.Native, o
     let _ = orng.native.Native.lock(u + GATE)
     for i in 0..n { pf(work + 512 + 8*i, current(u, i)) }
     let name = Apple.retain(g64(u + PRESET))
-    let _ = orng.native.Native.unlock(u + GATE)
+    let status = 0i32
+    let all = 0u64
+    let length = packet_size(u)
     if orng.native.Plugin.packet(work + 512, n, work, packet_size(u), 1) == 0 {
+        status = INVALID_VALUE
+    } else if has_doc(u) && FAULT != 25 { // planted 25: the document is left out of a save
+        // The document under the same gate as its controls: a load on another
+        // thread comes wholly before this save or wholly after it.
+        all = with_doc(u, work, packet_size(u), mut length)
+        if all == 0 { status = MEMORY_FULL }
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+    if status != 0 {
         Apple.release(name)
         orng.native.Native.free(work)
-        return INVALID_VALUE
+        return status
     }
     let d = Apple.dictionary(0, 0, Apple.key_rules().raw(), Apple.value_rules().raw())
-    let bytes = Apple.data(0, work, packet_size(u).to_i64())
+    let bytes = Apple.data(0, if all != 0 { all } else { work }, length.to_i64())
+    orng.native.Native.free(all)
     put_number(d, Apple.constant(c"version"), 0, work)
     put_number(d, Apple.constant(c"type"), g32(u + WHAT), work)
     put_number(d, Apple.constant(c"subtype"), g32(u + WHAT + 4), work)
@@ -49,7 +62,11 @@ fn state_ok(u: u64, d: u64, work: u64) -> bool needs { std.Unsafe, orng.native.N
     if !number_is(d, Apple.constant(c"manufacturer"), g32(u + WHAT + 8), work) { return false }
     let bytes = Apple.look(d, Apple.constant(c"data"))
     let size = packet_size(u)
-    if bytes == 0 || Apple.kind_of(bytes) != Apple.data_kind() || Apple.length(bytes) != size.to_i64() { return false }
+    if bytes == 0 || Apple.kind_of(bytes) != Apple.data_kind() { return false }
+    // With data of its own the frame of the document follows the packet. A
+    // plug-in without takes the controls of such a song and leaves the frame.
+    if Apple.length(bytes) < size.to_i64() { return false }
+    if !has_doc(u) && Apple.length(bytes) != size.to_i64() && framed(Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .None { return false }
     let _ = orng.native.Native.copy(work, Apple.bytes(bytes), size)
     let accepted = orng.native.Plugin.packet(work + 512, count(u), work, size, 0) != 0
     if FAULT == 3 && !accepted { // planted: a damaged packet is taken as it stands
@@ -64,10 +81,45 @@ fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native,
     let work = orng.native.Native.calloc(1, 1024)
     if work == 0 { return MEMORY_FULL }
     let status = INVALID_VALUE
-    if state_ok(u, plist, work) {
+    // One load at a time, and none beside a save: the plug-in's reading and
+    // feeding of a document need no care for threads.
+    let _ = orng.native.Native.lock(u + GATE)
+    let fits = state_ok(u, plist, work)
+    let doc = 0u64
+    let twin = 0u64
+    if fits && has_doc(u) {
+        // The whole state is read and checked before the controls or the document change.
+        let bytes = Apple.look(plist, Apple.constant(c"data"))
+        let size = packet_size(u)
+        if load_doc(Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .Some(loaded) {
+            doc = loaded
+            if doc != 0 {
+                twin = orng.native.Plugin.doc_hold(doc) // one for a save, one for the sound
+                if twin == 0 {
+                    orng.native.Plugin.doc_drop(doc)
+                    fits = false
+                }
+            }
+        } else {
+            fits = false
+        }
+    }
+    if fits {
         status = 0
         let name = Apple.look(plist, Apple.constant(c"name"))
-        let _ = orng.native.Native.lock(u + GATE)
+        if has_doc(u) {
+            // The document is on its way before its controls can be taken, and
+            // bears their number: the render thread takes both in one block.
+            let number = orng.native.Native.load_8(u + RECALL, ORDER) + 2
+            let old = g64(u + KEPT)
+            p64(u + KEPT, doc)
+            p64(u + KEPT_NUMBER, number)
+            collect_made(u) // of the song before: its number keeps it out
+            let unread = doc_send(u + DOCS_IN, number, twin)
+            if old != 0 { orng.native.Plugin.doc_drop(old) }
+            if unread != 0 { orng.native.Plugin.doc_drop(unread) }
+            drop_spare(u)
+        }
         let _ = orng.native.Native.add_8(u + RECALL, 1, ORDER)
         for i in 0..count(u) {
             // Planted 2: the first control is forgotten.
@@ -80,8 +132,8 @@ fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native,
             Apple.release(g64(u + PRESET))
             p64(u + PRESET, Apple.copy_string(0, name))
         }
-        let _ = orng.native.Native.unlock(u + GATE)
     }
+    let _ = orng.native.Native.unlock(u + GATE)
     orng.native.Native.free(work)
     status
 }

@@ -95,7 +95,9 @@ pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsa
     p64(u + 8, Own.close().raw())
     p64(u + 16, Own.lookup().raw())
     let _ = orng.native.Native.copy(u + WHAT, wanted, 20)
-    p32(u + REAL, one(features.memory) + 2*one(features.tail))
+    p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc))
+    orng.native.mailbox_start(u + DOCS_IN, DOC_SLOT)
+    orng.native.mailbox_start(u + DOCS_OUT, DOC_SLOT)
     u
 }
 

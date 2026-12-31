@@ -6,9 +6,11 @@
 # two copies, stop and close during a render. Then the same under the address
 # and thread sanitizers, and with faults planted on purpose that each have to be
 # caught. Then a plug-in whose knobs speak in dB and Hz, one whose sound comes out
-# late (how late it says, and that it is as late switched off), and a product made with
-# new.py, also with 1, 5, 12 and 30 knobs of other ranges, and as a drum that
-# answers one key. Apple silicon. No window, no audio device, nothing installed.
+# late (how late it says, and that it is as late switched off), one with data of its own
+# in the song (and once more with that data there from its first block), and a
+# product made with new.py, also with 1, 5, 12 and 30 knobs of
+# other ranges, and as a drum that answers one key. Apple silicon. No window, no
+# audio device, nothing installed.
 set -eu
 if test "$#" -ne 1; then
     echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
@@ -187,8 +189,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller tests/late/latecomer "$out/kit/"
-sed 's/members: \[/members: ["teller", "latecomer", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/late/latecomer tests/doc/tape "$out/kit/"
+sed 's/members: \[/members: ["teller", "latecomer", "tape", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -281,6 +283,71 @@ done <<FAULTS
 1|same-samples|every edit lands at the start of its block
 5|close-during-render|stop and close do not wait for a render in flight
 FAULTS
+say "== data of its own: the tape recorder of tests/doc, in the song of an Audio Unit and of a VST3"
+tape() { # fault number, sanitizer, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" ORNG_AU_SANITIZE="$2" sh pkg/au/edge/component.sh tape org.example.tape "$3") >"$3.log" 2>&1 || { cat "$3.log"; exit 1; }
+}
+tape 0 "" "$out/tape-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh tape org.example.tape "$out/tape-vst3") >"$out/tape-vst3.log" 2>&1 || { cat "$out/tape-vst3.log"; exit 1; }
+vst3="$out/tape-vst3/tape.vst3/Contents/MacOS/tape"
+"$out/dualgain-host" "$out/tape-au/tape.component/Contents/MacOS/tape" "$vst3" >"$out/tape-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/tape-plain.log"
+"$out/dualgain-host" "$out/tape-au/tape.component/Contents/MacOS/tape" "$vst3" saved-data >"$out/tape-data.log" 2>&1 || status=1
+grep -v '^PASS' "$out/tape-data.log"
+tape 0 asan "$out/tape-asan-unit"
+clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+    "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/tape-asan-unit/unit.a" $linked -o "$out/tape-asan"
+if ASAN_OPTIONS=$asan "$out/tape-asan" linked "$vst3" saved-data >"$out/tape-asan.log" 2>&1; then
+    say "address sanitizer clean: $(tail -n 1 "$out/tape-asan.log")"
+else
+    say "FAIL under the address sanitizer, see $out/tape-asan.log"; tail -n 5 "$out/tape-asan.log"; status=1
+fi
+tape 0 tsan "$out/tape-tsan-unit"
+clang $flags -O1 -fsanitize=thread -DLINKED -I"$tests" "$tests/host.c" "$tests/atomics.c" "$out/dualgain-vst3-tsan.o" \
+    -Wl,-force_load,"$out/tape-tsan-unit/unit.a" $linked -o "$out/tape-tsan"
+if "$out/tape-tsan" linked "$vst3" saved-data >"$out/tape-tsan.log" 2>&1 && ! grep -q 'ThreadSanitizer' "$out/tape-tsan.log"; then
+    say "thread sanitizer clean: $(tail -n 1 "$out/tape-tsan.log")"
+else
+    say "FAIL under the thread sanitizer, see $out/tape-tsan.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/tape-tsan.log" || tail -n 5 "$out/tape-tsan.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    tape "$fault" "" "$out/tape-fault$fault"
+    planted "$fault" "$check" "$what" "$out/tape-fault$fault.log" "$out/dualgain-host" "$out/tape-fault$fault/tape.component/Contents/MacOS/tape" "$vst3" "$check"
+done <<FAULTS
+25|saved-data|the plug-in's own data is left out of a save
+26|saved-data|a loaded song's data never reaches the sound
+27|saved-data|what the sound has taped never reaches a save
+28|saved-data|the check sum of the data is not compared
+29|saved-data|a block looks a second time for a loaded song's data, and finds the next song's
+31|saved-data|single edits are read while a load writes its controls, and arrive before the song's data
+FAULTS
+# 30 is no fault: only the pause of 29, in which a load can send the next song.
+# The block has looked once and keeps to what it saw.
+tape 30 "" "$out/tape-pause"
+if "$out/dualgain-host" "$out/tape-pause/tape.component/Contents/MacOS/tape" "$vst3" saved-data >"$out/tape-pause.log" 2>&1; then
+    say "with a pause between the look and the taking: $(grep 'loads beside' "$out/tape-pause.log" | sed 's/^ *//')"
+else
+    say "FAIL with a pause between the look and the taking, see $out/tape-pause.log"; grep FAIL "$out/tape-pause.log" | head -n 5; status=1
+fi
+
+say "== data from the first block on: the tape recorder with a full tape when it opens"
+mkdir "$out/kit/fulltape"
+sed 's/name: "tape"/name: "fulltape"/' tests/doc/tape/package.blood >"$out/kit/fulltape/package.blood"
+sed -e 's/^namespace tape$/namespace fulltape/' \
+    -e 's/ doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,/ doc: full(), at: 0, take: shell(), filled: 0, recording: false, changed: true,/' \
+    tests/doc/tape/main.blood >"$out/kit/fulltape/main.blood"
+echo 'priv fn full() -> u64 needs { std.Unsafe, Raw } { let d = shell(); put<u64>(d + BYTES, 8 + 8*TAKE); d }' >>"$out/kit/fulltape/main.blood"
+grep -q 'doc: full()' "$out/kit/fulltape/main.blood" && grep -q '^namespace fulltape$' "$out/kit/fulltape/main.blood" || { say "FAIL could not give the tape recorder a full tape"; status=1; }
+sed 's/members: \[/members: ["fulltape", /' "$out/kit/workspace.blood" >"$out/kit/workspace.next" && mv "$out/kit/workspace.next" "$out/kit/workspace.blood"
+(cd "$out/kit" && blood pkg lock --offline >/dev/null)
+# The copy of the workspace that the builds above share has no such member: this one gets its own.
+(cd "$out/kit" && ORNG_AU_WORKSPACE="$out/fulltape-workspace" sh pkg/au/edge/component.sh fulltape org.example.fulltape "$out/fulltape-au") >"$out/fulltape-au.log" 2>&1 || { cat "$out/fulltape-au.log"; exit 1; }
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh fulltape org.example.fulltape "$out/fulltape-vst3") >"$out/fulltape-vst3.log" 2>&1 || { cat "$out/fulltape-vst3.log"; exit 1; }
+if "$out/dualgain-host" "$out/fulltape-au/fulltape.component/Contents/MacOS/fulltape" "$out/fulltape-vst3/fulltape.vst3/Contents/MacOS/fulltape" >"$out/fulltape.log" 2>&1; then
+    say "passes: $(grep 'state bytes' "$out/fulltape.log" | sed 's/^ *//')"
+else
+    say "FAIL with a full tape from the first block on, see $out/fulltape.log"; grep FAIL "$out/fulltape.log" | head -n 5; status=1
+fi
 
 say "== a product made with new.py, by a vendor with an ampersand"
 unset ORNG_AU_WORKSPACE

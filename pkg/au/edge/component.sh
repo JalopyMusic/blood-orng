@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..14, 21, 41 or 43..48 plants a fault (22 only pauses where 21 breaks), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..31, 41 or 43..48 plants a fault (15 to 20, 23 and 24 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
@@ -46,7 +46,7 @@ if test "${ORNG_AU_TRACE:-0}" = 1; then
     trace=true
     echo "Trace build: it writes down what the host sends. Not for release." >&2
 fi
-case "$fault" in [0-9] | 1[0-4] | 21 | 22 | 41 | 4[3-8]) ;; *) echo "ORNG_FAULT is a number from 0 to 14, or 21, 22, 41 or 43 to 48." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[01] | 41 | 4[3-8]) ;; *) echo "ORNG_FAULT is a number from 0 to 31, or 41, or 43 to 48." >&2; exit 2 ;; esac
 case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;
@@ -67,10 +67,6 @@ has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
-if has orng_inst_process; then
-    echo "$pkg is an instrument with functions of its own for its notes (orng_inst_process). There is no Audio Unit of such a plug-in yet. The VST3 has it." >&2
-    exit 2
-fi
 memory=false
 tail=false
 if has orng_inst_open || has orng_inst_process; then
@@ -81,11 +77,15 @@ if has orng_tail; then tail=true; fi
 if has orng_made; then
     echo "The Audio Unit does not call orng_made, orng_gone or orng_join_sound yet. The sound of $pkg has to work there without them." >&2
 fi
+# Data of its own beside the controls, saved in the same bytes as the VST3 saves it: all eleven
+# names and memory to keep it in. The list is the VST3 build's.
+doc=false
+docs=$(sed -n 's/^docs="\(.*\)"$/\1/p' pkg/vst3/edge/bundle.sh)
+test -n "$docs" || { echo "pkg/vst3/edge/bundle.sh has no docs line any more." >&2; exit 2; }
+# shellcheck disable=SC2086
+for name in $docs; do if has "$name"; then all $docs orng_open; doc=true; fi; done
 if has orng_gesture || has orng_window_open; then
     echo "The window of $pkg is not in the Audio Unit yet. The host shows its own controls." >&2
-fi
-if has orng_doc_size; then
-    echo "The Audio Unit of $pkg saves its controls only. Its own data, a recording for one, would be lost there. The VST3 saves both." >&2
 fi
 # Plug-in and edge become one Blood image, so there is one Blood runtime in it.
 # Blood builds what a workspace names and takes no links to packages, so the build
@@ -127,7 +127,7 @@ namespace orng_wrap
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
             memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: false, edits: false, join: false, own_window: false, items: false, inst: false, window: c""
+            part: false, meter_paint: false, tick: false, doc: $doc, edits: false, join: false, own_window: false, items: false, inst: false, window: c""
         })
     }
 }
