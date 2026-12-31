@@ -27,7 +27,7 @@ jobs:
             file: blood-0.0.28-macos-arm64.tar.gz
             sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60  # Usually under 20. Some of these machines are several times slower, and a check cut off says nothing.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +50,7 @@ jobs:
       - run: sh check.sh
   windows:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 90  # Usually under 20. One machine was up to five times slower in every step and was cut off at 30.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
