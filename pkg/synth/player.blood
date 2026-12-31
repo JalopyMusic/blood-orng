@@ -1,0 +1,554 @@
+namespace orng.synth
+
+// The voices. Which key ends which note, the pedal, and what the wheel and a
+// single finger do to a note are decided by the kit's ledger, orng.midi.Rig:
+// the rows of the edge are told to it as MIDI. Here is only what a ledger does
+// not know: which voice plays a note, the tuning a host gives a single note,
+// and that nothing may click when a voice is taken for a new note.
+
+priv const MOST: u64 = 32      // voices
+priv const PRESSES: u64 = 64   // presses of a host that are down or held by a pedal, also those whose voice was taken
+priv const WAITING: u64 = 256  // rows from the window until the next block: as many as the edge keeps
+priv const FADE: f64 = 0.003   // seconds in which a taken voice goes silent
+priv const QUIET: f64 = 0.00001 // a voice let go and below this for 10 ms is free
+priv const FREE: u8 = 0
+priv const HELD: u8 = 1
+priv const LET_GO: u8 = 2
+priv const TAKEN: u8 = 3       // fading, for the note that waits in it or for silence
+
+@derive(Copy)
+priv struct Slot {
+    state: u8 = 0
+    name: u64 = 0       // the ledger's name for the note
+    id: f64 = -1.0      // the host's name for it, or -1
+    channel: u8 = 0
+    pressed: u8 = 0     // the key that went down
+    base: f64 = 0.0     // that key with the tuning it began with
+    tune: f64 = 0.0     // the tuning a host gives this one note while it sounds, in keys
+    bent: f64 = 0.0     // the finger's own bend when it let go
+    hard: f64 = 0.0
+    loud: f64 = 1.0     // the host's volume and place for this one note
+    side: f64 = 0.5
+    to_key: f64 = 0.0
+    to_press: f64 = 0.0
+    to_slide: f64 = 0.5
+    named: bool = false // a host said a brightness for this one note: `to_slide` is that, and the channel's slide no longer moves it
+    key: f64 = 0.0
+    hz: f64 = 0.0
+    press: f64 = 0.0
+    slide: f64 = 0.5
+    fresh: bool = false
+    lifted: bool = false
+    fade: f64 = 1.0
+    level: f64 = 0.0
+    quiet: u64 = 0
+    born: u64 = 0
+    waits: bool = false // a note begins here when the fade is over: it is in `later`
+    hand: bool = false  // played in the window. Then `name` is the key, and no channel of the host moves it
+}
+
+// One press of a host, from the key going down to its own release. It is known by the ledger's name
+// and by the name the host gave it, not by channel and key: two of the same key are two presses.
+@derive(Copy)
+priv struct Press { live: bool = false, up: bool = false, name: u64 = 0, id: f64 = -1.0, channel: u8 = 0, key: u8 = 0, born: u64 = 0 }
+
+/// The part's own memory. orng_inst_open returns its number.
+pub struct Player {
+    priv own: u64
+    priv rate: f64
+    priv set: Set
+    priv rig: orng.midi.Rig
+    priv slots: [Slot; 32] = [Slot {}; 32]
+    priv later: [Slot; 32] = [Slot {}; 32]   // the note that waits in a taken voice, whole, so that a tuning finds it there
+    priv presses: [Press; 64] = [Press {}; 64]
+    priv count: u64 = 0            // notes begun, to know the oldest
+    priv raw: [f64; 16] = [0.5; 16] // the wheel of each channel, as the host's control
+    priv mod: f64 = 0.0
+    priv to_mod: f64 = 0.0
+    priv mpe: bool = false
+    priv song: Song = Song {}
+    priv knobs: u64
+    priv kind: [u8; 32] = [0; 32]  // 0 a plain one, 1 a range, 2 a range in octaves, 3 a switch
+    priv low: [f64; 32] = [0.0; 32]
+    priv high: [f64; 32] = [0.0; 32]
+    priv goal: [f64; 32] = [0.0; 32]
+    priv now: [f64; 32] = [0.0; 32]
+    priv bypass: u64 = 32
+    priv open: f64 = 1.0           // 0 when the host's bypass is on
+    priv hands: [u64; 768] = [0; 768]
+    priv waiting: u64 = 0
+    priv spilt: bool = false       // the window closed or rows were lost: its keys come up before anything else
+    priv peak: f64 = 0.0
+}
+
+priv fn semitones(p: Player, channel: u8) -> f64 {
+    let lead = if p.mpe && channel != 0 { 0u64 } else { channel.to_u64() }
+    ((p.raw[lead]*16383.0).round() - 8192.0)*p.set.wheel.to_f64()/8192.0
+}
+
+priv fn say(mut p: Player, status: u8, a: u8, b: u8) -> orng.midi.Action { orng.midi.perform(mut p.rig, orng.midi.Message { status, a, b }) }
+
+// A registered parameter, as MIDI spells it: 6 is the zone, 0 how far a wheel bends.
+priv fn registered(mut p: Player, channel: u8, number: u8, value: u8) {
+    let _ = say(mut p, 0xb0 + channel, 101, 0)
+    let _ = say(mut p, 0xb0 + channel, 100, number)
+    let _ = say(mut p, 0xb0 + channel, 6, value)
+    let _ = say(mut p, 0xb0 + channel, 101, 127)
+    let _ = say(mut p, 0xb0 + channel, 100, 127)
+}
+
+priv fn arrange(mut p: Player) {
+    registered(mut p, 0, 6, if p.mpe { 15 } else { 0 })
+    if p.mpe {
+        registered(mut p, 0, 0, p.set.wheel)
+        registered(mut p, 1, 0, p.set.finger)
+    } else {
+        for c in 0..16u64 { registered(mut p, c.to_u8(), 0, p.set.wheel) }
+    }
+    // The ledger forgot the wheels of the channels that changed their part.
+    for c in 0..16u64 {
+        let v = (p.raw[c]*16383.0).round().to_u64()
+        let _ = say(mut p, 0xe0 + c.to_u8(), (v%128).to_u8(), (v/128).to_u8())
+    }
+}
+
+/// A fresh ledger, every voice fades. After a host sent more notes than any
+/// hand can hold, the ledger asks for this.
+priv fn renew(mut p: Player) {
+    p.rig = orng.midi.rig()
+    arrange(mut p)
+    for i in 0..MOST { if p.slots[i].state != FREE { p.slots[i].state = TAKEN; p.slots[i].waits = false } }
+    p.presses = [Press {}; 64]
+}
+
+// A voice for a new note. `name` is the ledger's name, or the key for a press in the window.
+priv fn begin(mut p: Player, name: u64, id: f64, channel: u8, pressed: u8, base: f64, hard: f64, hand: bool) {
+    p.count += 1
+    // Where it goes is known from the first moment: key 0 is a pitch like every other.
+    let note = Slot { state: HELD, name, id, channel, pressed, base, to_key: base, hard, fresh: true, born: p.count, hand }
+    for i in 0..p.set.voices { if p.slots[i].state == FREE { p.slots[i] = note; return } }
+    // All are busy. The quietest one that was let go; else one that fades with nothing waiting in it;
+    // else the oldest press, whether it sounds or still waits for its voice. So of many notes at
+    // once the last ones are heard, in the order they came.
+    let at = MOST
+    for i in 0..p.set.voices { if p.slots[i].state == LET_GO && (at == MOST || p.slots[i].level < p.slots[at].level) { at = i } }
+    if at == MOST { for i in 0..p.set.voices { if p.slots[i].state == TAKEN && !p.slots[i].waits { at = i; break } } }
+    if at == MOST {
+        let least = 0u64
+        for i in 0..p.set.voices {
+            let born = if p.slots[i].waits { p.later[i].born } else { p.slots[i].born }
+            if at == MOST || born < least { at = i; least = born }
+        }
+    }
+    // The voice fades for 3 ms, then the note begins in it. Its press stays in the list without a voice.
+    p.slots[at].state = TAKEN
+    p.slots[at].waits = true
+    p.later[at] = note
+}
+
+// A note is over: its voice is let go, or fades at once when `hard`. One that still waited never sounds.
+priv fn ended(mut p: Player, name: u64, hand: bool, hard: bool) {
+    for i in 0..MOST {
+        if p.slots[i].waits && p.later[i].hand == hand && p.later[i].name == name { p.slots[i].waits = false }
+        if p.slots[i].state != HELD || p.slots[i].hand != hand || p.slots[i].name != name { continue }
+        if hard { p.slots[i].state = TAKEN; continue }
+        p.slots[i].state = LET_GO
+        p.slots[i].lifted = true
+        p.slots[i].quiet = 0
+        p.slots[i].bent = if hand { 0.0 } else { p.slots[i].to_key - p.slots[i].base - p.slots[i].tune - semitones(p, p.slots[i].channel) }
+    }
+}
+
+// What the ledger has ended since the last look.
+priv fn drain(mut p: Player) {
+    while true {
+        let end = orng.midi.finished(mut p.rig) ?? break
+        for j in 0..PRESSES { if p.presses[j].live && p.presses[j].name == end.id { p.presses[j].live = false } }
+        ended(mut p, end.id, false, end.hard)
+    }
+}
+
+// Where each voice is going: the ledger knows the wheel, the finger and the pressure.
+priv fn aim(mut p: Player) {
+    for i in 0..MOST {
+        let s = p.slots[i]
+        if s.state == FREE { continue }
+        if s.hand {
+            s.to_key = s.base + s.tune
+        } else if s.state == HELD {
+            if orng.midi.expression(p.rig, s.name) is .Some(e) {
+                let press = std.num.max(e.pressure, e.key_pressure ?? 0)
+                s.to_key = s.base + s.tune + e.semitones
+                s.to_press = press.to_f64()/127.0
+                if !s.named { s.to_slide = if e.slide <= 64 { e.slide.to_f64()/128.0 } else { 0.5 + (e.slide - 64).to_f64()/126.0 } }
+            }
+        } else {
+            // Let go: the finger's own bend stays as it was, the wheel still moves it.
+            s.to_key = s.base + s.tune + s.bent + semitones(p, s.channel)
+        }
+        p.slots[i] = s
+    }
+}
+
+priv fn whole(x: f64, most: f64) -> Option<u8> { if x >= 0.0 && x <= most && x == x.floor() { .Some(x.to_u8()) } else { .None } }
+
+// Two presses trade their names in the ledger, and the voices follow.
+priv fn trade(mut p: Player, a: u64, b: u64) {
+    let first = p.presses[a].name
+    let second = p.presses[b].name
+    p.presses[a].name = second
+    p.presses[b].name = first
+    for i in 0..MOST {
+        if p.slots[i].state == HELD && !p.slots[i].hand {
+            if p.slots[i].name == first { p.slots[i].name = second } else if p.slots[i].name == second { p.slots[i].name = first }
+        }
+        if p.slots[i].waits && !p.later[i].hand {
+            if p.later[i].name == first { p.later[i].name = second } else if p.later[i].name == second { p.later[i].name = first }
+        }
+    }
+}
+
+// The ledger lifts a press of this key and channel, whichever it likes. The press that is meant
+// takes that name, so that the ledger's end, now or when the pedal comes up, is the end of that one.
+priv fn lift(mut p: Player, meant: u64) {
+    if p.presses[meant].up { return }
+    match say(mut p, 0x80 + p.presses[meant].channel, p.presses[meant].key, 64) {
+        .Lift(name) => {
+            for j in 0..PRESSES {
+                if p.presses[j].live && p.presses[j].name == name { if j != meant { trade(mut p, meant, j) }; break }
+            }
+            p.presses[meant].up = true
+        }
+        _ => {
+            // The ledger does not know it any more: it ends here, so that nothing hangs.
+            ended(mut p, p.presses[meant].name, false, false)
+            p.presses[meant].live = false
+        }
+    }
+}
+
+priv fn key_down(mut p: Player, channel: u8, key: u8, hard: f64, id: f64, cents: f64) {
+    if !(hard > 0.0) { return }
+    let tuning = if cents.is_finite() { cents.max(-12800.0).min(12800.0)/100.0 } else { 0.0 }
+    let at = PRESSES
+    for j in 0..PRESSES { if !p.presses[j].live { at = j; break } }
+    if at == PRESSES {
+        // The list is full: the oldest press ends now, so that nothing hangs.
+        at = 0
+        for j in 0..PRESSES { if p.presses[j].born < p.presses[at].born { at = j } }
+        lift(mut p, at)
+        ended(mut p, p.presses[at].name, false, false)
+        p.presses[at].live = false
+    }
+    match say(mut p, 0x90 + channel, key, (hard.min(1.0)*127.0).round().max(1.0).to_u8()) {
+        .Begin(name) => {
+            begin(mut p, name, id, channel, key, key.to_f64() + tuning, hard.min(1.0), false)
+            p.presses[at] = Press { live: true, name, id, channel, key, born: p.count }
+        }
+        .Overflow => renew(mut p)
+        .Stale => renew(mut p)
+        _ => {}
+    }
+}
+
+// A key of a host comes up. With the host's name for the note: the press of that name, also when its
+// voice was taken, and no other. Without a name, now or at the press: the newest press of that key
+// on that channel. A press that came up already is not asked twice.
+priv fn key_up(mut p: Player, channel: u8, key: u8, id: f64) {
+    let meant = PRESSES
+    for j in 0..PRESSES {
+        let q = p.presses[j]
+        if !q.live || q.up || q.channel != channel || q.key != key || !(id >= 0.0) || q.id != id { continue }
+        if meant == PRESSES || q.born < p.presses[meant].born { meant = j }
+    }
+    if meant == PRESSES {
+        for j in 0..PRESSES {
+            let q = p.presses[j]
+            if !q.live || q.up || q.channel != channel || q.key != key || (id >= 0.0 && q.id >= 0.0) { continue }
+            if meant == PRESSES || q.born > p.presses[meant].born { meant = j }
+        }
+    }
+    if meant != PRESSES { lift(mut p, meant) }
+}
+
+priv fn expressed(mut s: Slot, kind: f64, value: f64) {
+    if kind == 0.0 { s.loud = (4.0*value).min(4.0) }
+    if kind == 1.0 { s.side = value }
+    if kind == 2.0 { s.tune = (240.0e9*(value - 0.5)).round()/1.0e9 } // to a billionth of a key: 0.55 is twelve keys up, not twelve and a rest
+    if kind == 5.0 { s.to_slide = value; s.named = true }
+}
+
+// What a host says about one note by its name. The note may still wait for its voice.
+priv fn single(mut p: Player, id: f64, kind: f64, value: f64) {
+    if !(id >= 0.0) || !(value >= 0.0 && value <= 1.0) { return }
+    for i in 0..MOST {
+        if p.slots[i].state != FREE && p.slots[i].id == id { expressed(mut p.slots[i], kind, value) }
+        if p.slots[i].waits && p.later[i].id == id { expressed(mut p.later[i], kind, value) }
+    }
+}
+
+priv fn real(p: Player, j: u64, place: f64) -> f64 {
+    match p.kind[j] {
+        1 => p.low[j] + (p.high[j] - p.low[j])*place
+        2 => p.low[j]*(place*(p.high[j]/p.low[j]).ln()).exp()
+        3 => if place > 0.5 { 1.0 } else { 0.0 }
+        _ => 100.0*place
+    }
+}
+
+priv fn control(mut p: Player, j: u64, value: f64, jump: bool) {
+    if !(value >= 0.0 && value <= 1.0) { return }
+    if j < p.knobs {
+        p.goal[j] = real(p, j, value)
+        if jump || p.kind[j] == 3 { p.now[j] = p.goal[j] }
+        if j == p.bypass && jump { p.open = 1.0 - p.goal[j] }
+        if p.set.mpe == .Some(j) && (p.goal[j] > 0.5) != p.mpe {
+            p.mpe = p.goal[j] > 0.5
+            arrange(mut p)
+        }
+        return
+    }
+    let k = j - p.knobs
+    if k >= UNSEEN { return }
+    let channel = (k%16).to_u8()
+    match k/16 {
+        BEND => {
+            p.raw[k%16] = value
+            let v = (value*16383.0).round().to_u64()
+            let _ = say(mut p, 0xe0 + channel, (v%128).to_u8(), (v/128).to_u8())
+        }
+        PRESSURE => { let _ = say(mut p, 0xd0 + channel, (value*127.0).round().to_u8(), 0) }
+        SLIDE => { let _ = say(mut p, 0xb0 + channel, 74, (value*127.0).round().to_u8()) }
+        PEDAL => { let _ = say(mut p, 0xb0 + channel, 64, if value >= 0.5 { 127 } else { 0 }) }
+        _ => p.to_mod = value
+    }
+}
+
+// One row of the edge: sample, kind, six numbers. What is no possible value is not heard.
+priv fn hear(mut p: Player, m: [f64]) {
+    let kind = m[1]
+    if kind == 0.0 || kind == 1.0 || kind == 2.0 {
+        let channel = whole(m[2], 15.0) ?? return
+        let key = whole(m[3], 127.0) ?? return
+        if kind == 0.0 { key_down(mut p, channel, key, m[4], m[5], m[6]) }
+        if kind == 1.0 { key_up(mut p, channel, key, m[5]) }
+        if kind == 2.0 && m[4] >= 0.0 && m[4] <= 1.0 { let _ = say(mut p, 0xa0 + channel, key, (m[4]*127.0).round().to_u8()) }
+    }
+    if kind == 3.0 { single(mut p, m[2], m[3], m[4]) }
+    if kind == 4.0 && m[2] >= 0.0 && m[2] < 256.0 { control(mut p, m[2].to_u64(), m[3], m[4] != 0.0) }
+    if kind == 5.0 {
+        let said = if m[2] >= 0.0 && m[2] < 128.0 { m[2].to_u64() } else { 0 }
+        p.song.plays = (said & 1) != 0
+        if (said & 8) != 0 && m[4] >= 1.0 && m[4] <= 2000.0 { p.song.tempo = .Some(m[4]) }
+    }
+    drain(mut p)
+    aim(mut p)
+}
+
+// Every key of the window comes up, and only those.
+priv fn hands_up(mut p: Player) {
+    for i in 0..MOST {
+        if p.slots[i].waits && p.later[i].hand { p.slots[i].waits = false }
+        if p.slots[i].state == HELD && p.slots[i].hand { ended(mut p, p.slots[i].name, true, false) }
+    }
+}
+
+// The keys of the window, as WindowReply.play and .stop write them: 1, the key, and how hard as the
+// bits of a number, 0 when it comes up. They are presses of their own: no channel of a host bends
+// or holds them, and a host's note of the same key ends by itself.
+priv fn hand(mut p: Player, kind: u64, key: u64, bits: u64) {
+    if kind != 1 || key > 127 { return }
+    let hard = std.f64.from_bits(bits)
+    if !(hard > 0.0) { ended(mut p, key, true, false); return }
+    for i in 0..MOST {
+        if (p.slots[i].state == HELD && p.slots[i].hand && p.slots[i].name == key) || (p.slots[i].waits && p.later[i].hand && p.later[i].name == key) { return }
+    }
+    begin(mut p, key, -1.0, 0, key.to_u8(), key.to_f64(), hard.min(1.0), true)
+}
+
+priv fn toward(now: f64, goal: f64, step: f64, least: f64) -> f64 {
+    let far = goal - now
+    if far.abs() <= least { goal } else { now + far*step }
+}
+
+// One voice moves on by one sample. .None if it is free. Nothing is copied here: this runs for every voice and sample.
+priv fn next(mut p: Player, i: u64, quick: f64) -> Option<Note> {
+    if p.slots[i].state == FREE { return .None }
+    if p.slots[i].state == TAKEN {
+        p.slots[i].fade -= 1.0/(FADE*p.rate)
+        if p.slots[i].fade <= 0.0 {
+            if !p.slots[i].waits { p.slots[i] = Slot {}; return .None }
+            p.slots[i] = p.later[i]
+            aim(mut p)
+        }
+    }
+    let begun = p.slots[i].fresh
+    let let_go = p.slots[i].lifted
+    if begun {
+        p.slots[i].key = p.slots[i].to_key
+        p.slots[i].press = p.slots[i].to_press
+        p.slots[i].slide = p.slots[i].to_slide
+        p.slots[i].hz = 440.0*((p.slots[i].key - 69.0)/12.0).exp2()
+        p.slots[i].fresh = false
+    }
+    if let_go { p.slots[i].lifted = false }
+    if p.slots[i].key != p.slots[i].to_key {
+        p.slots[i].key = toward(p.slots[i].key, p.slots[i].to_key, quick, 0.00001)
+        p.slots[i].hz = 440.0*((p.slots[i].key - 69.0)/12.0).exp2()
+    }
+    if p.slots[i].press != p.slots[i].to_press { p.slots[i].press = toward(p.slots[i].press, p.slots[i].to_press, quick, 0.00001) }
+    if p.slots[i].slide != p.slots[i].to_slide { p.slots[i].slide = toward(p.slots[i].slide, p.slots[i].to_slide, quick, 0.00001) }
+    .Some(Note { begun, let_go, down: p.slots[i].state == HELD, key: p.slots[i].key, hz: p.slots[i].hz, hard: p.slots[i].hard,
+        press: p.slots[i].press, slide: p.slots[i].slide, wheel: p.mod })
+}
+
+// What the voice gave: the fade of a taken one, the host's volume and place, and whether it is silent for good.
+priv fn took(mut p: Player, i: u64, out: orng.vst3.Stereo) -> orng.vst3.Stereo {
+    let left = if out.left.is_finite() { out.left } else { 0.0 }
+    let right = if out.right.is_finite() { out.right } else { 0.0 }
+    let big = left.abs().max(right.abs())
+    p.slots[i].level = big.max(p.slots[i].level*0.9995)
+    let gain = p.slots[i].loud
+    let side = p.slots[i].side
+    if p.slots[i].state == TAKEN {
+        let t = p.slots[i].fade.max(0.0)
+        gain *= t*t*(3.0 - 2.0*t)
+    } else if p.slots[i].state == LET_GO {
+        p.slots[i].quiet = if big < QUIET { p.slots[i].quiet + 1 } else { 0 }
+        if p.slots[i].quiet.to_f64() > 0.010*p.rate { p.slots[i] = Slot {} }
+    }
+    if side == 0.5 { return orng.vst3.Stereo { left: gain*left, right: gain*right } }
+    orng.vst3.Stereo { left: gain*left*(2.0 - 2.0*side).min(1.0), right: gain*right*(2.0*side).min(1.0) }
+}
+
+/// orng_inst_open. `own` is your memory: the voices, the echo. 0 if there is no room.
+pub fn open<T: std.Portable + std.Storable>(knobs: [orng.vst3.Control], set: Set, rate: f64, move own: T) -> u64 {
+    if knobs.len() > 32 || set.voices == 0 || set.voices > MOST || set.wheel > 96 || set.finger > 96 { return 0 }
+    if set.mpe is .Some(j) { if j >= knobs.len() || !knobs[j].switched { return 0 } }
+    let p = Player { own: 0, rate, set, rig: orng.midi.rig(), knobs: knobs.len() }
+    for j in 0..knobs.len() {
+        let c = knobs[j]
+        p.kind[j] = if c.switched { 3 } else if c.low == 0.0 && c.high == 0.0 { 0 } else if c.even { 2 } else { 1 }
+        p.low[j] = c.low
+        p.high[j] = c.high
+        p.goal[j] = real(p, j, c.initial)
+        p.now[j] = p.goal[j]
+        if c.bypass { p.bypass = j }
+    }
+    arrange(mut p)
+    p.own = orng.vst3.hold<T>(move own)
+    if p.own == 0 { return 0 }
+    let theirs = p.own
+    let memory = orng.vst3.hold<Player>(move p)
+    if memory == 0 { orng.vst3.let_go<T>(theirs) }
+    memory
+}
+
+/// orng_inst_close.
+pub fn close<T: std.Storable>(memory: u64) -> i32 {
+    let p = std.hot.try_box_take<Player>(memory) ?? return 0
+    orng.vst3.let_go<T>(p.own)
+    let _ = std.hot.try_box_put<Player>(memory, move p)
+    orng.vst3.let_go<Player>(memory)
+    1
+}
+
+/// orng_inst_reset: the host switched the plug-in off. Every note ends, the
+/// wheels are at rest. `clear` empties what is yours, such as an echo.
+pub fn reset<T: std.Storable>(memory: u64, clear: |mut T|) -> i32 {
+    let p = std.hot.try_box_take<Player>(memory) ?? return 0
+    p.rig = orng.midi.rig()
+    p.raw = [0.5; 16]
+    p.slots = [Slot {}; 32]
+    p.presses = [Press {}; 64]
+    p.spilt = false
+    p.to_mod = 0.0
+    p.mod = 0.0
+    p.waiting = 0
+    p.peak = 0.0
+    arrange(mut p)
+    orng.vst3.change<T>(p.own, clear)
+    if std.hot.try_box_put<Player>(memory, move p) is .Some(_) { 0 } else { 1 }
+}
+
+/// orng_inst_actions: keys played in the window, the rows that WindowReply.play
+/// and .stop write. A pad of orng.window with `notes` sends them by itself.
+pub fn actions(memory: u64, rows: [u64]) -> i32 {
+    let p = std.hot.try_box_take<Player>(memory) ?? return 0
+    for i in 0..rows.len()/8 {
+        // 9: the window closed, or the edge lost rows. More than the edge itself keeps cannot come, and if
+        // it does it is the same: what waited is void, and every key of the window comes up first.
+        if rows[8*i] == 9 || p.waiting == WAITING { p.waiting = 0; p.spilt = true }
+        if rows[8*i] == 9 { continue }
+        for j in 0..3u64 { p.hands[3*p.waiting + j] = rows[8*i + j] }
+        p.waiting += 1
+    }
+    if std.hot.try_box_put<Player>(memory, move p) is .Some(_) { 0 } else { 1 }
+}
+
+/// orng_meters: what the window may show, as its `live`. The loudest sample
+/// of late, from 0 to 1 and above. The tempo, 0 if no host said one. Then one
+/// number for each voice: the key it sounds at with its bend, 0 if it is
+/// silent. Returns how many that are, so your own readings go from there on.
+pub fn meters(memory: u64, mut out: [f64]) -> i32 {
+    let p = std.hot.try_box_take<Player>(memory) ?? return 0
+    let n = 2 + p.set.voices
+    if out.len() >= n {
+        out[0] = p.peak
+        out[1] = p.song.tempo ?? 0.0
+        for i in 0..p.set.voices { out[2 + i] = if p.slots[i].state == HELD || p.slots[i].state == LET_GO { p.slots[i].key } else { 0.0 } }
+    }
+    let fits = out.len() >= n
+    let _ = std.hot.try_box_put<Player>(memory, move p)
+    if fits { n.to_i32() } else { 0 }
+}
+
+/// orng_inst_process: one block. `voice` gives one sample of voice `i`: keep
+/// what it remembers in your memory under that number. `mix` gets the sum of
+/// all voices and gives what goes out. The numbers are your knobs in their own
+/// units, in the order of your list, moving without steps; a switch is 0 or 1.
+pub fn process<T: std.Storable>(memory: u64, mut io: [f64], messages: [f64],
+        voice: |mut T, u64, Note, [f64]| -> orng.vst3.Stereo,
+        mix: |mut T, orng.vst3.Stereo, [f64], Song| -> orng.vst3.Stereo) -> i32 {
+    let p = std.hot.try_box_take<Player>(memory) ?? return 0
+    let done = 0i32
+    let taken = std.hot.try_box_take<T>(p.own)
+    if taken is .Some(own) {
+        if p.spilt { hands_up(mut p) }
+        for i in 0..p.waiting { hand(mut p, p.hands[3*i], p.hands[3*i + 1], p.hands[3*i + 2]) }
+        if p.waiting != 0 || p.spilt { drain(mut p); aim(mut p) }
+        p.waiting = 0
+        p.spilt = false
+        let frames = io.len()/2
+        let rows = messages.len()/8
+        let at = 0u64
+        let quick = (250.0/p.rate).min(1.0)  // bend and pressure are there after about 15 ms
+        let slow = (100.0/p.rate).min(1.0)   // knobs after about 40 ms
+        let fall = 1.0 - (3.0/p.rate).min(1.0)
+        for f in 0..frames {
+            while at < rows && messages[8*at] <= f.to_f64() { hear(mut p, messages[8*at..8*at + 8]); at += 1 }
+            for j in 0..p.knobs { if p.now[j] != p.goal[j] { p.now[j] = toward(p.now[j], p.goal[j], slow, 0.000001*(p.high[j] - p.low[j]).abs().max(1.0)) } }
+            p.mod = toward(p.mod, p.to_mod, quick, 0.00001)
+            let sum = orng.vst3.Stereo { left: 0.0, right: 0.0 }
+            for i in 0..p.set.voices {
+                if next(mut p, i, quick) is .Some(note) {
+                    let out = took(mut p, i, voice(mut own, i, note, p.now[..p.knobs]))
+                    sum.left += out.left
+                    sum.right += out.right
+                }
+            }
+            let out = mix(mut own, sum, p.now[..p.knobs], p.song)
+            if p.bypass < 32 { p.open = toward(p.open, 1.0 - p.goal[p.bypass], slow, 0.000001) }
+            let left = if out.left.is_finite() { p.open*out.left } else { 0.0 }
+            let right = if out.right.is_finite() { p.open*out.right } else { 0.0 }
+            p.peak = left.abs().max(right.abs()).max(p.peak*fall)
+            io[2*f] = left
+            io[2*f + 1] = right
+        }
+        while at < rows { hear(mut p, messages[8*at..8*at + 8]); at += 1 }
+        let _ = std.hot.try_box_put<T>(p.own, move own)
+        done = 1
+    }
+    let _ = std.hot.try_box_put<Player>(memory, move p)
+    done
+}

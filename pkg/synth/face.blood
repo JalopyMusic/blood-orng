@@ -1,0 +1,195 @@
+namespace orng.synth
+
+// A synth that is played with keys, on the instrument that hears everything
+// (pkg/vst3/edge/instrument.blood). This part keeps the voices: which keys are
+// down, the pedal, the wheel, each finger's own bend and pressure, the song's
+// tempo, knobs that move without steps. The plug-in writes the sound of one
+// voice and what happens to the mix. examples/ has a whole one.
+
+/// One note, as your voice function hears it at one sample.
+@derive(Copy)
+pub struct Note {
+    pub begun: bool   // this is its first sample: start your envelopes
+    pub let_go: bool  // at this sample the key came up, or the pedal let it go
+    pub down: bool    // held by a finger or by the pedal
+    pub key: f64      // where it sounds, in keys: 69.0 is 440 Hz. Tuning, the wheel and the finger's own bend are in it
+    pub hz: f64       // the same as a frequency
+    pub hard: f64     // how hard the key was hit, above 0 up to 1
+    pub press: f64    // how hard it is pressed now, 0 to 1
+    pub slide: f64    // the finger's third way, often brightness: 0 to 1, 0.5 at rest
+    pub wheel: f64    // the modulation wheel, 0 to 1
+}
+
+/// What the host says about the song. `tempo` is .None until a host has named
+/// one, and keeps the last one when the host stops. Choose yourself what an
+/// echo does without it: `song.tempo ?? 120.0`.
+@derive(Copy)
+pub struct Song {
+    pub tempo: Option<f64> = .None  // quarter notes in a minute
+    pub plays: bool = false
+}
+
+/// How the part is set. `voices` at most 32. `wheel` and `finger` are how many
+/// keys the wheel and a single finger bend at their ends. `mpe` is the place of
+/// a switch among your knobs: on, channel 1 leads and each other channel is one
+/// finger (MPE, lower zone). Without it every channel is a keyboard of its own.
+/// A host that sends the tuning of single notes itself needs no switch.
+@derive(Copy)
+pub struct Set {
+    pub voices: u64 = 8
+    pub wheel: u8 = 2
+    pub finger: u8 = 48
+    pub mpe: Option<u64> = .None
+}
+
+/// Give this as orng_inst_wants: the part hears the song.
+pub const WANTS: u32 = 2
+
+// After your knobs the host gets 80 controls that it neither shows nor saves:
+// bend, pressure, slide, pedal and wheel of each of the 16 channels.
+const BEND: u64 = 0
+const PRESSURE: u64 = 1
+const SLIDE: u64 = 2
+const PEDAL: u64 = 3
+const WHEEL: u64 = 4
+const UNSEEN: u64 = 80
+const WORDS: [str; 5] = ["Bend", "Pressure", "Slide", "Pedal", "Wheel"]
+const CHANNEL: str = ", channel "
+const FIRST_ID: u64 = 0x53590000 // "SY", far from the numbers a plug-in gives its knobs
+
+priv fn put(mut to: [u8], at: u64, value: u64, n: u64) { for i in 0..n { to[at + i] = ((value >> (8*i)) & 255).to_u8() } }
+// Letters into a name of the host, two bytes each. Gives the place after them.
+priv fn letters(mut to: [u8], at: u64, text: str) -> u64 {
+    for i in 0..text.len() { to[at + 2*i] = std.text.byte(text, i) }
+    at + 2*text.len()
+}
+priv fn rest_of(kind: u64) -> f64 { if kind == BEND || kind == SLIDE { 0.5 } else { 0.0 } }
+
+// The kit's list of controls wants one bypass of the host. An instrument needs
+// none, a music program switches it off by itself. So a list without one gets
+// one here that no host sees: its place in the list is given to the first
+// unseen control, and a song saves it as off.
+const SPARE: u32 = 0x5358ffff
+priv fn with_spare(knobs: [orng.vst3.Control]) -> Vec<orng.vst3.Control> {
+    let all: Vec<orng.vst3.Control> = []
+    let found = false
+    for k in knobs { if k.bypass { found = true }; all.push(k.clone()) }
+    if !found { all.push(orng.vst3.toggle(SPARE, "Bypass", true)) }
+    all
+}
+
+/// orng_inst_params: your knobs, then the unseen ones. Up to 31 knobs and switches.
+pub fn params(knobs: [orng.vst3.Control], mut out: [u8]) -> i32 {
+    let n = knobs.len()
+    let all = with_spare(knobs)
+    let m = all.len()
+    if out.len() < 792*(n + UNSEEN) || orng.vst3.parameters(all[..], mut out[..792*m]) != m.to_i32() { return 0 }
+    for j in 0..UNSEEN {
+        let at = 792*(n + j)
+        for i in 0..792u64 { out[at + i] = 0 }
+        put(mut out, at, FIRST_ID + j, 4)
+        let kind = j/16
+        // "Bend, channel 1" to "Wheel, channel 16": a music program may list them all the same, and
+        // then a person has to see which is which. The short name is "Bend 1".
+        let channel = j%16 + 1
+        let long = letters(mut out, letters(mut out, at + 4, WORDS[kind]), CHANNEL)
+        let short = letters(mut out, letters(mut out, at + 260, WORDS[kind]), " ")
+        for from in [long, short] {
+            if channel >= 10 { out[from] = 49; out[from + 2] = (38 + channel).to_u8() } else { out[from] = (48 + channel).to_u8() }
+        }
+        put(mut out, at + 776, rest_of(kind).to_bits(), 8)
+        put(mut out, at + 788, 16, 4)
+    }
+    (n + UNSEEN).to_i32()
+}
+
+/// orng_inst_midi: which control a MIDI controller moves, by Steinberg's numbers.
+pub fn midi(knobs: [orng.vst3.Control], channel: i32, number: i32) -> i32 {
+    if channel < 0 || channel > 15 { return -1 }
+    let kind = match number { 129 => BEND, 128 => PRESSURE, 74 => SLIDE, 64 => PEDAL, 1 => WHEEL, _ => return -1 }
+    (knobs.len() + 16*kind).to_i32() + channel
+}
+
+priv const SHOWN: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+priv fn ask(knobs: [orng.vst3.Control], control: i32, what: i32, mut chars: [u16], mut value: [f64]) -> bool {
+    control >= 0 && control.to_u64() < knobs.len() && orng.vst3.text(knobs, SHOWN, mut chars, mut value, 4*control + what) == 1
+}
+
+/// orng_inst_text: a knob's value as a person reads it. A switch says On or Off.
+pub fn text(knobs: [orng.vst3.Control], control: i32, value: f64, mut out: [u8]) -> i32 {
+    if control < 0 || !(value >= 0.0 && value <= 1.0) { return 0 }
+    let j = control.to_u64()
+    if j < knobs.len() && knobs[j].switched {
+        if out.len() < 3 { return 0 }
+        if value > 0.5 { out[0] = 79; out[1] = 110; return 2 } // On
+        out[0] = 79; out[1] = 102; out[2] = 102                // Off
+        return 3
+    }
+    let chars = [0u16; 32]
+    let v = [value]
+    if j >= knobs.len() {
+        if orng.vst3.parameter_text(SHOWN, mut chars, mut v, 0) != 1 { return 0 }
+    } else if !ask(knobs, control, 0, mut chars, mut v) { return 0 }
+    let n = 0u64
+    while n < 32 && chars[n] != 0 { n += 1 }
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = chars[i].to_u8() }
+    n.to_i32()
+}
+
+/// orng_inst_parse: what a person typed, as a knob's place from 0 to 1.
+pub fn parse(knobs: [orng.vst3.Control], control: i32, text: [u8], mut value: [f64]) -> i32 {
+    if control < 0 || value.len() != 1 || text.len() > 30 { return 0 }
+    let j = control.to_u64()
+    if j < knobs.len() && knobs[j].switched {
+        if text == b"On" || text == b"on" || text == b"1" { value[0] = 1.0; return 1 }
+        if text == b"Off" || text == b"off" || text == b"0" { value[0] = 0.0; return 1 }
+        return 0
+    }
+    let chars = [0u16; 32]
+    for i in 0..text.len() { chars[i] = text[i].to_u16() }
+    if j >= knobs.len() { return orng.vst3.parameter_text(SHOWN, mut chars, mut value, 1) }
+    if ask(knobs, control, 1, mut chars, mut value) { 1 } else { 0 }
+}
+
+/// orng_inst_plain: a place from 0 to 1 as the knob's own number.
+pub fn plain(knobs: [orng.vst3.Control], control: i32, value: f64) -> f64 {
+    let chars = [0u16; 32]
+    let v = [value]
+    if ask(knobs, control, 2, mut chars, mut v) { v[0] } else { 100.0*value }
+}
+
+/// orng_inst_norm: the knob's own number as a place from 0 to 1.
+pub fn norm(knobs: [orng.vst3.Control], control: i32, value: f64) -> f64 {
+    let chars = [0u16; 32]
+    let v = [value]
+    if ask(knobs, control, 3, mut chars, mut v) { v[0] } else { value/100.0 }
+}
+
+/// orng_inst_save: the knobs, in the form every plug-in of the kit saves. What
+/// a player holds, such as the wheel, is not in a song.
+pub fn save(class: [u8; 16], knobs: [orng.vst3.Control], values: [f64], mut data: [u8]) -> i32 {
+    let n = knobs.len()
+    let all = with_spare(knobs)
+    let m = all.len()
+    let size = 28 + 12*m
+    if m > 32 || values.len() != n + UNSEEN || data.len() < size { return 0 }
+    let kept = [0.0f64; 32]
+    for j in 0..n { kept[j] = values[j] }
+    if orng.vst3.bank_packet(class, all[..], mut kept[..m], mut data[..size], 1) == 0 { return 0 }
+    size.to_i32()
+}
+
+/// orng_inst_load: 1 if the song is one of ours and whole. Else nothing changes.
+pub fn load(class: [u8; 16], knobs: [orng.vst3.Control], mut values: [f64], data: [u8]) -> i32 {
+    let n = knobs.len()
+    let all = with_spare(knobs)
+    let m = all.len()
+    if m > 32 || values.len() != n + UNSEEN || data.len() != 28 + 12*m { return 0 }
+    let kept = [0.0f64; 32]
+    let copy = [0u8; 412]
+    for i in 0..data.len() { copy[i] = data[i] }
+    if orng.vst3.bank_packet(class, all[..], mut kept[..m], mut copy[..data.len()], 0) == 0 { return 0 }
+    for j in 0..n { values[j] = kept[j] }
+    1
+}

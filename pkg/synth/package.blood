@@ -1,0 +1,6 @@
+Package {
+    name: "orng.synth"
+    version: "0.4.3"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.midi" }]
+}

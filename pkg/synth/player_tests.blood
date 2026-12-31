@@ -1,0 +1,696 @@
+namespace orng.synth
+
+// A plug-in for the tests: a sine for each voice on the left, and on the right
+// what the first knob asks for, so that a test reads what a voice was told.
+priv const KN: [orng.vst3.Control; 5] = [
+    orng.vst3.control(1, "What", 0.0),
+    orng.vst3.knob(2, "Gain", -24.0, 6.0, 0.0, "dB", 1),
+    orng.vst3.knob_log(3, "Time", 1.0, 1000.0, 10.0, "ms", 0),
+    orng.vst3.toggle(4, "MPE", false),
+    orng.vst3.toggle(5, "Bypass", true),
+]
+priv const RATE: f64 = 48000.0
+priv const KEY: f64 = 1.0
+priv const PRESSED: f64 = 2.0
+priv const SLID: f64 = 3.0
+priv const WHEELED: f64 = 4.0
+priv const HIT: f64 = 5.0
+priv const TEMPO: f64 = 6.0
+priv const GAIN: f64 = 7.0
+
+struct Probe { phase: [f64; 32] = [0.0; 32], level: [f64; 32] = [0.0; 32], to: [f64; 32] = [0.0; 32], begun: u64 = 0, cleared: u64 = 0 }
+
+priv fn tone(mut s: Probe, i: u64, n: Note, k: [f64]) -> orng.vst3.Stereo {
+    if n.begun { s.to[i] = 1.0; s.phase[i] = 0.0; s.begun += 1 }
+    if n.let_go { s.to[i] = 0.0 }
+    s.level[i] += (s.to[i] - s.level[i])*0.01
+    if s.to[i] == 0.0 && s.level[i] < 0.000001 { s.level[i] = 0.0 }
+    s.phase[i] += n.hz/RATE
+    if s.phase[i] >= 1.0 { s.phase[i] -= 1.0 }
+    let left = 0.5*s.level[i]*std.f64.sin(2.0*std.f64.PI*s.phase[i])
+    let what = (k[0]/100.0*8.0).round()
+    let right = if s.level[i] == 0.0 { 0.0 } else if what == KEY { n.key } else if what == PRESSED { n.press } else if what == SLID { n.slide } else if what == WHEELED { n.wheel } else if what == HIT { n.hard } else { left }
+    orng.vst3.Stereo { left, right }
+}
+priv fn out(mut _s: Probe, sum: orng.vst3.Stereo, k: [f64], song: Song) -> orng.vst3.Stereo {
+    let what = (k[0]/100.0*8.0).round()
+    if what == TEMPO { return orng.vst3.Stereo { left: sum.left, right: song.tempo ?? -1.0 } }
+    if what == GAIN { return orng.vst3.Stereo { left: sum.left, right: k[1] } }
+    sum
+}
+
+priv fn made(voices: u64) -> u64 { open<Probe>(KN, Set { voices, mpe: .Some(3) }, RATE, Probe {}) }
+priv fn on(at: f64, channel: f64, key: f64, hard: f64, id: f64, cents: f64) -> [f64; 8] { [at, 0.0, channel, key, hard, id, cents, 0.0] }
+priv fn off(at: f64, channel: f64, key: f64, id: f64) -> [f64; 8] { [at, 1.0, channel, key, 0.5, id, 0.0, 0.0] }
+priv fn knob(at: f64, place: f64, value: f64) -> [f64; 8] { [at, 4.0, place, value, 1.0, 0.0, 0.0, 0.0] }
+priv fn unseen(at: f64, kind: u64, channel: u64, value: f64) -> [f64; 8] { [at, 4.0, (5 + 16*kind + channel).to_f64(), value, 0.0, 0.0, 0.0, 0.0] }
+priv fn what(w: f64) -> [f64; 8] { knob(0.0, 0.0, w/8.0) }
+
+// Plays the rows into a block of `frames` and gives it back, left and right in turn.
+priv fn block(memory: u64, frames: u64, rows: [[f64; 8]]) -> Vec<f64> {
+    let sound = [0.0f64; 96000]
+    let m = [0.0f64; 128]
+    for r in 0..rows.len() { for x in 0..8u64 { m[8*r + x] = rows[r][x] } }
+    assert process<Probe>(memory, mut sound[..2*frames], m[..8*rows.len()], tone, out) == 1
+    let io: Vec<f64> = Vec.new()
+    for i in 0..2*frames { io.push(sound[i]) }
+    io
+}
+priv fn right(io: Vec<f64>) -> f64 { io[io.len() - 1] }
+priv fn loudest(io: Vec<f64>, from: u64) -> f64 {
+    let most = 0.0
+    for i in from..io.len()/2 { most = most.max(io[2*i].abs()) }
+    most
+}
+priv fn roughest(io: Vec<f64>) -> f64 {
+    let most = 0.0
+    for i in 1..io.len()/2 { most = most.max((io[2*i] - io[2*i - 2]).abs()) }
+    most
+}
+
+test "a key sounds from its own sample, at its pitch, and is gone after it is let go" {
+    let m = made(4)
+    let a = block(m, 4800, [what(KEY), on(100.0, 0.0, 69.0, 0.8, -1.0, 0.0)])
+    for i in 0..100u64 { assert a[2*i] == 0.0 }
+    assert a[2*101] != 0.0
+    assert right(a) == 69.0
+    // 440 Hz: ten whole waves in 1091 samples, so the sine is near zero there and was not before.
+    let b = block(m, 4800, [off(0.0, 0.0, 69.0, -1.0)])
+    let c = block(m, 4800, [])
+    assert loudest(b, 0) > 0.1
+    assert loudest(c, 0) == 0.0
+    assert close<Probe>(m) == 1
+}
+
+test "the pitch is 440 Hz at key 69 and an octave above at key 81" {
+    let m = made(4)
+    let a = block(m, 48000, [on(0.0, 0.0, 69.0, 1.0, -1.0, 0.0)])
+    let rises = 0u64
+    for i in 1..48000u64 { if a[2*i - 2] < 0.0 && a[2*i] >= 0.0 { rises += 1 } }
+    assert rises >= 439 && rises <= 441
+    let n = made(4)
+    let b = block(n, 48000, [on(0.0, 0.0, 81.0, 1.0, -1.0, 0.0)])
+    rises = 0
+    for i in 1..48000u64 { if b[2*i - 2] < 0.0 && b[2*i] >= 0.0 { rises += 1 } }
+    assert rises >= 879 && rises <= 881
+    let _ = close<Probe>(m)
+    let _ = close<Probe>(n)
+}
+
+test "the tuning a note begins with, and the tuning a host gives it while it sounds" {
+    let m = made(4)
+    let a = block(m, 4800, [what(KEY), on(0.0, 0.0, 60.0, 0.8, 7.0, 50.0)])
+    assert (right(a) - 60.5).abs() < 0.0001
+    // Steinberg's tuning: 0.5 is none, the whole way is 120 keys up.
+    let b = block(m, 4800, [[0.0, 3.0, 7.0, 2.0, 0.5 + 1.0/240.0, 0.0, 0.0, 0.0]])
+    assert (right(b) - 61.5).abs() < 0.0001
+    let c = block(m, 4800, [[0.0, 3.0, 8.0, 2.0, 1.0, 0.0, 0.0, 0.0]])
+    assert (right(c) - 61.5).abs() < 0.0001
+    let _ = close<Probe>(m)
+}
+
+test "the wheel bends two keys, without a step" {
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 60.0, 0.8, -1.0, 0.0)])
+    let a = block(m, 4800, [unseen(0.0, BEND, 0, 1.0)])
+    assert (right(a) - 62.0).abs() < 0.001
+    assert a[3] > 60.0 && a[3] < 60.05
+    let b = block(m, 4800, [unseen(0.0, BEND, 0, 0.0)])
+    assert (right(b) - 58.0).abs() < 0.001
+    // Another channel's wheel is not this note's.
+    let c = block(m, 4800, [unseen(0.0, BEND, 0, 0.5), unseen(0.0, BEND, 3, 1.0)])
+    assert (right(c) - 60.0).abs() < 0.001
+    let _ = close<Probe>(m)
+}
+
+test "a note that was let go still follows the wheel" {
+    let m = made(4)
+    let _ = block(m, 480, [what(KEY), on(0.0, 0.0, 60.0, 0.8, -1.0, 0.0)])
+    let a = block(m, 240, [off(0.0, 0.0, 60.0, -1.0), unseen(1.0, BEND, 0, 1.0)])
+    assert right(a) > 61.0
+    let _ = close<Probe>(m)
+}
+
+test "with MPE each finger bends its own note 48 keys and channel 1 bends all" {
+    let m = made(4)
+    let _ = block(m, 48, [what(KEY), knob(0.0, 3.0, 1.0)])
+    let a = block(m, 4800, [on(0.0, 1.0, 60.0, 0.8, -1.0, 0.0), unseen(0.0, BEND, 1, 0.75)])
+    assert (right(a) - 84.0).abs() < 0.01
+    let b = block(m, 4800, [unseen(0.0, BEND, 2, 1.0)])
+    assert (right(b) - 84.0).abs() < 0.01
+    let c = block(m, 4800, [unseen(0.0, BEND, 0, 1.0)])
+    assert (right(c) - 86.0).abs() < 0.01
+    // Switched off again the notes end, and a wheel is two keys once more.
+    let d = block(m, 4800, [knob(0.0, 3.0, 0.0), unseen(0.0, BEND, 0, 0.5), unseen(0.0, BEND, 1, 0.5)])
+    assert right(d) == 0.0
+    let e = block(m, 4800, [on(0.0, 1.0, 60.0, 0.8, -1.0, 0.0), unseen(0.0, BEND, 1, 1.0)])
+    assert (right(e) - 62.0).abs() < 0.001
+    let _ = close<Probe>(m)
+}
+
+test "pressure of the channel and of one key, the slide and the wheel reach the voice" {
+    let m = made(4)
+    let _ = block(m, 48, [what(PRESSED), on(0.0, 0.0, 60.0, 0.8, -1.0, 0.0)])
+    let a = block(m, 4800, [unseen(0.0, PRESSURE, 0, 1.0)])
+    assert (right(a) - 1.0).abs() < 0.001
+    let b = block(m, 4800, [unseen(0.0, PRESSURE, 0, 0.0), [0.0, 2.0, 0.0, 60.0, 0.5, -1.0, 0.0, 0.0]])
+    assert (right(b) - 0.5).abs() < 0.01
+    let c = block(m, 4800, [what(SLID)])
+    assert (right(c) - 0.5).abs() < 0.001
+    let d = block(m, 4800, [unseen(0.0, SLIDE, 0, 1.0)])
+    assert (right(d) - 1.0).abs() < 0.001
+    let e = block(m, 4800, [what(WHEELED), unseen(0.0, WHEEL, 0, 0.25)])
+    assert (right(e) - 0.25).abs() < 0.001
+    let f = block(m, 48, [what(HIT)])
+    assert right(f) == 0.8
+    let _ = close<Probe>(m)
+}
+
+test "the pedal holds a key that came up, until it comes up itself" {
+    let m = made(4)
+    let _ = block(m, 480, [on(0.0, 0.0, 60.0, 0.8, -1.0, 0.0), unseen(0.0, PEDAL, 0, 1.0)])
+    let a = block(m, 9600, [off(0.0, 0.0, 60.0, -1.0)])
+    assert loudest(a, 9000) > 0.3
+    let _ = block(m, 9600, [unseen(0.0, PEDAL, 0, 0.0)])
+    let c = block(m, 480, [])
+    assert loudest(c, 0) == 0.0
+    let _ = close<Probe>(m)
+}
+
+test "more notes than voices: the newest sound, nothing clicks, and all let go is silence" {
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 40.0, 1.0, -1.0, 0.0), on(1.0, 0.0, 41.0, 1.0, -1.0, 0.0), on(2.0, 0.0, 42.0, 1.0, -1.0, 0.0), on(3.0, 0.0, 43.0, 1.0, -1.0, 0.0)])
+    let quiet = block(m, 4800, [what(0.0)])
+    // The fifth takes the oldest voice, which fades first: no step, only what seven low sines make anyway.
+    let a = block(m, 4800, [on(100.0, 0.0, 44.0, 1.0, -1.0, 0.0), on(101.0, 0.0, 45.0, 1.0, -1.0, 0.0), on(102.0, 0.0, 46.0, 1.0, -1.0, 0.0)])
+    assert roughest(quiet) > 0.01 && roughest(a) < 0.06
+    let b = block(m, 4800, [off(0.0, 0.0, 40.0, -1.0), off(0.0, 0.0, 41.0, -1.0), off(0.0, 0.0, 42.0, -1.0), off(0.0, 0.0, 43.0, -1.0),
+        off(0.0, 0.0, 44.0, -1.0), off(0.0, 0.0, 45.0, -1.0), off(0.0, 0.0, 46.0, -1.0)])
+    assert loudest(b, 0) > 0.1
+    let c = block(m, 4800, [])
+    assert loudest(c, 0) == 0.0
+    let _ = close<Probe>(m)
+}
+
+// The right side adds up the keys of all voices that sound, so it says which one was taken.
+test "all voices busy: the oldest is taken, and before it the quietest one that was let go" {
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 40.0, 1.0, -1.0, 0.0), on(1.0, 0.0, 41.0, 1.0, -1.0, 0.0), on(2.0, 0.0, 42.0, 1.0, -1.0, 0.0), on(3.0, 0.0, 43.0, 1.0, -1.0, 0.0)])
+    let fifth = block(m, 4800, [on(0.0, 0.0, 44.0, 1.0, -1.0, 0.0)])
+    assert (right(fifth) - (41.0 + 42.0 + 43.0 + 44.0)).abs() < 0.01
+    let _ = close<Probe>(m)
+
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 40.0, 1.0, -1.0, 0.0), on(1.0, 0.0, 41.0, 1.0, -1.0, 0.0), on(2.0, 0.0, 42.0, 1.0, -1.0, 0.0), on(3.0, 0.0, 43.0, 1.0, -1.0, 0.0)])
+    let _ = block(m, 480, [off(0.0, 0.0, 41.0, -1.0)])
+    // 42 was let go a moment ago and is still loud, 41 has nearly gone: 41 gives its voice.
+    let next = block(m, 480, [off(0.0, 0.0, 42.0, -1.0), on(48.0, 0.0, 44.0, 1.0, -1.0, 0.0)])
+    assert (right(next) - (40.0 + 42.0 + 43.0 + 44.0)).abs() < 0.01
+    let _ = close<Probe>(m)
+}
+
+test "the same key twice: the host's name says which one ends" {
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 60.0, 1.0, 11.0, 0.0), on(0.0, 0.0, 60.0, 1.0, 12.0, 30.0)])
+    // The older one ends: what is left sounds 30 cents high.
+    let _ = block(m, 4800, [off(0.0, 0.0, 60.0, 11.0)])
+    let a = block(m, 480, [])
+    assert (right(a) - 60.3).abs() < 0.0001
+    let _ = block(m, 4800, [off(0.0, 0.0, 60.0, 12.0)])
+    let b = block(m, 480, [])
+    assert right(b) == 0.0
+    // Without names the newest ends first.
+    let _ = block(m, 4800, [on(0.0, 0.0, 60.0, 1.0, -1.0, 0.0), on(0.0, 0.0, 60.0, 1.0, -1.0, 30.0)])
+    let _ = block(m, 4800, [off(0.0, 0.0, 60.0, -1.0)])
+    let c = block(m, 480, [])
+    assert right(c) == 60.0
+    let _ = close<Probe>(m)
+}
+
+test "the tempo is not said until a host says it, and stays when the host stops saying it" {
+    let m = made(4)
+    let a = block(m, 48, [what(TEMPO)])
+    assert right(a) == -1.0
+    let b = block(m, 48, [[0.0, 5.0, 9.0, 0.0, 97.5, 0.0, 0.0, 0.0]])
+    assert right(b) == 97.5
+    let c = block(m, 48, [[0.0, 5.0, 0.0, 0.0, 140.0, 0.0, 0.0, 0.0]])
+    assert right(c) == 97.5
+    let d = block(m, 48, [[0.0, 5.0, 8.0, 0.0, std.f64.NAN, 0.0, 0.0, 0.0]])
+    assert right(d) == 97.5
+    let _ = close<Probe>(m)
+}
+
+test "a knob arrives in its own unit and without a step; the first value is there at once" {
+    let m = made(4)
+    let a = block(m, 48, [what(GAIN), knob(0.0, 1.0, 0.5)])
+    assert (a[1] - orng.vst3.real(KN[1], 0.5)).abs() < 0.000001
+    let b = block(m, 4800, [[0.0, 4.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]])
+    assert b[1] > a[1] && b[1] < a[1] + 0.1
+    assert (right(b) - 6.0).abs() < 0.001
+    for j in 0..3u64 {
+        for v in [0.0f64, 0.3, 1.0] {
+            let p = Player { own: 0, rate: RATE, set: Set {}, rig: orng.midi.rig(), knobs: 3 }
+            p.kind[j] = if KN[j].low == 0.0 && KN[j].high == 0.0 { 0 } else if KN[j].even { 2 } else { 1 }
+            p.low[j] = KN[j].low
+            p.high[j] = KN[j].high
+            assert (real(p, j, v) - orng.vst3.real(KN[j], v)).abs() < 0.000000001
+        }
+    }
+    let _ = close<Probe>(m)
+}
+
+test "a list of knobs without a bypass is listed, saved and loaded all the same" {
+    let knobs = [orng.vst3.knob(1, "Tone", 0.0, 100.0, 50.0, "%", 0), orng.vst3.toggle(2, "Wide", false)]
+    let list = [0u8; 64944] // 792 for each of 2 + 80
+    assert params(knobs, mut list) == 82
+    assert list[792*2] == 0 && list[792*2 + 2] == 0x59 && list[792*2 + 3] == 0x53 // the first unseen one follows at once
+    let class = [7u8; 16]
+    let values = [0.0f64; 82]
+    values[0] = 0.25
+    values[1] = 1.0
+    let song = [0u8; 412]
+    let size = save(class, knobs, values, mut song).to_u64()
+    assert size == 28 + 12*3
+    let back = [0.5f64; 82]
+    assert load(class, knobs, mut back, song[..size]) == 1
+    assert back[0] == 0.25 && back[1] == 1.0 && back[2] == 0.5
+    assert load([8u8; 16], knobs, mut back, song[..size]) == 0
+}
+
+test "the host's bypass fades to silence and back" {
+    let m = made(4)
+    let _ = block(m, 4800, [on(0.0, 0.0, 69.0, 1.0, -1.0, 0.0)])
+    let a = block(m, 9600, [[0.0, 4.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0]])
+    assert a[2*40] != 0.0
+    assert loudest(a, 7200) < 0.0001
+    let b = block(m, 9600, [[0.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+    assert loudest(b, 7200) > 0.3
+    let _ = close<Probe>(m)
+}
+
+test "keys from the window play and end" {
+    let m = made(4)
+    let firm = (0.8f64).to_bits()
+    assert actions(m, [1, 60, firm, 0, 0, 0, 0, 0, 1, 64, firm, 0, 0, 0, 0, 0]) == 1
+    let a = block(m, 4800, [])
+    assert loudest(a, 0) > 0.3
+    assert actions(m, [1, 60, 0, 0, 0, 0, 0, 0, 7, 64, 0, 0, 0, 0, 0, 0, 1, 200, firm, 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [])
+    let c = block(m, 480, [what(KEY)])
+    assert right(c) == 64.0
+    assert actions(m, [1, 64, 0, 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [])
+    let e = block(m, 480, [])
+    assert loudest(e, 0) == 0.0
+    let _ = close<Probe>(m)
+}
+
+test "what the window may show: the level, the tempo, the key of each voice" {
+    let m = made(4)
+    let _ = block(m, 4800, [on(0.0, 0.0, 60.0, 1.0, -1.0, 0.0), on(0.0, 0.0, 67.0, 1.0, -1.0, 0.0), [0.0, 5.0, 8.0, 0.0, 120.0, 0.0, 0.0, 0.0]])
+    let seen = [0.0f64; 40]
+    assert meters(m, mut seen) == 6
+    assert seen[0] > 0.3 && seen[1] == 120.0
+    assert seen[2] == 60.0 && seen[3] == 67.0 && seen[4] == 0.0
+    assert meters(m, mut seen[..5]) == 0
+    let _ = close<Probe>(m)
+}
+
+test "switched off by the host: silence at once, and what is the plug-in's own is cleared" {
+    let m = made(4)
+    let _ = block(m, 4800, [on(0.0, 0.0, 60.0, 1.0, -1.0, 0.0), unseen(0.0, BEND, 0, 1.0)])
+    assert reset<Probe>(m, |mut s| { s.cleared += 1 }) == 1
+    let a = block(m, 480, [what(KEY)])
+    assert loudest(a, 0) == 0.0
+    let b = block(m, 480, [on(0.0, 0.0, 60.0, 1.0, -1.0, 0.0)])
+    assert right(b) == 60.0
+    let _ = close<Probe>(m)
+}
+
+test "nonsense from a host is not heard" {
+    let m = made(4)
+    let a = block(m, 480, [on(0.0, 16.0, 60.0, 1.0, -1.0, 0.0), on(0.0, 0.0, 128.0, 1.0, -1.0, 0.0), on(0.0, 0.0, 60.5, 1.0, -1.0, 0.0),
+        on(0.0, 0.0, 60.0, 0.0, -1.0, 0.0), on(0.0, 0.0, 60.0, std.f64.NAN, -1.0, 0.0), knob(0.0, 1.0, 7.0), knob(0.0, 900.0, 0.5), off(0.0, 0.0, 60.0, -1.0)])
+    assert loudest(a, 0) == 0.0
+    let b = block(m, 480, [what(KEY), on(0.0, 0.0, 60.0, 1.0, -1.0, std.f64.NAN)])
+    assert right(b) == 60.0
+    let _ = close<Probe>(m)
+}
+
+// A name of the host, two bytes a letter, is exactly this text and ends there.
+priv fn reads(table: [u8], at: u64, text: str) -> bool {
+    for i in 0..text.len() { if table[at + 2*i] != std.text.byte(text, i) || table[at + 2*i + 1] != 0 { return false } }
+    table[at + 2*text.len()] == 0 && table[at + 2*text.len() + 1] == 0
+}
+test "the host's list: knobs, then eighty unseen ones; text, numbers and a song" {
+    let table = [0u8; 67320]
+    assert params(KN, mut table) == 85
+    assert table[792*5] == 0 && table[792*5 + 2] == 0x59 && table[792*5 + 3] == 0x53
+    assert table[792*5 + 788] == 16
+    // Each unseen one has a whole name of its own: a music program may list all eighty.
+    assert reads(table, 792*5 + 4, "Bend, channel 1") && reads(table, 792*5 + 260, "Bend 1")
+    assert reads(table, 792*20 + 4, "Bend, channel 16") && reads(table, 792*20 + 260, "Bend 16")
+    assert reads(table, 792*30 + 4, "Pressure, channel 10") && reads(table, 792*30 + 260, "Pressure 10")
+    assert reads(table, 792*37 + 4, "Slide, channel 1") && reads(table, 792*53 + 4, "Pedal, channel 1")
+    assert reads(table, 792*84 + 4, "Wheel, channel 16") && reads(table, 792*84 + 260, "Wheel 16")
+    for a in 5..85u64 { for b in a + 1..85u64 {
+        // As a host reads them: letter by letter, up to the end of the name.
+        let same = true
+        let over = false
+        for i in 0..24u64 {
+            if over { continue }
+            let x = table[792*a + 4 + 2*i]
+            if x != table[792*b + 4 + 2*i] { same = false; over = true } else if x == 0 { over = true }
+        }
+        assert !same
+    } }
+    assert midi(KN, 0, 129) == 5 && midi(KN, 15, 129) == 20 && midi(KN, 2, 128) == 23 && midi(KN, 0, 74) == 37
+    assert midi(KN, 0, 64) == 53 && midi(KN, 0, 1) == 69 && midi(KN, 0, 7) == -1 && midi(KN, 16, 1) == -1
+    let word = [0u8; 32]
+    assert text(KN, 1, 0.5, mut word) == 2 && word[0] == 45 && word[1] == 57   // "-9"
+    assert text(KN, 3, 1.0, mut word) == 2 && word[0] == 79 && word[1] == 110  // "On"
+    assert text(KN, 9, 0.5, mut word) == 2 && word[0] == 53                    // "50"
+    let v = [0.0f64]
+    assert parse(KN, 1, b"-9", mut v) == 1 && (v[0] - 0.5).abs() < 0.000001
+    assert parse(KN, 3, b"On", mut v) == 1 && v[0] == 1.0
+    assert parse(KN, 1, b"loud", mut v) == 0
+    assert plain(KN, 1, 0.5) == -9.0 && norm(KN, 1, -9.0) == 0.5
+    let values = [0.25f64; 85]
+    values[3] = 1.0
+    values[4] = 0.0
+    let song = [0u8; 100]
+    let class = [7u8; 16]
+    assert save(class, KN, values, mut song) == 88
+    let back = [0.0f64; 85]
+    back[40] = 0.9
+    assert load(class, KN, mut back, song[..88]) == 1
+    assert back[0] == 0.25 && back[3] == 1.0 && back[4] == 0.0 && back[40] == 0.9
+    song[30] = song[30] ^ 1
+    assert load(class, KN, mut back, song[..88]) == 0
+}
+
+// The older press ends by its name, whatever tuning the two notes began with.
+priv fn older_ends(first: f64, second: f64) -> f64 {
+    let m = made(4)
+    let _ = block(m, 4800, [what(KEY), on(0.0, 0.0, 60.0, 1.0, 11.0, first), on(0.0, 0.0, 60.0, 1.0, 12.0, second)])
+    let _ = block(m, 4800, [off(0.0, 0.0, 60.0, 11.0)])
+    let a = block(m, 480, [])
+    let _ = close<Probe>(m)
+    right(a)
+}
+test "the same key twice, tuned apart: the older one still ends by its name" {
+    assert (older_ends(0.0, 30.0) - 60.3).abs() < 0.0001
+    assert (older_ends(0.0, -30.0) - 59.7).abs() < 0.0001
+    assert (older_ends(-30.0, 0.0) - 60.0).abs() < 0.0001
+    assert (older_ends(0.0, 150.0) - 61.5).abs() < 0.0001
+}
+
+test "with MPE a finger on the last channel and a key of the window end each by itself" {
+    let m = made(4)
+    let firm = (0.8f64).to_bits()
+    let _ = block(m, 48, [what(KEY), knob(0.0, 3.0, 1.0)])
+    assert actions(m, [1, 60, firm, 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [on(0.0, 15.0, 72.0, 0.8, -1.0, 0.0)])
+    let _ = block(m, 4800, [off(0.0, 15.0, 72.0, -1.0)])
+    let a = block(m, 480, [])
+    assert right(a) == 60.0
+    let _ = block(m, 4800, [on(0.0, 15.0, 72.0, 0.8, -1.0, 0.0)])
+    assert actions(m, [1, 60, 0, 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [])
+    let b = block(m, 480, [])
+    assert right(b) == 72.0
+    let _ = close<Probe>(m)
+}
+
+// Found by a reviewer: each of these was red once.
+priv fn at_end(m: u64) -> f64 {
+    let a = block(m, 480, [])
+    let _ = close<Probe>(m)
+    right(a)
+}
+test "a key of the window comes up: a host's note of the same key on the last channel stays" {
+    let m = made(4)
+    let _ = block(m, 48, [what(KEY), knob(0.0, 3.0, 1.0)])
+    assert actions(m, [1, 60, (0.8f64).to_bits(), 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [on(0.0,15.0,60.0,1.0,42.0,100.0)])
+    assert actions(m, [1, 60, 0, 0, 0, 0, 0, 0]) == 1
+    let _ = block(m, 4800, [])
+    assert at_end(m) == 61.0
+}
+priv fn old_lift(n: u64) -> f64 {
+    let m = made(1)
+    let _ = block(m, 4800, [what(KEY), on(0.0,0.0,60.0,1.0,11.0,0.0)])
+    let _ = block(m,n,[on(0.0,0.0,60.0,1.0,12.0,100.0)])
+    let _ = block(m,4800,[off(0.0,0.0,60.0,11.0)])
+    at_end(m)
+}
+test "the release of a press whose voice was taken ends that press alone, after the fade" { assert old_lift(4800) == 61.0 }
+test "the release of a press whose voice was taken ends that press alone, during the fade" { assert old_lift(12) == 61.0 }
+test "six notes at once into two voices: the last two are heard" {
+    let m = made(2)
+    let _ = block(m,4800,[what(KEY),on(0.0,0.0,40.0,1.0,1.0,0.0),on(0.0,0.0,41.0,1.0,2.0,0.0),on(0.0,0.0,42.0,1.0,3.0,0.0),on(0.0,0.0,43.0,1.0,4.0,0.0),on(0.0,0.0,44.0,1.0,5.0,0.0),on(0.0,0.0,45.0,1.0,6.0,0.0)])
+    assert at_end(m) == 89.0
+}
+test "the window closes: its notes end, a host's note stays" {
+    let m = made(4)
+    assert actions(m,[1,60,(0.8f64).to_bits(),0,0,0,0,0]) == 1
+    let _ = block(m,4800,[what(KEY),on(0.0,15.0,72.0,1.0,42.0,0.0)])
+    assert actions(m,[9,0,0,0,0,0,0,0]) == 1
+    let _ = block(m,4800,[])
+    assert at_end(m) == 72.0
+}
+test "65 rows from the window at once lose no release" {
+    let m = made(32)
+    assert actions(m,[1,71,(0.8f64).to_bits(),0,0,0,0,0]) == 1
+    let _ = block(m,4800,[what(KEY)])
+    let rows = [0u64; 520]
+    for i in 0..31 {
+        rows[16*i] = 1; rows[16*i+1] = 72; rows[16*i+2] = (0.8f64).to_bits()
+        rows[16*i+8] = 1; rows[16*i+9] = 72
+    }
+    rows[496] = 1; rows[497] = 60; rows[498] = (0.8f64).to_bits()
+    rows[504] = 1; rows[505] = 71; rows[512] = 1; rows[513] = 60
+    assert actions(m,rows) == 1
+    let _ = block(m,4800,[])
+    assert at_end(m) == 0.0
+}
+test "a tuning for a note that still waits for its voice is kept" {
+    let m = made(1)
+    let _ = block(m,4800,[what(KEY),on(0.0,0.0,60.0,1.0,1.0,0.0)])
+    let _ = block(m,4800,[on(0.0,0.0,72.0,1.0,2.0,0.0),[12.0,3.0,2.0,2.0,0.55,0.0,0.0,0.0]])
+    assert at_end(m) == 84.0
+}
+test "a note held by the pedal ends when MPE is switched and the pedal comes up" {
+    let m = made(4)
+    let _ = block(m,4800,[what(KEY),on(0.0,15.0,72.0,1.0,42.0,0.0),unseen(1.0,PEDAL,15,1.0),off(2.0,15.0,72.0,42.0)])
+    let _ = block(m,4800,[knob(0.0,3.0,1.0),unseen(1.0,PEDAL,15,0.0),knob(2.0,3.0,0.0)])
+    assert at_end(m) == 0.0
+}
+
+test "more presses down than the list keeps: the oldest ends, the last sound, and all let go is silence" {
+    let m = made(4)
+    let _ = block(m, 48, [what(KEY)])
+    for k in 0..70u64 { let _ = block(m, 16, [on(0.0, 0.0, (20 + k).to_f64(), 1.0, (500 + k).to_f64(), 0.0)]) }
+    let a = block(m, 2400, [])
+    assert right(a) == 86.0 + 87.0 + 88.0 + 89.0
+    for k in 0..70u64 { let _ = block(m, 16, [off(0.0, 0.0, (20 + k).to_f64(), (500 + k).to_f64())]) }
+    let _ = block(m, 2400, [])
+    assert at_end(m) == 0.0
+}
+
+test "more rows from the window than the edge keeps: every key of the window comes up, a host's note stays" {
+    let m = made(4)
+    assert actions(m, [1, 60, (0.8f64).to_bits(), 0, 0, 0, 0, 0]) == 1
+    let a = block(m, 2400, [what(KEY), on(0.0, 3.0, 72.0, 1.0, 9.0, 0.0)])
+    assert right(a) == 60.0 + 72.0
+    let rows = [0u64; 2400] // 300 rows: key 64 down and up, 150 times
+    for i in 0..150u64 {
+        rows[16*i] = 1; rows[16*i + 1] = 64; rows[16*i + 2] = (0.8f64).to_bits()
+        rows[16*i + 8] = 1; rows[16*i + 9] = 64
+    }
+    assert actions(m, rows) == 1
+    let _ = block(m, 2400, [])
+    assert at_end(m) == 72.0
+}
+
+// A plain list of what is down, kept by the test: the part has to agree with it after every step.
+@derive(Copy)
+struct Kept { id: f64, channel: u8, key: u8, cents: f64, born: u64, held: bool, voiced: bool }
+struct Dice { seed: u64 }
+priv fn roll(mut d: Dice, n: u64) -> u64 {
+    d.seed = (d.seed*1103515245 + 12345) % 2147483648
+    (d.seed/65536) % n
+}
+// Which press a release means: the one of that name, and no other; without a name the newest of that key.
+priv fn meant(list: [Kept], channel: u8, key: u8, id: f64) -> u64 {
+    let at = list.len()
+    for j in 0..list.len() {
+        let q = list[j]
+        if q.held || q.channel != channel || q.key != key || !(id >= 0.0) || q.id != id { continue }
+        if at == list.len() || q.born < list[at].born { at = j }
+    }
+    if at != list.len() { return at }
+    for j in 0..list.len() {
+        let q = list[j]
+        if q.held || q.channel != channel || q.key != key || (id >= 0.0 && q.id >= 0.0) { continue }
+        if at == list.len() || q.born > list[at].born { at = j }
+    }
+    at
+}
+priv fn sounding(list: [Kept]) -> f64 {
+    let sum = 0.0f64
+    for q in list { if q.voiced { sum += q.key.to_f64() + q.cents/100.0 } }
+    sum
+}
+// One random step for the part and for the list. `voices` 0 means that there is always a free one.
+priv fn step(m: u64, mut d: Dice, mut list: Vec<Kept>, mut pedal: [bool; 16], n: u64, channels: u64, most: u64, voices: u64, frames: u64) -> Vec<f64> {
+    let r = roll(mut d, 10)
+    let channel = roll(mut d, channels).to_u8()
+    let key = (60 + roll(mut d, 4)).to_u8()
+    if r < 4 && list.len() < most {
+        let id = if roll(mut d, 2) == 0 { (1000 + n).to_f64() } else { -1.0 }
+        let cents = (1 + n%89).to_f64()
+        let sounds = 0u64
+        for q in list { if q.voiced { sounds += 1 } }
+        if voices != 0 && sounds >= voices {
+            // The oldest press that sounds gives its voice and stays down without one.
+            let old = list.len()
+            for j in 0..list.len() { if list[j].voiced && (old == list.len() || list[j].born < list[old].born) { old = j } }
+            let after: Vec<Kept> = []
+            for j in 0..list.len() { let q = list[j]; if j == old { q.voiced = false }; after.push(q) }
+            list = after
+        }
+        list.push(Kept { id, channel, key, cents, born: n, held: false, voiced: true })
+        return block(m, frames, [on(0.0, channel.to_f64(), key.to_f64(), 1.0, id, cents)])
+    }
+    if r < 9 {
+        // A release: by a name that is there, by none, or by a name that nobody has.
+        let id = -1.0f64
+        if r == 8 { id = 7.0 } else {
+            // Also the name of one that came up already and rings under the pedal: said twice, it ends nothing more.
+            for q in list { if q.channel == channel && q.key == key && q.id >= 0.0 && roll(mut d, 2) == 0 { id = q.id } }
+        }
+        let at = meant(list[..], channel, key, id)
+        let after: Vec<Kept> = []
+        for j in 0..list.len() {
+            let q = list[j]
+            if j == at { if !pedal[channel.to_u64()] { continue }; q.held = true }
+            after.push(q)
+        }
+        list = after
+        return block(m, frames, [off(0.0, channel.to_f64(), key.to_f64(), id)])
+    }
+    let c = channel.to_u64()
+    pedal[c] = !pedal[c]
+    if !pedal[c] { list = [q for q in list if !(q.held && q.channel == channel)] }
+    block(m, frames, [unseen(0.0, PEDAL, c, if pedal[c] { 1.0 } else { 0.0 })])
+}
+// Everything comes up, by name where there is one, then the pedals. Returns what still sounds: nothing.
+priv fn all_up(m: u64, mut list: Vec<Kept>, mut pedal: [bool; 16]) -> f64 {
+    while true {
+        let at = list.len()
+        for j in 0..list.len() { if !list[j].held { at = j; break } }
+        if at == list.len() { break }
+        let q = list[at]
+        let gone = meant(list[..], q.channel, q.key, q.id)
+        let _ = block(m, 16, [off(0.0, q.channel.to_f64(), q.key.to_f64(), q.id)])
+        let after: Vec<Kept> = []
+        for j in 0..list.len() { if j != gone { after.push(list[j]) } }
+        list = after
+    }
+    for c in 0..16u64 { let _ = block(m, 16, [unseen(0.0, PEDAL, c, 0.0)]) }
+    let _ = block(m, 2400, [])
+    at_end(m)
+}
+
+test "two thousand random presses, releases and pedals, with names and without: the part agrees with a plain list" {
+    let m = made(32)
+    let _ = block(m, 48, [what(KEY)])
+    let d = Dice { seed: 20261231 }
+    let list: Vec<Kept> = []
+    let pedal = [false; 16]
+    for n in 0..2000u64 {
+        let _ = step(m, mut d, mut list, mut pedal, n, 3, 20, 0, 32)
+        if n%40 == 39 {
+            let a = block(m, 2400, [])
+            assert (right(a) - sounding(list[..])).abs() < 0.000001
+        }
+    }
+    assert all_up(m, mut list, mut pedal) == 0.0
+}
+
+test "six hundred random steps into three voices: a taken press stays down silent, and its release ends it alone" {
+    let m = made(3)
+    let _ = block(m, 48, [what(KEY)])
+    let d = Dice { seed: 430 }
+    let list: Vec<Kept> = []
+    let pedal = [false; 16]
+    for n in 0..600u64 {
+        let a = step(m, mut d, mut list, mut pedal, n, 1, 12, 3, 2400)
+        assert (right(a) - sounding(list[..])).abs() < 0.000001
+    }
+    assert all_up(m, mut list, mut pedal) == 0.0
+}
+
+test "every key of the window coming up ends no note of a host, whatever the ledger calls it" {
+    let m = made(8)
+    let _ = block(m, 2400, [what(KEY), on(0.0, 0.0, 50.0, 1.0, 1.0, 0.0), on(1.0, 1.0, 51.0, 1.0, -1.0, 0.0), on(2.0, 15.0, 52.0, 1.0, 3.0, 0.0)])
+    let rows = [0u64; 1024]
+    for k in 0..128u64 { rows[8*k] = 1; rows[8*k + 1] = k }
+    assert actions(m, rows) == 1
+    let _ = block(m, 2400, [])
+    assert at_end(m) == 50.0 + 51.0 + 52.0
+}
+
+test "the press that the full list ends is ended in the ledger too: nothing stays down that no release finds" {
+    let m = made(4)
+    let _ = block(m, 16, [on(0.0, 0.0, 20.0, 1.0, 500.0, 0.0)])
+    let p = std.hot.try_box_take<Player>(m) ?? return
+    let first = p.presses[0].name
+    assert p.presses[0].live && orng.midi.expression(p.rig, first) is .Some(_)
+    assert !(std.hot.try_box_put<Player>(m, move p) is .Some(_))
+    for k in 1..65u64 { let _ = block(m, 16, [on(0.0, 0.0, (20 + k).to_f64(), 1.0, (500 + k).to_f64(), 0.0)]) }
+    let p = std.hot.try_box_take<Player>(m) ?? return
+    let down = 0u64
+    for j in 0..PRESSES { if p.presses[j].live { down += 1 } }
+    assert down == 64 && orng.midi.expression(p.rig, first) is .None
+    assert !(std.hot.try_box_put<Player>(m, move p) is .Some(_))
+    let _ = close<Probe>(m)
+}
+
+test "a key bent all the way down to pitch zero sounds at zero: zero is a pitch, not a missing one" {
+    let m = made(2)
+    let _ = block(m, 4800, [what(KEY), unseen(1.0, BEND, 0, 0.0), on(2.0, 0.0, 2.0, 1.0, 42.0, 0.0)])
+    assert at_end(m) == 0.0
+    let m = made(2)
+    let _ = block(m, 4800, [what(KEY), unseen(1.0, BEND, 0, 0.0), on(2.0, 0.0, 3.0, 1.0, 42.0, 0.0)])
+    assert at_end(m) == 1.0
+    // One finger of an MPE player, bent 48 keys down before it strikes key 48.
+    let m = made(2)
+    let _ = block(m, 4800, [what(KEY), knob(0.0, 3.0, 1.0), unseen(1.0, BEND, 1, 0.0), on(2.0, 1.0, 48.0, 1.0, 42.0, 0.0)])
+    assert at_end(m) == 0.0
+}
+
+test "a brightness that a host names for one note stays, sounding or waiting for its voice, and the channel's slide moves the others" {
+    let m = made(2)
+    let a = block(m, 4800, [what(SLID), on(0.0, 0.0, 60.0, 1.0, 42.0, 0.0), [10.0, 3.0, 42.0, 5.0, 1.0, 0.0, 0.0, 0.0]])
+    assert right(a) == 1.0
+    // It still stands when the channel's slide moves.
+    let a = block(m, 4800, [unseen(5.0, SLIDE, 0, 0.0)])
+    assert right(a) == 1.0
+    // A note beside it that no host named goes with the channel: 1 + 0, then 1 + 1.
+    let a = block(m, 4800, [on(0.0, 0.0, 64.0, 1.0, 43.0, 0.0)])
+    assert right(a) == 1.0
+    let a = block(m, 4800, [unseen(0.0, SLIDE, 0, 1.0)])
+    assert right(a) == 2.0
+    // Let go and still ringing, it keeps what the host named.
+    let _ = block(m, 4800, [unseen(0.0, SLIDE, 0, 0.0)])
+    let a = block(m, 100, [[5.0, 1.0, 0.0, 60.0, 0.0, 42.0, 0.0, 0.0]])
+    assert right(a) == 1.0
+    let _ = close<Probe>(m)
+    // Named while the note waits for a voice that fades.
+    let m = made(1)
+    let _ = block(m, 4800, [what(SLID), on(0.0, 0.0, 60.0, 1.0, 1.0, 0.0)])
+    let _ = block(m, 4800, [on(0.0, 0.0, 72.0, 1.0, 2.0, 0.0), [12.0, 3.0, 2.0, 5.0, 1.0, 0.0, 0.0, 0.0]])
+    assert at_end(m) == 1.0
+}
