@@ -32,6 +32,10 @@ if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
 if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "patchbay", "pictures", "cream", "device", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
+# The words of the enum Keyword in Blood 0.0.28, compiler/syntax/parse/token/kinds.blood. checks/keywords has the same list.
+if name in ("namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur "
+            "continue while return break region self true false").split():
+    parser.error(f"{name} is a keyword of the Blood language, so a package cannot have this name. Choose another, such as my{name}.")
 if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+){2,}", args.identifier):
     parser.error("Use a reverse-domain identifier such as com.example.myfx.")
 for label in (args.title, args.vendor):

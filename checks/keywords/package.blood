@@ -1,0 +1,5 @@
+Package {
+    name: "keywords"
+    entry: "keywords.main"
+    caps: [.Stdio, .Process]
+}
