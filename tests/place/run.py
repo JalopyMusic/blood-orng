@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="orng-place-", **late) as room:
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My Placed", "Example Audio", "com.example.placed"], check=True, stdout=subprocess.DEVNULL)
     (project / "build").mkdir()
     direct = dict(os.environ, PATH=str(real.parent) + os.pathsep + os.environ["PATH"])
-    bad = []
+    bad, ran = [], []
     def every(what, env):
         """The build a person runs, and the two scripts inside it alone, as other build systems call them."""
         if windows:
@@ -58,8 +58,10 @@ with tempfile.TemporaryDirectory(prefix="orng-place-", **late) as room:
         (room / "bin2" / real.name).symlink_to(room / "bin" / real.name)
         rest = [p for p in os.environ["PATH"].split(os.pathsep) if p and not (pathlib.Path(p) / real.name).exists()]
         home = {} if windows else {"HOME": str(room / "home")}
+        ran.append("with Blood behind a link")
         every("link to Blood", dict(os.environ, PATH=os.pathsep.join([str(room / "bin2"), *rest]), **home))
     writable(project, False)
+    ran.append("from a source nobody may write to")
     try:
         every("read-only source", direct)
     finally:
@@ -68,4 +70,4 @@ with tempfile.TemporaryDirectory(prefix="orng-place-", **late) as room:
         writable(project / "build", True)
     bad = [b for b in bad if b]
     if bad: sys.exit("\n".join(bad))
-print("The kit builds with Blood behind a link and from a source nobody may write to.")
+print("The kit builds " + " and ".join(ran) + ".")
