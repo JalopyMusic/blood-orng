@@ -42,6 +42,7 @@ pub fn save(title: str, name: str, ending: str, folder: str) -> u64 needs { Choo
 }
 
 // A song may be called "4/4: why?". Signs that a file name cannot have on one of the two systems become a line.
+// A name that Windows keeps for a device gets one, too: Windows can treat NUL.wav as the NUL device and discard what you write.
 fn tidy(name: str) -> Vec<u8> {
     let out: Vec<u8> = []
     for b in std.bytes.of_str(name.trim()) {
@@ -49,7 +50,31 @@ fn tidy(name: str) -> Vec<u8> {
         if out.len() == 0 && b == 46 { continue } // a dot in front would hide the file on a Mac
         out.push(if no { 45u8 } else { b })
     }
-    move out
+    let n = device(out[..])
+    if n == 0 { return move out }
+    let safe: Vec<u8> = []
+    for i in 0..out.len() { if i == n { safe.push(45) }; safe.push(out[i]) }
+    if n == out.len() { safe.push(45) }
+    move safe
+}
+
+// How long the name of a device is that `name` begins with, up to a dot or the end. 0 when it is none.
+fn device(name: [u8]) -> u64 {
+    let end = 0u64
+    while end < name.len() && name[end] != 46 { end += 1 }
+    while end > 0 && name[end - 1] == 32 { end -= 1 }
+    if end < 3 { return 0 }
+    let big: Vec<u8> = []
+    for i in 0..3u64 { big.push(if name[i] >= 97 && name[i] <= 122 { name[i] - 32 } else { name[i] }) }
+    if end == 3 {
+        for word in ["CON", "PRN", "AUX", "NUL"] { if big == std.bytes.of_str(word) { return 3 } }
+        return 0
+    }
+    if big != std.bytes.of_str("COM") && big != std.bytes.of_str("LPT") { return 0 }
+    if end == 4 && name[3] >= 48 && name[3] <= 57 { return 4 }
+    // The small raised 1, 2 and 3 count as digits there.
+    if end == 5 && name[3] == 194 && (name[4] == 185 || name[4] == 178 || name[4] == 179) { return 5 }
+    0
 }
 
 /// What the person did. A path or Cancelled comes once and uses the ticket up.

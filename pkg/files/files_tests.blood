@@ -12,7 +12,9 @@ test "files: what cannot be a file ending opens nothing, and no ticket means no 
 }
 
 test "files: any name of a song can be offered as the name of a file" {
-    for (name, file) in [("My beat", "My beat"), (" 4/4: why? ", "4-4- why-"), ("Größe 音", "Größe 音"), ("..hidden", "hidden"), ("a\\b\nc", "a-b-c"), ("", "")] {
+    for (name, file) in [("My beat", "My beat"), (" 4/4: why? ", "4-4- why-"), ("Größe 音", "Größe 音"), ("..hidden", "hidden"), ("a\\b\nc", "a-b-c"), ("", ""),
+        ("NUL", "NUL-"), ("con", "con-"), ("Aux.take 2", "Aux-.take 2"), ("prn .x", "prn- .x"), ("COM1", "COM1-"), ("lpt²", "lpt²-"),
+        ("Null", "Null"), ("Contour", "Contour"), ("COM", "COM"), ("COM12", "COM12"), ("Come", "Come"), ("My NUL", "My NUL"), ("co", "co")] {
         assert tidy(name) == std.bytes.of_str(file)
     }
 }

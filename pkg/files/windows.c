@@ -56,7 +56,8 @@ static wchar_t *pattern(const uint8_t *s,size_t n) {
 static void begin_in(IFileDialog *d,wchar_t *folder) {
     IShellItem *item=NULL;
     for(wchar_t *c=folder;*c;c++)if(*c==L'/')*c=L'\\';
-    if(!folder[0] || folder[1]!=L':' || folder[2]!=L'\\')return; // a drive, nothing on a network
+    wchar_t drive=folder[0]|32;
+    if(drive<L'a' || drive>L'z' || folder[1]!=L':' || folder[2]!=L'\\')return; // a drive with a letter, no UNC path
     DWORD what=GetFileAttributesW(folder);
     if(what==INVALID_FILE_ATTRIBUTES || !(what&FILE_ATTRIBUTE_DIRECTORY))return;
     if(FAILED(SHCreateItemFromParsingName(folder,NULL,&IID_IShellItem,(void **)&item)))return;
