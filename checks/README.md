@@ -62,3 +62,4 @@ blood build firstbounce.main --release --offline --frozen -o build/firstbounce &
 | samerate | State saved at 48 kHz opens there and is refused at 44.1 kHz |
 | limits, nulltest, replace, stream | Compare two sounds with your own idea of "the same", from `orng.judge` |
 | reload, undo, wrongbuild | Saved state opens, goes back and forth, and is refused by another version |
+| keywords | `new.py` takes no name that is a word of the Blood language, and still takes `matches` |
