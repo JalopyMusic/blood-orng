@@ -3,6 +3,7 @@
 # Then send music through it into files (hear.sh), look at its window (look.sh) and say what comes next (next.sh).
 # It opens no window on the screen and plays nothing aloud: sound and pictures go into build/hear and build/pictures.
 # --build-only leaves out the check and the listening and writes to build/preview instead.
+# What the tools say is shown when something fails. ORNG_TALK=all shows it always.
 set -eu
 cd "$(dirname "$0")"
 mode=native
@@ -13,11 +14,27 @@ if test "$#" -gt 1 || { test "$#" -eq 1 && test "$1" != --test && test "$1" != -
 fi
 pkg=dualgain
 bundle_id=music.jalopy.orng.dualgain
-. ./tools.sh
+if test "${ORNG_TALK:-}" = all; then . ./tools.sh; else . ./tools.sh >/dev/null; fi
 stage=$(mktemp -d "$out/run.XXXXXX")
 bundle="$stage/bundle/$pkg.vst3"
-if test "${1:-}" != --build-only; then blood check --offline --frozen --db "$out/check-db"; fi
-ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle" "$mode"
+# Whole lines that say nothing but yes, for each tool its own. Every other line is shown.
+checked='^ok: check$'
+built='^ok: built [a-z0-9_.]+ -> /[^:]*$|^/[^:]*[.]vst3: (replacing existing signature|valid on disk|satisfies its Designated Requirement)$'
+looked='^blood 0[.]0[.]28 [(]#[0-9a-f]+, store vintage #[0-9a-f]+[)]$|^ok: built pictures[.]main -> /[^:]*$|^Look at them yourself: /[^:]*$|^picture /[^:]*[.]png$'
+looked="$looked|^window [0-9]+ x [0-9]+\$|^No parameter of the host: .*[.]\$|^tone 440 Hz: peak in [0-9.]+, out [0-9.]+ left, [0-9.]+ right, the meter moves\$"
+looked="$looked|^.+ parameter [0-9]+: drag [0-9.]+ to [0-9.]+, wheel, VoiceOver: begin change end, seen[.] Automation seen[.] Says \".*\"[.]\$"
+looked="$looked|^.+ a press plays it, peak [0-9.]+\$|^note [0-9]+: peak [0-9.]+, the window shows it\$"
+quiet() { # LINES COMMAND...
+    fine=$1; shift
+    if test "${ORNG_TALK:-}" = all; then "$@"; return; fi
+    "$@" >"$stage/said.txt" 2>&1 || { rc=$?; cat "$stage/said.txt" >&2; return "$rc"; }
+    # A line with one of these words stays, whatever else it says. If the filter itself fails, everything is shown.
+    FINE="$fine" awk 'tolower($0) ~ /warning|error|look:|fail|refused/ || $0 !~ ENVIRON["FINE"]' "$stage/said.txt" >"$stage/left.txt" 2>/dev/null ||
+        cp "$stage/said.txt" "$stage/left.txt"
+    cat "$stage/left.txt" >&2
+}
+if test "${1:-}" != --build-only; then quiet "$checked" blood check --offline --frozen --db "$out/check-db"; fi
+quiet "$built" env ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle" "$mode"
 place() { # The one before stays in this run's folder.
     if test -e "$1/$pkg.vst3" || test -L "$1/$pkg.vst3"; then mv "$1/$pkg.vst3" "$stage/previous.vst3"; fi
     mv "$bundle" "$1/$pkg.vst3"
@@ -27,14 +44,14 @@ if test "${1:-}" = --build-only; then
     mkdir -p "$out/preview"
     # A copy of it keeps this mark. The Mac signature has to cover the file.
     echo "Built with --build-only. Nobody checked that its controls survive saving." > "$bundle/Contents/Resources/NOT-CHECKED.txt"
-    if test "$(uname -s)" = Darwin; then codesign --force --sign - "$bundle"; fi
+    if test "$(uname -s)" = Darwin; then quiet "$built" codesign --force --sign - "$bundle"; fi
     place "$out/preview"
-    echo "Built without the recall check: $out/preview/$pkg.vst3"
-    if test -e "$out/$pkg.vst3"; then echo "$out/$pkg.vst3 is still the last checked one."; fi
+    echo "Built without the recall check: build/preview/$pkg.vst3"
+    if test -e "$out/$pkg.vst3"; then echo "build/$pkg.vst3 is still the last checked one."; fi
     echo 'Nobody has heard or seen this quick build. Before you answer your person, run sh build.sh without --build-only.'
     exit
 fi
-blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
+quiet "$built" blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
 verify() {
     "$stage/recall" "$1" "$bundle" "$stage/settings.bin" || {
         rc=$?
@@ -69,7 +86,7 @@ echo 'Reopened at 96 kHz. Controls and saved bytes match.'
 # Sounds and picture belong to one build. They leave before the next one takes its place.
 if test -e "$out/hear"; then mv "$out/hear" "$stage/previous-hear"; fi
 place "$out"
-echo "Built $out/$pkg.vst3"
+echo "Built build/$pkg.vst3"
 if test "${1:-}" = --test; then
     bundle="$out/$pkg.vst3"
     verify sound
@@ -77,11 +94,11 @@ if test "${1:-}" = --test; then
 fi
 echo
 # A project with a window of its own: a hand goes through it. What it finds is said, the plug-in stays.
-if test -f look.sh; then sh look.sh || echo "LOOK: the window does not work under a hand yet. The lines above say where." ; fi
+if test -f look.sh; then quiet "$looked" sh look.sh || echo "LOOK: the window does not work under a hand yet. The lines above say where." ; fi
 sh hear.sh
-sh next.sh
+sh next.sh --short
 if test -f look.sh; then
     picture="$out/pictures/opened.png"
     test -f "$picture" || picture="$out/pictures/1-first.png" # a patch page has its own three
-    echo "Nobody has seen the window yet. Open $picture and look: is it what your person asked for?"
+    echo "Nobody has seen the window yet. Open build/pictures/$(basename "$picture") and look: is it what your person asked for?"
 fi

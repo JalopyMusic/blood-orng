@@ -1,7 +1,8 @@
 """Copy the starter and its offline check into a new, independent workspace."""
 from pathlib import Path
-import argparse
+import argparse, sys
 import re
+import shlex
 import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -49,7 +50,7 @@ ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSO
 files = [
     ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
-    "get.sh", "report.sh", "hear.sh", "next.sh", "pack.sh", "SELLING.md", "facts.txt", "build.cmd", "windows.py",
+    "get.sh", "report.sh", "hear.sh", "next.sh", "pack.sh", "show.py", "FINISH.md", "SELLING.md", "facts.txt", "build.cmd", "windows.py",
     "au.sh", "pkg/au/edge/who.py", "tests/au/host.c", "tests/au/vst3.c", "tests/au/vst3.h", "tests/abi.h", "tests/way.h",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
@@ -167,33 +168,38 @@ def transform(path, text):
         return text.replace(f'"{old_title}"', f'"{args.title}"').replace(old_name, name)
     return text
 
-NOTES_FOR_AGENTS = """# TITLE, a VST3 plug-in made with ORNG
+# The lines of that page that are different when a project begins from something else: its function, and which of its numbers are taken.
+OWN = "- `own` is 256 numbers that stay from sample to sample and begin at 0. It is written `_own` as long as nothing uses it. For more, or to keep blocks from `orng.sound`, see `show.py memory`."
+EASED = "write `orng.vst3.eased(mut own, 0, p[0], f.rate)`, or it can crackle. Each one keeps two numbers of `own`: 0 for the first, then 2, then 4."
+HELD = [("- `own` is 256", "- Its memory is `struct Sound`, made in `build` before anything plays: blocks from `orng.sound`, and numbers of your own.", OWN),
+        ("eased", "add `knobs: [f64; 8]` to `struct Sound` and `knobs: [0.0; 8]` in `build`, then write `orng.vst3.eased(mut s.knobs, 0, p[0], f.rate)`, or it can crackle. Each one keeps two numbers: 0 for the first, then 2, then 4.", EASED)]
+SOUND = {
+    "compressor": [("name", "It is `squeeze` in", "It is `stereo` in"),
+        ("own", "- `own` is 256 numbers that stay from sample to sample and begin at 0. `own[0]` is taken: the gain taken away now, which the window shows. For more, or to keep blocks from `orng.sound`, see `show.py memory`.", OWN),
+        ("eased", "write `orng.vst3.eased(mut own, 1, p[4], f.rate)`, or it can crackle. Each one keeps two numbers of `own`: 1 for the first, then 3, then 5.", EASED)],
+    "pads": [("name", "It is `drums` in", "It is `stereo` in"),
+        ("own", "- `s` is 256 numbers that stay from sample to sample and begin at 0. The first `WORDS` of them belong to the drums. For more, or to keep blocks from `orng.sound`, see `show.py memory`.", OWN),
+        ("eased", "write `orng.vst3.eased(mut s, WORDS, p[0], f.rate)`, or it can crackle. Each one keeps two numbers of `s`: `WORDS` for the first, then `WORDS + 2`.", EASED)],
+    "stairwell": HELD, "patchbay": HELD}
+
+def notes_for_agents():
+    """The page of the kit from "## The sound" on, so that there is one text and not two."""
+    page = (source / "AGENTS.md").read_text(encoding="utf-8")
+    if page.count("\n## The sound\n") != 1:
+        parser.error("AGENTS.md of the kit has no part that begins with ## The sound.")
+    for _, new, old in SOUND.get(face if args.look else args.base, []):
+        page = once(page, old, new)
+    window = "- The window is described in WINDOW.md. Run `sh look.sh` after every change of it.\n" if args.look or args.base == "patchbay" else ""
+    return f"""# {args.title}, a VST3 plug-in made with ORNG
 
 Read NOTES.md first. It says what the person wants and what was tried.
 
-- The sound is `stereo` in `starter/main.blood`, in the language Blood. `export PATH="$HOME/blood-0.0.28:$PATH"`, then `blood guide style` and `blood map --sig pkg/sound` before you write.
-- `sh get.sh` once on a new computer. It belongs to what your person asked for and needs no question, unless they or your own rules want one. Mention that it put about 250 MB into the home folder, on Linux up to 150 MB more, and that deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. Then `sh build.sh`. It finds Blood in ~/blood-0.0.28, builds, checks that settings come back, plays music through the plug-in and lists what this computer has to hear and try it. Lines that begin with LOOK need a repair or a reason.
-- For an Audio Unit on a Mac run `sh au.sh`, outside your sandbox if you have one, with the permission your tool needs. Exit 3 and `NOT TESTED` mean that the sandbox kept macOS from loading any Audio Unit, not that yours is bad.
-- Knobs with real units: `orng.vst3.knob` and `knob_log`, read with `orng.vst3.real`. See the comment above `CONTROLS`.
-- **On Windows** build in Windows itself with `.\\build.cmd`, also in the new project. The setup in https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md installs Git, Python and Microsoft's compiler, so ask your person before it. It also writes the two sounds and the picture. `get.sh`, `hear.sh`, `next.sh` and `report.sh` are for Mac and Linux. A build inside WSL makes a Linux plug-in that no Windows music program loads.
-- Never change the class IDs, the control IDs or the bundle identifier. Saved projects find the plug-in by them.
-- In the sound code: no allocation, no locks, no files.
-- `sh build.sh --test` compares with `check/sound.blood`. Write the samples your design should give, worked out apart from the code.
-- Your person may not be a programmer. Ask, and wait for the yes, before you copy anything into a plug-in folder (also the ones in the home folder), open a program, use the screen or spend anything. Say what you did not check.
+- `python3 show.py` lists the building blocks, `python3 show.py Split` shows one with an example. On Windows write `py -3` for `python3`.
+- On a new computer run `sh get.sh` once. It puts about 250 MB into the home folder, on Linux up to 150 MB more. Deleting `~/blood-0.0.28`, `~/.local/share/orng` and `~/.orng-part` undoes it. Tell your person afterwards. For Windows see https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md and ask before its setup.
+{window}
+""" + page[page.index("## The sound\n"):]
 
-When the sound is ready, finish like this:
-
-1. Run `sh build.sh` without `--build-only`. Look at `build/hear/picture.png` yourself, without opening a window on their screen. An instrument has none. Repair every LOOK line, or say why it is meant to be so.
-2. Tell your person in plain words what they have, and give them the two sounds from `build/hear` to compare, or the one sound of an instrument. No file talk beyond that. If they have a recording of their own, a guitar or a drum loop, `sh hear.sh their-file.wav` plays that through the plug-in.
-3. Say which of their music programs can load it, and what nobody has tried yet.
-4. End with a question: which of the two sounds they like better, or how they like the one sound of an instrument, and what bothers them. If a music program was found, offer to put it in there. If the build also names something that can use the screen, offer to have it tried there the way a musician would. Say that this uses their screen for some minutes, that the maker of that tool sees the screen, and that it may count against their plan. Wait for the yes, and have private windows closed first.
-5. Give a screen helper a person and a goal, no clicks: "You make music at home. Load it on a drum loop, make the drums better, compare it on and off, save, close, open the project again. Tell me what confused you and whether your settings came back." With two versions, do not say which is new.
-6. Write what they want for the sound and what you learned into NOTES.md. No names, nothing private: it goes along when the project is shared. If the kit got in your way, `sh report.sh` writes a report without names, paths or code. Add one sentence, show it to them, and they decide about posting it.
-7. If your person wants to pass it on or sell it, run `sh pack.sh` on a Mac instead of packing by hand, and read SELLING.md first. Write `ABOUT.txt` beforehand: what it does and each knob in one line, for the person who gets it. If you made up the names of the plug-in or its maker, say so and ask for theirs. Never leave our name there as the maker. The certificate and its password are theirs: ask only for the two names that `pack.sh` takes.
-"""
-
-WINDOW_NOTES = """
-## The window
+WINDOW_NOTES = """# The window
 
 `starter/editor.blood` says which window opens. `look/` is a complete set of controls that now belongs to this project.
 
@@ -216,8 +222,7 @@ WINDOW_NOTES = WINDOW_NOTES.replace("FACE", {
 """ + ENTRIES,
 }[face])
 
-PAGE_NOTES = """
-## The window
+PAGE_NOTES = """# The window
 
 `starter/window.blood` is the whole window, one function. It says which knobs, boxes and cables there are, and the board answers with what the hand did.
 
@@ -247,7 +252,9 @@ if args.base == "patchbay":
 for p in files:
     origin = moved[p] if p in moved else p.replace("starter/", base + "/", 1) if p.startswith("starter/") else p
     data[p] = transform(p, (source / origin).read_text(encoding="utf-8"))
-data["AGENTS.md"] = NOTES_FOR_AGENTS.replace("TITLE", args.title).replace("KIT", source.name) + (WINDOW_NOTES if args.look else PAGE_NOTES if args.base == "patchbay" else "")
+data["AGENTS.md"] = notes_for_agents()
+if args.look or args.base == "patchbay":
+    data["WINDOW.md"] = WINDOW_NOTES if args.look else PAGE_NOTES
 data["CLAUDE.md"] = "@AGENTS.md\n"
 data["NOTES.md"] = f"""# {args.title}: what we know so far
 
@@ -264,4 +271,6 @@ for path, content in data.items():
     dest = target / path
     dest.parent.mkdir(exist_ok=True, parents=True)
     dest.write_text(content, encoding="utf-8")
-print(f"Created {target}\nKeep both IDs. Write the sound in starter/main.blood, then build there with sh build.sh, on Windows with build.cmd. AGENTS.md there has the rest.")
+sound = "starter/main.blood" + (", the window in WINDOW.md" if "WINDOW.md" in data else "")
+print(f"Created {target}\nThe sound is in {sound}. AGENTS.md there says what the kit's own page says.\nNext:")
+print(f'cd "{target}"\n.\\build.cmd' if sys.platform == "win32" else f"cd {shlex.quote(str(target))} && sh build.sh")

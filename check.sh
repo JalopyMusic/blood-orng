@@ -36,6 +36,7 @@ packed() {
 part build starter
 part listen sh examples/listen.sh ${mode:+"$mode"}
 part facts sh next.sh --facts
+part show python3 -EsB tests/show/run.py
 part report python3 -EsB tests/report/run.py
 wait
 part gameinput sh examples/gameinput/check.sh

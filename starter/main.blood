@@ -1,5 +1,8 @@
 namespace dualgain
 
+// Blood has no `use` and no import. Write every name in full, as below: orng.vst3.Stereo, orng.sound.Split.
+// orng.vst3 and orng.sound are ready to use. python3 show.py lists what is in them, python3 show.py Split shows one.
+
 // Permanent class identities. Give each new product its own pair.
 const PROCESSOR: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x44\xc7\x35\x80"
 const CONTROLLER: [u8; 16] = b"\x85\x54\x74\x2a\x58\xd1\x43\x0a\x99\xe3\x68\x98\xb8\xd7\x93\x14"
@@ -17,8 +20,9 @@ const CONTROLS: [orng.vst3.Control; 3] = [
     orng.vst3.toggle(102, "Bypass", true)
 ]
 
-// The host supplies normalized values. At the midpoint, gain is one.
-fn stereo(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+// Once for each sample. p[0] is the first of CONTROLS, from 0 to 1. At the midpoint the gain is one.
+// Give _own and _notes their names without the _ when you use them: numbers that stay, and the keys.
+fn stereo(mut _own: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
     orng.vst3.Stereo { left: f.left * (2.0 * p[0]), right: f.right * (2.0 * p[1]) }
 }
 

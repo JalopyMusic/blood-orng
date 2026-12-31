@@ -1,5 +1,6 @@
 #!/bin/sh
 # sh next.sh           Say what was built, how a person hears it, and the best next check.
+# sh next.sh --short   The same in a few lines, for the end of build.sh.
 # sh next.sh --facts   List what next.sh believes about other programs and nobody has seen for 180 days. A warning only.
 #                      With --strict as well, an old line ends with an error. That is for the maintainers' own daily run.
 # Looks only whether programs are there. Opens nothing, reads no sign-in, sends nothing.
@@ -71,6 +72,15 @@ helper=$(echo "$screen" | head -1)
 sounds=
 if test -f build/hear/2-after.wav; then sounds="build/hear/1-before.wav and 2-after.wav"; fi
 if test -f build/hear/sound.wav; then sounds="build/hear/sound.wav"; fi
+
+if test "${1:-}" = --short; then
+    echo
+    if test -f build/hear/picture.png; then echo "To hear: $sounds. To see: build/hear/picture.png, the music before and after."
+    else echo "To hear: $sounds."; fi
+    if test -n "$wsl"; then echo "This was built inside WSL. It is a LINUX plug-in, and no Windows music program can load it. For Windows, build in Windows itself: WINDOWS.md in the ORNG repository says how."; fi
+    echo "No music program has loaded this build. sh next.sh says which ones are here and how it gets there. AGENTS.md says how to finish."
+    exit
+fi
 
 echo
 echo "What is here now, in this folder:"

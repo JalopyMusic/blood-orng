@@ -6,7 +6,7 @@ Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
-[Build script](build.sh) · [Audio Unit script](au.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[Build script](build.sh) · [Audio Unit script](au.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Working on the kit](KIT.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 ## Make your own, alone or with a coding agent
 
@@ -19,7 +19,7 @@ python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
 ```
 
-[`get.sh`](get.sh) puts Blood, and on Debian or Ubuntu also clang, into your home folder. [`build.sh`](build.sh) builds the plug-in, checks that its settings come back, then plays eight seconds of music through it. You get `build/hear/1-before.wav` and `2-after.wav`, matched by their ear-weighted average over the whole file, pauses included, a [picture](hear.sh) of what changed, and the [next step](next.sh) for the music program on your computer. Nothing is sent anywhere and nothing opens by itself.
+[`get.sh`](get.sh) puts Blood, and on Debian or Ubuntu also clang, into your home folder. [`build.sh`](build.sh) builds the plug-in, checks that its settings come back, then plays eight seconds of music through it. You get `build/hear/1-before.wav` and `2-after.wav`, matched by their ear-weighted average over the whole file, pauses included, a [picture](hear.sh) of what changed. [`sh next.sh`](next.sh) says how it gets into the music program on your computer. Nothing is sent anywhere and nothing opens by itself.
 
 Knobs can speak their own units. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows −18 dB, and `orng.vst3.real(CONTROLS[0], p[0])` gives your sound code that same number. `knob_log` does times and frequencies.
 
@@ -222,7 +222,7 @@ The first process turns the knobs, saves them and plays in blocks of 480 samples
 
 ## Use the sound library
 
-[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage, a resampler and a voice allocator. List it with `blood map --sig pkg/sound`. New projects made with `new.py` include it. Add `Dep { name: "orng.sound" }` to `deps` in `starter/package.blood`.
+[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser and a drive stage. `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
 
 A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. That is enough for a filter. An echo needs more, and Stairwell shows how to keep it.
 

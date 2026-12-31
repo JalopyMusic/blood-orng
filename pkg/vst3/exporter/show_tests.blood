@@ -1,0 +1,39 @@
+namespace orng.vst3
+
+// What `python3 show.py NAME` prints. Each example is a test, so it runs. The line above it says: NAME | what it is | words to find it by.
+
+// knob | knobs with real units, plain knobs and switches | control toggle switch unit db ms hz parameter bypass real
+test "show knob" {
+    let controls = [
+        orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1),      // ID, name, low, high, start, unit, decimals
+        orng.vst3.knob_log(101, "Attack", 0.1, 100.0, 10.0, "ms", 1),      // times and frequencies, low above zero
+        orng.vst3.control(102, "Mix", 0.5),                                // 0 to 100 in the unit of DISPLAY
+        orng.vst3.toggle(103, "Soft", false),                              // a switch: p[3] > 0.5
+        orng.vst3.toggle(104, "Bypass", true)                              // the one Bypass, always last
+    ]
+    // In stereo p[0] is 0 to 1. This is what the person reads:
+    let db = orng.vst3.real(controls[0], 0.5)
+    assert (db + 30.0).abs() < 0.0001
+}
+
+// eased | a knob that never makes steps or crackles | smooth click zipper crackle knob
+test "show eased" {
+    let own = [0.0f64; 8]                                 // in stereo: the first argument
+    let level = orng.vst3.eased(mut own, 0, 0.5, 48000.0) // own, its place, p[0], f.rate
+    let tone = orng.vst3.eased(mut own, 2, 0.3, 48000.0)  // each keeps two numbers: 0, 2, 4 ... Your own come after them
+    assert level == 0.5 && tone == 0.3
+}
+
+// notes | which keys are pressed at this sample | midi key instrument synth pad velocity voice
+test "show notes" {
+    let notes = [0.0f64, 0.8, 60.0, 0.0, 1.0, 0.0]        // in stereo: the last argument. An instrument says .Instrument in describe
+    let playing = -1.0
+    let hard = 0.0
+    // Six numbers for each note: sample, how hard (below 0 when it is let go), key, channel, ID, tuning
+    for n in 0..notes.len()/6 {
+        if notes[n*6 + 1] > 0.0 { playing = notes[n*6 + 2]; hard = notes[n*6 + 1] }
+        else if notes[n*6 + 2] == playing { hard = 0.0 }
+    }
+    let hz = 440.0*((playing - 69.0)/12.0).exp2()
+    assert hard == 0.8 && (hz - 261.63).abs() < 0.01
+}

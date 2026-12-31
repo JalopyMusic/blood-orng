@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")"
 if test "$#" -ne 0; then echo "Usage: sh report.sh. Your own sentence goes into build/report.md afterwards." >&2; exit 2; fi
 mkdir -p build
-if said=$(sh build.sh 2>&1); then ended=yes; else ended=no; fi
+if said=$(ORNG_TALK=all sh build.sh 2>&1); then ended=yes; else ended=no; fi
 nl='
 '
 has() { case "$nl$said$nl" in *"$1"*) return 0 ;; esac; return 1; }

@@ -9,7 +9,7 @@ fn wet(f: orng.vst3.Frame) -> orng.vst3.Stereo {
     orng.vst3.Stereo { left: mono, right: mono }
 }
 
-fn stereo(mut _state: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+fn stereo(mut _own: [f64], f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
     let effect = wet(f)
     let mix = p[0]
     if mix == 0.0 { return orng.vst3.Stereo { left: f.left, right: f.right } }

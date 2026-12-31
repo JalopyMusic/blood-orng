@@ -1,0 +1,155 @@
+namespace orng.sound
+
+// What `python3 show.py NAME` prints. Each example is a test, so it runs. The line above it says: NAME | what it is | words to find it by.
+
+// Rate | the sample rate, which most blocks want | clock hz samplerate
+test "show Rate" {
+    let rate = orng.sound.Rate.new(48000)?   // in your sound: f.rate.round().clamp(8000.0, 384000.0).to_u32()
+    assert rate.hz() == 48000
+}
+
+// Split | a filter: low, band and high at once | filter lowpass highpass bandpass tone eq wah cutoff resonance
+test "show Split" {
+    let rate = orng.sound.Rate.new(48000)?
+    let filter = orng.sound.Split.new()      // one for each side, kept between samples
+    let out = 0.0
+    for _ in 0..4800 { out = filter.step(rate, 0.5, 800.0, 0.707).low }   // input, cutoff in Hz, Q. Also .band and .high
+    assert (out - 0.5).abs() < 0.001
+}
+
+// PhaseSplit | an all-pass and a notch that may move at every sample | phaser allpass notch
+test "show PhaseSplit" {
+    let rate = orng.sound.Rate.new(48000)?
+    let stage = orng.sound.PhaseSplit.new()  // four in a row make a phaser
+    let turned = stage.step(rate, 0.5, 700.0, 0.7).allpass()
+    let out = 0.5*(0.5 + turned)             // dry and turned together: the notches
+    assert out.is_finite()
+}
+
+// Crossover | two bands that add up to the sound again, with latency | bands multiband split low high linear phase
+test "show Crossover" {
+    let rate = orng.sound.Rate.new(48000)?
+    let cross = orng.sound.Crossover.new(rate, 256)?   // 256 samples late, and the kit cannot tell the host yet
+    let bands = cross.step(0.5, 1000.0)
+    let out = 0.8*bands.low + 1.2*bands.high           // bands.dry is the input, as late as the bands
+    assert out.is_finite() && cross.latency() == 256
+}
+
+// PartialOsc | an oscillator: sine, saw, pulse, triangle, hard sync | osc oscillator wave saw square sine synth lfo tone
+test "show PartialOsc" {
+    let rate = orng.sound.Rate.new(48000)?
+    let osc = orng.sound.PartialOsc.new(0.0)           // one for each voice
+    let hz = 440.0*((60.0f64 - 69.0)/12.0).exp2()      // key 60
+    let saw = osc.step(rate, hz, .Saw)                 // or .Sine, .Triangle, .Pulse(0.5)
+    assert saw.is_finite()
+}
+
+// Bank | a waveform of your own from its partials, shared by all voices | wavetable table spectrum morph
+test "show Bank" {
+    let rate = orng.sound.Rate.new(48000)?
+    let organ = orng.sound.Bank.new([1.0, 0.5, 0.0, 0.25], [0.0, 0.0, 0.0, 0.0])?   // sine and cosine parts. Build it in orng_open
+    let osc = orng.sound.PartialOsc.new(0.0)
+    let out = osc.table(rate, 220.0, organ)            // osc.morph(rate, hz, a, b, mix) goes from one to another
+    assert out.is_finite()
+}
+
+// PhasePair | one sine bends another: bells, electric pianos | fm pm phase modulation bell operator
+test "show PhasePair" {
+    let rate = orng.sound.Rate.new(48000)?
+    let pair = orng.sound.PhasePair.new(0.0, 0.0, 2.0) // two phases in turns, depth in radians
+    pair.depth(1.5)
+    let out = pair.step(rate, 220.0, 660.0)            // carrier and modulator in Hz
+    assert out.is_finite()
+}
+
+// Envelope | attack, hold, decay, sustain, release | adsr env note gate
+test "show Envelope" {
+    let rate = orng.sound.Rate.new(48000)?
+    let shape = orng.sound.Contour { attack_ms: 5.0, hold_ms: 0.0, decay_ms: 120.0, sustain: 0.6, release_ms: 200.0, curve: .Linear }
+    let env = orng.sound.Envelope.new(rate)            // one for each voice
+    env.on(shape, .Continue)                           // key down. .Restart begins at zero
+    let level = 0.0
+    for _ in 0..9600 { level = env.step() }
+    assert (level - 0.6).abs() < 0.001
+    env.off()                                          // key up. env.stage() == .Idle when it is over
+}
+
+// Motion | a line of points in beats, once or as a loop | modulation lfo tempo beat sequence shape
+test "show Motion" {
+    let rate = orng.sound.Rate.new(48000)?
+    let points = [orng.sound.Knot { ticks: 480, value: 1.0, curve: .Smooth }, orng.sound.Knot { ticks: 480, value: 0.0, curve: .Smooth }]
+    let move_by = orng.sound.Motion.new(points, 1, .None)?   // 960 ticks are a beat. .Some(0) repeats until off()
+    move_by.on(.Restart)
+    let now = move_by.step(rate, 120.0)                // -1 to 1, at this tempo
+    assert now >= 0.0 && now <= 1.0
+}
+
+// Glide | goes to a new value in a time you choose | smooth ramp portamento knob fade
+test "show Glide" {
+    let rate = orng.sound.Rate.new(48000)?
+    let gain = orng.sound.Glide.new(0.0)
+    let now = 0.0
+    for _ in 0..960 { gain.to(rate, 1.0, 20.0, .Smooth); now = gain.step() }   // the same target again does not start anew
+    assert now == 1.0
+}
+
+// Slew | follows a value, at most so fast | smooth lag limit speed follower
+test "show Slew" {
+    let rate = orng.sound.Rate.new(48000)?
+    let level = orng.sound.Slew.new(0.0)
+    let now = level.step(rate, 1.0, 50.0, 5.0)         // target, then units per second up and down
+    assert now > 0.0 && now < 1.0
+}
+
+// Echo | a delay line for one side, returns the delayed sound only | delay repeat comb time feedback chorus flanger
+test "show Echo" {
+    let rate = orng.sound.Rate.new(48000)?
+    let line = orng.sound.Echo.new(rate, 1000.0, 250.0)   // longest and first time in ms. Build it in orng_open
+    line.defer_time(300.0, 40.0, 60.0)                    // a knob's time: wait 40 ms until the hand rests, fade in 60
+    let wet = line.step(0.5, 0.4)                         // input, feedback. line.tap(120.0) reads another time
+    assert wet == 0.0
+}
+
+// Dub | two delays in tempo that can cross sides, darken and duck | delay stereo tempo sync pingpong
+test "show Dub" {
+    let rate = orng.sound.Rate.new(48000)?
+    let pair = orng.sound.Dub.new(rate, 2000.0, 120.0, 0.5, 0.75)?   // longest ms, tempo, beats left and right. In orng_open
+    pair.route(0.5, 0.0, 4000.0)                          // feedback, how much crosses, darker above this many Hz
+    let (left, right) = pair.step(0.5, 0.5, 0.0)          // the third is what makes it duck, see duck()
+    assert left == 0.0 && right == 0.0
+}
+
+// Chamber | a room or a hall, stereo, returns the room only | reverb room hall space tail freeze
+test "show Chamber" {
+    let rate = orng.sound.Rate.new(48000)?
+    let room = orng.sound.Chamber.new(rate, 2.0, 0.4)     // seconds, damping 0 to 1. Build it in orng_open
+    let (left, right) = room.step(0.5, 0.5)
+    assert left.is_finite() && right.is_finite()
+}
+
+// Early | the first reflections of a box-shaped room | reverb room position reflections
+test "show Early" {
+    let rate = orng.sound.Rate.new(48000)?
+    let walls = orng.sound.Shoebox { size: [6.0, 4.0, 3.0], source: [2.0, 2.0, 1.5], left: [4.0, 1.9, 1.5], right: [4.0, 2.1, 1.5], reflection: [0.7; 6] }
+    let early = orng.sound.Early.new(rate, walls)?        // metres. Build it in orng_open
+    let (left, right) = early.step(0.5)
+    assert left.is_finite() && right.is_finite()
+}
+
+// Drive | saturation that hardly folds back, with latency | distortion saturation overdrive warm tape tube clip
+test "show Drive" {
+    let drive = orng.sound.Drive.new()                    // one for each side. studio() and master() are cleaner and dearer
+    let out = drive.step(0.5, 3.0)                        // input, amount 0 to 16
+    let late = drive.latency()                            // delay the dry sound as much. The kit cannot tell the host yet
+    assert out.is_finite() && late == 108
+}
+
+// BandDrive | drives one band and adds only what the drive changed | exciter bass enhancer multiband saturation
+test "show BandDrive" {
+    let rate = orng.sound.Rate.new(48000)?
+    let filter = orng.sound.Split.new()
+    let drive = orng.sound.BandDrive.new()
+    let low = filter.step(rate, 0.5, 200.0, 0.707).low
+    let out = drive.step(0.5, low, 4.0, 1.0)              // input, the band, amount, mix. As late as latency() says
+    assert out.is_finite()
+}

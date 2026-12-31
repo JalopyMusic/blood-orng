@@ -1,0 +1,116 @@
+"""python3 show.py             List the building blocks: one line each.
+python3 show.py Split       Show one: what it is, its functions and a short example that runs.
+python3 show.py filter      A word finds it too.
+On Windows write py -3 show.py. It only reads files of this folder."""
+from pathlib import Path
+import re, sys
+
+root = Path(__file__).resolve().parent
+FOLDERS = ("pkg/vst3/exporter", "pkg/sound")
+MEMORY = """\
+// memory | the shape of a sound that keeps blocks, or more than 256 numbers of its own | struct state delay buffer open hold
+// Put this in starter/main.blood in place of `stereo` and of `process` with its @export line. The rest stays.
+struct Sound { rate: orng.sound.Rate, left: orng.sound.Split, right: orng.sound.Split, knobs: [f64; 8] }
+
+fn make(hz: f64) -> Sound fails { orng.sound.InvalidRate } {
+    let rate = orng.sound.Rate.new(hz.round().clamp(8000.0, 384000.0).to_u32())?
+    Sound { rate, left: orng.sound.Split.new(), right: orng.sound.Split.new(), knobs: [0.0; 8] }
+}
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    let hz = 100.0*(7.0*orng.vst3.eased(mut s.knobs, 0, p[0], f.rate)).exp2()
+    orng.vst3.Stereo { left: s.left.step(s.rate, f.left, hz, 0.707).low, right: s.right.step(s.rate, f.right, hz, 0.707).low }
+}
+
+// Before playback, never during it. Only here may you ask for memory.
+@export("orng_open")
+pub fn sound_open(rate: f64) -> u64 {
+    let made: Option<Sound> = try make(rate)
+    if made is .Some(sound) { return orng.vst3.hold<Sound>(move sound) }
+    0
+}
+
+// Playback has stopped: silence whatever still rings.
+@export("orng_clear")
+pub fn sound_clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.left.clear(); s.right.clear() }) }
+
+@export("orng_close")
+pub fn sound_close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}
+// If it rings on after the music, tell the host to wait:  @export("orng_tail") pub fn tail(_rate: f64) -> u32 { 0xffffffff }
+"""
+
+def fitted(body):
+    """`memory` for the sound of this very project, which may have another name or this shape already."""
+    text = (root / "starter/main.blood").read_text(encoding="utf-8")
+    now = re.search(r"^fn (\w+)\(mut _?(\w+): (\[f64\]|Sound), f: orng\.vst3\.Frame", text, re.M)
+    if now is None: return body
+    if now[3] == "Sound":
+        return "This project has this shape already: `struct Sound`, `build`, `stereo` and the functions with orng_open, orng_clear and\norng_close in starter/main.blood. Put a new block into `Sound`, make it in `build` and silence it in `clear`."
+    if now[1] != "stereo":
+        body = body.replace("in place of `stereo` and of `process` with its @export line. The rest stays.",
+            f"in place of `{now[1]}` and of `process` with its @export line. What `{now[1]}` kept in\n// `{now[2]}` goes into Sound. The window reads it in `state`, from state[1] on, by\n// orng_meters: write what it shows there at the end of `process`. The tests in starter call `{now[1]}` too.")
+    return body
+
+def examples():
+    """NAME -> (what, words, text), in the order of the files."""
+    found = {}
+    for folder in FOLDERS:
+        text = (root / folder / "show_tests.blood").read_text(encoding="utf-8")
+        for name, what, words, body in re.findall(r'^// (\w+) \| ([^\n|]*) \| ([^\n]*)\ntest "show \w+" \{\n(.*?)^\}', text, re.M | re.S):
+            found[name] = what, words, re.sub(r"^    (assert .*\n)?", "", body, flags=re.M)
+        if folder == FOLDERS[0]:
+            head, body = MEMORY.split("\n", 1)
+            name, what, words = head[3:].split(" | ")
+            found[name] = what, words, body
+    return found
+
+def functions(name):
+    """The type and its functions as the source says them, each with its words above it."""
+    out = []
+    for folder in FOLDERS:
+        for path in sorted((root / folder).glob("*.blood")):
+            if path.name.endswith("_tests.blood"): continue
+            lines, words = path.read_text(encoding="utf-8").split("\n"), []
+            for at, line in enumerate(lines):
+                if line.startswith("///"): words.append(line); continue
+                if line.startswith("@"): continue
+                hit = re.match(rf"pub (?:(?:struct|enum) {name}\b|fn {name}[.(])", line)
+                if hit:
+                    while not re.search(r"[{=]", line.split("->")[-1]) and at + 1 < len(lines): at += 1; line += " " + lines[at].strip()
+                    out += words + [re.sub(r" ?\{(?! \w+(, \w+)* \} \{).*", "", line) if " fn " in line else re.sub(r" ?\{.*", "", line)]
+                words = []
+    return out
+
+def main(asked):
+    known = examples()
+    if not asked:
+        print("Building blocks. python3 show.py NAME shows one with an example.")
+        for name, (what, _, _) in known.items(): print(f"  {name:<11} {what}")
+        return 0
+    word = asked[0].lower()
+    hits = [n for n in known if n.lower() == word.split(".")[-1]] or [n for n, (what, words, _) in known.items() if word in words.split() or word in what.lower()]
+    if len(asked) > 1 or not hits:
+        print(f"No block for: {' '.join(asked)}. One word, please. python3 show.py lists them all.", file=sys.stderr)
+        return 1
+    if len(hits) > 1:
+        print(f"For {word}. python3 show.py NAME shows one:")
+        for name in hits: print(f"  {name:<11} {known[name][0]}")
+        return 0
+    name = hits[0]
+    what, _, body = known[name]
+    print(f"{name}, {what}\n")
+    listed = {"knob": ["knob", "knob_log", "control", "toggle", "real"]}.get(name, [name])
+    lines = [line for one in listed for line in functions(one)]
+    if lines: print("\n".join(lines) + "\n")
+    print((fitted(body) if name == "memory" else body).rstrip())
+    return 0
+
+if __name__ == "__main__":
+    for pipe in (sys.stdout, sys.stderr): pipe.reconfigure(encoding="utf-8") # Windows would write another alphabet, an agent reads UTF-8.
+    sys.exit(main(sys.argv[1:]))
