@@ -7,10 +7,11 @@
 # and thread sanitizers, and with faults planted on purpose that each have to be
 # caught. Then a plug-in whose knobs speak in dB and Hz, one whose sound comes out
 # late (how late it says, and that it is as late switched off), one with data of its own
-# in the song (and once more with that data there from its first block), and a
-# product made with new.py, also with 1, 5, 12 and 30 knobs of
-# other ranges, and as a drum that answers one key. Apple silicon. No window, no
-# audio device, nothing installed.
+# in the song (and once more with that data there from its first block), an effect
+# with a second input, one that hears the song, plug-ins that send notes, and a
+# product made with new.py, also with 1, 5, 12 and 30 knobs of other ranges, as a
+# drum that answers one key, and as a project that sends notes. Apple silicon.
+# No window, no audio device, nothing installed.
 set -eu
 if test "$#" -ne 1; then
     echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
@@ -41,7 +42,9 @@ planted() { # fault number, check, what was broken, log, then the host and its a
     "$@" >"$p_log" 2>&1 || p_code=$?
     case $p_code in
         0) say "FAIL not noticed: $p_what (fault $p_fault, check $p_check)"; status=1 ;;
-        1) say "caught by $p_check: $p_what" ;;
+        1) # caught only when the check that was meant says so itself
+            if grep -Eq "^FAIL $p_check(:|\$)" "$p_log"; then say "caught by $p_check: $p_what"
+            else say "FAIL the host ended with 1 and the check $p_check did not say why: $p_what (fault $p_fault), see $p_log"; status=1; fi ;;
         *) say "FAIL the test host ended with $p_code and no verdict: $p_what (fault $p_fault, check $p_check), see $p_log"; status=1 ;;
     esac
 }
@@ -147,7 +150,7 @@ for pkg in dualgain glint stairwell; do
     # two copies share a value: Blood has no variable that two copies could share.
     while IFS='|' read -r fault check what; do
         # Keys reach only an instrument.
-        if test "$check" = panic && test "$(sed -n 1p "$out/$pkg-au/identity")" != instrument; then continue; fi
+        if { test "$check" = panic || test "$check" = refused; } && test "$(sed -n 1p "$out/$pkg-au/identity")" != instrument; then continue; fi
         # The same code in every unit: once is enough.
         if test "$check" = change-after-load && test "$pkg" != dualgain; then continue; fi
         # Only a plain gain shows a single tiny number.
@@ -174,6 +177,8 @@ for pkg in dualgain glint stairwell; do
 14|state|a loaded state leaves every switch where it was
 21|change-after-load|a change sent right after a load is taken by a block that has not got that load yet
 41|listeners|a listener that was taken off the list is still called
+60|refused|a refused block takes the end of a key with it, and the plug-in keeps the key
+62|refused|once a block was refused, every block clears the plug-in again
 FAULTS
     if test "$pkg" = dualgain; then
         # 22 is no fault: only the pause of 21, in which a host can load a state
@@ -192,8 +197,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller "$out/kit/"
-sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", "songteller", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller tests/notes/sender "$out/kit/"
+sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", "songteller", "sender", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -456,6 +461,47 @@ FAULTS
 # A plug-in that did not ask for the song costs the host no questions: check 'song' on the ducker says so.
 grep -q 'and never asked' "$out/ducker.log" || { say "FAIL the ducker did not ask for the song and the host was asked all the same, see $out/ducker.log"; status=1; }
 
+say "== notes going out: the plug-in of tests/notes, a unit for notes alone, and the kit's arpeggiator"
+# The sender gives what comes in an octave higher, forgets every end, floods, or writes a list
+# that cannot be, as its knob says. Only the check 'notes' runs on it: the other checks turn that
+# knob through all its places and rightly call a refused block a fault. The arpeggiator below goes
+# through all of them. Both are silent, and for a unit for notes alone the host asks for exactly that.
+side sender 0 "" "$out/notes-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh sender org.example.sender "$out/notes-vst3") >"$out/notes-vst3.log" 2>&1 || { cat "$out/notes-vst3.log"; exit 1; }
+vst3="$out/notes-vst3/sender.vst3/Contents/MacOS/sender"
+test "$(plutil -extract AudioComponents.0.type raw "$out/notes-au/sender.component/Contents/Info.plist")" = aumi || { say "FAIL the sender is not a unit of type aumi"; status=1; }
+"$out/dualgain-host" "$out/notes-au/sender.component/Contents/MacOS/sender" "$vst3" notes >"$out/notes-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/notes-plain.log"
+grep -q 'notes going out: 1000 beginnings and 1000 ends' "$out/notes-plain.log" || { say "FAIL the notes were not followed one by one, see $out/notes-plain.log"; status=1; }
+# The unit hands each note to the host out of memory of its own, from the render.
+side sender 0 asan "$out/notes-asan-unit"
+clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+    "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/notes-asan-unit/unit.a" $linked -o "$out/notes-asan"
+if ASAN_OPTIONS=$asan "$out/notes-asan" linked "$vst3" notes >"$out/notes-asan.log" 2>&1; then
+    say "address sanitizer clean: $(tail -n 1 "$out/notes-asan.log")"
+else
+    say "FAIL under the address sanitizer, see $out/notes-asan.log"; tail -n 5 "$out/notes-asan.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    side sender "$fault" "" "$out/notes-fault$fault"
+    planted "$fault" "$check" "$what" "$out/notes-fault$fault.log" "$out/dualgain-host" "$out/notes-fault$fault/sender.component/Contents/MacOS/sender" "$vst3" "$check"
+done <<FAULTS
+55|notes|what was on at a stop or a reset never ends
+56|notes|ends are lost
+57|notes|every note lands at the start of its block
+59|notes|a list with a row that cannot be is sent
+60|notes|a refused block takes the end of a key with it, and the plug-in keeps the key
+61|notes|a note that finds no room among those waiting for later blocks is dropped without a word
+FAULTS
+# The arpeggiator: every check of the host, and with three keys held it sends notes and leaves none on.
+side arpeggiator 0 "" "$out/arp-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh arpeggiator org.example.arpeggiator "$out/arp-vst3") >"$out/arp-vst3.log" 2>&1 || { cat "$out/arp-vst3.log"; exit 1; }
+"$out/dualgain-host" "$out/arp-au/arpeggiator.component/Contents/MacOS/arpeggiator" "$out/arp-vst3/arpeggiator.vst3/Contents/MacOS/arpeggiator" >"$out/arp.log" 2>&1 || status=1
+grep -v '^PASS' "$out/arp.log" | grep -E 'FAIL|called Notes'
+grep -q 'three keys held for two seconds, [1-9][0-9]* notes sent' "$out/arp.log" || { say "FAIL the arpeggiator sent no notes as an Audio Unit, see $out/arp.log"; status=1; }
+# A plug-in that sends no notes has no output for them: check 'notes' on the ducker says so.
+grep -q 'this plug-in sends no notes, and the unit has no output for them' "$out/ducker.log" || { say "FAIL the ducker sends no notes and the unit has an output for them all the same, see $out/ducker.log"; status=1; }
+
 say "== a product made with new.py, by a vendor with an ampersand"
 unset ORNG_AU_WORKSPACE
 # new.py wants a place outside this workspace, and the folder given above may lie inside it.
@@ -555,5 +601,35 @@ done <<DRUMS
 36 0.99995 flat
 200 0.999 flat
 DRUMS
+# The project once more in the shape of show.py notes: as an effect that also sends notes, and as a plug-in for
+# notes alone, which the system lists under another type.
+for kind in Effect Notes; do
+    python3 -EsB - "$out/plain.blood" "$product/starter/main.blood" "$kind" <<'SHAPE' || { say "FAIL show.py has no shape for notes that fits the new project"; status=1; continue; }
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, ".")
+import show
+plain, main, kind = sys.argv[1:]
+first = open(plain, encoding="utf-8").read()
+start = first.index("fn stereo(")
+other = first[:start] + show.examples()["notes"][2] + first[first.index("\n}\n", start) + 3:]
+start = other.index('@export("orng_process_many")')
+other = other[:start] + other[other.index("\n}\n", start) + 3:]
+if "(mut out, .Effect," not in other: sys.exit(1)
+open(main, "w", encoding="utf-8").write(other.replace("(mut out, .Effect,", "(mut out, ." + kind + ","))
+SHAPE
+    case $kind in Effect) type=aufx ;; *) type=aumi ;; esac
+    answer=0
+    (cd "$product" && sh au.sh >"$out/product-notes-$kind.log" 2>&1 </dev/null) || answer=$?
+    listed=$(plutil -extract AudioComponents.0.type raw "$product/build/mylevel.component/Contents/Info.plist" 2>/dev/null || true)
+    # Only the effect is told that it gets no keys as an Audio Unit.
+    told=no; if grep -q 'sends notes and gets none' "$out/product-notes-$kind.log"; then told=yes; fi
+    case $kind in Effect) want=yes ;; *) want=no ;; esac
+    if test "$answer" = 0 && test "$listed" = "$type" && test "$told" = "$want" && grep -q 'not run: note for note at its sample' "$out/product-notes-$kind.log"; then
+        say "sh au.sh passes with a project that sends notes, as .$kind: a unit of type $type with an output for notes"
+    else
+        say "FAIL sh au.sh with a project that sends notes, as .$kind: exit $answer, type '$listed', told that it gets no keys: $told, see $out/product-notes-$kind.log"; status=1
+    fi
+done
 if test "$status" = 0; then say "ALL CHECKS PASS"; else say "SOME CHECKS FAILED, logs in $out"; fi
 exit "$status"

@@ -25,7 +25,9 @@ fn queue_event(u: u64, place: f64, kind: f64, at: f64, a: f64, b: f64, span: f64
 // A note is six numbers: frame, velocity, pitch, channel and two the plug-in owns.
 fn queue_note(u: u64, at: f64, velocity: f64, pitch: f64, channel: f64) needs { std.Unsafe, orng.native.Native } {
     let words = g64(u + NOTE_WORDS)
-    if words + 6 > 6*MAX_NOTES { return }
+    // No room, and the host was told that the note is taken: the block is refused, and all is cleared.
+    // Planted 61: the note is dropped and nobody hears of it.
+    if words + 6 > 6*MAX_NOTES { if FAULT != 61 { p32(u + LOST, 1) }; return }
     let n = g64(u + NOTES)
     let i = words
     while i > 0 && gf(n + 8*(i - 6)) > at {
@@ -42,6 +44,30 @@ fn queue_note(u: u64, at: f64, velocity: f64, pitch: f64, channel: f64) needs { 
 }
 /// A key from the host, or "all keys of this channel let go".
 fn number(x: f64) -> bool { x - x == 0.0 }
+/// The notes of this block to the host, each as a MIDI packet list of one: the count, then
+/// the frame in the block, three bytes, and the bytes themselves (MIDIServices.h). Which
+/// notes, in which order, and what has to end, orng.native's sent.blood decides for all
+/// formats. A host that gave nowhere to send them: the next block that can ends what is on.
+fn send_notes(u: u64, time: u64, n: u64, good: bool, was_off: bool, changes: u64, changes_n: u64, notes: u64, notes_n: u64) needs { std.Unsafe, orng.native.Native, Apple } {
+    let ask = orng.native.Native.load_8(u + NOTE_ASK, ORDER)
+    if ask == 0 || g64(ask) == 0 { orng.native.sent_anew(u + SENT); return }
+    // A refused block ends everything that is on. In a good one, only a plug-in for
+    // notes alone lets the incoming ones through while it is switched off.
+    let walk = if !good { orng.native.sent_refused(u + SENT) } else { orng.native.sent_walk(u + SENT, parts(u), n, was_off, changes, changes_n, notes, if notes_only(u) { notes_n } else { 0 }) }
+    let list = u + NOTE_OUT
+    while walk.next() is .Some(s) {
+        if FAULT == 56 && !s.on { continue } // planted 56: ends are lost
+        let loud = (127.0*s.velocity).round()
+        p32(list, 1)
+        orng.native.put<u64>(list + 4, if FAULT == 57 { 0 } else { s.frame }) // planted 57: every note at the start of its block
+        orng.native.put<u16>(list + 12, 3u16)
+        orng.native.put<u8>(list + 14, ((if s.on { 144u32 } else { 128u32 }) + s.channel).to_u8())
+        orng.native.put<u8>(list + 15, s.key.to_u8())
+        // A beginning as quiet as 0 would be an end to whoever reads it.
+        orng.native.put<u8>(list + 16, if !s.on { 0u8 } else if loud < 1.0 { 1u8 } else { loud.to_u8() })
+        if Apple.notes_out(g64(ask), g64(ask + 8), time, 0, list) != 0 { walk.refused(s) }
+    }
+}
 /// Ask the host where its song stands at the start of this block, for a plug-in
 /// that wants to know, and put it into its list. Only what the host answered is
 /// said; what an answer is worth, orng.native's parts_song decides for all formats.
@@ -266,6 +292,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         }
     }
     hear_song(u)
+    if sends(u) && parts(u) != 0 { orng.native.parts_notes(parts(u)) }
     // From here on no code of the host runs in here, so its thread counts our way.
     let counting = orng.native.tiny_is_zero()
     if FAULT == 12 { counting.back() } // planted 12: numbers too small to hear stay
@@ -295,16 +322,25 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         }
     }
 
+    // A Reset of the host, or a block that was refused for a plug-in with notes: the same clearing, once,
+    // before this block, however long ago that was. Kit and plug-in then remember the same, which is nothing.
+    // Planted 62: once refused, every block clears again.
     let resets = orng.native.Native.load_4(u + RESETS, ORDER)
-    if resets != g32(u + RESET_SEEN) {
+    let reset = resets != g32(u + RESET_SEEN)
+    if reset || g32(u + OWED) != 0 {
         p32(u + RESET_SEEN, resets)
+        if FAULT != 62 { p32(u + OWED, 0) }
         settle_engine(u)
         if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) } // forget the sound, keep the memory
         if held_back(u) != 0 && FAULT != 47 { orng.native.late_rest(held_back(u)) } // planted 47: the sound that waited comes out after a reset
         let _ = orng.native.Native.fill(u + HELD, 0, 2048)
+        if FAULT != 55 { orng.native.sent_anew(u + SENT) } // planted 55: what was on at a reset never ends
         // What was queued before the reset is gone. Planted 4: also what came after it.
-        let before = orng.native.Native.load_8(u + (if FAULT == 4 { TAIL } else { RESET_TAIL }), ORDER)
-        if before > g64(u + DROP_ALL) { p64(u + DROP_ALL, before) }
+        // For a refused block that was marked when it was refused.
+        if reset {
+            let before = orng.native.Native.load_8(u + (if FAULT == 4 { TAIL } else { RESET_TAIL }), ORDER)
+            if before > g64(u + DROP_ALL) { p64(u + DROP_ALL, before) }
+        }
     }
     if take_recall(u) {
         // Single edits. A load writes its controls the same way, between two
@@ -352,6 +388,11 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         h += 1
         orng.native.Native.store_8(u + HEAD, h, ORDER)
     }
+    // A note the host was told is taken found no room among those that wait for later blocks.
+    if g32(u + LOST) != 0 {
+        p32(u + LOST, 0)
+        return CANNOT
+    }
     let ranges = u + RANGES
     for j in 0..count { p32(ranges + 4*(3*j + 2), if j == bypass(u) { 2 } else { one(switched(u, j)) }) }
     let room = 8*(MAX_EVENTS + MAX_CONTROLS)
@@ -387,6 +428,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     let fade = u + STATE + 8*count
     let off = u + STATE + 8*bypass(u)
     let lane = ranges + 12*bypass(u)
+    let was_off = gf(off) >= 0.5
     if waiting != 0 && !orng.native.late_before(waiting, work, n, fade, off, lane, points) { return CANNOT }
     let ok = if blocks(u) {
         orng.native.Plugin.block(memory, u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now, parts(u), g64(u + PARTS_N))
@@ -395,7 +437,15 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     } else {
         orng.native.Plugin.process(u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
     }
+    // Notes that break a rule are not sent, and the block is refused with them. Planted 59: they are sent.
+    if FAULT != 59 && ok != 0 && sends(u) && parts(u) != 0 && !orng.native.sent_good(parts(u), n) { ok = 0 }
     if waiting != 0 { orng.native.late_after(waiting, work, n, fade, off, lane, points, ok != 0) }
+    if sends(u) && parts(u) != 0 {
+        // The host's code runs in here once more: its thread counts its own way meanwhile.
+        if FAULT != 13 { counting.back() }
+        send_notes(u, time, n, ok != 0, was_off, points + 8*g32(lane).to_u64(), g32(lane + 4).to_u64(), notes, now)
+        if FAULT != 12 { let _ = orng.native.tiny_is_zero() }
+    }
     // Notes of later blocks move to the front, counted from the next block.
     for i in now..words { pf(notes + 8*(i - now), gf(notes + 8*i) - (if (i - now) % 6 == 0 { n.to_f64() } else { 0.0 })) }
     p64(u + NOTE_WORDS, words - now)
@@ -446,6 +496,17 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
             orng.native.Native.store_8(u + RENDERER, 0, ORDER)
         }
         if status != 0 { orng.native.Native.store_4(u + LAST_ERROR, bits(status), ORDER) }
+        // A refused block is a reset for a plug-in that hears or sends notes, whatever refused it: what the
+        // host sent for it goes with it, and the next block first ends what sounds, forgets the keys and
+        // clears the plug-in. An effect without notes sounds on. A unit that is not switched on is put in
+        // order when it is. Planted 60: the notes of the block go, and the plug-in keeps its keys.
+        if status != 0 && status != UNINITIALIZED && noted(u) {
+            let sent = orng.native.Native.load_8(u + TAIL, ORDER)
+            if sent > g64(u + DROP_ALL) { p64(u + DROP_ALL, sent) }
+            if FAULT != 60 { p32(u + OWED, 1) }
+            // Also without that reset nothing the host heard begin is left on.
+            if sends(u) { orng.native.sent_anew(u + SENT) }
+        }
         let _ = orng.native.Native.sub_4(u + BUSY, 1, ORDER)
         status
     }

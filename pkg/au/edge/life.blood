@@ -127,6 +127,12 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
             orng.native.Native.free(ask)
             ask = older
         }
+        ask = g64(u + NOTE_ASKS)
+        while ask != 0 {
+            let older = g64(ask + 16)
+            orng.native.Native.free(ask)
+            ask = older
+        }
         let taps = g64(u + ALL_TAPS)
         while taps != 0 {
             let older = g64(taps)
@@ -192,6 +198,10 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
                     if FAULT != 38 && FAULT != 39 { join_sound(u) }
                     if has_doc(u) { orng.native.docs_opened(u + DOCS, g64(u + MEMORY)) }
                     if FAULT == 39 { join_sound(u) }
+                    // What was on when the unit was switched off ends in the first block. Planted 55: never.
+                    if FAULT != 55 { orng.native.sent_anew(u + SENT) }
+                    p32(u + OWED, 0)
+                    p32(u + LOST, 0)
                     orng.native.Native.store_4(u + READY, 1, ORDER)
                 }
             }
@@ -358,6 +368,19 @@ fn set_song_ask(u: u64, from: u64, size: u64) -> i32 needs { std.Unsafe, orng.na
     p64(next + 40, g64(u + SONG_ASKS))
     p64(u + SONG_ASKS, next)
     orng.native.Native.store_8(u + SONG_ASK, next, ORDER)
+    let _ = orng.native.Native.unlock(u + GATE)
+    0
+}
+/// Where the host takes the notes a plug-in sends. A block reads one finished record; old ones stay until close.
+fn set_note_ask(u: u64, call: u64, word: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
+    let next = orng.native.Native.calloc(1, 24)
+    if next == 0 { return MEMORY_FULL }
+    p64(next, call)
+    p64(next + 8, word)
+    let _ = orng.native.Native.lock(u + GATE)
+    p64(next + 16, g64(u + NOTE_ASKS))
+    p64(u + NOTE_ASKS, next)
+    orng.native.Native.store_8(u + NOTE_ASK, next, ORDER)
     let _ = orng.native.Native.unlock(u + GATE)
     0
 }

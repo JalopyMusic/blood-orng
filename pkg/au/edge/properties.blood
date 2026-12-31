@@ -51,6 +51,13 @@ fn about(u: u64, id: u32, scope: u32, element: u32) -> About needs { std.Unsafe 
     } else if id == HOST_CALLBACKS {
         size = 40
         write = true
+    } else if id == MIDI_OUTPUTS { // only a plug-in that sends notes has an output for them
+        if !sends(u) { return refuse(INVALID_PROPERTY) }
+        size = 8
+    } else if id == MIDI_OUTPUT_CALL {
+        if !sends(u) { return refuse(INVALID_PROPERTY) }
+        size = 16
+        write = true
     } else if id == CLASS_INFO {
         size = 8
         write = true
@@ -218,6 +225,9 @@ fn parameter_info(u: u64, i: u64, p: u64) needs { std.Unsafe, orng.native.Native
             pf(out, tail_seconds(u, gf(u + OUT)))
         } else if id == INSTRUMENT_COUNT {
             p32(out, 0)
+        } else if id == MIDI_OUTPUTS { // one output, by name; the host lets go of the list
+            p64(out, Apple.constant(c"Notes"))
+            p64(out, Apple.array(0, out, 1, Apple.array_rules().raw()))
         } else if id == PARAMETER_LIST {
             if scope == 0 {
                 for i in 0..count(u) { p32(out + 4*i, g32(control(u, i))) }
@@ -282,6 +292,8 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
         direct(u, bypass(u), if g32(from) != 0 { 1.0 } else { 0.0 })
     } else if id == HOST_CALLBACKS {
         status = set_song_ask(u, from, size.to_u64())
+    } else if id == MIDI_OUTPUT_CALL {
+        status = set_note_ask(u, g64(from), g64(from + 8))
     } else if id == RENDER_CALLBACK {
         status = set_feed(u, element, g64(from), g64(from + 8), 0, 0)
     } else if id == MAKE_CONNECTION {

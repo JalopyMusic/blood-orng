@@ -55,9 +55,9 @@ pub extern service Own {
 
 /// Read what the plug-in is and what it can be turned by. False when it is nothing this edge can carry.
 fn describe(u: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
-    // The description record: two class ids, two names of 64 letters, then 0 for an effect and 1 for an instrument.
+    // The description record: two class ids, two names of 64 letters, then 0 for an effect, 1 for an instrument, 3 for notes only.
     let d = g64(u + CONTROLS) + MAX_CONTROLS*CONTROL_BYTES
-    if orng.native.Plugin.describe(d, 161) == 0 || orng.native.get<u8>(d + 160) > 1 { return false }
+    if orng.native.Plugin.describe(d, 161) == 0 || (orng.native.get<u8>(d + 160) > 1 && orng.native.get<u8>(d + 160) != 3) { return false }
     p32(u + KIND, orng.native.get<u8>(d + 160).to_u32())
     let n = orng.native.Plugin.controls(g64(u + CONTROLS), MAX_CONTROLS*CONTROL_BYTES)
     if n < 2 || n > 32 { return false }
@@ -86,8 +86,10 @@ pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsa
     p64(u + RING, orng.native.Native.calloc(RING_SLOTS, MESSAGE_BYTES))
     p64(u + LISTENERS, orng.native.Native.calloc(64, 24))
     let whole = g64(u + CONTROLS) != 0 && g64(u + RING) != 0 && g64(u + LISTENERS) != 0
-    // 'aufx' for an effect, 'aumu' for an instrument.
-    if !whole || !describe(u) || g32(wanted) != (if effect(u) { 1635083896 } else { 1635085685 }) {
+    // 'aufx' for an effect, 'aumu' for an instrument, 'aumi' for one that has only notes. That one has to send some.
+    let asks = if features.block { orng.native.Plugin.wants() } else { 0 }
+    if !whole || !describe(u) || g32(wanted) != (if effect(u) { 1635083896 } else if notes_only(u) { 1635085673 } else { 1635085685 }) ||
+       (notes_only(u) && asks & orng.native.WANTS_NOTES == 0) {
         free_unit(u)
         return 0
     }
@@ -96,7 +98,7 @@ pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsa
     p64(u + 16, Own.lookup().raw())
     let _ = orng.native.Native.copy(u + WHAT, wanted, 20)
     p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join) + 32*one(features.block))
-    p32(u + WANTS, if features.block { orng.native.Plugin.wants() } else { 0 })
+    p32(u + WANTS, asks)
     // Planted 26: the sound never gets a loaded document. 27: a take never
     // reaches a save. 28: the check sum of a document is not compared. 29: a
     // block looks for a loaded document a second time, after a pause. 30 is

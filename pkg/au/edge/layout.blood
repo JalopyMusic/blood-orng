@@ -33,7 +33,7 @@ const IN: u64 = 128         // stream format, 40 bytes
 const OUT: u64 = 168
 const MAX: u64 = 208
 const ALLOCATE: u64 = 212   // two words: input, output
-const KIND: u64 = 220       // 0 effect, 1 instrument
+const KIND: u64 = 220       // 0 effect, 1 instrument, 3 only notes: they come in and go out, its sound is silence
 const PRESET: u64 = 224
 const FEEDS: u64 = 232
 const ALL_TAPS: u64 = 240
@@ -124,7 +124,15 @@ const PARTS_N: u64 = 7296       // how many numbers the list for orng_block has 
 const SONG_ASK: u64 = 7304      // the newest record, or 0. Shared.
 const SONG_ASKS: u64 = 7312     // all of them, until close
 const SONG_ANSWER: u64 = 7320   // render thread: 40 bytes for what the host answers
-const UNIT_BYTES: u64 = 7360
+// Notes going out, for a plug-in that sends them.
+const SENT: u64 = 7360          // which notes it has sent and not ended: pkg/native/sent.blood, 264 bytes
+const NOTE_ASK: u64 = 7624      // where the host takes them: its call, its word, the record before. Shared.
+const NOTE_ASKS: u64 = 7632     // all of them, until close
+const NOTE_OUT: u64 = 7640      // render thread: one MIDI packet list for the host, 17 bytes
+// A refused block, for a plug-in that hears or sends notes. Render thread.
+const OWED: u64 = 7672          // u32: a block was refused, and the next one starts as after a Reset
+const LOST: u64 = 7676          // u32: a note found no room among those that wait for later blocks
+const UNIT_BYTES: u64 = 7680
 /// In a key message in place of the velocity: every pressed key of this channel lets go.
 const ALL_KEYS: f64 = -2.0
 
@@ -144,6 +152,8 @@ const BYPASS_EFFECT: u32 = 21
 const LAST_RENDER_ERROR: u32 = 22
 const RENDER_CALLBACK: u32 = 23
 const HOST_CALLBACKS: u32 = 27
+const MIDI_OUTPUTS: u32 = 47
+const MIDI_OUTPUT_CALL: u32 = 48
 const ELEMENT_NAME: u32 = 30
 const PRESENT_PRESET: u32 = 36
 const SHOULD_ALLOCATE: u32 = 51
@@ -184,6 +194,12 @@ fn effect(u: u64) -> bool needs { std.Unsafe } { g32(u + KIND) == 0 }
 fn sided(u: u64) -> bool needs { std.Unsafe } { effect(u) && g32(u + WANTS) & orng.native.WANTS_SIDE != 0 }
 /// An instrument has no input, an effect one, or two when it asked for a second.
 fn inputs(u: u64) -> u32 needs { std.Unsafe } { if !effect(u) { 0 } else if sided(u) { 2 } else { 1 } }
+/// It sends notes to the host.
+fn sends(u: u64) -> bool needs { std.Unsafe } { g32(u + WANTS) & orng.native.WANTS_NOTES != 0 }
+/// Notes are all it has: the host calls it a MIDI processor.
+fn notes_only(u: u64) -> bool needs { std.Unsafe } { g32(u + KIND) == 3 }
+/// It hears notes or sends them: for such a plug-in a refused block is a reset.
+fn noted(u: u64) -> bool needs { std.Unsafe } { !effect(u) || sends(u) }
 /// orng_block makes its sound.
 fn blocks(u: u64) -> bool needs { std.Unsafe } { g32(u + REAL) & 32 != 0 }
 // A control record as orng_controls fills it: id, three texts of 128 letters,

@@ -308,7 +308,7 @@ Not every music program tells everything. What it leaves out is 0, and `has_temp
 
 An arpeggiator or a chord maker sends notes on to the next plug-in. Return `orng.vst3.NOTES` from `orng_wants`, with the others if you need them, and your `Block` has three calls: `b.next_note()` gives the notes that come in at this sample, `b.on(channel, key, velocity)` begins one and `b.off(channel, key)` ends it. `python3 show.py notes` prints an example, and [Arpeggiator](examples/arpeggiator) is a whole one. In `describe` write `.Notes` in place of `.Effect` for a plug-in that has no sound of its own.
 
-The kit keeps account of what is on. A key that begins twice ends first, an end without a beginning is not sent, and when Bypass goes on everything ends at that sample. A `.Notes` plug-in that is switched off lets the incoming notes through.
+The kit keeps account of what is on. A key that begins twice ends first, an end without a beginning is not sent, and when Bypass goes on everything ends at that sample. A `.Notes` plug-in that is switched off lets the incoming notes through. As an Audio Unit a `.Notes` plug-in is listed among the MIDI plug-ins, and an `.Effect` that sends notes gets none itself: there a music program plays keys only into instruments and `.Notes` plug-ins.
 
 A note that sounds when the music program stops the plug-in ends in the first block after it. No format can send one in between: until then the program's own "all notes off" has to do it.
 

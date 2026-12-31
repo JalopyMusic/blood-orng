@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..54 plants a fault (16 to 20 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..62 plants a fault (16 to 20 and 58 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
@@ -46,7 +46,7 @@ if test "${ORNG_AU_TRACE:-0}" = 1; then
     trace=true
     echo "Trace build: it writes down what the host sends. Not for release." >&2
 fi
-case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-9] | 5[0-4]) ;; *) echo "ORNG_FAULT is a number from 0 to 54." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-9] | 5[0-9] | 6[0-2]) ;; *) echo "ORNG_FAULT is a number from 0 to 62." >&2; exit 2 ;; esac
 case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;
@@ -126,6 +126,8 @@ if test -n "$sanitize"; then link=; fi # a static library cannot carry it
 cat >"$ws/orng_wrap/package.blood" <<WRAP
 Package { name: "orng_wrap", version: "0.1.0", caps: [], ffi: Ffi { symbols: ["OrngAUFactory", "orng_*"]$link }, deps: [$deps] }
 WRAP
+asks=0u32
+if test "$block" = true; then asks='orng.native.Plugin.wants()'; fi
 cat >"$ws/orng_wrap/wrap.blood" <<WRAP
 // Made by component.sh. The entry of $pkg and a stand-in for each function it does not have.
 namespace orng_wrap
@@ -139,6 +141,10 @@ namespace orng_wrap
 }
 @export("orng_au_who") pub fn who(mut out: [u8]) -> u32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } { orng.au.edge.who(mut out) }
+}
+// What it asks of the host beside its sound, for the builder: orng_wants, or nothing.
+@export("orng_au_wants") pub fn wants() -> u32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } { $asks }
 }
 WRAP
 # The stand-ins are the lines of the VST3 build itself, read from its script, so
@@ -179,10 +185,16 @@ subtype=${ORNG_AU_SUBTYPE:-$(sed -n 2p "$stage/identity")}
 name=$(sed -n 3p "$stage/identity")
 four "$subtype" || { echo "ORNG_AU_SUBTYPE has to be four letters or digits." >&2; exit 2; }
 case "$name" in '') echo "The plug-in has no name." >&2; exit 2 ;; esac
+wants=$(sed -n 4p "$stage/identity")
+# The system gives keys to instruments and to units for notes alone. An effect that sends notes gets none there.
+if test "$kind" = effect && test $(( ${wants:-0} & 4 )) -ne 0; then
+    echo "As an Audio Unit $pkg sends notes and gets none: a music program plays keys only into instruments and into plug-ins for notes alone (.Notes)."
+fi
 case "$kind" in
     effect) type=aufx; tag=Effects ;;
     instrument) type=aumu; tag=Synth ;;
-    *) echo "$pkg is neither an effect nor an instrument." >&2; exit 2 ;;
+    notes) type=aumi; tag=MIDI ;;
+    *) echo "$pkg is neither an effect nor an instrument, nor one for notes alone." >&2; exit 2 ;;
 esac
 # The command may be a link, as in ~/.local/bin. Blood's own files lie beside the real one.
 dist=$(dirname "$(readlink -f "$(command -v blood)")")

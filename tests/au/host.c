@@ -7,6 +7,7 @@
 // is compiled into this program (sanitizer and planted-fault builds, tests/au/run.sh).
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreMIDI/MIDIServices.h> // only the shape of a packet list
 #include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
@@ -26,7 +27,7 @@ static V3 *told; // the VST3's controller says what its host is told about each 
 
 static AudioComponent component;
 static const char *vst3_path, *test_name = "";
-static int failures, instrument, plain_gain, has_data, asked_for_tape, asked_for_life;
+static int failures, instrument, notes_alone, plain_gain, has_data, asked_for_tape, asked_for_life;
 // A test plug-in with data of its own (tests/doc/tape) counts here what it has alive.
 static atomic_llong living;
 __attribute__((used, visibility("default"))) void probe_alive(long long by) { atomic_fetch_add(&living, by); }
@@ -310,7 +311,7 @@ static void compare(const Score *score, double rate, int channels, const char *w
         }
         double energy = 0;
         for (long i = 0; i < s->frames; i++) energy += fabs(ul[i]);
-        CHECK(energy > 1, "%s: the output is silent, so the comparison says nothing", what);
+        CHECK(notes_alone ? energy == 0 : energy > 1, notes_alone ? "%s: a unit for notes alone gives sound" : "%s: the output is silent, so the comparison says nothing", what);
         if (failures == before) printf("  %s: %ld frames, %d channel(s), %.0f Hz, every sample equal to the VST3\n", what, s->frames, channels, rate);
     }
     rig_free(r); v3_close(v);
@@ -636,7 +637,7 @@ static void test_state(void) {
     CHECK(diff < 0 && first_difference(ur, vr, s.frames) < 0, "after the same recall the sound differs at frame %ld", diff);
     double energy = 0;
     for (long i = 0; i < s.frames; i++) energy += fabs(ul[i]);
-    CHECK(energy > 1, "silent after recall");
+    CHECK(notes_alone ? energy == 0 : energy > 1, notes_alone ? "a unit for notes alone gives sound after recall" : "silent after recall");
     if (failures == before) printf("  VST3 state into the Audio Unit and back: same values, same bytes, same %ld samples\n", s.frames);
     free(input); free(ul); free(ur); free(vl); free(vr);
     v3_close(recalled); v3_close(other); v3_close(v);
@@ -1073,7 +1074,7 @@ static void test_close_during_render(void) {
         CHECK(job.status == noErr, "the held render failed with %d", (int)job.status);
         double energy = 0;
         for (int i = 0; i < 256; i++) energy += fabs(job.l[i]);
-        CHECK(energy > 0.01 && isfinite(energy), "the held render gave no sound");
+        CHECK(notes_alone ? energy == 0 : energy > 0.01 && isfinite(energy), notes_alone ? "a unit for notes alone gave sound" : "the held render gave no sound");
         printf("  %s during a render: waited for it, the render finished whole\n", dispose ? "close" : "stop");
         if (!dispose) {
             CHECK(rig_render(r, job.l, job.rr, 64) == kAudioUnitErr_Uninitialized, "render after stop");
@@ -1245,6 +1246,7 @@ static void test_properties(void) {
 // not be the sound of frame 0 moved by k: the oscillators of many synths run on between keys.
 static void test_keys(void) {
     if (!instrument) return;
+    if (notes_alone) { printf("  not run: a unit for notes alone gives no sound. What it does with keys is in the check of notes\n"); return; }
     static const int spots[] = {1, 17, 255, 510, 511};
     float first[1024], l[1024], rr[1024], vl[1024], vr[1024];
     static const int blocks[] = {512};
@@ -1291,7 +1293,7 @@ static void test_after_reset(void) {
         rig_render(r, l, rr, 512);
         double heard = 0;
         for (int i = 0; i < 512; i++) heard += fabs(l[i]);
-        CHECK(heard > 0.01, "a key sent after Reset gives no sound");
+        CHECK(notes_alone ? heard == 0 : heard > 0.01, notes_alone ? "a unit for notes alone gives sound" : "a key sent after Reset gives no sound");
         // And a key from before the Reset is gone.
         rig_free(r);
         r = rig_new(48000, 2, 512);
@@ -1301,7 +1303,8 @@ static void test_after_reset(void) {
         heard = 0;
         for (int i = 0; i < 512; i++) heard += fabs(l[i]);
         CHECK(heard == 0, "a key sent before Reset still sounds after it");
-        if (failures == 0) printf("  Reset, key, block: sound. Key, Reset, block: silence\n");
+        if (failures == 0 && notes_alone) printf("  Reset, key, block: silence, as from a unit for notes alone at any time\n");
+        else if (failures == 0) printf("  Reset, key, block: sound. Key, Reset, block: silence\n");
     } else {
         AudioUnitParameterID id = continuous[0];
         rig_render(r, l, rr, 512);
@@ -1312,6 +1315,48 @@ static void test_after_reset(void) {
         if (stands(r, id, 80)) printf("  Reset, change at frame 100, block: the control shows %g\n", get(r, id));
     }
     rig_free(r);
+}
+// A refused block is a reset for a plug-in that hears notes: the end of a key may have gone with it.
+static void test_refused(void) {
+    if (!instrument) { printf("  not run: a plug-in that hears no notes loses none\n"); return; }
+    enum { MOST = 512, OVER = MOST + 1 };
+    static float a[2][OVER], b[2][OVER];
+    Rig *r = rig_new(48000, 2, MOST), *fresh = rig_new(48000, 2, MOST);
+    CHECK(r && fresh, "no unit");
+    if (!r || !fresh) { rig_free(r); rig_free(fresh); return; }
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
+    for (int i = 0; i < 4; i++) CHECK(!rig_render(r, a[0], a[1], MOST), "a good block is refused");
+    for (int i = 0; i < 3; i++) { // the first brings the release, more follow
+        if (!i) CHECK(!MusicDeviceMIDIEvent(r->u, 0x80, (UInt32)key_a, 0, 0), "release refused");
+        CHECK(rig_render(r, a[0], a[1], OVER) == kAudioUnitErr_TooManyFramesToProcess, "%d frames were taken", OVER);
+    }
+    for (int i = 0; i < 24; i++) { // a release that comes after all, and later a new note
+        if (i == 2) CHECK(!MusicDeviceMIDIEvent(r->u, 0x80, (UInt32)key_a, 0, 0), "release refused");
+        if (i == 12) CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0) && !MusicDeviceMIDIEvent(fresh->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
+        CHECK(!rig_render(r, a[0], a[1], MOST) && !rig_render(fresh, b[0], b[1], MOST), "a good block is refused");
+        CHECK(!memcmp(a, b, sizeof a), "after a refused block, in block %d, it does not sound like a fresh one", i);
+    }
+    rig_free(r); rig_free(fresh);
+    // The same with a pause after the refused block, in which the host calls nothing but two empty blocks, no
+    // Reset and no stop: the clearing is still owed, comes with the next block that has frames, and comes once.
+    // A key sent in the pause belongs to the time after it and sounds on through the blocks that follow.
+    r = rig_new(48000, 2, MOST); fresh = rig_new(48000, 2, MOST);
+    CHECK(r && fresh, "no unit");
+    if (!r || !fresh) { rig_free(r); rig_free(fresh); return; }
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
+    for (int i = 0; i < 4; i++) CHECK(!rig_render(r, a[0], a[1], MOST), "a good block is refused");
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x80, (UInt32)key_a, 0, 0), "release refused");
+    CHECK(rig_render(r, a[0], a[1], OVER) == kAudioUnitErr_TooManyFramesToProcess, "%d frames were taken", OVER);
+    usleep(50000);
+    CHECK(!rig_render(r, a[0], a[1], 0) && !rig_render(r, a[0], a[1], 0), "an empty block is refused");
+    usleep(50000);
+    CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_b, 100, 0) && !MusicDeviceMIDIEvent(fresh->u, 0x90, (UInt32)key_b, 100, 0), "key refused");
+    for (int i = 0; i < 12; i++) {
+        CHECK(!rig_render(r, a[0], a[1], MOST) && !rig_render(fresh, b[0], b[1], MOST), "a good block is refused");
+        CHECK(!memcmp(a, b, sizeof a), "a refused block, a pause, a key: in block %d after them it does not sound like a fresh one with that key", i);
+    }
+    if (failures == 0) printf("  a release lost in a refused block: from the next one on it sounds like a fresh unit, also after a pause, and a key sent in the pause sounds on\n");
+    rig_free(r); rig_free(fresh);
 }
 // A preset wins over a change that was still waiting for its frame when the preset came.
 static void test_preset_order(void) {
@@ -1382,6 +1427,7 @@ static void test_notes_off(void) {
 // None of it may be refused, and a key pressed right after it has to sound.
 static void test_panic(void) {
     if (!instrument) return;
+    if (notes_alone) { printf("  not run: a unit for notes alone gives no sound. What it does with keys is in the check of notes\n"); return; }
     static float l[512], rr[512];
     Rig *r = rig_new(48000, 2, 512);
     for (UInt32 key = 40; key < 48; key++) MusicDeviceMIDIEvent(r->u, 0x90, key, 100, 0);
@@ -1814,6 +1860,244 @@ static void test_song(void) {
     for (int what = 0; what < 5; what++) CHECK(song_ask(r, what) && says(0, 0), "a host that answers nothing, and number %d says %g, said %g", what, song_l[0], song_r[0]);
     printf("  the song: tempo, beat, bar and meter arrive, the beat for every sample, also after a jump and at another tempo; a song that stands stays;\n"
            "  half of it told, nothing told, the questions taken back, nonsense: nothing made up, no block refused; the older form of the questions is taken\n");
+    rig_free(r);
+}
+// ---- Notes going out ----
+// What a host is given when a plug-in sends notes. The notes themselves are looked at only for the plug-in of
+// tests/notes: its knob chooses 0 what comes in an octave higher, 1 beginnings without an end, 2 far too many.
+enum { NOTE_N = 256, NOTE_MOST = 8192 };
+typedef struct { int at, on, ch, key, loud; } Told;
+static Told sent[NOTE_MOST];
+static int sent_n, sounding[16][128], note_wrong, note_last, note_begun, note_ended, note_refuse;
+static char note_why[160];
+static void odd(const char *what, int at, int key) { if (!note_wrong++) snprintf(note_why, sizeof note_why, "%s: key %d at sample %d", what, key, at); }
+static OSStatus take_notes(void *context, const AudioTimeStamp *time, UInt32 output, const struct MIDIPacketList *list) {
+    (void)context;
+    if (note_refuse) return kAudioUnitErr_CannotDoInCurrentContext;
+    if (!time || output != 0 || !list) { odd("a call without a time, a list, or for another output", -1, -1); return noErr; }
+    const MIDIPacket *p = &list->packet[0];
+    for (UInt32 i = 0; i < list->numPackets; i++, p = MIDIPacketNext(p)) {
+        if (p->length % 3) odd("a packet that is no row of notes", (int)p->timeStamp, p->length);
+        for (int b = 0; b + 3 <= p->length; b += 3) {
+            int status = p->data[b] & 0xf0, ch = p->data[b] & 15, key = p->data[b + 1], loud = p->data[b + 2], at = (int)p->timeStamp;
+            int on = status == 0x90 && loud > 0;
+            if ((status != 0x90 && status != 0x80) || key > 127 || loud > 127) { odd("no such note", at, key); continue; }
+            if (p->timeStamp >= NOTE_N || at < note_last) odd("out of order, or past the block", at, key);
+            note_last = at;
+            if (on) { if (sounding[ch][key]++) odd("begins twice", at, key); note_begun++; }
+            else { if (!sounding[ch][key]) odd("ends without a beginning", at, key); else sounding[ch][key]--; note_ended++; }
+            if (sent_n < NOTE_MOST) sent[sent_n++] = (Told){at, on, ch, key, loud};
+        }
+    }
+    return noErr;
+}
+static int on_now(void) { int n = 0; for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) n += sounding[c][k]; return n; }
+static float note_l[NOTE_N], note_r[NOTE_N];
+static bool note_run(Rig *r) { // one block
+    sent_n = 0; note_last = 0;
+    return !rig_render(r, note_l, note_r, NOTE_N);
+}
+static void note(Rig *r, int on, int at, int ch, int key, int loud) { MusicDeviceMIDIEvent(r->u, (UInt32)((on ? 0x90 : 0x80) | ch), (UInt32)key, (UInt32)loud, (UInt32)at); }
+static bool went(int i, int on, int at, int ch, int key) { return i < sent_n && sent[i].on == on && sent[i].at == at && sent[i].ch == ch && sent[i].key == key; }
+static bool again(Rig *r) { return !AudioUnitUninitialize(r->u) && !AudioUnitInitialize(r->u); } // a stop and a start
+#define TIDY(when) do { CHECK(!note_wrong, "%s: %s", when, note_why); CHECK(!on_now(), "%s: %d notes hang", when, on_now()); } while (0)
+static void test_notes(void) {
+    Rig *r = rig_new(48000, 2, 512);
+    CHECK(r, "no unit");
+    if (!r) return;
+    CFArrayRef names = NULL;
+    UInt32 size = sizeof names;
+    AUMIDIOutputCallbackStruct to = {take_notes, NULL};
+    OSStatus has = AudioUnitGetProperty(r->u, P(MIDIOutputCallbackInfo), G, 0, &names, &size);
+    if (has) {
+        CHECK(has == kAudioUnitErr_InvalidProperty && AudioUnitSetProperty(r->u, P(MIDIOutputCallback), G, 0, &to, sizeof to) == kAudioUnitErr_InvalidProperty,
+              "a plug-in that sends no notes: its list of outputs for notes answers %d", (int)has);
+        CHECK(!notes_alone, "a unit for notes alone has no output for notes");
+        printf("  not run: this plug-in sends no notes, and the unit has no output for them\n");
+        rig_free(r);
+        return;
+    }
+    CHECK(names && CFArrayGetCount(names) == 1 && CFEqual(CFArrayGetValueAtIndex(names, 0), CFSTR("Notes")), "not one output for notes called Notes");
+    if (names) CFRelease(names);
+    CHECK(!AudioUnitSetProperty(r->u, P(MIDIOutputCallback), G, 0, &to, sizeof to), "the host's place for notes was refused");
+    memset(sounding, 0, sizeof sounding);
+    sent_n = note_wrong = note_begun = note_ended = note_refuse = 0;
+    // Is it the plug-in that sends what comes in an octave higher?
+    note(r, 1, 9, 3, 60, 100);
+    // Told by the key alone. Where the note lands and how loud it is are what the check is about.
+    bool sender = notes_alone && continuous_count && note_run(r) && sent_n >= 1 && sent[0].on && sent[0].ch == 3 && sent[0].key == 72;
+    bool first = sent_n == 1 && went(0, 1, 9, 3, 72) && sent[0].loud == 100;
+    if (!sender) {
+        // Any other plug-in that sends notes: three keys held for two seconds, let go, a stop. What it sends
+        // comes in order inside each block, nothing begins twice, and nothing is left on.
+        CHECK(!note_wrong, "the first key: %s", note_why);
+        note(r, 0, 0, 3, 60, 0);
+        int blocks = 0;
+        if (instrument) {
+            note(r, 1, 0, 0, 60, 100); note(r, 1, 0, 0, 64, 100); note(r, 1, 0, 0, 67, 100);
+            for (; blocks < 375; blocks++) CHECK(note_run(r), "block %d", blocks);
+            note(r, 0, 0, 0, 60, 0); note(r, 0, 0, 0, 64, 0); note(r, 0, 0, 0, 67, 0);
+            for (int k = 0; k < 60; k++) CHECK(note_run(r), "a block after the keys");
+        }
+        CHECK(again(r) && note_run(r), "stop and start");
+        TIDY("three keys held");
+        int three = note_begun, three_ended = note_ended, after = 0;
+        if (instrument) {
+            // A key is held, and its end comes with a block that is too long and goes with it. A refused block
+            // is a reset: the plug-in must not go on playing a key that nobody can let go any more.
+            static float over_l[513], over_r[513];
+            note(r, 1, 0, 0, 60, 100);
+            for (int k = 0; k < 100; k++) CHECK(note_run(r), "a block with a key held");
+            note(r, 0, 0, 0, 60, 0);
+            CHECK(rig_render(r, over_l, over_r, 513) == kAudioUnitErr_TooManyFramesToProcess, "513 frames with a limit of 512 were taken");
+            int begun = note_begun;
+            for (int k = 0; k < 375; k++) CHECK(note_run(r), "a block after a refused one");
+            CHECK(note_begun == begun, "a key whose end went with a refused block: %d notes begin after it", note_begun - begun);
+            TIDY("after a refused block");
+            after = begun - three;
+        }
+        if (notes_alone) CHECK(note_begun > 0, "a unit for notes alone sent no note in two seconds with three keys held");
+        if (instrument) printf("  one output for notes, called Notes: three keys held for two seconds, %d notes sent and %d ended, in order, none left on after a stop;\n"
+                               "  a key held, %d notes, its end in a refused block: not one note more\n", three, three_ended, after);
+        else printf("  one output for notes, called Notes: an effect gets no keys in an Audio Unit, so none were played; what it sent by itself came in order and none is left on after a stop\n");
+        printf("  not run: note for note at its sample. That is checked with the kit's own plug-in of tests/notes, which sends what comes in an octave higher\n");
+        rig_free(r);
+        return;
+    }
+    CHECK(first, "the first note, played at sample 9 and 100 loud, comes as %d events, at sample %d, %d loud", sent_n, sent[0].at, sent[0].loud);
+    note(r, 0, 0, 3, 60, 0);
+    CHECK(note_run(r) && sent_n == 1 && went(0, 0, 0, 3, 72), "the first note does not end");
+    // A thousand notes: each begins and ends once, at the sample and as loud as it was played. The sound is silence.
+    int played = 0, loud = 0;
+    note_begun = note_ended = 0;
+    while (played < 1000) {
+        int from = played;
+        for (int k = 0; k < 20; k++, played++) note(r, 1, (k * 13 + played) % 7 + k * 12, played % 16, 20 + k, 6 * (k + 1));
+        CHECK(note_run(r) && sent_n == 20, "20 notes in, %d out", sent_n);
+        for (int k = 0; k < 20; k++) CHECK(went(k, 1, (k * 13 + from + k) % 7 + k * 12, (from + k) % 16, 32 + k) && sent[k].loud == 6 * (k + 1),
+                                           "note %d is not where it was played: key %d at %d, %d loud", from + k, sent[k].key, sent[k].at, sent[k].loud);
+        for (int i = 0; i < NOTE_N; i++) if (note_l[i] != 0 || note_r[i] != 0) loud++;
+        for (int k = 0; k < 20; k++) note(r, 0, k * 12, (from + k) % 16, 20 + k, 0);
+        CHECK(note_run(r) && sent_n == 20, "20 ends in, %d out", sent_n);
+        for (int k = 0; k < 20; k++) CHECK(went(k, 0, k * 12, (from + k) % 16, 32 + k), "end %d is not where it was let go", from + k);
+    }
+    CHECK(note_begun == 1000 && note_ended == 1000, "1000 notes: %d beginnings, %d ends", note_begun, note_ended);
+    CHECK(!loud, "a unit for notes alone gave sound in %d samples", loud);
+    TIDY("a thousand notes");
+    // A key there is no octave for is not sent, and an end without a beginning is not either.
+    note(r, 1, 0, 0, 120, 127); note(r, 0, 9, 0, 120, 0); note(r, 0, 9, 0, 40, 0);
+    CHECK(note_run(r) && sent_n == 0, "%d notes that cannot be", sent_n);
+    // The sound function forgets every end. After a stop the first block brings them, before anything new.
+    // (The knob glides to its new value, so the block after a turn is thrown away.)
+    CHECK(!set(r, continuous[0], part(continuous[0], 25), 0) && note_run(r), "the knob");
+    note(r, 1, 5, 2, 60, 64); note(r, 1, 5, 3, 64, 64);
+    CHECK(note_run(r) && sent_n == 2 && on_now() == 2, "two notes begin, %d are on", on_now());
+    note(r, 1, 30, 2, 60, 64);
+    CHECK(note_run(r) && sent_n == 2 && went(0, 0, 30, 2, 60) && went(1, 1, 30, 2, 60), "a key that is on begins again without an end");
+    CHECK(again(r), "stop and start");
+    note(r, 1, 0, 2, 60, 64);
+    CHECK(note_run(r) && sent_n == 3 && went(0, 0, 0, 2, 60) && went(1, 0, 0, 3, 64) && went(2, 1, 0, 2, 60), "the first block after a stop: %d events, not both ends and then the new note", sent_n);
+    CHECK(again(r) && note_run(r), "stop and start");
+    TIDY("after a stop");
+    CHECK(again(r) && note_run(r) && sent_n == 0, "an end comes twice");
+    // The same after a reset.
+    note(r, 1, 5, 4, 61, 64);
+    CHECK(note_run(r) && on_now() == 1 && !AudioUnitReset(r->u, G, 0) && note_run(r) && sent_n == 1 && went(0, 0, 0, 4, 61), "after a reset the note that was on does not end in the first block");
+    TIDY("after a reset");
+    // Bypass, at its sample. After it the incoming notes go through as they are.
+    note(r, 1, 0, 0, 50, 127); note(r, 1, 100, 0, 51, 127); note(r, 1, 101, 0, 52, 127);
+    CHECK(!set(r, bypass_id, 1, 100) && note_run(r), "Bypass at sample 100");
+    CHECK(sent_n == 4 && went(0, 1, 0, 0, 50) && went(1, 0, 100, 0, 50) && went(2, 1, 100, 0, 51) && went(3, 1, 101, 0, 52), "Bypass at 100: %d events, the first end at %d", sent_n, sent_n > 1 ? sent[1].at : -1);
+    note(r, 0, 7, 0, 51, 0);
+    CHECK(note_run(r) && sent_n == 1 && went(0, 0, 7, 0, 51), "an end does not pass through Bypass");
+    note(r, 1, 60, 0, 70, 127);
+    CHECK(!set(r, bypass_id, 0, 60) && note_run(r), "Bypass off at sample 60");
+    CHECK(sent_n == 2 && went(0, 0, 60, 0, 52) && went(1, 1, 60, 0, 70), "Bypass off at 60: %d events", sent_n);
+    CHECK(again(r) && note_run(r), "stop and start");
+    TIDY("Bypass");
+    // A host that takes nothing, or has no place for notes in a block: the ends are not forgotten.
+    note(r, 1, 3, 0, 40, 127);
+    CHECK(note_run(r), "a block");
+    note_refuse = 1; CHECK(again(r) && note_run(r), "a block the host takes nothing of"); note_refuse = 0;
+    CHECK(note_run(r) && sent_n == 1 && went(0, 0, 0, 0, 40), "an end the host did not take is not told again");
+    note_refuse = 1; note(r, 1, 3, 0, 41, 127); CHECK(note_run(r), "a block"); note_refuse = 0;
+    CHECK(note_run(r) && sent_n == 0, "a beginning the host did not take gets an end");
+    TIDY("a host that takes nothing");
+    // A host that gave no place for notes yet: what the plug-in sends meanwhile is told to nobody, and so is its end.
+    // (Taking the place away again is not tried. macOS 26 puts a function of its own between the host and the unit,
+    // answers -4 to a host that clears it without telling the unit, and then calls nothing: the host falls.)
+    Rig *bare = rig_new(48000, 2, 512);
+    CHECK(bare, "no second unit");
+    if (bare) {
+        note(bare, 1, 3, 0, 44, 127);
+        CHECK(note_run(bare) && sent_n == 0, "a unit sends notes to a host that gave no place for them");
+        CHECK(!AudioUnitSetProperty(bare->u, P(MIDIOutputCallback), G, 0, &to, sizeof to) && note_run(bare) && sent_n == 0, "a note nobody was told of ends: %d events", sent_n);
+        note(bare, 0, 5, 0, 44, 0); note(bare, 1, 6, 0, 45, 127);
+        CHECK(note_run(bare) && sent_n == 1 && went(0, 1, 6, 0, 57), "after the host gave its place: %d events, not only the new note", sent_n);
+        note(bare, 0, 0, 0, 45, 0);
+        CHECK(note_run(bare) && sent_n == 1 && went(0, 0, 0, 0, 57), "the new note does not end");
+        rig_free(bare);
+    }
+    TIDY("a host without a place for notes");
+    // A list that breaks a rule: nothing of it is sent, what is on ends, and the block is refused.
+    note(r, 1, 3, 0, 40, 127);
+    CHECK(note_run(r) && sent_n == 1 && went(0, 1, 3, 0, 40), "a block");
+    note(r, 1, 5, 0, 41, 127);
+    CHECK(!set(r, continuous[0], part(continuous[0], 75), 0) && !note_run(r), "a list that cannot be is taken");
+    CHECK(sent_n == 1 && went(0, 0, 0, 0, 40), "a list that cannot be: %d events, not one end", sent_n);
+    CHECK(!set(r, continuous[0], part(continuous[0], 25), 0) && note_run(r) && sent_n == 0, "%d events after a refused block", sent_n);
+    TIDY("a broken list");
+    // The end of a key comes with a block that is refused: what the plug-in holds is forgotten with it.
+    // (The knob at its far end: the last key that is down begins and ends again in every block.)
+    static float long_l[513], long_r[513];
+    CHECK(!set(r, continuous[0], part(continuous[0], 100), 0) && note_run(r), "the knob");
+    note(r, 1, 0, 0, 40, 127);
+    CHECK(note_run(r) && sent_n == 2 && went(0, 1, 8, 0, 40) && went(1, 0, 16, 0, 40), "it does not go on with a key that is down: %d events", sent_n);
+    note(r, 0, 0, 0, 40, 0);
+    CHECK(rig_render(r, long_l, long_r, 513) == kAudioUnitErr_TooManyFramesToProcess, "513 frames with a limit of 512 were taken");
+    for (int k = 0; k < 9; k++) {
+        if (k == 5) note(r, 0, 0, 0, 40, 0);
+        CHECK(note_run(r) && sent_n == 0, "after a refused block it goes on with a key that nobody holds: %d events in block %d", sent_n, k);
+    }
+    TIDY("a refused block");
+    // As many ends at one sample as there is room for, then two more: refused whole, never two as one.
+    CHECK(!set(r, continuous[0], part(continuous[0], 0), 0) && note_run(r), "the knob");
+    note(r, 1, 3, 0, 40, 127);
+    CHECK(note_run(r) && on_now() == 1, "a note");
+    for (int i = 2; i < 258; i++) note(r, 0, 9, i / 128, i % 128, 0);
+    CHECK(note_run(r), "256 ends at one sample are refused");
+    CHECK(note_run(r) && !on_now(), "256 ends at one sample leave %d on", on_now());
+    note(r, 1, 3, 0, 40, 127);
+    CHECK(note_run(r) && on_now() == 1, "a note");
+    for (int i = 0; i < 258; i++) note(r, 0, 9, i / 128, i < 2 ? 40 : i % 128, 0);
+    CHECK(!note_run(r), "258 ends at one sample are taken");
+    CHECK(note_run(r) && !on_now(), "258 ends at one sample leave %d on", on_now());
+    TIDY("many ends at one sample");
+    // More notes waiting for later blocks than there is room for: an end the host was told is taken is never
+    // dropped. The block is refused, and that is a reset: what is on ends, and what waited is gone.
+    note(r, 1, 0, 0, 60, 100);
+    CHECK(note_run(r) && sent_n == 1 && went(0, 1, 0, 0, 72), "a note");
+    int taken = 0, refused_at = 0;
+    for (int batch = 1; batch <= 3 && !refused_at; batch++) {
+        for (int k = 0; k < 4096; k++) taken += !MusicDeviceMIDIEvent(r->u, 0x80, 40, 0, 50000);
+        if (!note_run(r)) refused_at = batch;
+    }
+    CHECK(refused_at && taken == 4096 * refused_at, "%d ends for later blocks were taken, more than there is room for, and no block was refused", taken);
+    note(r, 0, 0, 0, 60, 0);
+    CHECK(note_run(r) && sent_n == 1 && went(0, 0, 0, 0, 72), "after a full queue: %d events, not the one end", sent_n);
+    for (int k = 0; k < 200; k++) CHECK(note_run(r) && sent_n == 0, "after a full queue: %d events in a later block", sent_n);
+    TIDY("a full queue");
+    // Far too many: no more than there is room for, in order, and nothing hangs.
+    CHECK(!set(r, continuous[0], part(continuous[0], 50), 0) && note_run(r), "the knob");
+    for (int k = 0; k < 4; k++) {
+        CHECK(note_run(r) && sent_n > 0 && sent_n < NOTE_MOST, "a flood: %d events", sent_n);
+        CHECK(!note_wrong, "a flood: %s", note_why);
+    }
+    CHECK(!set(r, continuous[0], part(continuous[0], 0), 0) && note_run(r) && again(r) && note_run(r), "after the flood");
+    TIDY("a flood");
+    printf("  notes going out: 1000 beginnings and 1000 ends, each at its sample and as loud; after a stop or a reset every end in the first block;\n"
+           "  Bypass ends at its sample and lets what comes in through; a host that takes nothing loses no end, one without a place for notes hears none; a broken list is refused whole and ends what is on;\n"
+           "  a refused block is a reset, also when the queue of coming notes is full or 258 ends come at one sample; a flood is bounded; the sound is silence\n");
     rig_free(r);
 }
 static double seconds_late(AudioUnit u) {
@@ -2464,7 +2748,12 @@ int main(int argc, char **argv) {
         probe = factory(&d);
         instrument = 1;
     }
-    if (!probe) { fprintf(stderr, "the factory makes neither an effect nor an instrument\n"); return 2; }
+    if (!probe) { // only notes: they come in as with an instrument, and its sound is silence
+        d.componentType = kAudioUnitType_MIDIProcessor;
+        probe = factory(&d);
+        notes_alone = 1;
+    }
+    if (!probe) { fprintf(stderr, "the factory makes neither an effect nor an instrument, nor a unit for notes alone\n"); return 2; }
     probe->Close(probe); // never opened: only asked which kind it is
     d.componentFlags = kAudioComponentFlag_SandboxSafe; // As its Info.plist says. In some sandboxes macOS opens no other.
     component = AudioComponentRegister(&d, CFSTR("ORNG: Under test"), 0x100, factory);
@@ -2507,7 +2796,7 @@ int main(int argc, char **argv) {
     static uint8_t song[SONG];
     has_data = song_of(told, song) > 28 + 12 * id_count;
     rig_free(r);
-    printf("%s with %d controls, %s\n", instrument ? "instrument" : "effect", id_count, argv[1]);
+    printf("%s with %d controls, %s\n", notes_alone ? "unit for notes alone" : instrument ? "instrument" : "effect", id_count, argv[1]);
     if (instrument) {
         find_keys();
         printf("keys %d and %d\n", key_a, key_b);
@@ -2524,6 +2813,7 @@ int main(int argc, char **argv) {
     run("tiny-numbers", test_tiny_numbers, only);
     run("two-copies", test_two_copies, only);
     run("after-reset", test_after_reset, only);
+    run("refused", test_refused, only);
     run("preset-order", test_preset_order, only);
     run("notes-off", test_notes_off, only);
     run("panic", test_panic, only);
@@ -2538,7 +2828,9 @@ int main(int argc, char **argv) {
     run("told", test_told, only);
     run("side", test_side, only);
     run("song", test_song, only);
-    if (atomic_load(&unowned)) { failures++; printf("  FAIL a sound was offered a document before orng_join_sound, %lld times\n", (long long)atomic_load(&unowned)); }
+    run("notes", test_notes, only);
+    // Counted by the tape recorder while the checks of data ran; told under the one that was asked for, or the first of them.
+    if (atomic_load(&unowned)) { failures++; printf("  FAIL %s: a sound was offered a document before orng_join_sound, %lld times\n", only ? only : "saved-data", (long long)atomic_load(&unowned)); }
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }
