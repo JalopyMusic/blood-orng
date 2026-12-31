@@ -8,10 +8,10 @@
 # caught. Then a plug-in whose knobs speak in dB and Hz, one whose sound comes out
 # late (how late it says, and that it is as late switched off), one with data of its own
 # in the song (and once more with that data there from its first block), an effect
-# with a second input, one that hears the song, plug-ins that send notes, and a
-# product made with new.py, also with 1, 5, 12 and 30 knobs of other ranges, as a
-# drum that answers one key, and as a project that sends notes. Apple silicon.
-# No window, no audio device, nothing installed.
+# with a second input, one that hears the song, plug-ins that send notes, an
+# instrument whose sound comes out late, and a product made with new.py, also with
+# 1, 5, 12 and 30 knobs of other ranges, as a drum that answers one key, and as a
+# project that sends notes. Apple silicon. No window, no audio device, nothing installed.
 set -eu
 if test "$#" -ne 1; then
     echo "Usage: sh tests/au/run.sh /absolute/new/folder" >&2
@@ -43,7 +43,7 @@ planted() { # fault number, check, what was broken, log, then the host and its a
     case $p_code in
         0) say "FAIL not noticed: $p_what (fault $p_fault, check $p_check)"; status=1 ;;
         1) # caught only when the check that was meant says so itself
-            if grep -Eq "^FAIL $p_check(:|\$)" "$p_log"; then say "caught by $p_check: $p_what"
+            if grep -Eq "^ *FAIL $p_check( |:|\$)" "$p_log"; then say "caught by $p_check: $p_what"
             else say "FAIL the host ended with 1 and the check $p_check did not say why: $p_what (fault $p_fault), see $p_log"; status=1; fi ;;
         *) say "FAIL the test host ended with $p_code and no verdict: $p_what (fault $p_fault, check $p_check), see $p_log"; status=1 ;;
     esac
@@ -197,8 +197,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller tests/notes/sender "$out/kit/"
-sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", "songteller", "sender", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller tests/notes/sender tests/late/latekey "$out/kit/"
+sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", "songteller", "sender", "latekey", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -501,6 +501,24 @@ grep -v '^PASS' "$out/arp.log" | grep -E 'FAIL|called Notes'
 grep -q 'three keys held for two seconds, [1-9][0-9]* notes sent' "$out/arp.log" || { say "FAIL the arpeggiator sent no notes as an Audio Unit, see $out/arp.log"; status=1; }
 # A plug-in that sends no notes has no output for them: check 'notes' on the ducker says so.
 grep -q 'this plug-in sends no notes, and the unit has no output for them' "$out/ducker.log" || { say "FAIL the ducker sends no notes and the unit has an output for them all the same, see $out/ducker.log"; status=1; }
+
+say "== an instrument whose sound comes out late: tests/late/latekey, twenty milliseconds behind its keys"
+# At 48000 Hz that is 960 samples, more than a block: a key is heard only in the block after it.
+# Every check of keys listens that much longer, and a reset has to clear what was still on its way out.
+side latekey 0 "" "$out/latekey-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh latekey org.example.latekey "$out/latekey-vst3") >"$out/latekey-vst3.log" 2>&1 || { cat "$out/latekey-vst3.log"; exit 1; }
+vst3="$out/latekey-vst3/latekey.vst3/Contents/MacOS/latekey"
+if "$out/dualgain-host" "$out/latekey-au/latekey.component/Contents/MacOS/latekey" "$vst3" >"$out/latekey.log" 2>&1 && grep -q 'at 48000 Hz: 960 samples late' "$out/latekey.log"; then
+    say "a late instrument: every check of the host passes, $(grep -c '^PASS' "$out/latekey.log") of them, 960 samples late at 48000 Hz"
+else
+    say "FAIL the late instrument, see $out/latekey.log"; grep -E 'FAIL|samples late' "$out/latekey.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    side latekey "$fault" "" "$out/latekey-fault$fault"
+    planted "$fault" "$check" "$what" "$out/latekey-fault$fault.log" "$out/dualgain-host" "$out/latekey-fault$fault/latekey.component/Contents/MacOS/latekey" "$vst3" "$check"
+done <<FAULTS
+58|after-reset|a reset leaves the plug-in's sound that was on its way out
+FAULTS
 
 say "== a product made with new.py, by a vendor with an ampersand"
 unset ORNG_AU_WORKSPACE

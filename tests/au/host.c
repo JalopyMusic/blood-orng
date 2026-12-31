@@ -319,12 +319,24 @@ static void compare(const Score *score, double rate, int channels, const char *w
 }
 // A drum kit answers few keys. Two that sound, so that every test has something to hear.
 static int key_a = 60, key_b = 72;
-static bool sounds(int key) {
+// An instrument that says its sound comes out late is heard that much later: the checks of keys
+// listen so many more blocks of 512 before they call a key silent, or silenced.
+static int blocks_late(Rig *r) { return (int)((frames_late(r->u, 48000) + 511) / 512); }
+// One block of 512 from sample `from` on, and the blocks a late unit needs after it: how much was heard
+// on both sides. A block that was refused is not silence: then the answer is -1.
+static double heard_late(Rig *r, int from) {
     float l[512], rr[512];
     double energy = 0;
+    for (int block = 0, more = blocks_late(r); block <= more; block++) {
+        if (rig_render(r, l, rr, 512)) return -1;
+        for (int i = block ? 0 : from; i < 512; i++) energy += fabs(l[i]) + (r->channels == 2 ? fabs(rr[i]) : 0);
+    }
+    return energy;
+}
+static bool sounds(int key) {
+    double energy = 0;
     Rig *r = rig_new(48000, 2, 512);
-    if (r && !MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key, 100, 0) && !rig_render(r, l, rr, 512))
-        for (int i = 0; i < 512; i++) energy += fabs(l[i]);
+    if (r && !MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key, 100, 0)) energy = heard_late(r, 0);
     rig_free(r);
     return energy > 0.01;
 }
@@ -1248,33 +1260,31 @@ static void test_keys(void) {
     if (!instrument) return;
     if (notes_alone) { printf("  not run: a unit for notes alone gives no sound. What it does with keys is in the check of notes\n"); return; }
     static const int spots[] = {1, 17, 255, 510, 511};
-    float first[1024], l[1024], rr[1024], vl[1024], vr[1024];
     static const int blocks[] = {512};
     double held[32];
     defaults(held);
     Rig *r = rig_new(48000, 2, 512);
     CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
-    rig_render(r, first, rr, 512);
-    rig_render(r, first + 512, rr, 512);
+    long frames = 1024 + 512L * blocks_late(r); // two blocks of sound, however late it comes
+    CHECK(heard_late(r, 0) > 0.01, "a key gives no sound");
     rig_free(r);
-    double energy = 0;
-    for (int i = 0; i < 512; i++) energy += fabs(first[i]);
-    CHECK(energy > 0.01, "a key gives no sound");
+    float *l = calloc((size_t)frames * 4, sizeof *l), *rr = l + frames, *vl = rr + frames, *vr = vl + frames;
     int wrong = 0;
     for (int k = 0; k < 5; k++) {
         Key key = {spots[k], 0x90, key_a, 100};
-        Score s = {.keys = &key, .key_count = 1, .frames = 1024, .blocks = blocks, .block_count = 1};
+        Score s = {.keys = &key, .key_count = 1, .frames = frames, .blocks = blocks, .block_count = 1};
         r = rig_new(48000, 2, 512);
         V3 *v = v3_open(vst3_path, 48000, 512, 2);
         CHECK(play_unit(r, &s, l, rr), "key refused");
         CHECK(play_vst3(v, &s, NULL, 2, held, vl, vr), "VST3 twin");
         rig_free(r);
         v3_close(v);
-        long d = first_difference(l, vl, 1024);
-        if (d < 0) d = first_difference(rr, vr, 1024);
+        long d = first_difference(l, vl, frames);
+        if (d < 0) d = first_difference(rr, vr, frames);
         CHECK(d < 0, "a key for frame %d: the Audio Unit differs from the VST3 at frame %ld", spots[k], d);
         if (d >= 0) wrong++;
     }
+    free(l);
     r = rig_new(48000, 2, 512);
     CHECK(MusicDeviceMIDIEvent(r->u, 0x90, 200, 100, 0) && MusicDeviceMIDIEvent(r->u, 0x10, 60, 100, 0), "broken MIDI");
     CHECK(!MusicDeviceMIDIEvent(r->u, 0xb0, 7, 100, 0), "a controller is taken and ignored");
@@ -1287,22 +1297,29 @@ static void test_after_reset(void) {
     float l[512], rr[512];
     Rig *r = rig_new(48000, 2, 512);
     if (instrument) {
-        rig_render(r, l, rr, 512);
-        AudioUnitReset(r->u, G, 0);
+        CHECK(r && !rig_render(r, l, rr, 512) && !AudioUnitReset(r->u, G, 0), "a block and a Reset are refused");
         CHECK(!MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0), "key refused");
-        rig_render(r, l, rr, 512);
-        double heard = 0;
-        for (int i = 0; i < 512; i++) heard += fabs(l[i]);
+        double heard = heard_late(r, 0);
+        CHECK(heard >= 0, "a block after Reset is refused");
         CHECK(notes_alone ? heard == 0 : heard > 0.01, notes_alone ? "a unit for notes alone gives sound" : "a key sent after Reset gives no sound");
-        // And a key from before the Reset is gone.
+        // And a key from before the Reset is gone, also where its sound was still on the way out.
         rig_free(r);
         r = rig_new(48000, 2, 512);
-        MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0);
-        AudioUnitReset(r->u, G, 0);
-        rig_render(r, l, rr, 512);
-        heard = 0;
-        for (int i = 0; i < 512; i++) heard += fabs(l[i]);
+        CHECK(r && !MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0) && !AudioUnitReset(r->u, G, 0), "a key and a Reset are refused");
+        heard = heard_late(r, 0);
+        CHECK(heard >= 0, "a block after Reset is refused");
         CHECK(heard == 0, "a key sent before Reset still sounds after it");
+        // A key that sounded before the Reset: what of it was still waiting to come out is gone too.
+        rig_free(r);
+        r = rig_new(48000, 2, 512);
+        CHECK(r && !MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0) && !rig_render(r, l, rr, 512), "a key and its block are refused");
+        CHECK(!MusicDeviceMIDIEvent(r->u, 0x80, (UInt32)key_a, 0, 0) && !rig_render(r, l, rr, 512) && !AudioUnitReset(r->u, G, 0), "its end, a block and a Reset are refused");
+        int waits = blocks_late(r);
+        if (waits) {
+            heard = heard_late(r, 0);
+            CHECK(heard >= 0, "a block after Reset is refused");
+            CHECK(heard == 0, "sound of a late unit that was on its way out before Reset comes out after it");
+        }
         if (failures == 0 && notes_alone) printf("  Reset, key, block: silence, as from a unit for notes alone at any time\n");
         else if (failures == 0) printf("  Reset, key, block: sound. Key, Reset, block: silence\n");
     } else {
@@ -1460,10 +1477,7 @@ static void test_panic(void) {
     Rig *late = rig_new(48000, 2, 512);
     MusicDeviceMIDIEvent(late->u, 0x90, (UInt32)key_a, 100, 300);
     MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
-    rig_render(late, l, rr, 512);
-    double heard = 0;
-    for (int i = 300; i < 512; i++) heard += fabs(l[i]);
-    CHECK(heard > 0.01, "a key at frame 300 is silent because of all notes off at frame 0");
+    CHECK(heard_late(late, 300) > 0.01, "a key at frame 300 is silent because of all notes off at frame 0");
     MusicDeviceMIDIEvent(late->u, 0xb0, 123, 0, 0);
     Rig *held = rig_new(48000, 2, 512);
     MusicDeviceMIDIEvent(held->u, 0x90, (UInt32)key_a, 100, 300);
@@ -1910,8 +1924,12 @@ static void test_notes(void) {
     AUMIDIOutputCallbackStruct to = {take_notes, NULL};
     OSStatus has = AudioUnitGetProperty(r->u, P(MIDIOutputCallbackInfo), G, 0, &names, &size);
     if (has) {
-        CHECK(has == kAudioUnitErr_InvalidProperty && AudioUnitSetProperty(r->u, P(MIDIOutputCallback), G, 0, &to, sizeof to) == kAudioUnitErr_InvalidProperty,
-              "a plug-in that sends no notes: its list of outputs for notes answers %d", (int)has);
+        // Asked, not set: macOS takes a host's place for notes itself and answers 0, whatever the unit would say.
+        UInt32 room = 0;
+        Boolean writable = 0;
+        OSStatus place = AudioUnitGetPropertyInfo(r->u, P(MIDIOutputCallback), G, 0, &room, &writable);
+        CHECK(has == kAudioUnitErr_InvalidProperty && place == kAudioUnitErr_InvalidProperty,
+              "a plug-in that sends no notes: its list of outputs for notes answers %d, its place for the host's function %d", (int)has, (int)place);
         CHECK(!notes_alone, "a unit for notes alone has no output for notes");
         printf("  not run: this plug-in sends no notes, and the unit has no output for them\n");
         rig_free(r);

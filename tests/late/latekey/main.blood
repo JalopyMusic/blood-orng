@@ -1,0 +1,82 @@
+namespace latekey
+
+// An instrument whose sound comes out late: one voice, the last key wins, and
+// behind it a wait of twenty milliseconds. That is another number of samples
+// at every rate, and at 48000 Hz more than a block of 512: a key is heard
+// only in the block after the one it was played in.
+const PROCESSOR: [u8; 16] = b"\x2d\x7b\xd6\xb8\xa5\x60\x6d\xe3\xb3\xd7\xa4\x5d\x14\xe7\x61\xdd"
+const CONTROLLER: [u8; 16] = b"\x0e\xaa\x53\x84\x18\x2e\x56\x40\x18\x48\x83\xd3\xc4\xc1\x68\x1f"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const CONTROLS: [orng.vst3.Control; 2] = [
+    orng.vst3.control(100, "Level", 1.0),
+    orng.vst3.toggle(101, "Bypass", true)
+]
+
+struct Sound { phase: f64, step: f64, level: f64, target: f64, key: f64, channel: f64, id: f64, wait: Vec<f64>, at: u64 }
+
+fn ahead(rate: f64) -> u64 { (rate*0.02).round().to_u64() }
+
+@export("orng_latency")
+pub fn latency(rate: f64) -> u32 { ahead(rate).to_u32() }
+
+fn sing(mut s: Sound, f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    let i = 0u64
+    while i < notes.len() {
+        let key = notes[i + 2]
+        if notes[i + 1] < 0.0 {
+            if s.key == key && s.channel == notes[i + 3] && s.id == notes[i + 4] { s.target = 0.0 }
+        } else {
+            if s.level == 0.0 { s.phase = 0.0 }
+            s.step = 440.0*((key + notes[i + 5]/100.0 - 69.0)/12.0).exp2()/f.rate
+            s.target = notes[i + 1]
+            s.key = key
+            s.channel = notes[i + 3]
+            s.id = notes[i + 4]
+        }
+        i = i + 6
+    }
+    let speed = if s.target > s.level { 480.0 } else { 80.0 }
+    s.level = s.level + (s.target - s.level)*(speed/f.rate).min(1.0)
+    if s.target == 0.0 && s.level < 0.000001 { s.level = 0.0 }
+    s.phase = (s.phase + s.step).fract()
+    let now = if s.step < 0.5 { 0.25*p[0]*s.level*(std.f64.TAU*s.phase).sin() } else { 0.0 }
+    let out = s.wait[s.at]
+    s.wait[s.at] = now
+    s.at = if s.at + 1 == s.wait.len() { 0 } else { s.at + 1 }
+    orng.vst3.Stereo { left: out, right: out }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Latekey", b"Level", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }
+@export("orng_open")
+pub fn open(rate: f64) -> u64 {
+    orng.vst3.hold<Sound>(Sound { phase: 0.0, step: 0.0, level: 0.0, target: 0.0, key: 0.0, channel: 0.0, id: 0.0, wait: Vec.filled(ahead(rate), 0.0), at: 0 })
+}
+@export("orng_clear")
+pub fn clear(memory: u64) {
+    orng.vst3.change<Sound>(memory, |mut s| {
+        // As new: no key, no sound, and nothing on its way out.
+        s.level = 0.0
+        s.target = 0.0
+        s.phase = 0.0
+        s.step = 0.0
+        s.key = 0.0
+        s.channel = 0.0
+        s.id = 0.0
+        s.at = 0
+        for i in 0..s.wait.len() { s.wait[i] = 0.0 }
+    })
+}
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, sing)
+}

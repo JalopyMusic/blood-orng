@@ -331,7 +331,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         p32(u + RESET_SEEN, resets)
         if FAULT != 62 { p32(u + OWED, 0) }
         settle_engine(u)
-        if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) } // forget the sound, keep the memory
+        if g64(u + MEMORY) != 0 && FAULT != 58 { orng.native.Plugin.clear(g64(u + MEMORY)) } // forget the sound, keep the memory. Planted 58: the sound stays
         if held_back(u) != 0 && FAULT != 47 { orng.native.late_rest(held_back(u)) } // planted 47: the sound that waited comes out after a reset
         let _ = orng.native.Native.fill(u + HELD, 0, 2048)
         if FAULT != 55 { orng.native.sent_anew(u + SENT) } // planted 55: what was on at a reset never ends

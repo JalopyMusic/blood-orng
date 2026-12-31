@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..62 plants a fault (16 to 20 and 58 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..62 plants a fault (16 to 20 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
