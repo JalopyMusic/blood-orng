@@ -8,7 +8,7 @@ namespace orng.files
 
 pub extern service Chooser {
     priv fn open(title: [u8], kinds: [u8]) -> u64 = "ofl_ask"
-    priv fn put(title: [u8], name: [u8], kind: [u8]) -> u64 = "ofl_save"
+    priv fn put(title: [u8], name: [u8], kind: [u8], folder: [u8]) -> u64 = "ofl_save"
     priv fn told(ticket: u64, mut path: [u8]) -> i64 = "ofl_answer"
     priv fn close(ticket: u64) = "ofl_forget"
 }
@@ -28,15 +28,17 @@ pub fn ask(title: str, kinds: str) -> u64 needs { Chooser } {
 
 /// Asks where a file shall go, and returns with a ticket as `ask` does. `name` is
 /// what the person finds written there, without the ending: "My beat". `ending`
-/// is one file ending, "wav". Nothing is written: `answer` gives the path and you
+/// is one file ending, "wav". `folder` is the whole path of the folder where the
+/// dialog begins. With "", or when no such folder is there, the system chooses.
+/// Nothing is written: `answer` gives the path and you
 /// write the file, in the kind you named. The panels of macOS 15 and Windows 11
 /// put that ending there, also when the person types another. If a file lies there
 /// already, the system has asked the person whether to replace it.
-pub fn save(title: str, name: str, ending: str) -> u64 needs { Chooser } {
+pub fn save(title: str, name: str, ending: str, folder: str) -> u64 needs { Chooser } {
     let kind = std.bytes.of_str(ending)
     if kind.len() == 0 { return 0 }
     for b in kind { if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122) { return 0 } }
-    Chooser.put(std.bytes.of_str(title)[..], tidy(name)[..], kind[..])
+    Chooser.put(std.bytes.of_str(title)[..], tidy(name)[..], kind[..], std.bytes.of_str(folder)[..])
 }
 
 // A song may be called "4/4: why?". Signs that a file name cannot have on one of the two systems become a line.

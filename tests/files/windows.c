@@ -7,7 +7,7 @@
 #include <string.h>
 #include <wchar.h>
 typedef uint64_t (*Ask)(const uint8_t *,size_t,const uint8_t *,size_t);
-typedef uint64_t (*Save)(const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t);
+typedef uint64_t (*Save)(const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t);
 typedef int64_t (*Answer)(uint64_t,uint8_t *,size_t);
 typedef void (*Forget)(uint64_t);
 static Ask ask; static Save save; static Answer answer; static Forget forget;
@@ -54,7 +54,12 @@ static BOOL CALLBACK edit(HWND w,LPARAM to) {
     return TRUE;
 }
 static uint64_t open_one(void) { return ask((const uint8_t *)"Open a sound",12,(const uint8_t *)"wav aif",7); }
-static uint64_t save_one(const char *name) { return save((const uint8_t *)"Save the beat",13,(const uint8_t *)name,strlen(name),(const uint8_t *)"wav",3); }
+static uint64_t save_in(const char *name,const wchar_t *where) {
+    char f[3*MAX_PATH+400]="";
+    WideCharToMultiByte(CP_UTF8,0,where,-1,f,sizeof f,NULL,NULL);
+    return save((const uint8_t *)"Save the beat",13,(const uint8_t *)name,strlen(name),(const uint8_t *)"wav",3,(const uint8_t *)f,strlen(f));
+}
+static uint64_t save_one(const char *name) { return save_in(name,L""); }
 static int64_t wait_for(uint64_t t) { int64_t n=0;for(int i=0;i<100 && !(n=answer(t,room,sizeof room));i++)run(50);return n; }
 static HMODULE image;
 static BOOL load(const wchar_t *path) {
@@ -148,6 +153,25 @@ int wmain(int c,wchar_t **v) {
     CHECK(wait_for(s)==-1);GONE();puts("save: cancel");
     s=save_one("x");give(beat);n=wait_for(s);CHECK(is(n,beat));if(n<=0)forget(s);GONE();
     CHECK(GetFileAttributesW(beat)==INVALID_FILE_ATTRIBUTES);puts("save: a new file, not written by the dialog"); // the plug-in writes
+    // It begins in the folder that the plug-in names. A folder that is not there, or is a file, or is no whole path, changes nothing.
+    wchar_t own[MAX_PATH+96],in[MAX_PATH+128],none[MAX_PATH+96];
+    path(own,L"Gr\u00f6\u00dfe \u97f3 folder");MUST(CreateDirectoryW(own,NULL));wcscpy(in,own);wcscat(in,L"\\in it.wav");
+    for(int slash=0;slash<2;slash++) {
+        if(slash)for(wchar_t *q=own;*q;q++)if(*q==L'\\')*q=L'/';
+        s=save_in("in it",own);w=appears();CHECK(w);if(w)PostMessageW(w,WM_COMMAND,IDOK,0);
+        n=wait_for(s);CHECK(is(n,in));if(n<=0)forget(s);GONE();
+        if(n>0) { // the folder too, not only the name
+            wchar_t back[MAX_PATH+128]={0};
+            MultiByteToWideChar(CP_UTF8,0,(const char *)room,(int)n,back,MAX_PATH+127);
+            wchar_t *end=wcsrchr(back,L'\\');if(end)*end=0;
+            wchar_t *last=wcsrchr(back,L'\\');CHECK(last && !wcscmp(last+1,L"Gr\u00f6\u00dfe \u97f3 folder"));
+        }
+    }
+    path(own,L"Gr\u00f6\u00dfe \u97f3 folder");CHECK(RemoveDirectoryW(own));puts("save: begins in the folder it was given"); // empty: the dialog wrote nothing
+    path(none,L"file.txt");make(none);
+    const wchar_t *no[]={own,none,L"Music",L"C",L"\\\\localhost\\nothing"};
+    for(int i=0;i<5;i++){s=save_in("in it",no[i]);CHECK(s);w=appears();CHECK(w);if(w)PostMessageW(w,WM_COMMAND,IDCANCEL,0);CHECK(wait_for(s)==-1);GONE();}
+    DeleteFileW(none);puts("save: a folder that is none");
     // Another ending: whatever Windows says to it, only a .wav may come back.
     s=save_one("x");give(other);run(1500);n=answer(s,room,sizeof room);
     if(n==0){puts("save: other.mp3 is refused with a box");forget(s);}

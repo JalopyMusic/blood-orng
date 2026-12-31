@@ -75,16 +75,18 @@ uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) {
     }
 }
 
-uint64_t ofl_save(const uint8_t *title,size_t n,const uint8_t *name,size_t k,const uint8_t *kind,size_t m) {
+uint64_t ofl_save(const uint8_t *title,size_t n,const uint8_t *name,size_t k,const uint8_t *kind,size_t m,const uint8_t *folder,size_t f) {
     if(![NSThread isMainThread] || now || !stay())return 0;
     @autoreleasepool {
-        NSString *words=text(title,n),*file=text(name,k),*ending=text(kind,m);
+        NSString *words=text(title,n),*file=text(name,k),*ending=text(kind,m),*where=text(folder,f);
         NSArray<UTType *> *only=ending?types(ending):nil;
         if(!words || !file || !only.count)return 0;
         NSSavePanel *p=[NSSavePanel savePanel];
         if(!p)return 0;
         // With one type and no other allowed, the panel puts the ending there itself.
         p.allowedContentTypes=only;p.allowsOtherFileTypes=NO;p.extensionHidden=NO;p.canCreateDirectories=YES;
+        BOOL is=NO;
+        if(where.absolutePath && [NSFileManager.defaultManager fileExistsAtPath:where isDirectory:&is] && is)p.directoryURL=[NSURL fileURLWithPath:where isDirectory:YES];
         if(file.length)p.nameFieldStringValue=[file stringByAppendingFormat:@".%@",ending];
         return begin(p,words);
     }

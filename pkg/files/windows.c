@@ -15,7 +15,7 @@ typedef struct {
     volatile LONG holders,state,closed;
     HMODULE image; // keeps this code loaded until the thread has ended
     IFileDialog *dialog;
-    wchar_t *title,*kinds,*name,*ending; // the last two only to save
+    wchar_t *title,*kinds,*name,*ending,*folder; // the last three only to save
     char *path; int bytes;
 } Job;
 
@@ -25,7 +25,7 @@ static Job *job;
 
 static void drop(Job *j) {
     if(InterlockedDecrement(&j->holders))return;
-    free(j->title);free(j->kinds);free(j->name);free(j->ending);free(j->path);free(j);
+    free(j->title);free(j->kinds);free(j->name);free(j->ending);free(j->folder);free(j->path);free(j);
 }
 
 static wchar_t *wide(const uint8_t *s,size_t n) {
@@ -50,6 +50,18 @@ static wchar_t *pattern(const uint8_t *s,size_t n) {
         w[k++]=s[i];
     }
     return w;
+}
+
+// The dialog begins in this folder. When there is none, it begins where Windows likes.
+static void begin_in(IFileDialog *d,wchar_t *folder) {
+    IShellItem *item=NULL;
+    for(wchar_t *c=folder;*c;c++)if(*c==L'/')*c=L'\\';
+    if(!folder[0] || folder[1]!=L':' || folder[2]!=L'\\')return; // a drive, nothing on a network
+    DWORD what=GetFileAttributesW(folder);
+    if(what==INVALID_FILE_ATTRIBUTES || !(what&FILE_ATTRIBUTE_DIRECTORY))return;
+    if(FAILED(SHCreateItemFromParsingName(folder,NULL,&IID_IShellItem,(void **)&item)))return;
+    IFileDialog_SetFolder(d,item);
+    IShellItem_Release(item);
 }
 
 // Presses Cancel. IFileDialog::Close did not close the dialog from here, only
@@ -111,6 +123,7 @@ static void show(Job *j) {
     if(j->ending) {
         ready=ready && SUCCEEDED(IFileDialog_SetDefaultExtension(j->dialog,j->ending));
         if(j->name[0])IFileDialog_SetFileName(j->dialog,j->name);
+        begin_in(j->dialog,j->folder);
     }
     HWND clock=ready?CreateWindowExW(0,L"STATIC",NULL,0,0,0,0,0,HWND_MESSAGE,NULL,NULL,NULL):NULL;
     if(clock) {
@@ -132,13 +145,13 @@ static DWORD WINAPI run(void *it) {
     FreeLibraryAndExitThread(image,0);
 }
 
-// `name` and `ending` belong to this function from here on, also when it fails.
-static uint64_t begin(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m,wchar_t *name,wchar_t *ending) {
+// `name`, `ending` and `folder` belong to this function from here on, also when it fails.
+static uint64_t begin(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m,wchar_t *name,wchar_t *ending,wchar_t *folder) {
     uint64_t mine=0;
     AcquireSRWLockExclusive(&door);
     Job *j=now?NULL:calloc(1,sizeof *j);
     if(j) {
-        j->holders=2;j->title=wide(title,n);j->kinds=pattern(kinds,m);j->name=name;j->ending=ending;
+        j->holders=2;j->title=wide(title,n);j->kinds=pattern(kinds,m);j->name=name;j->ending=ending;j->folder=folder;
         HANDLE thread=NULL;
         if(j->title && j->kinds && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,(LPCWSTR)(void *)run,&j->image)) {
             thread=CreateThread(NULL,0,run,j,0,NULL);
@@ -146,17 +159,17 @@ static uint64_t begin(const uint8_t *title,size_t n,const uint8_t *kinds,size_t 
         }
         if(thread){CloseHandle(thread);job=j;mine=now=++last;}
         else {j->holders=1;drop(j);}
-    } else {free(name);free(ending);}
+    } else {free(name);free(ending);free(folder);}
     ReleaseSRWLockExclusive(&door);
     return mine;
 }
 
-uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) { return begin(title,n,kinds,m,NULL,NULL); }
+uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) { return begin(title,n,kinds,m,NULL,NULL,NULL); }
 
-uint64_t ofl_save(const uint8_t *title,size_t n,const uint8_t *name,size_t k,const uint8_t *kind,size_t m) {
-    wchar_t *file=wide(name,k),*ending=wide(kind,m);
-    if(file && ending && ending[0])return begin(title,n,kind,m,file,ending);
-    free(file);free(ending);
+uint64_t ofl_save(const uint8_t *title,size_t n,const uint8_t *name,size_t k,const uint8_t *kind,size_t m,const uint8_t *folder,size_t f) {
+    wchar_t *file=wide(name,k),*ending=wide(kind,m),*where=wide(folder,f);
+    if(file && ending && ending[0] && where)return begin(title,n,kind,m,file,ending,where);
+    free(file);free(ending);free(where);
     return 0;
 }
 

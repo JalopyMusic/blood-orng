@@ -4,7 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <dlfcn.h>
 static uint64_t (*ask)(const uint8_t *,size_t,const uint8_t *,size_t);
-static uint64_t (*save)(const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t);
+static uint64_t (*save)(const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t,const uint8_t *,size_t);
 static int64_t (*answer)(uint64_t,uint8_t *,size_t);
 static void (*forget)(uint64_t);
 static uint8_t room[131072];
@@ -25,7 +25,8 @@ static NSSavePanel *shown(void) { // an open panel is one too
     return nil;
 }
 static uint64_t open_one(void) { return ask((const uint8_t *)"Open a sound",12,(const uint8_t *)"wav aif",7); }
-static uint64_t save_one(const char *name) { return save((const uint8_t *)"Save the beat",13,(const uint8_t *)name,strlen(name),(const uint8_t *)"wav",3); }
+static uint64_t save_in(const char *name,NSString *folder) { return save((const uint8_t *)"Save the beat",13,(const uint8_t *)name,strlen(name),(const uint8_t *)"wav",3,(const uint8_t *)folder.UTF8String,strlen(folder.UTF8String)); }
+static uint64_t save_one(const char *name) { return save_in(name,@""); }
 static NSString *got(int64_t n) { return n>0?[[NSString alloc] initWithBytes:room length:(NSUInteger)n encoding:NSUTF8StringEncoding].precomposedStringWithCanonicalMapping:nil; }
 static int64_t wait_for(uint64_t t) {
     int64_t n=0;
@@ -88,6 +89,20 @@ int main(int c,char **v) { @autoreleasepool {
     MUST([beat.lastPathComponent isEqual:[full stringByAppendingString:@".wav"].precomposedStringWithCanonicalMapping]);
     MUST(![NSFileManager.defaultManager fileExistsAtPath:beat]); // the plug-in writes, not the dialog
     run(0.5);CHECK(!shown());printf("save: %s\n",beat.UTF8String);
+    // It begins in the folder that the plug-in names. A folder that is not there, or is a file, or is no whole path, changes nothing.
+    NSString *home=[beat stringByDeletingLastPathComponent],*own=[home stringByAppendingPathComponent:[@"Größe 音 folder " stringByAppendingString:mark]];
+    MUST([NSFileManager.defaultManager createDirectoryAtPath:own withIntermediateDirectories:NO attributes:nil error:nil]);
+    s=save_in("in it",own);run(1.5);CHECK(shown());press(36,0);n=wait_for(s);if(n<=0)forget(s);
+    CHECK([got(n) isEqual:[own stringByAppendingPathComponent:@"in it.wav"].precomposedStringWithCanonicalMapping]);
+    if(n>0)printf("save: begins in %s\n",got(n).UTF8String);
+    MUST(rmdir(own.fileSystemRepresentation)==0); // empty: the dialog wrote nothing
+    NSString *file=[own stringByAppendingString:@".txt"];MUST(make(file,"old"));
+    for(NSString *no in @[own,file,@"Music"]) {
+        s=save_in("in it",no);CHECK(s);run(1.5);CHECK(shown());[shown() cancel:nil];CHECK(wait_for(s)==-1);run(0.5);CHECK(!shown());
+    }
+    [NSFileManager.defaultManager removeItemAtPath:file error:nil];puts("save: a folder that is none");
+    s=save_in("back",home);run(1.5);press(36,0);n=wait_for(s);if(n<=0)forget(s); // the tests below begin where this one ended
+    CHECK([got(n) isEqual:[home stringByAppendingPathComponent:@"back.wav"].precomposedStringWithCanonicalMapping]);run(0.5);
     // Another ending: whatever the panel says to it, only a .wav may come back.
     s=save_one("x");run(1.5);press(0,kCGEventFlagMaskCommand);type(@"other.mp3");run(0.5);press(36,0);run(1.5);
     n=answer(s,room,sizeof room);

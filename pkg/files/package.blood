@@ -6,6 +6,6 @@ Package {
         symbols: ["ofl_*"]
         macos: Link { c_sources: ["mac.m"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["none.c"] }
-        windows: Link { c_sources: ["windows.c"], libs: ["ole32", "uuid", "user32"] }
+        windows: Link { c_sources: ["windows.c"], libs: ["ole32", "uuid", "user32", "shell32"] }
     }
 }
