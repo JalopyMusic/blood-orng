@@ -421,7 +421,7 @@ A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape com
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.4.5 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.5.0 --name orng.sound --path pkg/sound
 ```
 
 It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.

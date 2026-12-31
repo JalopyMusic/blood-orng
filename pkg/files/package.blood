@@ -1,6 +1,6 @@
 Package {
     name: "orng.files"
-    version: "0.4.5"
+    version: "0.5.0"
     caps: []
     ffi: Ffi {
         symbols: ["ofl_*"]

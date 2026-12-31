@@ -1,6 +1,6 @@
 Package {
     name: "orng.vst3edge"
-    version: "0.4.5"
+    version: "0.5.0"
     caps: []
     deps: [Dep { name: "orng.web", allow_ffi: true }, Dep { name: "orng.native", allow_ffi: true }]
     ffi: Ffi {
