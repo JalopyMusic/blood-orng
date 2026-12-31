@@ -153,3 +153,16 @@ test "show BandDrive" {
     let out = drive.step(0.5, low, 4.0, 1.0)              // input, the band, amount, mix. As late as latency() says
     assert out.is_finite()
 }
+
+// Transform | a fast Fourier transform (FFT) of real numbers, there and back | fft ifft fourier frequency frequencies bins spectral analysis
+test "show Transform" {
+    let fft = orng.sound.Transform.new(1024)?             // 32 to 32768. Build it in orng_open
+    let x = [0.0f64; 1024]
+    let re = [0.0f64; 513]
+    let im = [0.0f64; 513]
+    for i in 0..1024 { x[i] = std.f64.sin(std.f64.TAU*10.0*i.to_f64()/1024.0) }
+    fft.forward(x, mut re, mut im)                        // bin k is k*rate/1024 Hz. It all happens in this call
+    let loud = (re[10]*re[10] + im[10]*im[10]).sqrt()/512.0
+    fft.inverse(re, im, mut x)                            // the input again
+    assert (loud - 1.0).abs() < 1.0e-12
+}

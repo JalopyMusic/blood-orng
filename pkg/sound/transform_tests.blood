@@ -1,0 +1,96 @@
+namespace orng.sound
+
+// Numbers without a pattern, the same at every run. Between -1 and 1.
+priv fn noise(mut seed: u64) -> f64 {
+    seed = (seed * 1664525 + 1013904223) % 4294967296
+    seed.to_f64() / 2147483648.0 - 1.0
+}
+
+// The definition, with exact whole turns taken off before the sine.
+priv fn slow_bin(x: [f64], k: u64) -> (f64, f64) {
+    let re = 0.0
+    let im = 0.0
+    let n = x.len()
+    for j in 0..n {
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * ((j * k) % n).to_f64() / n.to_f64())
+        re += x[j] * c
+        im -= x[j] * s
+    }
+    (re, im)
+}
+
+test "transform: every length agrees with the plain sum, and comes back" {
+    let seed = 7u64
+    let size = 32u64
+    while size <= 32768 {
+        let t = Transform.new(size)?
+        assert t.size() == size
+        let x = Vec.filled(size, 0.0f64)
+        for j in 0..size { x[j] = noise(mut seed) }
+        let re = Vec.filled(size / 2 + 1, 0.0f64)
+        let im = Vec.filled(size / 2 + 1, 0.0f64)
+        t.forward(x, mut re, mut im)
+        let step = if size <= 1024 { 1u64 } else { size / 256 + 1 }
+        let scale = size.to_f64().sqrt()
+        let worst = 0.0
+        let k = 0u64
+        while k <= size / 2 {
+            let (a, b) = slow_bin(x, k)
+            worst = std.f64.max(worst, std.f64.max((a - re[k]).abs(), (b - im[k]).abs()) / scale)
+            k = if k < size / 2 && k + step > size / 2 { size / 2 } else { k + step }
+        }
+        let back = Vec.filled(size, 0.0f64)
+        t.inverse(re, im, mut back)
+        let trip = 0.0
+        for j in 0..size { trip = std.f64.max(trip, (back[j] - x[j]).abs()) }
+        assert worst < 5.0e-14 && trip < 5.0e-15
+        size *= 2
+    }
+}
+
+test "transform: one sample, a steady level, and a sine in its bin" {
+    let t = Transform.new(64)?
+    let x = [0.0f64; 64]
+    let re = [0.0f64; 33]
+    let im = [0.0f64; 33]
+    x[1] = 1.0
+    t.forward(x, mut re, mut im)
+    for k in 0..33 {
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / 64.0)
+        assert (re[k] - c).abs() < 1.0e-15 && (im[k] + s).abs() < 1.0e-15
+    }
+    for j in 0..64 { x[j] = 0.25 + std.f64.sin(std.f64.TAU * 5.0 * j.to_f64() / 64.0) }
+    t.forward(x, mut re, mut im)
+    for k in 0..33 {
+        let want = if k == 0 { 16.0 } else if k == 5 { 32.0 } else { 0.0 }
+        assert ((re[k] * re[k] + im[k] * im[k]).sqrt() - want).abs() < 1.0e-13
+    }
+}
+
+test "transform: other lengths are refused" {
+    for size in [0u64, 1, 16, 33, 96, 1000, 65536] {
+        let answer = catch_size(size)
+        assert answer == size
+    }
+}
+priv fn catch_size(size: u64) -> u64 {
+    let t = Transform.new(size) catch { InvalidSize { size: s } => { return s } }
+    t.size() + 1
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn there_and_back(mut t: Transform, mut x: [f64], mut re: [f64], mut im: [f64]) {
+    for _ in 0..10 {
+        t.forward(x, mut re, mut im)
+        t.inverse(re, im, mut x)
+    }
+}
+
+test "transform: asks for no memory after new" {
+    let t = Transform.new(2048)?
+    let x = [0.5f64; 2048]
+    let re = [0.0f64; 1025]
+    let im = [0.0f64; 1025]
+    there_and_back(mut t, mut x, mut re, mut im)
+    assert (x[77] - 0.5).abs() < 1.0e-13
+}

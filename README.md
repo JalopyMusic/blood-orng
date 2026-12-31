@@ -258,7 +258,7 @@ The first process turns the knobs, saves them and plays in blocks of 480 samples
 
 ## Use the sound library
 
-[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser and a drive stage. `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
+[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage and a fast Fourier transform (FFT). `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
 
 A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. That is enough for a filter. An echo needs more, and Stairwell shows how to keep it.
 

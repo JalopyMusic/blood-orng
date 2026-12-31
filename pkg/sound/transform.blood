@@ -1,0 +1,267 @@
+namespace orng.sound
+
+@derive(Copy, Eq)
+pub struct InvalidSize { pub size: u64 }
+
+priv struct Pair { re: Vec<f64>, im: Vec<f64> }
+priv fn pair(n: u64) -> Pair { Pair { re: Vec.filled(n, 0.0), im: Vec.filled(n, 0.0) } }
+
+/// A fast Fourier transform (FFT) of real numbers: sound to frequencies and back.
+/// Spectrum draws with it and Convolver plays rooms with it. All memory is asked for in `new`.
+pub struct Transform {
+    priv half: u64      // a real transform of `size` is a complex one of half that length
+    priv turns: Pair    // cos and -sin of k/size turns, for k up to three quarters of size
+    priv here: Pair
+    priv there: Pair
+    priv stride: u64    // 1 before the first pass, then four times as much after each
+}
+
+/// Control thread. `size` is the number of samples, a power of two from 32 to 32768.
+pub fn Transform.new(size: u64) -> Transform fails { InvalidSize } {
+    if size < 32 || size > 32768 || (size & (size - 1)) != 0 { fail InvalidSize { size } }
+    planned(size)
+}
+
+// For the blocks of this package, whose sizes are known to be right.
+fn planned(size: u64) -> Transform {
+    let half = size / 2
+    let turns = pair(half + half / 2)
+    for k in 0..turns.re.len() {
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * k.to_f64() / size.to_f64())
+        turns.re[k] = c
+        turns.im[k] = -s
+    }
+    Transform { half, turns, here: pair(half), there: pair(half), stride: 1 }
+}
+
+pub fn Transform.size(t: Transform) -> u64 { 2 * t.half }
+
+/// `size` samples in, `size/2 + 1` bins out, from 0 Hz to half the sample rate. Nothing is scaled:
+/// a sine of amplitude 1 in the middle of a bin gives size/2 there.
+pub fn Transform.forward(mut t: Transform, input: [f64], mut re: [f64], mut im: [f64])
+    requires input.len() == t.size() && re.len() == t.size() / 2 + 1 && im.len() == re.len() {
+    let m = t.half
+    for n in 0..m {
+        t.here.re[n] = input[2 * n]
+        t.here.im[n] = input[2 * n + 1]
+    }
+    for i in 0..t.pieces() { t.piece(i) }
+    t.split(0, m / 2 + 1, mut re, mut im, 0)
+    re[m] = im[0]
+    im[m] = 0.0
+    im[0] = 0.0
+}
+
+/// The way back: `inverse` of `forward` is the input again. The imaginary parts of the first and the last bin do not count.
+pub fn Transform.inverse(mut t: Transform, re: [f64], im: [f64], mut out: [f64])
+    requires out.len() == t.size() && re.len() == t.size() / 2 + 1 && im.len() == re.len() {
+    let m = t.half
+    t.ends(re[0], re[m])
+    t.merge(1, m / 2 + 1, re, im)
+    for i in 0..t.pieces() { t.piece(i) }
+    let scale = 1.0 / m.to_f64()
+    for n in 0..m {
+        out[2 * n] = scale * t.here.im[n]
+        out[2 * n + 1] = scale * t.here.re[n]
+    }
+}
+
+// The same work in small pieces, so that a long transform can be spread over many blocks of sound.
+// Fill `here`, do every piece in order, and the result is in `here` again.
+// A piece is 128 butterflies at most. Stockham's order: each pass writes to the other pair, so nothing is
+// put in order afterwards, and from the second pass on the inner loop walks along neighbours.
+priv const GRAIN: u64 = 128
+
+priv fn cuts(half: u64) -> u64 { if half <= 4 * GRAIN { 1 } else { half / (4 * GRAIN) } }
+
+fn Transform.pieces(t: Transform) -> u64 {
+    let left = t.half
+    let passes = 0u64
+    while left > 1 {
+        left = if left == 2 { 1 } else { left / 4 }
+        passes += 1
+    }
+    passes * cuts(t.half)
+}
+
+fn Transform.piece(mut t: Transform, i: u64) {
+    let n = cuts(t.half)
+    let j = i % n
+    if i == 0 { t.stride = 1 }
+    if 2 * t.stride == t.half {
+        let step = t.half / 2 / n
+        two(t.here, mut t.there, j * step, (j + 1) * step)
+    } else {
+        let step = t.half / 4 / n
+        if t.stride == 1 {
+            first(t.here, mut t.there, t.turns, j * step, (j + 1) * step)
+        } else {
+            four(t.here, mut t.there, t.turns, t.stride, j * step, (j + 1) * step)
+        }
+    }
+    if j == n - 1 {
+        std.mem.swap(mut t.here, mut t.there)
+        t.stride *= 4
+    }
+}
+
+priv fn load(x: [f64], at: u64) -> simd<f64, 4> { std.simd.f64x4.load_slice(x, at) }
+priv fn store(v: simd<f64, 4>, mut x: [f64], at: u64) { std.simd.f64x4.store_slice(v, mut x, at) }
+
+// The first pass: every butterfly has turns of its own, and its four results lie side by side.
+priv fn first(x: Pair, mut y: Pair, w: Pair, from: u64, to: u64) {
+    let quarter = x.re.len() / 4
+    for p in from..to {
+        let ar = x.re[p]
+        let ai = x.im[p]
+        let br = x.re[p + quarter]
+        let bi = x.im[p + quarter]
+        let cr = x.re[p + 2 * quarter]
+        let ci = x.im[p + 2 * quarter]
+        let dr = x.re[p + 3 * quarter]
+        let di = x.im[p + 3 * quarter]
+        let sr = ar + cr
+        let si = ai + ci
+        let tr = br + dr
+        let ti = bi + di
+        let ur = ar - cr
+        let ui = ai - ci
+        let vr = bi - di
+        let vi = dr - br
+        y.re[4 * p] = sr + tr
+        y.im[4 * p] = si + ti
+        let (r1, i1) = turned(ur + vr, ui + vi, w.re[2 * p], w.im[2 * p])
+        y.re[4 * p + 1] = r1
+        y.im[4 * p + 1] = i1
+        let (r2, i2) = turned(sr - tr, si - ti, w.re[4 * p], w.im[4 * p])
+        y.re[4 * p + 2] = r2
+        y.im[4 * p + 2] = i2
+        let (r3, i3) = turned(ur - vr, ui - vi, w.re[6 * p], w.im[6 * p])
+        y.re[4 * p + 3] = r3
+        y.im[4 * p + 3] = i3
+    }
+}
+
+@inline(always)
+priv fn turned(re: f64, im: f64, c: f64, s: f64) -> (f64, f64) { (re * c - im * s, re * s + im * c) }
+
+// All later passes: `stride` butterflies in a row share their turns, so four go at once.
+priv fn four(x: Pair, mut y: Pair, w: Pair, stride: u64, from: u64, to: u64) {
+    let quarter = x.re.len() / 4
+    let at = from
+    while at < to {
+        let p = at / stride
+        let q = at % stride
+        let run = std.num.min(stride - q, to - at)
+        let k = 2 * p * stride
+        let c1 = std.simd.f64x4.splat(w.re[k])
+        let s1 = std.simd.f64x4.splat(w.im[k])
+        let c2 = std.simd.f64x4.splat(w.re[2 * k])
+        let s2 = std.simd.f64x4.splat(w.im[2 * k])
+        let c3 = std.simd.f64x4.splat(w.re[3 * k])
+        let s3 = std.simd.f64x4.splat(w.im[3 * k])
+        let base = 4 * p * stride + q
+        let j = 0u64
+        while j < run {
+            let i = at + j
+            let o = base + j
+            let ar = load(x.re, i)
+            let ai = load(x.im, i)
+            let br = load(x.re, i + quarter)
+            let bi = load(x.im, i + quarter)
+            let cr = load(x.re, i + 2 * quarter)
+            let ci = load(x.im, i + 2 * quarter)
+            let dr = load(x.re, i + 3 * quarter)
+            let di = load(x.im, i + 3 * quarter)
+            let sr = ar + cr
+            let si = ai + ci
+            let tr = br + dr
+            let ti = bi + di
+            let ur = ar - cr
+            let ui = ai - ci
+            let vr = bi - di
+            let vi = dr - br
+            store(sr + tr, mut y.re, o)
+            store(si + ti, mut y.im, o)
+            let er = ur + vr
+            let ei = ui + vi
+            store(er * c1 - ei * s1, mut y.re, o + stride)
+            store(er * s1 + ei * c1, mut y.im, o + stride)
+            let fr = sr - tr
+            let fi = si - ti
+            store(fr * c2 - fi * s2, mut y.re, o + 2 * stride)
+            store(fr * s2 + fi * c2, mut y.im, o + 2 * stride)
+            let gr = ur - vr
+            let gi = ui - vi
+            store(gr * c3 - gi * s3, mut y.re, o + 3 * stride)
+            store(gr * s3 + gi * c3, mut y.im, o + 3 * stride)
+            j += 4
+        }
+        at += run
+    }
+}
+
+// The last pass of a length that is no power of four.
+priv fn two(x: Pair, mut y: Pair, from: u64, to: u64) {
+    let half = x.re.len() / 2
+    let i = from
+    while i < to {
+        let ar = load(x.re, i)
+        let ai = load(x.im, i)
+        let br = load(x.re, i + half)
+        let bi = load(x.im, i + half)
+        store(ar + br, mut y.re, i)
+        store(ai + bi, mut y.im, i)
+        store(ar - br, mut y.re, i + half)
+        store(ai - bi, mut y.im, i + half)
+        i += 4
+    }
+}
+
+// Even samples went in as real parts, odd ones as imaginary parts. Bins k and half-k hold both, mixed: take
+// them apart. For k from..to, up to half/2 inclusive. Writes `half` bins from `at` on. The first one holds two
+// real numbers: 0 Hz in `re` and half the sample rate in `im`.
+fn Transform.split(t: Transform, from: u64, to: u64, mut re: [f64], mut im: [f64], at: u64) {
+    let m = t.half
+    for k in from..to {
+        if k == 0 {
+            re[at] = t.here.re[0] + t.here.im[0]
+            im[at] = t.here.re[0] - t.here.im[0]
+            continue
+        }
+        let ar = t.here.re[k]
+        let ai = t.here.im[k]
+        let br = t.here.re[m - k]
+        let bi = -t.here.im[m - k]
+        let er = 0.5 * (ar + br)
+        let ei = 0.5 * (ai + bi)
+        let (r, i) = turned(0.5 * (ai - bi), 0.5 * (br - ar), t.turns.re[k], t.turns.im[k])
+        re[at + k] = er + r
+        im[at + k] = ei + i
+        re[at + m - k] = er - r
+        im[at + m - k] = i - ei
+    }
+}
+
+// The way back, for k from..to with 1 <= k <= half/2, and `ends` for the two real bins. Real and imaginary parts
+// are exchanged on purpose: then the forward passes run backwards, and the samples come out exchanged too.
+fn Transform.merge(mut t: Transform, from: u64, to: u64, re: [f64], im: [f64]) {
+    let m = t.half
+    for k in from..to {
+        let ar = re[k]
+        let ai = im[k]
+        let br = re[m - k]
+        let bi = -im[m - k]
+        let er = 0.5 * (ar + br)
+        let ei = 0.5 * (ai + bi)
+        let (r, i) = turned(0.5 * (ar - br), 0.5 * (ai - bi), t.turns.re[k], -t.turns.im[k])
+        t.here.im[k] = er - i
+        t.here.re[k] = ei + r
+        t.here.im[m - k] = er + i
+        t.here.re[m - k] = r - ei
+    }
+}
+fn Transform.ends(mut t: Transform, low: f64, high: f64) {
+    t.here.im[0] = 0.5 * (low + high)
+    t.here.re[0] = 0.5 * (low - high)
+}
