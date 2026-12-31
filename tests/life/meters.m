@@ -77,6 +77,20 @@ static void mouse(NSEventType type,double y){
     else if(type==NSEventTypeLeftMouseDragged)[child mouseDragged:e];
     else [child mouseUp:e];
 }
+// The window counts its half second from the picture that first shows a block. A busy computer can sleep far
+// longer than it was told, so a second picture is judged only by the time that really passed.
+static double now(void){return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e9;}
+static int again(void){ // the readings shown 0.3 seconds later, or -1 when this computer was never in time
+    for(int i=0;i<40;i++){
+        double from=now();
+        if(one_block()!=OK)return -1;
+        tick();if(shown!=32)return shown;
+        [NSThread sleepForTimeInterval:0.3];tick();
+        if(now()-from<0.45)return shown;
+    }
+    puts("this computer is too busy: 40 times 0.3 seconds took more than 0.45");
+    return -1;
+}
 static int round_trip(void *lib,int processor_first){
     void *f=((void *(*)(void))dlsym(lib,"GetPluginFactory"))(),*c,*e,*cl,*el;
     PlugClass a,b;Param knob;const EditHandler *handler=&handler_table;
@@ -112,7 +126,7 @@ static int round_trip(void *lib,int processor_first){
     for(int i=0;i<3000;i++){double was=last;tick();news+=last!=was;}
     int ran=atomic_exchange(&run,0);pthread_join(t,NULL);
     EXPECT(ran==1 && !torn && !back && last>from && news>100);
-    tick();EXPECT(shown==32 && seen[0]==blocks);
+    EXPECT(one_block()==OK);tick();EXPECT(shown==32 && seen[0]==blocks);
 
     // What a plug-in must not hand out.
     kind=1;one_block();tick();EXPECT(shown==32 && seen[0]==blocks && seen[1]==0 && seen[2]==0 && seen[3]==blocks);
@@ -124,7 +138,7 @@ static int round_trip(void *lib,int processor_first){
     kind=0;one_block();tick();EXPECT(shown==32);
     VT(Processor,processor)->start(processor,0);tick();EXPECT(shown==0);
     VT(Processor,processor)->start(processor,1);one_block();tick();EXPECT(shown==32);
-    [NSThread sleepForTimeInterval:0.3];tick();EXPECT(shown==32);
+    EXPECT(again()==32);
     [NSThread sleepForTimeInterval:0.3];tick();EXPECT(shown==0);
     one_block();tick();EXPECT(shown==32);
     VT(PlugComponent,c)->active(c,0);tick();EXPECT(shown==0);

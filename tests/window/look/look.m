@@ -196,7 +196,14 @@ int main(void){@autoreleasepool{
         v=look_open(name,W,H,&S,&calls);
         if(old)EXPECT(class_addMethod(objc_getClass(name),@selector(respondsToSelector:),(IMP)no_link,"B@::"));
         EXPECT(look_place(v,win.contentView) && !v.accessibilityChildren.count);
-        if(old){turn(0.3);EXPECT(S.ticks>=5 && S.ticks<=25);}
+        if(old){ // about 60 in a second, counted only while this computer is on time
+            int ticks=0;double passed=1;
+            for(int i=0;i<40 && passed>=0.4;i++){
+                int before=S.ticks;uint64_t from=uptime();
+                turn(0.3);ticks=S.ticks-before;passed=(uptime()-from)/1e9;
+            }
+            EXPECT(passed<0.4 && ticks>=5 && ticks<=25);
+        }
         else {turn(0.05);[v performSelector:NSSelectorFromString(@"tick:") withObject:nil];EXPECT(S.ticks>=1);}
         quiet();[v performSelector:NSSelectorFromString(@"tick:") withObject:nil];
         shown(v,all(v));EXPECT(S.parts==1 && is(0,5,5,15,15));

@@ -17,7 +17,7 @@ try() { # NAME BLOOD-CHECK CLANG-CHECK   in the kit $work/NAME
     "$kit/look.bin" >"$work/$1.txt" 2>&1 || rc=$?
     echo "$rc" >"$work/$1.rc"
 }
-for name in good checked whole row stale kept time stretch; do
+for name in good checked whole row stale kept time stretch slow fast; do
     mkdir -p "$work/$name/pkg"
     cp -R pkg/native "$work/$name/pkg/"
     cp -R tests/window/look "$work/$name/look"
@@ -36,17 +36,21 @@ plant("stale", "window", "    if done == 2 { Mac.later(v, Mac.sel(c\"drawAgain:\
 plant("kept", "sliders", "        put<u64>(kept(Mac.at(list, i)) + VIEW, 0)\n", "")
 plant("time", "window", ".Some(t) => t,", ".Some(_) => window_uptime(),")
 plant("stretch", "window", "whole((at.x - all.x)*design.w/all.w)", "whole(at.x)")
+plant("slow", "window", "1.0/60.0, v, call", "1.0, v, call")
+plant("fast", "window", "1.0/60.0, v, call", "1.0/240.0, v, call")
 P
 try good "" "" & try checked --asan -fsanitize=address & try whole "" "" & try row "" "" &
 wait
 try stale "" "" & try kept --asan -fsanitize=address & try time "" "" & try stretch "" "" &
+wait
+try slow "" "" & try fast "" "" &
 wait
 bad=0
 for name in good checked; do
     test "$(cat "$work/$name.rc" 2>/dev/null)" = 0 || { bad=1; echo "$name FAILED"; }
     tail -3 "$work/$name.txt"
 done
-for name in whole row stale kept time stretch; do
+for name in whole row stale kept time stretch slow fast; do
     test -s "$work/$name.rc" || { bad=1; continue; }
     if test "$(cat "$work/$name.rc")" = 0; then bad=1; echo "The planted fault $name was not noticed"
     elif ! grep -qE '^FAIL|ERROR: AddressSanitizer' "$work/$name.txt"; then bad=1; echo "$name stopped for another reason"
