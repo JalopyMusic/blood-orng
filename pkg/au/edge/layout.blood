@@ -119,7 +119,12 @@ const SIDE_SOURCE: u64 = 7248   // a buffer list of two, for its pull
 const SIDE_FLAGS: u64 = 7288
 const SIDE_CHANNELS: u64 = 7292 // render thread: its channels since the unit was switched on
 const PARTS_N: u64 = 7296       // how many numbers the list for orng_block has since the unit was switched on, 0: none
-const UNIT_BYTES: u64 = 7304
+// The song, for a plug-in that asks for it: what the host gave to ask it with.
+// A record is the host's own word, its four questions, and the record before it.
+const SONG_ASK: u64 = 7304      // the newest record, or 0. Shared.
+const SONG_ASKS: u64 = 7312     // all of them, until close
+const SONG_ANSWER: u64 = 7320   // render thread: 40 bytes for what the host answers
+const UNIT_BYTES: u64 = 7360
 /// In a key message in place of the velocity: every pressed key of this channel lets go.
 const ALL_KEYS: f64 = -2.0
 
@@ -138,6 +143,7 @@ const TAIL_TIME: u32 = 20
 const BYPASS_EFFECT: u32 = 21
 const LAST_RENDER_ERROR: u32 = 22
 const RENDER_CALLBACK: u32 = 23
+const HOST_CALLBACKS: u32 = 27
 const ELEMENT_NAME: u32 = 30
 const PRESENT_PRESET: u32 = 36
 const SHOULD_ALLOCATE: u32 = 51

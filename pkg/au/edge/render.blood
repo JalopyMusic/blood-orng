@@ -41,6 +41,65 @@ fn queue_note(u: u64, at: f64, velocity: f64, pitch: f64, channel: f64) needs { 
     p64(u + NOTE_WORDS, words + 6)
 }
 /// A key from the host, or "all keys of this channel let go".
+fn number(x: f64) -> bool { x - x == 0.0 }
+/// Ask the host where its song stands at the start of this block, for a plug-in
+/// that wants to know, and put it into its list. Only what the host answered is
+/// said; what an answer is worth, orng.native's parts_song decides for all formats.
+/// A host that gave nothing to ask with, or answers nothing: there is no song.
+fn hear_song(u: u64) needs { std.Unsafe, orng.native.Native, Apple } {
+    let list = parts(u)
+    if list == 0 || g32(u + WANTS) & orng.native.WANTS_SONG == 0 { return }
+    let ask = orng.native.Native.load_8(u + SONG_ASK, ORDER)
+    let word = if ask == 0 { 0 } else { g64(ask) }
+    let a = u + SONG_ANSWER
+    let said = 0u32
+    let answered = false
+    let tempo = 0.0
+    let beat = 0.0
+    let bar = 0.0
+    let frame = 0i64
+    let upper = 0i64
+    let lower = 0i64
+    let _ = orng.native.Native.fill(a, 0, 40)
+    if ask != 0 && g64(ask + 8) != 0 && Apple.song_beat(g64(ask + 8), word, a, a + 8) == 0 {
+        answered = true
+        beat = gf(a) * (if FAULT == 54 { 2.0 } else { 1.0 }) // planted 54: one beat is taken for two
+        tempo = gf(a + 8)
+        said = said | orng.native.SONG_BEAT | orng.native.SONG_TEMPO
+    }
+    let _ = orng.native.Native.fill(a, 0, 40)
+    if ask != 0 && g64(ask + 16) != 0 && Apple.song_bar(g64(ask + 16), word, a, a + 4, a + 8, a + 16) == 0 {
+        answered = true
+        bar = gf(a + 16)
+        said = said | orng.native.SONG_BAR
+        let over = orng.native.get<f32>(a + 4).to_f64()
+        if over >= 1.0 && over <= 1023.0 && over == over.floor() && g32(a + 8) <= 1023 {
+            upper = over.to_i64()
+            lower = g32(a + 8).to_i64()
+            said = said | orng.native.SONG_METER
+        }
+    }
+    let _ = orng.native.Native.fill(a, 0, 40)
+    let runs = -1i32
+    if ask != 0 && g64(ask + 32) != 0 {
+        runs = Apple.song_runs2(g64(ask + 32), word, a, a + 1, a + 2, a + 8, a + 3, a + 16, a + 24)
+    } else if ask != 0 && g64(ask + 24) != 0 {
+        runs = Apple.song_runs(g64(ask + 24), word, a, a + 2, a + 8, a + 3, a + 16, a + 24)
+    }
+    if runs == 0 {
+        answered = true
+        if orng.native.get<u8>(a) != 0 { said = said | orng.native.SONG_PLAYS }
+        if orng.native.get<u8>(a + 1) != 0 { said = said | orng.native.SONG_RECORDS }
+        if number(gf(a + 8)) && gf(a + 8).abs() <= 1.0e15 { frame = gf(a + 8).round().to_i64() }
+    }
+    if FAULT == 53 && (!answered || !(tempo >= 1.0)) { // planted 53: a tempo of 120 where the host said none
+        answered = true
+        tempo = 120.0
+        said = said | orng.native.SONG_TEMPO
+    }
+    if answered { orng.native.parts_song(list, said, frame, tempo, beat, bar, upper, lower) }
+    else if FAULT != 52 { orng.native.parts_no_song(list) } // planted 52: the song that was told last stays
+}
 fn key_message(u: u64, at: f64, velocity: f64, pitch: f64, channel: u64) needs { std.Unsafe, orng.native.Native } {
     let held = u + HELD + 128*channel
     if velocity != ALL_KEYS {
@@ -206,6 +265,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
             return PARAM
         }
     }
+    hear_song(u)
     // From here on no code of the host runs in here, so its thread counts our way.
     let counting = orng.native.tiny_is_zero()
     if FAULT == 12 { counting.back() } // planted 12: numbers too small to hear stay

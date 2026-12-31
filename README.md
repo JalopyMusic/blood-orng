@@ -302,7 +302,7 @@ The music program shows the input as Sidechain. While nothing is connected `on` 
 
 An echo or a tremolo in time needs the tempo. Return `orng.vst3.SONG` from `orng_wants`, or `orng.vst3.SIDE | orng.vst3.SONG` for both, and your `Block` has `b.song`: `tempo`, `beat`, `bar`, `upper` and `lower`, and whether it `plays`. While the song plays and the host tells both tempo and beat, `beat` moves on with every sample. `python3 show.py song` prints a tremolo that does it.
 
-Not every music program tells everything. What it leaves out is 0, and `has_tempo`, `has_beat`, `has_bar` or `has_meter` is false. The kit never makes up 120: you choose what your sound does then. A program may also tell the tempo and not the beat. Then count one yourself from `b.song.tempo` and `f.rate`.
+Not every music program tells everything. What it leaves out is 0, and `has_tempo`, `has_beat`, `has_bar` or `has_meter` is false. The kit never makes up 120: you choose what your sound does then. A program may also tell the tempo and not the beat. Then count one yourself from `b.song.tempo` and `f.rate`. In an Audio Unit host that does not say whether the song plays, it counts as standing.
 
 ### Send notes
 

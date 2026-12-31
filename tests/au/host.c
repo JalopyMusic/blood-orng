@@ -1676,6 +1676,146 @@ static void test_side(void) {
            "  not connected, taken away, refused for one block, or one channel short: nothing old is heard; one channel on both sides; no number becomes silence\n");
     free(noisy); free(sl); free(sr);
 }
+// ---- The song ----
+// What a host answers when a unit asks where its song stands. The answers are looked at only for the plug-in
+// of tests/song: its knob chooses beat, tempo, bar, meter or "plays"; left is the number, right 1 if it was said.
+typedef struct {
+    bool beat_there, bar_there, state_there; // the host answers that question, or says it cannot
+    Float64 beat, tempo, bar, frame;
+    Float32 upper;
+    UInt32 lower;
+    Boolean plays, records;
+    long asked;
+} Song;
+static OSStatus song_beat(void *context, Float64 *beat, Float64 *tempo) {
+    Song *s = context;
+    s->asked++;
+    if (!s->beat_there) return kAudioUnitErr_CannotDoInCurrentContext;
+    if (beat) *beat = s->beat;
+    if (tempo) *tempo = s->tempo;
+    return noErr;
+}
+static OSStatus song_bar(void *context, UInt32 *to_next, Float32 *upper, UInt32 *lower, Float64 *bar) {
+    Song *s = context;
+    s->asked++;
+    if (!s->bar_there) return kAudioUnitErr_CannotDoInCurrentContext;
+    if (to_next) *to_next = 0;
+    if (upper) *upper = s->upper;
+    if (lower) *lower = s->lower;
+    if (bar) *bar = s->bar;
+    return noErr;
+}
+static OSStatus song_state2(void *context, Boolean *plays, Boolean *records, Boolean *changed, Float64 *frame, Boolean *cycles, Float64 *from, Float64 *to) {
+    Song *s = context;
+    s->asked++;
+    if (!s->state_there) return kAudioUnitErr_CannotDoInCurrentContext;
+    if (plays) *plays = s->plays;
+    if (records) *records = s->records;
+    if (changed) *changed = 0;
+    if (frame) *frame = s->frame;
+    if (cycles) *cycles = 0;
+    if (from) *from = 0;
+    if (to) *to = 0;
+    return noErr;
+}
+static OSStatus song_state(void *context, Boolean *plays, Boolean *changed, Float64 *frame, Boolean *cycles, Float64 *from, Float64 *to) {
+    return song_state2(context, plays, NULL, changed, frame, cycles, from, to);
+}
+enum { SAY_BEAT, SAY_TEMPO, SAY_BAR, SAY_METER, SAY_PLAYS, SONG_N = 256 };
+static float song_l[SONG_N], song_r[SONG_N];
+// The knob glides to a new value in the kit, so the first block after a turn is thrown away.
+static bool song_ask(Rig *r, int what) {
+    if (set(r, continuous[0], part(continuous[0], 25 * what), 0) || rig_render(r, song_l, song_r, SONG_N)) return false;
+    return !rig_render(r, song_l, song_r, SONG_N);
+}
+static bool says(double value, int said) {
+    for (int i = 0; i < SONG_N; i++) if (song_l[i] != (float)value || song_r[i] != said) return false;
+    return true;
+}
+static void test_song(void) {
+    if (instrument || !continuous_count) { printf("  not run: an instrument gets the song with its notes, as before\n"); return; }
+    Rig *r = rig_new(48000, 2, 512);
+    Song s = {.beat_there = true, .bar_there = true, .state_there = true, .beat = 2, .tempo = 97.5, .bar = -4, .frame = 4800, .upper = 7, .lower = 8, .plays = 1};
+    HostCallbackInfo all = {&s, song_beat, song_bar, song_state, song_state2}, none = {0};
+    CHECK(r, "no unit");
+    if (!r) return;
+    // Before the host gave anything to ask with: nothing is said.
+    bool before = song_ask(r, SAY_TEMPO) && says(0, 0);
+    CHECK(!AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &all, sizeof all), "the host's questions about its song were refused");
+    UInt32 size = sizeof all;
+    Boolean writable = 0;
+    CHECK(!AudioUnitGetPropertyInfo(r->u, P(HostCallbacks), G, 0, &size, &writable) && writable && size == sizeof all, "the property for the song's questions: %u bytes, writable %d", (unsigned)size, writable);
+    bool teller = song_ask(r, SAY_TEMPO) && says(97.5, 1);
+    if (!teller) {
+        // Whoever did not ask for the song costs the host no questions.
+        CHECK(!s.asked, "this plug-in did not ask for the song, and the host was asked %ld times", s.asked);
+        printf("  the host's questions are taken, and never asked. Not run: only the plug-in of tests/song says what it hears of the song\n");
+        rig_free(r);
+        return;
+    }
+    CHECK(before, "before the host gave its questions something was said of the song");
+    // Each question once in a block.
+    long asked = s.asked;
+    CHECK(!rig_render(r, song_l, song_r, SONG_N) && s.asked == asked + 3, "one block asked the host %ld times, not 3", s.asked - asked);
+    // The beat moves on with every sample, from the number of this very block: another tempo, and each block a jump.
+    for (int k = 0; k < 4; k++) {
+        s.beat = 1.5 + k * 3; s.tempo = k == 2 ? 180 : 90;
+        CHECK(song_ask(r, SAY_BEAT), "a block was refused");
+        long wrong = -1;
+        for (int i = 0; i < SONG_N && wrong < 0; i++) if (song_l[i] != (float)(s.beat + i * s.tempo / (60 * 48000.)) || song_r[i] != 1) wrong = i;
+        CHECK(wrong < 0, "block %d, sample %ld: beat %.9g, said %g", k, wrong, song_l[wrong < 0 ? 0 : wrong], song_r[wrong < 0 ? 0 : wrong]);
+    }
+    s.beat = 2; s.tempo = 90;
+    CHECK(song_ask(r, SAY_TEMPO) && says(90, 1), "the tempo is %g", song_l[0]);
+    CHECK(song_ask(r, SAY_BAR) && says(-4, 1), "the bar began at %g", song_l[0]);
+    CHECK(song_ask(r, SAY_METER) && says(708, 1), "the meter is %g", song_l[0]);
+    CHECK(song_ask(r, SAY_PLAYS) && says(0, 1), "it does not play");
+    // The song stands while sound goes on: the place stays, and is still told.
+    s.plays = 0;
+    CHECK(song_ask(r, SAY_BEAT) && says(2, 1), "a song that stands moves on: %g at the end", song_l[SONG_N - 1]);
+    CHECK(song_ask(r, SAY_PLAYS) && says(0, 0), "a song that stands plays");
+    s.plays = 1;
+    // Only what was answered. A host that cannot say the beat and the tempo:
+    s.beat_there = false;
+    CHECK(song_ask(r, SAY_BEAT) && says(0, 0), "a beat nobody told: %g", song_l[0]);
+    CHECK(song_ask(r, SAY_TEMPO) && says(0, 0), "a tempo nobody told: %g", song_l[0]);
+    CHECK(song_ask(r, SAY_BAR) && says(-4, 1) && song_ask(r, SAY_PLAYS) && says(0, 1), "without beat and tempo the bar and 'plays' are lost");
+    s.beat_there = true; s.bar_there = false;
+    CHECK(song_ask(r, SAY_BAR) && says(0, 0) && song_ask(r, SAY_METER) && says(0, 0), "a bar or a meter nobody told");
+    // No answer about whether it plays: then it does not play, and the beat stays at the block's first number.
+    s.bar_there = true; s.state_there = false;
+    CHECK(song_ask(r, SAY_PLAYS) && says(0, 0), "a host that does not say whether it plays: it plays");
+    CHECK(song_ask(r, SAY_BEAT) && says(2, 1) && song_ask(r, SAY_TEMPO) && says(90, 1), "without 'plays' the beat or the tempo is lost");
+    s.state_there = true;
+    // An older host has one question less: the struct without its last place.
+    CHECK(!AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &all, 32), "the older, shorter form of the song's questions was refused");
+    CHECK(song_ask(r, SAY_PLAYS) && says(0, 1) && song_ask(r, SAY_TEMPO) && says(90, 1), "with the older form the song is lost");
+    CHECK(AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &all, 24) != noErr, "24 bytes were taken for the song's questions");
+    CHECK(!AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &all, sizeof all), "the full form again");
+    // What cannot be is as if it had not been said, and never a refusal.
+    const double bad[] = {0, -120, NAN, INFINITY, 1e9};
+    for (int k = 0; k < 5; k++) {
+        s.tempo = bad[k]; s.beat = k < 2 ? 2 : bad[k] * 1e9; s.bar = s.beat; s.upper = k == 0 ? 0 : k == 1 ? 3.5f : (float)(1 << 20); s.lower = 4;
+        CHECK(song_ask(r, SAY_TEMPO) && says(0, 0), "a tempo of %g is believed", bad[k]);
+        CHECK(song_ask(r, SAY_BEAT) && (k < 2 ? says(2, 1) : says(0, 0)), "a beat of %g is believed: %g", s.beat, song_l[0]);
+        CHECK(song_ask(r, SAY_BAR) && (k < 2 ? says(2, 1) : says(0, 0)), "a bar at %g is believed", s.bar);
+        CHECK(song_ask(r, SAY_METER) && says(0, 0), "a meter of %g/4 is believed", s.upper);
+    }
+    s.upper = 7; s.lower = 0;
+    CHECK(song_ask(r, SAY_METER) && says(0, 0), "a meter of 7/0 is believed");
+    s = (Song){.beat_there = true, .bar_there = true, .state_there = true, .beat = 2, .tempo = 90, .bar = -4, .upper = 7, .lower = 8, .plays = 1};
+    CHECK(song_ask(r, SAY_METER) && says(708, 1), "after nonsense the song is not heard again");
+    // The host takes its questions back: nothing is said any more, in none of the five.
+    CHECK(!AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &none, sizeof none), "taking the questions back was refused");
+    for (int what = 0; what < 5; what++) CHECK(song_ask(r, what) && says(0, 0), "no song any more, and number %d says %g, said %g", what, song_l[0], song_r[0]);
+    // And one that answers none of them.
+    s.beat_there = s.bar_there = s.state_there = false;
+    CHECK(!AudioUnitSetProperty(r->u, P(HostCallbacks), G, 0, &all, sizeof all), "the questions again");
+    for (int what = 0; what < 5; what++) CHECK(song_ask(r, what) && says(0, 0), "a host that answers nothing, and number %d says %g, said %g", what, song_l[0], song_r[0]);
+    printf("  the song: tempo, beat, bar and meter arrive, the beat for every sample, also after a jump and at another tempo; a song that stands stays;\n"
+           "  half of it told, nothing told, the questions taken back, nonsense: nothing made up, no block refused; the older form of the questions is taken\n");
+    rig_free(r);
+}
 static double seconds_late(AudioUnit u) {
     Float64 seconds = -1;
     UInt32 size = sizeof seconds;
@@ -2397,6 +2537,7 @@ int main(int argc, char **argv) {
     run("saved-data", test_saved_data, only);
     run("told", test_told, only);
     run("side", test_side, only);
+    run("song", test_song, only);
     if (atomic_load(&unowned)) { failures++; printf("  FAIL a sound was offered a document before orng_join_sound, %lld times\n", (long long)atomic_load(&unowned)); }
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;

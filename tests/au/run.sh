@@ -192,8 +192,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener "$out/kit/"
-sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller "$out/kit/"
+sed 's/members: \[/members: ["teller", "tape", "latecomer", "listener", "songteller", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -426,6 +426,35 @@ grep -v '^PASS' "$out/ducker.log" | grep -E 'FAIL|second called Sidechain'
 quieter=$(sed -n 's/.*With it loud the sound is \([0-9.]*\) times.*/\1/p' "$out/ducker.log")
 case "$quieter" in 0.[0-4]*) say "the ducker: all checks of the host, and $quieter times as loud while the second input is loud" ;;
     *) say "FAIL the ducker is '$quieter' times as loud while its second input is loud; less than half was expected, see $out/ducker.log"; status=1 ;; esac
+
+say "== the song: the plug-in of tests/song, which says what the host tells of tempo, beat, bar and meter"
+# Only the check 'song' runs on it. Without a song this plug-in is silent, and the other checks rightly
+# call a silent plug-in a fault; the listener and the ducker above went through all of them.
+side songteller 0 "" "$out/song-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh songteller org.example.songteller "$out/song-vst3") >"$out/song-vst3.log" 2>&1 || { cat "$out/song-vst3.log"; exit 1; }
+vst3="$out/song-vst3/songteller.vst3/Contents/MacOS/songteller"
+"$out/dualgain-host" "$out/song-au/songteller.component/Contents/MacOS/songteller" "$vst3" song >"$out/song-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/song-plain.log"
+grep -q 'the beat for every sample' "$out/song-plain.log" || { say "FAIL the song was not heard, see $out/song-plain.log"; status=1; }
+# The unit calls into the host from the render, and reads its answers out of memory of its own.
+side songteller 0 asan "$out/song-asan-unit"
+clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+    "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/song-asan-unit/unit.a" $linked -o "$out/song-asan"
+if ASAN_OPTIONS=$asan "$out/song-asan" linked "$vst3" song >"$out/song-asan.log" 2>&1; then
+    say "address sanitizer clean: $(tail -n 1 "$out/song-asan.log")"
+else
+    say "FAIL under the address sanitizer, see $out/song-asan.log"; tail -n 5 "$out/song-asan.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    side songteller "$fault" "" "$out/song-fault$fault"
+    planted "$fault" "$check" "$what" "$out/song-fault$fault.log" "$out/dualgain-host" "$out/song-fault$fault/songteller.component/Contents/MacOS/songteller" "$vst3" "$check"
+done <<FAULTS
+52|song|the song that was told last stays when none is told
+53|song|a tempo of 120 where the host said none
+54|song|one beat is taken for two
+FAULTS
+# A plug-in that did not ask for the song costs the host no questions: check 'song' on the ducker says so.
+grep -q 'and never asked' "$out/ducker.log" || { say "FAIL the ducker did not ask for the song and the host was asked all the same, see $out/ducker.log"; status=1; }
 
 say "== a product made with new.py, by a vendor with an ampersand"
 unset ORNG_AU_WORKSPACE

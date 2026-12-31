@@ -48,6 +48,9 @@ fn about(u: u64, id: u32, scope: u32, element: u32) -> About needs { std.Unsafe 
         size = 16
         write = true
         place = 1
+    } else if id == HOST_CALLBACKS {
+        size = 40
+        write = true
     } else if id == CLASS_INFO {
         size = 8
         write = true
@@ -269,13 +272,16 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
     let a = about(u, id, scope, element)
     if a.status != 0 { return a.status }
     if !a.writable { return NOT_WRITABLE }
-    if from == 0 || size != a.size { return INVALID_VALUE }
+    // An older host gives the song's questions without the last one.
+    if from == 0 || (size != a.size && !(id == HOST_CALLBACKS && size == 32)) { return INVALID_VALUE }
     let status = 0i32
     let late = false
     if id == CLASS_INFO {
         status = load_state(u, g64(from))
     } else if id == BYPASS_EFFECT {
         direct(u, bypass(u), if g32(from) != 0 { 1.0 } else { 0.0 })
+    } else if id == HOST_CALLBACKS {
+        status = set_song_ask(u, from, size.to_u64())
     } else if id == RENDER_CALLBACK {
         status = set_feed(u, element, g64(from), g64(from + 8), 0, 0)
     } else if id == MAKE_CONNECTION {

@@ -30,6 +30,11 @@ pub extern service Apple {
     // Calls into the host: its render callback and its property listener.
     @indirect fn pull(f: u64, context: u64, flags: u64, time: u64, bus: u32, frames: u32, buffers: u64) -> i32
     @indirect fn tell(f: u64, context: u64, unit: u64, id: u32, scope: u32, element: u32)
+    // The host's answers about its song (HostCallbackInfo in AudioUnitProperties.h). Each place may be 0: not asked.
+    @indirect fn song_beat(f: u64, word: u64, beat: u64, tempo: u64) -> i32
+    @indirect fn song_bar(f: u64, word: u64, to_next_beat: u64, upper: u64, lower: u64, bar: u64) -> i32
+    @indirect fn song_runs(f: u64, word: u64, plays: u64, changed: u64, frame: u64, cycles: u64, from: u64, to: u64) -> i32
+    @indirect fn song_runs2(f: u64, word: u64, plays: u64, records: u64, changed: u64, frame: u64, cycles: u64, from: u64, to: u64) -> i32
 }
 
 /// The host's parameter events become point lanes in orng.au. It takes lists,

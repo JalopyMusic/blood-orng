@@ -121,6 +121,12 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
             orng.native.Native.free(feed)
             feed = older
         }
+        let ask = g64(u + SONG_ASKS)
+        while ask != 0 {
+            let older = g64(ask + 40)
+            orng.native.Native.free(ask)
+            ask = older
+        }
         let taps = g64(u + ALL_TAPS)
         while taps != 0 {
             let older = g64(taps)
@@ -338,13 +344,25 @@ fn change_taps(u: u64, call: u64, context: u64, add: bool) -> i32 needs { std.Un
 @c_fn("orng_au_remove_notify") pub fn remove_notify(u: u64, call: u64, context: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native } { change_taps(u, call, context, false) }
 }
-/// Where an effect gets its input: a callback, or another unit's output.
-/// A record of pull, context, source, bus, older.
 /// Something is connected to the second input. Under the gate.
 fn side_connected(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     let feed = orng.native.Native.load_8(u + SIDE_FEED, ORDER)
     feed != 0 && (g64(feed) != 0 || g64(feed + 16) != 0)
 }
+/// The host's questions about its song. A block reads one finished record; old ones stay until close.
+fn set_song_ask(u: u64, from: u64, size: u64) -> i32 needs { std.Unsafe, orng.native.Native } {
+    let next = orng.native.Native.calloc(1, 48)
+    if next == 0 { return MEMORY_FULL }
+    let _ = orng.native.Native.copy(next, from, size)
+    let _ = orng.native.Native.lock(u + GATE)
+    p64(next + 40, g64(u + SONG_ASKS))
+    p64(u + SONG_ASKS, next)
+    orng.native.Native.store_8(u + SONG_ASK, next, ORDER)
+    let _ = orng.native.Native.unlock(u + GATE)
+    0
+}
+/// Where an effect gets its input: a callback, or another unit's output.
+/// A record of pull, context, source, bus, older.
 fn set_feed(u: u64, element: u32, pull: u64, context: u64, source: u64, bus: u32) -> i32 needs { std.Unsafe, orng.native.Native } {
     let next = orng.native.Native.calloc(1, 40)
     if next == 0 { return MEMORY_FULL }
