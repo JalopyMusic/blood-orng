@@ -1,6 +1,6 @@
 # Changing the kit itself, or going deeper
 
-To make a plug-in you need [AGENTS.md](AGENTS.md) only. See [README.md](README.md) and `blood guide style`. Use Blood 0.0.28. Run the README workspace checks sequentially. Keep all package members under one workspace and use only the declared FFI. The lockfile needs no downloads.
+To make a plug-in you need [AGENTS.md](AGENTS.md) only. See [DETAILS.md](DETAILS.md) and `blood guide style`. Use Blood 0.0.28. Run the workspace checks of the guide sequentially. Keep all package members under one workspace and use only the declared FFI. The lockfile needs no downloads.
 
 1. On Windows 11 x64 read [WINDOWS.md](WINDOWS.md). Use `.\build.cmd` for the starter, `--test` for samples, `--listen` for Glint and `--check` for the whole workspace. Run the Windows editor check separately. On an Apple silicon Mac with macOS 15 or later or on Linux (x86_64 or arm64), run `sh build.sh` from the root. Require exit 0, the save and reopen messages and `build/dualgain.vst3`. On Mac also verify with `codesign --verify --strict --verbose=2 build/dualgain.vst3`. A failed build may leave an older bundle.
 2. For a new product run `python3 new.py ../mylevel "My Level" "Example Audio" com.example.mylevel` with the developer’s names. For an effect with one control add `--from one-knob`. On Windows replace `python3` with `py -3` or `python`. Work in the new folder. Its output is `build/mylevel.vst3`. For updates, preserve both class IDs, the bundle identifier, parameter IDs and state format.

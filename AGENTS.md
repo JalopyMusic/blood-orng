@@ -1,6 +1,6 @@
 # Make a plug-in with Blood ORNG
 
-This page is enough for a normal effect or instrument. Do not read the README or the sources first: `python3 show.py` lists the building blocks, and `python3 show.py Split` shows one with an example. On Windows write `py -3` for `python3`.
+This page is enough for a normal effect or instrument. Do not read DETAILS.md or the sources first: `python3 show.py` lists the building blocks, and `python3 show.py Split` shows one with an example. On Windows write `py -3` for `python3`.
 
 ## Begin
 
@@ -12,7 +12,7 @@ python3 new.py ../mycomp "My Comp" "Their Name" com.theirname.mycomp
 cd ../mycomp && sh build.sh
 ```
 
-Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from keys` for a synth to play with keys (a VST3 only for now), `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor, or with `--from pads` or `--from keys`. [pkg/looks](pkg/looks/README.md) has the steps.
+The folder's name is the package's name: 2 to 31 lowercase letters and digits, a letter first. Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from keys` for a synth to play with keys (a VST3 only for now), `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor, or with `--from pads` or `--from keys`. [pkg/looks](pkg/looks/README.md) has the steps.
 
 `get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that Blood takes about 250 MB in their home folder, that Linux may also download compiler packages, and that deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
 
@@ -36,13 +36,16 @@ Blood in short, `blood guide style` has more (`export PATH="$HOME/blood-0.0.28:$
 fn soft(x: f64, mut last: [f64]) -> f64 {        // there is no `use` and no import: write orng.vst3.Stereo in full
     let y = (x*2.0).tanh()                       // `let` may change later: y = y*0.5. Numbers are 2.0, never 2
     if y.abs() > 0.9 { return 0.9 }
-    for i in 0..2 { last[i] = y*i.to_f64() }     // u64 to f64 only by to_f64(), back by to_u64()
+    let low: [f64; 3] = [0.1, 0.2, 0.3]          // a fixed array has its length in the type, as a number, not as a name
+    for i in 0..2 { last[i] = y*low[i] + i.to_f64() }  // u64 to f64 only by to_f64(), back by to_u64()
     let gain = 10.0f64.pow(-6.0/20.0)            // sin cos exp exp2 pow sqrt log10 min max clamp floor, std.f64.TAU
     if y > 0.0 { y*gain } else { y }             // the last line is the answer. `mut` stands at the call too: soft(x, mut room)
 }
 ```
 
 ## Build
+
+The scripts need no reading. `sh build.sh` is also how you build again. The plug-in is `build/NAME.vst3`, and git leaves `build` alone. `BLOOD_JOBS=4 sh build.sh` keeps Blood to four jobs.
 
 - `sh build.sh --build-only` while you try things: seconds, into `build/preview`. Never hand that one over.
 - `sh build.sh` builds, checks that the settings come back, plays music through it and says what a person will notice. It opens nothing and sends nothing. Lines that begin with LOOK need a repair or a reason. It shows little when all is well and everything when not.

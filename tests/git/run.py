@@ -66,16 +66,16 @@ pub fn main() -> u8 {
 }
 """,
 }
-# orng.vst3 holds one C file, so it needs a yes. The README sends people to new.py for it.
-WITH = {"draw": ["hands"]}  # the README says: add both
+# orng.vst3 holds one C file, so it needs a yes. DETAILS.md sends people to new.py for it.
+WITH = {"draw": ["hands"]}  # the guide says: add both
 MORE = {"vst3": ("pkg/vst3/exporter", "allow_ffi: true, ")}
 
-text = (root / "README.md").read_text(encoding="utf-8")
+text = (root / "DETAILS.md").read_text(encoding="utf-8")
 part = text.split("### Use one library in your own Blood program", 1)[1].split("\n## ", 1)[0]
 promised = set(re.findall(r"orng\.(\w+)", part))
 missing = promised - set(PROGRAMS)
-if missing: sys.exit(f"The README says these can be added alone, and there is no program here for them: {', '.join(sorted(missing))}")
-if not {"sound", "midi", "fm", "judge", "hosting", "state"} <= promised: sys.exit("The README no longer names all six libraries. Change it or this test.")
+if missing: sys.exit(f"DETAILS.md says these can be added alone, and there is no program here for them: {', '.join(sorted(missing))}")
+if not {"sound", "midi", "fm", "judge", "hosting", "state"} <= promised: sys.exit("DETAILS.md no longer names all six libraries. Change it or this test.")
 
 def git(where, *words):
     return subprocess.run(["git", "-C", str(where), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false",

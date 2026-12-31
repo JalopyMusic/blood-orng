@@ -1,6 +1,6 @@
 # Change something in ORNG
 
-You need Git and [Blood 0.0.28](README.md#build-and-reopen-the-vst3-on-apple-silicon) on an Apple silicon Mac, Linux on x86_64 or arm64, or [Windows 11 x64](WINDOWS.md). If the README build worked, you are ready.
+You need Git and [Blood 0.0.28](DETAILS.md#build-and-reopen-the-vst3-on-apple-silicon) on an Apple silicon Mac, Linux on x86_64 or arm64, or [Windows 11 x64](WINDOWS.md). If the README build worked, you are ready.
 
 1. Fork the repository, clone your fork and make a branch.
 2. Make one change. Small is good. A typo, a missing install step or a host you tried all count.

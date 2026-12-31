@@ -11,7 +11,7 @@ sh check.sh --vst3 "/path/to/My Effect.vst3"
 ## What you need
 
 - An Apple silicon Mac or x86_64 Linux. ORNG itself also builds on arm64 Linux, this check does not run there yet.
-- The [ORNG build prerequisites](../../README.md), including the complete Blood 0.0.28 directory on PATH, plus Python 3.9 or later. No Python packages to install.
+- The [ORNG build prerequisites](../../DETAILS.md), including the complete Blood 0.0.28 directory on PATH, plus Python 3.9 or later. No Python packages to install.
 - Steinberg’s [VST3 SDK](https://github.com/steinbergmedia/vst3sdk) validator and [pluginval 1.0.4](https://github.com/Tracktion/pluginval/releases/tag/v1.0.4). Put `validator` and `pluginval` on PATH or set `VALIDATOR` and `PLUGINVAL` to their executable paths.
 - Optional [REAPER](https://www.reaper.fm/) with a working graphical session. Put `reaper` on PATH or set `REAPER` to the executable. On macOS the standard app locations under `/Applications` also work for pluginval and REAPER. For another app location, point to the executable in `Contents/MacOS`.
 - A self-contained 64-bit VST3 bundle directory for this architecture. The check expects one stereo effect or instrument with a continuous automatable parameter, deterministic sound, and component state that restores the parameter. Its first eligible parameter must affect the test signal. Instruments must respond to MIDI note 69. Random modulation, long warm-up, extra buses or a need for other input can fail this particular test.

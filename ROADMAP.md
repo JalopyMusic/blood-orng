@@ -4,7 +4,7 @@ No dates here. A line moves up when it works on a real machine.
 
 ## Works now
 
-- Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](README.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
+- Effects and small instruments as VST3 on Apple silicon, Intel Macs, [Windows 11 x64](WINDOWS.md) and Linux. Build [universal Mac bundles](DETAILS.md#build-for-intel-and-apple-silicon) on Apple silicon. See [HOSTS.md](HOSTS.md) for the DAWs we tried.
 - Controls, automation, bypass and saved state, checked in a second process.
 - Packing for other people's Macs with `sh pack.sh`: a zip for a friend, or with your own Apple certificate an installer that Apple has checked. See [SELLING.md](SELLING.md).
 - A sound library, with echoes, rooms, filters, oscillators and a drive stage.
