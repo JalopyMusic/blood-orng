@@ -126,7 +126,7 @@ pub fn Chamber.step(mut c: Chamber, left: f64, right: f64) -> (f64, f64) {
     for j in 0..8 {
         let send = if j < 4 { l + r } else { l - r }
         c.memory[base + c.at[j]] = flush(a[j] + send * NORM)
-        c.at[j] = (c.at[j] + 1) % c.size[j]
+        c.at[j] = around(c.at[j] + 1, c.size[j])
         base += c.size[j]
     }
     (out_l * NORM, out_r * NORM)

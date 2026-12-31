@@ -1,0 +1,27 @@
+namespace orng.sound
+
+test "blend: exact at both ends and between equal values, never outside by more than rounding" {
+    let seed = 1u64
+    for i in 0..200000 {
+        let v = [0.0f64; 3]
+        for j in 0..3 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            v[j] = seed.to_f64() / 2147483648.0
+        }
+        let size = if i % 2 == 0 { 64.0 } else { 0.000001 }
+        let (a, b, t) = ((v[0] - 0.5) * size, (v[1] - 0.5) * size, v[2])
+        assert blend(a, b, 0.0) == a
+        assert blend(a, b, 1.0) == b
+        assert blend(a, a, t) == a
+        let y = blend(a, b, t)
+        let room = 4.0 * std.f64.EPSILON * size
+        assert y >= std.f64.min(a, b) - room && y <= std.f64.max(a, b) + room
+        assert std.f64.abs(y - std.f64.lerp(a, b, t)) <= room
+    }
+}
+
+test "around: the same as a remainder, below twice the length" {
+    for n in 1..200 {
+        for i in 0..2 * n { assert around(i, n) == i % n }
+    }
+}

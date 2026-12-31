@@ -19,4 +19,11 @@ fn bounded(x: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
     if std.f64.is_finite(x) { std.f64.clamp(x, lo, hi) } else { fallback }
 }
 
+// Blend from a (t = 0) to b (t = 1) for finite values and t in 0..1. Both ends are exact.
+// std.f64.lerp also covers infinities and overflow, and asks for them at every sample.
+fn blend(a: f64, b: f64, t: f64) -> f64 { if t == 1.0 { b } else { a + (b - a) * t } }
+
+// i modulo n for i below 2n: a compare in place of a division at every sample.
+fn around(i: u64, n: u64) -> u64 { if i >= n { i - n } else { i } }
+
 fn flush(x: f64) -> f64 { if std.f64.abs(x) < 1.0e-100 { 0.0 } else { x } }

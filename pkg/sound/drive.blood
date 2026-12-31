@@ -64,8 +64,8 @@ priv fn convolve(h: Half, history: [f64], first: u64) -> f64 {
     let acc = 0.0
     let n = h.count
     for j in 0..n / 2 {
-        let a = (first + n - j) % n
-        let b = (first + j + 1) % n
+        let a = around(first + n - j, n)
+        let b = around(first + j + 1, n)
         acc += h.taps[j] * (history[a] + history[b])
     }
     acc
@@ -73,16 +73,16 @@ priv fn convolve(h: Half, history: [f64], first: u64) -> f64 {
 
 priv fn up(mut h: Half, x: f64) -> (f64, f64) {
     h.input[h.head] = x
-    (h.input[(h.head + h.count / 2) % h.count], convolve(h, h.input, h.head))
+    (h.input[around(h.head + h.count / 2, h.count)], convolve(h, h.input, h.head))
 }
 
 priv fn down(mut h: Half, a: f64, b: f64) -> f64 {
     let n = h.count
     h.even[h.head] = a
-    let center = h.even[(h.head + n / 2) % n]
-    let other = convolve(h, h.odd, (h.head + n - 1) % n)
+    let center = h.even[around(h.head + n / 2, n)]
+    let other = convolve(h, h.odd, around(h.head + n - 1, n))
     h.odd[h.head] = b
-    h.head = (h.head + 1) % n
+    h.head = around(h.head + 1, n)
     (center + other) * 0.5
 }
 
@@ -176,7 +176,7 @@ priv struct Transfer {
 priv fn apply_curve(t: Transfer, x: f64, fraction: f64) -> f64 {
     let y = shape(x, t.a, t.gain_a)
     let wet = if t.a == t.b || fraction == 0.0 { y }
-        else { std.f64.lerp(y, shape(x, t.b, t.gain_b), fraction) }
+        else { blend(y, shape(x, t.b, t.gain_b), fraction) }
     if t.delta { wet - x } else { wet }
 }
 

@@ -50,3 +50,10 @@ test "split: alternating quarter-rate pump must not build stored energy" {
         assert std.f64.abs(a.high) < 2.0 && std.f64.abs(b.high) < 2.0
     }
 }
+
+test "split: a caller's own bands may be huge, or infinite where they are not used" {
+    let far = Bands { low: 1.0e308, band: -1.0e308, high: -1.0 / 0.0 }
+    assert far.morph(-0.5) == 0.0
+    assert far.morph(0.0) == -1.0e308
+    assert far.morph(-1.0) == 1.0e308
+}

@@ -123,8 +123,8 @@ pub fn Echo.tap(d: Echo, ms: f64) -> f64 {
     let age = age_at(d.clock, time)
     let n = age.to_u64()
     let cap = d.ring.len()
-    let i = (d.head + cap - n) % cap
-    std.f64.lerp(d.ring[i], d.ring[(i + cap - 1) % cap], age - n.to_f64())
+    let i = around(d.head + cap - n, cap)
+    blend(d.ring[i], d.ring[around(i + cap - 1, cap)], age - n.to_f64())
 }
 
 /// Return only the delayed signal. Bound input to +/-32 and loop gain to
@@ -142,7 +142,7 @@ fn echo_read(mut d: Echo) -> f64 {
     if d.length > 0 {
         d.fade += 1
         let p = d.fade.to_f64() / d.length.to_f64()
-        wet = std.f64.lerp(wet, d.tap(d.next), p * p * (3.0 - 2.0 * p))
+        wet = blend(wet, d.tap(d.next), p * p * (3.0 - 2.0 * p))
         if d.fade == d.length {
             d.current = d.next
             d.length = 0
@@ -154,7 +154,7 @@ fn echo_read(mut d: Echo) -> f64 {
 
 fn echo_write(mut d: Echo, sample: f64) {
     d.ring[d.head] = flush(sample)
-    d.head = (d.head + 1) % d.ring.len()
+    d.head = around(d.head + 1, d.ring.len())
     if d.wait_frames > 0 {
         d.wait_frames -= 1
         start_move(mut d)

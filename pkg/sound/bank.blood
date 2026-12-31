@@ -79,7 +79,7 @@ priv fn sample_bank(b: Bank, t: f64, speed: f64) -> f64 {
     if top <= 0.45 { return upper }
     let lower = if level == 0 { 0.0 } else { read_cycle(b, level - 1, t) }
     let w = (top - 0.45) * 20.0
-    std.f64.lerp(upper, lower, w * w * (3.0 - 2.0 * w))
+    blend(upper, lower, w * w * (3.0 - 2.0 * w))
 }
 
 /// Read a pitch-selected cycle. Fade toward the next lower table as the
@@ -101,5 +101,5 @@ pub fn PartialOsc.morph(mut o: PartialOsc, rate: Rate, hz: f64, a: Bank, b: Bank
     if hz == 0.0 || !(speed < 0.5) { return 0.0 }
     let t = o.phase()
     advance_phase(mut o, hz, rate)
-    std.f64.lerp(sample_bank(a, t, speed), sample_bank(b, t, speed), bounded(mix, 0.0, 1.0, 0.0))
+    blend(sample_bank(a, t, speed), sample_bank(b, t, speed), bounded(mix, 0.0, 1.0, 0.0))
 }

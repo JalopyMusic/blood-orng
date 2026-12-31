@@ -108,15 +108,15 @@ pub fn Dub.clear(mut d: Dub) {
 pub fn Dub.step(mut d: Dub, left: f64, right: f64, key: f64) -> (f64, f64) {
     let l = echo_read(mut d.left)
     let r = echo_read(mut d.right)
-    d.low_l = flush(std.f64.lerp(l, d.low_l, d.pole))
-    d.low_r = flush(std.f64.lerp(r, d.low_r, d.pole))
-    let a = std.f64.lerp(d.low_l, d.low_r, d.cross)
-    let b = std.f64.lerp(d.low_r, d.low_l, d.cross)
+    d.low_l = flush(blend(l, d.low_l, d.pole))
+    d.low_r = flush(blend(r, d.low_r, d.pole))
+    let a = blend(d.low_l, d.low_r, d.cross)
+    let b = blend(d.low_r, d.low_l, d.cross)
     echo_write(mut d.left, bounded(left, -32.0, 32.0, 0.0) + a * d.feedback)
     echo_write(mut d.right, bounded(right, -32.0, 32.0, 0.0) + b * d.feedback)
     let target = bounded(std.f64.abs(key), 0.0, 1.0, 0.0)
     let pole = if target > d.key_level { d.attack } else { d.release }
-    d.key_level = flush(std.f64.lerp(target, d.key_level, pole))
+    d.key_level = flush(blend(target, d.key_level, pole))
     let gain = 1.0 - d.depth * d.key_level
     (l * gain, r * gain)
 }

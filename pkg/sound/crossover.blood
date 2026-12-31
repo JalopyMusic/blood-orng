@@ -107,14 +107,14 @@ pub fn Crossover.step(mut f: Crossover, input: f64, hz: f64) -> Divided {
     let now = f.controls[f.edit]
     f.controls[f.edit] = requested
     f.previous = requested
-    f.edit = (f.edit + 1) % f.radius
+    f.edit = around(f.edit + 1, f.radius)
     if now != f.tuned { tune_split(mut f, now) }
     let x = bounded(input, -1.0e150, 1.0e150, 0.0)
     let n = 2*f.radius+1
     f.audio[f.head] = x
     f.audio[f.head+n] = x
     let mid = f.head + f.radius + 1
-    f.head = (f.head + 1) % n
+    f.head = around(f.head + 1, n)
     let dry = f.audio[mid]
     let low = f.taps[0] * dry
     for j in 1..(f.radius+1) {
