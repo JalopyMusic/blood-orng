@@ -195,10 +195,11 @@ pub fn Page.spans(mut p: Page, a: orng.hands.Area, all: [Span]) {
         let s = all[i].clone()
         let (from, to) = (p.number(s.from.id).max(0.0).min(1.0), p.number(s.to.id).max(0.0).min(1.0))
         let (x, z) = (a.x + from*a.w, a.x + to*a.w)
+        let (left, wide) = (x.min(z), (z - x).abs())
         let g = Grab { id: grab_id(s.from.id, .Both), moves: .Both, a: s.from.id, b: .Some(s.to.id), turn: .None, box: a, least: s.least.max(0.0).min(1.0), step: s.step }
         let (f, t) = (g.edge(.From), g.edge(.To))
         // The edges reach outwards, so that both can be taken when nothing is left between them.
-        p.enter_grab(g, s.name, orng.hands.area(x, a.y, (z - x).max(0.0), a.h), false)
+        p.enter_grab(g, s.name, orng.hands.area(left, a.y, wide, a.h), false)
         p.enter_grab(f, "${s.name}, ${s.from.name}", orng.hands.area(x - 12.0, a.y, 16.0, a.h), false)
         p.enter_grab(t, "${s.name}, ${s.to.name}", orng.hands.area(z - 4.0, a.y, 16.0, a.h), false)
         p.say_way(s.name, s.from, .Across, orng.hands.area(x - 12.0, a.y, 16.0, a.h))
@@ -206,7 +207,7 @@ pub fn Page.spans(mut p: Page, a: orng.hands.Area, all: [Span]) {
         if p.job == .List { p.trace(a.inset(-14.0), number(number(letter(text(1, s.name), s.color ?? 0), x), z)) }
         if p.job != .Paint { continue }
         let c = s.color ?? l.head
-        p.q.fill(orng.hands.area(x, a.y, (z - x).max(0.0), a.h), 0.0, c, if p.lit(g.id) { 0.30 } else { 0.20 })
+        p.q.fill(orng.hands.area(left, a.y, wide, a.h), 0.0, c, if p.lit(g.id) { 0.30 } else { 0.20 })
         for (at, id, way) in [(x, f.id, 1.0f64), (z, t.id, -1.0)] {
             let wide = if p.lit(id) { 3.0 } else { 2.0 }
             p.q.fill(orng.hands.area(at - wide*0.5, a.y, wide, a.h), 0.0, c, 1.0)
@@ -215,8 +216,8 @@ pub fn Page.spans(mut p: Page, a: orng.hands.Area, all: [Span]) {
             p.q.fill(tab, 3.0, c, 1.0)
             if orng.hands.focused(p.s.hands, id, -1) { p.q.border(tab.inset(-3.0), 5.0, 2.0, l.ink, 1.0) }
         }
-        if orng.hands.focused(p.s.hands, g.id, -1) { p.q.border(orng.hands.area(x, a.y, z - x, a.h), 2.0, 2.0, l.ink, 1.0) }
-        if orng.draw.width(s.name, l.text, .Bold) + 12.0 <= z - x { let _ = p.q.words(s.name, orng.hands.area(x + 6.0, a.y + 4.0, z - x - 12.0, l.text + 6.0), l.text, .Bold, .Left, l.ink) }
+        if orng.hands.focused(p.s.hands, g.id, -1) { p.q.border(orng.hands.area(left, a.y, wide, a.h), 2.0, 2.0, l.ink, 1.0) }
+        if orng.draw.width(s.name, l.text, .Bold) + 12.0 <= wide { let _ = p.q.words(s.name, orng.hands.area(left + 6.0, a.y + 4.0, wide - 12.0, l.text + 6.0), l.text, .Bold, .Left, l.ink) }
         if p.lit(f.id) { p.bubble(a, x, a.y + a.h*0.5 - 14.0, 6.0, s.from.words) }
         if p.lit(t.id) { p.bubble(a, z, a.y + a.h*0.5 - 14.0, 6.0, s.to.words) }
         if p.lit(g.id) { p.bubble(a, (x + z)*0.5, a.y + a.h*0.5, 0.0, "${s.from.words} to ${s.to.words}") }
@@ -250,6 +251,8 @@ fn Grab.under(g: Grab, x: f64, most: f64) -> f64 { if g.step > 0.0 { ((x/g.step)
 fn Grab.over(g: Grab, x: f64, least: f64) -> f64 { if g.step > 0.0 { ((x/g.step).round().max((least/g.step - 0.000001).ceil())*g.step) } else { x.max(least) } }
 // Where an edge that was taken at `old` goes back to when the other one is at `other`: where it was, or as near as that one allows.
 fn Grab.home(g: Grab, old: (f64, f64), other: f64) -> f64 {
+    // What was too close or the wrong way round when it was taken goes back to just that.
+    if old.1 - old.0 < g.least - 0.000000001 { return if g.moves == .To { old.1 } else { old.0 } }
     if g.moves == .To { return if other == old.0 || old.1 >= other + g.least { old.1 } else { g.over(old.1, other + g.least) } }
     if other == old.1 || old.0 <= other - g.least { old.0 } else { g.under(old.0, other - g.least) }
 }
@@ -278,17 +281,37 @@ fn settle(mut h: orng.hands.Hands, grabs: [Grab], g: Grab) {
 // The numbers it moves.
 fn Grab.moves_it(g: Grab, id: u32) -> bool { (g.moves != .To && g.a == id) || (g.moves != .From && g.b is .Some(b) && b == id) }
 
+// Where something goes that was at `was` when it was taken, when the hand is at x and the steps and limits say `to`: never
+// against the hand, and where no hand has moved it exactly to where it was, also between two steps.
+fn along(x: f64, to: f64, was: f64) -> f64 { if (x - was).abs() < 0.000000001 || (to - was)*(x - was) < 0.0 { was } else { to } }
+
 // The handle, the edge or all of it comes to (x, y). `old` is where a span was when the hand took it.
+// A host may have put the edges closer than `least` or the wrong way round. Then no edge is pushed where nobody moved it: it
+// may stay, and go any way but further out.
 fn Grab.put(g: Grab, mut v: [f64], x: f64, y: f64, old: (f64, f64)) {
     match g.moves {
         .Point => { put(mut v, g.a, x); if g.b is .Some(b) { put(mut v, b, y) } }
-        .From => if g.b is .Some(b) { put(mut v, g.a, g.under(x, value(v, b) - g.least)) }
-        .To => if g.b is .Some(b) { put(mut v, b, g.over(x, value(v, g.a) + g.least)) }
+        .From => if g.b is .Some(b) {
+            let most = (value(v, b) - g.least).max(value(v, g.a))
+            let most = if value(v, b) == old.1 { most.max(old.0) } else { most }
+            let to = g.under(x, most)
+            put(mut v, g.a, if old.0 <= most { along(x, to, old.0) } else { to })
+        }
+        .To => if g.b is .Some(b) {
+            let least = (value(v, g.a) + g.least).min(value(v, b))
+            let least = if value(v, g.a) == old.0 { least.min(old.1) } else { least }
+            let to = g.over(x, least)
+            put(mut v, b, if old.1 >= least { along(x, to, old.1) } else { to })
+        }
         .Both => if g.b is .Some(b) {
-            let long = (old.1 - old.0).max(0.0)
-            let to = g.under(x, 1.0 - long).max(0.0)
+            // The way from one to the other stays, below 0 when they are the wrong way round.
+            let long = old.1 - old.0
+            let (least, most) = ((-long).max(0.0), 1.0 - long.max(0.0))
+            let to = along(x, g.over(g.under(x, most), least), old.0)
+            // No step fits between the ends: it stays.
+            let to = if to < least - 0.000000001 || to > most + 0.000000001 { old.0 } else { to }
             put(mut v, g.a, to)
-            put(mut v, b, to + long)
+            put(mut v, b, if to == old.0 { old.1 } else { to + long })
         }
     }
 }
