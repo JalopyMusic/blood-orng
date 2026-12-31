@@ -175,6 +175,7 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
         p32(u + RESET_SEEN, resets)
         settle_engine(u)
         if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) } // forget the sound, keep the memory
+        if held_back(u) != 0 && FAULT != 47 { orng.native.late_rest(held_back(u)) } // planted 47: the sound that waited comes out after a reset
         let _ = orng.native.Native.fill(u + HELD, 0, 2048)
         // What was queued before the reset is gone. Planted 4: also what came after it.
         let before = orng.native.Native.load_8(u + (if FAULT == 4 { TAIL } else { RESET_TAIL }), ORDER)
@@ -245,11 +246,18 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
 
     let used = (g32(ranges + 12*(count - 1)) + g32(ranges + 12*(count - 1) + 4)).to_u64()
     let memory = g64(u + MEMORY)
+    // A late effect: the edge itself switches off, and the sound function hears "on".
+    let waiting = held_back(u)
+    let fade = u + STATE + 8*count
+    let off = u + STATE + 8*bypass(u)
+    let lane = ranges + 12*bypass(u)
+    if waiting != 0 && !orng.native.late_before(waiting, work, n, fade, off, lane, points) { return CANNOT }
     let ok = if memory != 0 {
         orng.native.Plugin.process_held(memory, u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
     } else {
         orng.native.Plugin.process(u + STATE + 8*count, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, count, ranges, 3*count, points, used, notes, now)
     }
+    if waiting != 0 { orng.native.late_after(waiting, work, n, fade, off, lane, points, ok != 0) }
     // Notes of later blocks move to the front, counted from the next block.
     for i in now..words { pf(notes + 8*(i - now), gf(notes + 8*i) - (if (i - now) % 6 == 0 { n.to_f64() } else { 0.0 })) }
     p64(u + NOTE_WORDS, words - now)

@@ -1,0 +1,58 @@
+namespace latecomer
+
+// An effect that is late twice in a row: the kit's drive, whose delay is a
+// number of samples, and a look ahead of one millisecond, which is another
+// number at every rate.
+const PROCESSOR: [u8; 16] = b"\x5c\x1f\x0a\x77\x92\x3e\x4b\xd0\x8f\x61\x2a\x94\xe3\x07\xb8\x4d"
+const CONTROLLER: [u8; 16] = b"\x7e\x42\xc9\x15\x0b\xd6\x4e\x33\xa1\x58\x6f\xf2\x1c\x90\x3d\xab"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.control(100, "Amount", 0.0),
+    orng.vst3.control(101, "Level", 1.0),
+    orng.vst3.toggle(102, "Bypass", true)
+]
+
+struct Sound { left: orng.sound.Drive, right: orng.sound.Drive, wait: Vec<f64>, at: u64 }
+
+fn ahead(rate: f64) -> u64 { (rate*0.001).round().to_u64() }
+
+@export("orng_latency")
+pub fn latency(rate: f64) -> u32 { (orng.sound.Drive.new().latency() + ahead(rate)).to_u32() }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], _notes: [f64]) -> orng.vst3.Stereo {
+    let i = 2*s.at
+    let left = s.wait[i]
+    let right = s.wait[i + 1]
+    s.wait[i] = f.left
+    s.wait[i + 1] = f.right
+    s.at = if i + 2 == s.wait.len() { 0 } else { s.at + 1 }
+    orng.vst3.Stereo { left: p[1]*s.left.step(left, p[0]), right: p[1]*s.right.step(right, p[0]) }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Latecomer", b"Amount", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }
+@export("orng_open")
+pub fn open(rate: f64) -> u64 {
+    orng.vst3.hold<Sound>(Sound { left: orng.sound.Drive.new(), right: orng.sound.Drive.new(), wait: Vec.filled(2*ahead(rate), 0.0), at: 0 })
+}
+@export("orng_clear")
+pub fn clear(memory: u64) {
+    orng.vst3.change<Sound>(memory, |mut s| {
+        s.left.clear()
+        s.right.clear()
+        for i in 0..s.wait.len() { s.wait[i] = 0.0 }
+    })
+}
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+@export("orng_process_held")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, stereo)
+}

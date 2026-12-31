@@ -30,6 +30,8 @@ priv fn hidden(c: u64, j: u64) -> bool needs { std.Unsafe } { (get<u32>(c + CONT
 /// lives until the next setup.
 fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     if s.max < 1 || s.max > 1048576 || !(s.rate >= 1000.0 && s.rate <= 3000000.0) { return invalid() }
+    let late = orng.native.Plugin.latency(s.rate)
+    if !orng.native.late_fits(late, s.rate) { return invalid() }
     let sound = 16*s.max.to_u64()
     let room = MOST_MESSAGES*MESSAGE_BYTES
     let io = orng.native.Native.calloc(1, sound + 2*room)
@@ -44,6 +46,7 @@ fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, o
     put<u64>(u + POINTS, io + sound)
     put<u64>(u + NOTES, io + sound + room) // the other half of sorting them
     put<u64>(u + MEMORY, memory)
+    orng.native.Native.store_4(u + LATE, late, 5)
     put<u32>(u + ANEW, 1)
     look(u)
     tail_of(u, held(u) + 8, s.rate)

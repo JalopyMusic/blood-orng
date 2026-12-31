@@ -1,0 +1,14 @@
+namespace hear
+
+test "one number for every rate only when all four agree" {
+    let none = [0u32; 4]
+    assert advice(none, [108, 108, 108, 108]).contains("{ 108 }")
+    assert advice([1, 1, 1, 1], none).contains("Take orng_latency out")
+    // Late in the middle only, and the first rate like the last.
+    for heard in [[0u32, 64, 128, 0], [108, 116, 108, 108]] {
+        let line = advice(none, heard)
+        assert !line.contains("Take orng_latency out") && !line.contains("{ ")
+        assert line.contains("worked out from rate") && line.contains(four(heard))
+    }
+    assert four([1, 1, 1, 1]) == "1 sample at every rate"
+}

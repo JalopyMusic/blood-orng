@@ -46,6 +46,7 @@ part new python3 -EsB tests/new/run.py
 part git python3 -EsB tests/git/run.py
 part place python3 -EsB tests/place/run.py
 part life sh tests/life/run.sh "$logs/life"
+part late sh tests/late/run.sh "$logs/late"
 part doc env FAULTS=no sh tests/doc/run.sh "$logs/doc"
 part steps env FAULTS=no sh tests/doc/steps.sh "$logs/steps"
 part inst env FAULTS=no sh tests/inst/run.sh "$logs/inst"

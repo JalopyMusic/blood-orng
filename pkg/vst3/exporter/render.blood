@@ -56,8 +56,8 @@ pub fn render(mut state: [f64], mut io: [f64], rate: f64, points: [f64],
         |mut scratch, f, _dry, events| tick(mut scratch, f, events))
 }
 
-/// A fixed lookahead. The edge cannot tell the host about it yet, so the
-/// whole plug-in comes out later by this much. The callback
+/// A fixed lookahead that also holds its own dry path back, for one knob. With
+/// orng_latency nobody needs that for switching off, the edge does it. The callback
 /// sees current side information in Frame and the delayed main in Stereo.
 /// State uses three control words, then 1+2*delay words when delay is nonzero.
 /// Keep delay fixed between processing starts. Empty blocks never advance it.

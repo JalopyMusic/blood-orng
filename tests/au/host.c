@@ -236,15 +236,26 @@ static void defaults(double *held) {
     for (int c = 0; c < id_count; c++) held[c] = inward(ids[c], get(r, ids[c]));
     rig_free(r);
 }
+// How many frames later the sound comes out than it went in, as the unit tells it; none when it tells
+// nonsense, which check 'delay' reports. A check that has to hear something listens that much longer:
+// a plug-in that looks a tenth of a second ahead is silent for the whole of a short score.
+static long frames_late(AudioUnit u, double rate) {
+    Float64 seconds = 0;
+    UInt32 size = sizeof seconds;
+    if (AudioUnitGetProperty(u, P(Latency), G, 0, &seconds, &size) || !(seconds >= 0 && seconds <= 1)) return 0;
+    return lround(seconds * rate);
+}
 // Plays the score through a fresh unit and a fresh VST3 and compares every sample.
-static void compare(const Score *s, double rate, int channels, const char *what) {
-    float *input = instrument ? NULL : noise(s->frames);
-    float *ul = calloc((size_t)s->frames, 4), *ur = calloc((size_t)s->frames, 4), *vl = calloc((size_t)s->frames, 4), *vr = calloc((size_t)s->frames, 4);
+static void compare(const Score *score, double rate, int channels, const char *what) {
     double held[32];
     int before = failures;
     defaults(held);
     Rig *r = rig_new(rate, channels, 512);
     V3 *v = v3_open(vst3_path, rate, 512, channels);
+    Score longer = *score, *s = &longer;
+    if (r) longer.frames += frames_late(r->u, rate);
+    float *input = instrument ? NULL : noise(s->frames);
+    float *ul = calloc((size_t)s->frames, 4), *ur = calloc((size_t)s->frames, 4), *vl = calloc((size_t)s->frames, 4), *vr = calloc((size_t)s->frames, 4);
     CHECK(r && v, "%s: could not open both formats", what);
     if (r && v) {
         r->feed = input;
@@ -570,6 +581,7 @@ static void test_state(void) {
     Key keys[16];
     Score s = main_score(edits, keys);
     s.edit_count = 0; // only the recalled values
+    s.frames += frames_late(fresh->u, 48000);
     float *input = instrument ? NULL : noise(s.frames);
     float *ul = calloc((size_t)s.frames, 4), *ur = calloc((size_t)s.frames, 4), *vl = calloc((size_t)s.frames, 4), *vr = calloc((size_t)s.frames, 4);
     double held[32] = {0};
@@ -831,18 +843,19 @@ static void test_two_copies(void) {
     Key ka[] = {{5, 0x90, key_a, 100}}, kb[] = {{5, 0x90, key_b, 100}};
     static const int blocks[] = {64};
     int before = failures;
-    Score a = {ea, continuous_count, ka, instrument, 2048, blocks, 1}, b = {eb, continuous_count, kb, instrument, 2048, blocks, 1};
-    float *input = instrument ? NULL : noise(2048);
-    float al[2048], ar[2048], bl[2048], br[2048], vl[2048], vr[2048];
     Rig *ra = rig_new(48000, 2, 512), *rb = rig_new(48000, 2, 512);
     CHECK(ra && rb, "two instances");
+    const long n = 2048 + (frames_late(ra->u, 48000) + 63) / 64 * 64; // whole blocks, and long enough to hear both
+    Score a = {ea, continuous_count, ka, instrument, n, blocks, 1}, b = {eb, continuous_count, kb, instrument, n, blocks, 1};
+    float *input = instrument ? NULL : noise(n);
+    float *al = calloc((size_t)n, 4), *ar = calloc((size_t)n, 4), *bl = calloc((size_t)n, 4), *br = calloc((size_t)n, 4), *vl = calloc((size_t)n, 4), *vr = calloc((size_t)n, 4);
     ra->feed = rb->feed = input;
     // Interleaved, block by block, as a host with two tracks does.
     for (int i = 0; i < continuous_count; i++) {
         set(ra, ea[i].id, ea[i].plain, 0);
         set(rb, eb[i].id, eb[i].plain, 0);
     }
-    for (int at = 0; at < 2048; at += 64) {
+    for (long at = 0; at < n; at += 64) {
         if (instrument && at == 0) {
             MusicDeviceMIDIEvent(ra->u, 0x90, (UInt32)key_a, 100, 5);
             MusicDeviceMIDIEvent(rb->u, 0x90, (UInt32)key_b, 100, 5);
@@ -850,13 +863,13 @@ static void test_two_copies(void) {
         CHECK(!rig_render(ra, al + at, ar + at, 64) && !rig_render(rb, bl + at, br + at, 64), "render");
     }
     CHECK(stands(ra, continuous[0], 10) && stands(rb, continuous[0], 90), "each copy keeps its own value: %g and %g", get(ra, continuous[0]), get(rb, continuous[0]));
-    CHECK(first_difference(al, bl, 2048) >= 0, "two copies with different settings sound the same");
+    CHECK(first_difference(al, bl, n) >= 0, "two copies with different settings sound the same");
     for (int which = 0; which < 2; which++) {
         double held[32];
         defaults(held);
         V3 *v = v3_open(vst3_path, 48000, 512, 2);
         CHECK(play_vst3(v, which ? &b : &a, input, 2, held, vl, vr), "VST3 twin");
-        long d = first_difference(which ? bl : al, vl, 2048);
+        long d = first_difference(which ? bl : al, vl, n);
         CHECK(d < 0, "copy %d differs from a VST3 alone with the same settings at frame %ld", which + 1, d);
         v3_close(v);
     }
@@ -871,7 +884,7 @@ static void test_two_copies(void) {
     CHECK(!rig_render(rb, bl, br, 64) && stands(rb, continuous[0], 10), "the second copy after the first closed");
     if (failures == before) printf("  two copies, rendered in turn: each equals a VST3 alone with its settings\n");
     rig_free(rb);
-    free(input);
+    free(input); free(al); free(ar); free(bl); free(br); free(vl); free(vr);
 }
 // A render is held inside the unit while another thread stops or closes it.
 typedef struct { atomic_int inside, go, returned; AudioUnit u; int dispose; } Latch;
@@ -903,8 +916,11 @@ static void test_close_during_render(void) {
         Latch latch = {.u = r->u, .dispose = dispose};
         Job job = {.r = r};
         pthread_t renderer, other;
-        CHECK(!AudioUnitAddRenderNotify(r->u, hold, &latch), "notify");
         if (instrument) MusicDeviceMIDIEvent(r->u, 0x90, (UInt32)key_a, 100, 0);
+        // A late plug-in is silent at first: that time is played away, so that the held block has something to give.
+        for (long gone = 0, late = frames_late(r->u, 48000); gone < late; gone += 256)
+            CHECK(!rig_render(r, job.l, job.rr, 256), "a block before the held one was refused");
+        CHECK(!AudioUnitAddRenderNotify(r->u, hold, &latch), "notify");
         pthread_create(&renderer, NULL, one_render, &job);
         while (!atomic_load(&latch.inside)) usleep(200);
         pthread_create(&other, NULL, closer, &latch);
@@ -1073,7 +1089,8 @@ static void test_properties(void) {
     CHECK(!AudioUnitGetProperty(r->u, P(ElementCount), kAudioUnitScope_Input, 0, &word, &size) && word == (instrument ? 0u : 1u), "inputs");
     Float64 seconds = -1;
     size = sizeof seconds;
-    CHECK(!AudioUnitGetProperty(r->u, P(Latency), G, 0, &seconds, &size) && seconds == 0, "latency");
+    CHECK(!AudioUnitGetProperty(r->u, P(Latency), G, 0, &seconds, &size) && fabs(seconds * 48000 - (double)v3_latency(told)) < 1e-6,
+          "latency: %.9g seconds, the VST3 says %ld samples", seconds, v3_latency(told));
     size = sizeof seconds;
     CHECK(!AudioUnitGetProperty(r->u, P(TailTime), G, 0, &seconds, &size) && seconds >= 0 && seconds <= 86400, "tail %g", seconds);
     AUPreset preset = {-1, CFSTR("Morning take")}, back = {0, NULL};
@@ -1322,6 +1339,213 @@ static void test_listeners(void) {
     CFRelease(song);
     rig_free(r);
 }
+// How late the sound comes out. The unit says seconds; times the rate that is the
+// whole number the plug-in names and the VST3 passes on. Switched off, an effect
+// has to be late by exactly that number, or the track jumps when Bypass is pressed.
+static void late_heard(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)u; (void)s; (void)e;
+    if (id == P(Latency)) ++*(int *)c;
+}
+static double seconds_late(AudioUnit u) {
+    Float64 seconds = -1;
+    UInt32 size = sizeof seconds;
+    return AudioUnitGetProperty(u, P(Latency), G, 0, &seconds, &size) ? -1 : seconds;
+}
+static void test_delay(void) {
+    static const double rates[] = {44100, 48000, 96000};
+    long said[3] = {0, 0, 0};
+    for (int i = 0; i < 3; i++) {
+        double rate = rates[i];
+        V3 *v = v3_open(vst3_path, rate, 512, 2);
+        Rig *r = rig_new(rate, 2, 512);
+        CHECK(v && r, "could not open both formats at %.0f Hz", rate);
+        if (!v || !r) { rig_free(r); v3_close(v); continue; }
+        long want = v3_latency(v);
+        double seconds = seconds_late(r->u);
+        said[i] = -1;
+        CHECK(seconds >= 0 && fabs(seconds * rate - (double)want) < 1e-6,
+              "at %.0f Hz the Audio Unit says %.9g seconds, %.6f samples, and the VST3 says %ld samples", rate, seconds, seconds * rate, want);
+        if (!(seconds >= 0 && seconds <= 1)) { // the lists below are sized from this number
+            CHECK(0, "at %.0f Hz the Audio Unit says %.9g seconds: not between none and one, so nothing more is measured", rate, seconds);
+            rig_free(r); v3_close(v);
+            continue;
+        }
+        long late = lround(seconds * rate); // only now: the number is one a list can be sized from
+        said[i] = late;
+        if (instrument) {
+            printf("  at %.0f Hz: %ld samples late, as the VST3 says. An instrument has no input to compare with: not measured\n", rate, late);
+            rig_free(r); v3_close(v);
+            continue;
+        }
+        // Switched off: noise in, and after the fade the output is the input, late by exactly the number said.
+        // After `settle` frames the delay itself and the fade of 32 samples are over, however long the delay is.
+        long settle = late + 2048, frames = settle + 4096;
+        float *input = noise(frames), *l = calloc((size_t)frames, 4), *rr = calloc((size_t)frames, 4);
+        r->feed = input;
+        CHECK(!set(r, bypass_id, 1, 0), "Bypass was refused");
+        long at = 0, bad = -1;
+        static const int sizes[] = {512, 1, 64, 333, 512, 7};
+        for (int b = 0; at < frames; b++) {
+            long n = sizes[b % 6] < frames - at ? sizes[b % 6] : frames - at;
+            if (rig_render(r, l + at, rr + at, (UInt32)n)) { CHECK(0, "a block was refused"); break; }
+            at += n;
+        }
+        for (long k = settle; k < frames && bad < 0; k++)
+            if (l[k] != input[2 * (k - late)] || rr[k] != input[2 * (k - late) + 1]) bad = k;
+        if (bad >= 0) { // say how late it really is, if it is the input at all
+            long really = -1;
+            for (long d = 0; d < settle && really < 0; d++) {
+                long k = settle;
+                while (k < frames && l[k] == input[2 * (k - d)] && rr[k] == input[2 * (k - d) + 1]) k++;
+                if (k == frames) really = d;
+            }
+            if (really >= 0) CHECK(0, "at %.0f Hz, switched off, the sound is %ld samples late and the host is told %ld", rate, really, late);
+            else CHECK(0, "at %.0f Hz, switched off, the output is not the input: frame %ld is %.9g, and the input %ld samples before is %.9g", rate, bad, l[bad], late, input[2 * (bad - late)]);
+        }
+        // Only the sound function hears "on": the host still sees the switch where it put it.
+        UInt32 off = 0, size = sizeof off;
+        CHECK(get(r, bypass_id) == 1 && !AudioUnitGetProperty(r->u, P(BypassEffect), G, 0, &off, &size) && off == 1,
+              "switched off, the host reads Bypass as %g and the property as %u", get(r, bypass_id), off);
+        // After a reset nothing of the old sound waits: silence in, silence out from the first sample
+        // and for as long as the delay is, since what was held back would come out that much later.
+        float quiet[1024] = {0}, ql[512], qr[512];
+        long loud = -1;
+        CHECK(!AudioUnitReset(r->u, G, 0), "reset");
+        for (long done = 0; done < late + 512 && loud < 0; done += 512) {
+            r->feed = quiet; r->fed = 0;
+            if (rig_render(r, ql, qr, 512)) { CHECK(0, "a block after the reset was refused"); break; }
+            for (long k = 0; k < 512 && loud < 0; k++) if (ql[k] != 0 || qr[k] != 0) loud = done + k;
+        }
+        CHECK(loud < 0, "at %.0f Hz, switched off and after a reset, sound from before comes out at frame %ld: %.9g", rate, loud, ql[loud < 0 ? 0 : loud % 512]);
+        rig_free(r);
+        if (i == 1) {
+            // With one channel the same holds. And with nothing connected silence stays silence.
+            Rig *m = rig_new(rate, 1, 512);
+            CHECK(m, "no unit with one channel");
+            if (m) {
+                m->feed = input;
+                CHECK(!set(m, bypass_id, 1, 0), "Bypass was refused");
+                for (at = 0; at < frames; at += 512) if (rig_render(m, l + at, NULL, at + 512 <= frames ? 512 : (UInt32)(frames - at))) { CHECK(0, "a block was refused"); break; }
+                bad = -1;
+                for (long k = settle; k < frames && bad < 0; k++) if (l[k] != input[2 * (k - late)]) bad = k;
+                CHECK(bad < 0, "one channel, switched off: frame %ld is %.9g, and the input %ld samples before is %.9g", bad, l[bad < 0 ? 0 : bad], late, input[2 * ((bad < 0 ? late : bad) - late)]);
+                rig_free(m);
+            }
+            AudioUnit open = NULL;
+            AudioStreamBasicDescription f = format(rate, 2);
+            UInt32 most = 512;
+            CHECK(!AudioComponentInstanceNew(component, &open) && !AudioUnitSetProperty(open, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f) &&
+                  !AudioUnitSetProperty(open, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f) &&
+                  !AudioUnitSetProperty(open, P(MaximumFramesPerSlice), G, 0, &most, sizeof most) && !AudioUnitInitialize(open) &&
+                  !AudioUnitSetParameter(open, bypass_id, G, 0, 1, 0), "a unit with nothing connected");
+            if (open) {
+                Rig bare = {.u = open, .rate = rate, .channels = 2, .max = 512};
+                long loud = -1;
+                for (at = 0; at < 2048; at += 512) {
+                    for (long k = 0; k < 512; k++) l[at + k] = rr[at + k] = 0.25f; // what a host may have left in its buffers
+                    if (rig_render(&bare, l + at, rr + at, 512)) { CHECK(0, "a block with nothing connected was refused"); break; }
+                }
+                for (long k = 0; k < 2048 && loud < 0; k++) if (l[k] != 0 || rr[k] != 0) loud = k;
+                CHECK(loud < 0, "nothing connected and switched off: frame %ld is %.9g, not silence", loud, l[loud < 0 ? 0 : loud]);
+                AudioComponentInstanceDispose(open);
+            }
+            // Changes no host should send, while switched off: a value far out of range and a place at
+            // or past the end of the block, for a knob and for Bypass alike. The unit brings a value into
+            // range and drops a change with a wrong place before the plug-in sees it, so no block is
+            // refused; the same answer for both, and the output stays the input, exactly as late. A change
+            // for a frame four thousand million ahead, here "Bypass off", waits for that frame: it is not taken now.
+            Rig *w = rig_new(rate, 2, 512);
+            CHECK(w && continuous_count, "no unit, or no knob to send a wrong change to");
+            if (w && continuous_count) {
+                w->feed = input;
+                CHECK(!set(w, bypass_id, 1, 0), "Bypass was refused");
+                AudioUnitParameterID knob = continuous[0];
+                long refused = 0, unlike = 0;
+                for (at = 0; at < frames; at += 64) {
+                    if (at >= 512 && at / 64 % 3 == 0) {
+                        static const UInt32 places[] = {0, 64, 4000000000u};
+                        static const float values[] = {1e9f, -1e9f, 2};
+                        UInt32 place = places[at / 192 % 3];
+                        float value = values[at / 576 % 3];
+                        OSStatus a = AudioUnitSetParameter(w->u, knob, G, 0, value, place);
+                        float press = place > 64 ? 0 : value > 0 ? value : 1;
+                        OSStatus b = AudioUnitSetParameter(w->u, bypass_id, G, 0, press, place);
+                        AudioUnitParameterEvent e[2] = {{.scope = G, .parameter = knob, .eventType = kParameterEvent_Immediate},
+                                                        {.scope = G, .parameter = bypass_id, .eventType = kParameterEvent_Immediate}};
+                        e[0].eventValues.immediate.bufferOffset = e[1].eventValues.immediate.bufferOffset = place ? place : 64;
+                        e[0].eventValues.immediate.value = value;
+                        e[1].eventValues.immediate.value = press;
+                        OSStatus c = AudioUnitScheduleParameters(w->u, &e[0], 1), d = AudioUnitScheduleParameters(w->u, &e[1], 1);
+                        if (a != b || c != d) unlike++;
+                    }
+                    if (rig_render(w, l + at, rr + at, at + 64 <= frames ? 64 : (UInt32)(frames - at))) refused++;
+                }
+                CHECK(!unlike, "a wrong change was answered differently for a knob and for Bypass, %ld times", unlike);
+                CHECK(!refused, "%ld blocks were refused after wrong changes. Then this check has to show that a refused block is never heard later, and it does not yet", refused);
+                bad = -1;
+                for (long k = settle; k < frames && bad < 0; k++) if (l[k] != input[2 * (k - late)] || rr[k] != input[2 * (k - late) + 1]) bad = k;
+                CHECK(bad < 0, "after wrong changes, switched off: frame %ld is %.9g, and the input %ld samples before is %.9g", bad, l[bad < 0 ? 0 : bad], late, input[2 * ((bad < 0 ? late : bad) - late)]);
+                CHECK(get(w, bypass_id) == 1, "after wrong changes the host reads Bypass as %g", get(w, bypass_id));
+                rig_free(w);
+            }
+        }
+        // Switched on, where an impulse comes out highest. An echo is late on purpose, so this is a sentence, not a verdict.
+        r = rig_new(rate, 2, 512);
+        if (r) {
+            memset(input, 0, sizeof(float) * 2 * (size_t)frames);
+            input[2 * 100] = input[2 * 100 + 1] = 0.5f;
+            r->feed = input;
+            long peak = 0;
+            for (at = 0; at < frames; at += 512) if (rig_render(r, l + at, rr + at, at + 512 <= frames ? 512 : (UInt32)(frames - at))) break;
+            for (long k = 0; k < frames; k++) if (fabs(l[k]) > fabs(l[peak])) peak = k;
+            if (l[peak] == 0) printf("  at %.0f Hz, switched on: an impulse gives silence, so its place is not measured\n", rate);
+            else if (peak - 100 == late) printf("  at %.0f Hz: told %ld samples (%.6f ms); switched off the input comes out exactly as late; switched on an impulse is highest %ld samples late\n", rate, late, 1000 * seconds, peak - 100);
+            else printf("  at %.0f Hz: told %ld samples; switched off exactly as late. LOOK: switched on an impulse is highest %ld samples late, not %ld. Right for an echo; otherwise orng_latency should say %ld\n", rate, late, peak - 100, late, peak - 100);
+            rig_free(r);
+        }
+        free(input); free(l); free(rr);
+        v3_close(v);
+    }
+    // The number is there before the unit is switched on, follows the rate, and the
+    // host is told when a new rate made it another one: then, and only then.
+    AudioUnit u = NULL;
+    int heard = 0;
+    CHECK(!AudioComponentInstanceNew(component, &u), "no unit");
+    if (!u) return;
+    CHECK(!AudioUnitAddPropertyListener(u, P(Latency), late_heard, &heard), "listener");
+    double first = seconds_late(u);
+    CHECK(first >= 0, "a unit that is not switched on does not say how late it is");
+    AudioStreamBasicDescription f = format(96000, 2);
+    CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f), "96 kHz was refused");
+    double then = seconds_late(u);
+    CHECK(fabs(then * 96000 - (double)said[2]) < 1e-6, "set to 96 kHz before switching on, the unit says %.6f samples, and switched on at that rate %ld", then * 96000, said[2]);
+    CHECK(heard == (then != first), "the rate went to 96 kHz and the delay from %.9g to %.9g seconds: the host was told %d times", first, then, heard);
+    if (!instrument) AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f);
+    int before = heard;
+    CHECK(!AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f) && !AudioUnitInitialize(u), "the unit does not switch on at 96 kHz");
+    CHECK(heard == before && seconds_late(u) == then, "the same rate again and switching on: the host was told %d more times that the delay changed", heard - before);
+    AudioComponentInstanceDispose(u);
+    printf("  before switching on and at a new rate the number follows; told to the host %d time(s)\n", heard);
+}
+// A plug-in that says it is more than a second late is not switched on. Only
+// when asked for by name, with a plug-in made for it: no other check can run on one.
+static int too_late(void) {
+    AudioUnit u = NULL;
+    AudioStreamBasicDescription f = format(48000, 2);
+    if (AudioComponentInstanceNew(component, &u)) { printf("FAIL too-late: no unit\n"); return 1; }
+    AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f);
+    AudioUnitSetProperty(u, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f);
+    double seconds = seconds_late(u);
+    OSStatus answer = AudioUnitInitialize(u);
+    AudioComponentInstanceDispose(u);
+    if (!(seconds > 1)) { printf("FAIL too-late: this plug-in says %.9g seconds, not more than one, so the check says nothing\n", seconds); return 1; }
+    if (answer != kAudioUnitErr_FailedInitialization) {
+        printf("FAIL too-late: a plug-in that says it is %.6f seconds late was switched on (answer %d)\n", seconds, (int)answer);
+        return 1;
+    }
+    printf("PASS too-late: it says %.6f seconds, and AudioUnitInitialize refuses\n", seconds);
+    return 0;
+}
 static void run(const char *name, void (*test)(void), const char *only) {
     if (only && strcmp(only, name)) return;
     int before = failures;
@@ -1368,6 +1592,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "could not register the factory in this process\n");
         return 2;
     }
+    if (only && !strcmp(only, "too-late")) return too_late();
     Rig *r = rig_new(48000, 2, 512);
     if (!r) { fprintf(stderr, "could not open an instance\n"); return 2; }
     UInt32 size = sizeof ids;
@@ -1418,6 +1643,7 @@ int main(int argc, char **argv) {
     run("threads", test_threads, only);
     run("change-after-load", test_change_after_load, only);
     run("listeners", test_listeners, only);
+    run("delay", test_delay, only);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }

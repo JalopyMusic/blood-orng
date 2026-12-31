@@ -29,7 +29,7 @@ test "show PhaseSplit" {
 // Crossover | two bands that add up to the sound again, with latency | bands multiband split low high linear phase
 test "show Crossover" {
     let rate = orng.sound.Rate.new(48000)?
-    let cross = orng.sound.Crossover.new(rate, 256)?   // 256 samples late, and the kit cannot tell the host yet
+    let cross = orng.sound.Crossover.new(rate, 256)?   // 256 samples late: export it as orng_latency
     let bands = cross.step(0.5, 1000.0)
     let out = 0.8*bands.low + 1.2*bands.high           // bands.dry is the input, as late as the bands
     assert out.is_finite() && cross.latency() == 256
@@ -140,7 +140,7 @@ test "show Early" {
 test "show Drive" {
     let drive = orng.sound.Drive.new()                    // one for each side. studio() and master() are cleaner and dearer
     let out = drive.step(0.5, 3.0)                        // input, amount 0 to 16
-    let late = drive.latency()                            // delay the dry sound as much. The kit cannot tell the host yet
+    let late = drive.latency()                            // export it as orng_latency: the host moves the other tracks
     assert out.is_finite() && late == 108
 }
 

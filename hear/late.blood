@@ -1,0 +1,90 @@
+namespace hear
+
+// Is the sound late, and does the music program know? It moves every other track
+// by the number that orng_latency tells, so a wrong one puts this track out of time.
+const RATES: [u32; 4] = [44100, 48000, 96000, 192000]
+
+fn four(numbers: [u32; 4]) -> str {
+    if same(numbers) {
+        let n = numbers[0]
+        return if n == 1 { "1 sample at every rate" } else { "$n samples at every rate" }
+    }
+    let line = ""
+    for i in 0..4 {
+        let n = numbers[i]
+        let rate = RATES[i]
+        line = if i == 0 { "$n samples at $rate Hz" } else { "$line, $n at $rate" }
+    }
+    line
+}
+
+// What to write, if the sound comes out at another place than told. A rule for
+// every rate only when all four agree.
+fn advice(told: [u32; 4], heard: [u32; 4]) -> str {
+    let said = four(told)
+    if same(heard) && heard[0] == 0 {
+        return "the sound is not late, and the music program is told $said, so this track plays too early. Take orng_latency out of starter/main.blood and starter/package.blood."
+    }
+    let real = four(heard)
+    let n = heard[0]
+    let line = if same(heard) { "pub fn latency(_rate: f64) -> u32 { $n }" } else { "pub fn latency(rate: f64) -> u32, worked out from rate," }
+    "the sound comes out late: $real. The music program is told $said, so this track plays out of time with the others. In starter/main.blood write @export(\"orng_latency\") $line and name \"orng_latency\" in the symbols of starter/package.blood. Only an echo or a delay that a person asked for stays as it is."
+}
+
+// Nothing if the plug-in does not start at this rate.
+fn ask(path: str, cid: [u8; 16], rate: u32, synth: bool) -> Option<orng.vst3host.Lateness>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    if !synth { return .Some(orng.vst3host.lateness(path, cid, rate)? ?? orng.vst3host.Lateness { told: 0, off_in_time: true, elsewhere: .None }) }
+    let fx = orng.vst3host.instrument(path, cid, rate, 256)?
+    defer orng.vst3host.Instance.close(move fx)
+    .Some(orng.vst3host.Lateness { told: fx.latency(), off_in_time: true, elsewhere: .None })
+}
+
+fn same(n: [u32; 4]) -> bool { n[0] == n[1] && n[0] == n[2] && n[0] == n[3] }
+
+/// False if what the plug-in tells is wrong for certain.
+fn in_time(path: str, cid: [u8; 16], synth: bool) -> bool
+    needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let told = [0u32; 4]
+    let heard_at = [0u32; 4]
+    let off = true
+    let elsewhere = false
+    let tells = false
+    let starts = true
+    for i in 0..4 {
+        let answer = ask(path, cid, RATES[i], synth) catch {
+            orng.vst3host.Error.Layout => .None
+            _ => ?
+        }
+        let .Some(l) = answer else {
+            let rate = RATES[i]
+            say("LOOK: the plug-in does not start at $rate Hz. orng_latency may tell one second at most, and orng_open has to work at every rate from 44100 to 192000.")?
+            starts = false
+            continue
+        }
+        told[i] = l.told
+        heard_at[i] = l.elsewhere ?? l.told
+        if l.elsewhere is .Some(_) { elsewhere = true }
+        if !l.off_in_time { off = false }
+        if told[i] != 0 { tells = true }
+    }
+    // Without orng_latency that is no news, and an old project still builds.
+    if !starts { return !tells }
+    let said = four(told)
+    if synth {
+        if tells { say("It tells the music program that its sound is late: $said. Not measured, for an instrument nobody can.")? }
+        return true
+    }
+    if elsewhere { let line = advice(told, heard_at); say("LOOK: $line")? }
+    if !off {
+        if !tells {
+            // Projects from before orng_latency may hold their own dry sound back.
+            if !elsewhere { say("LOOK: switched off, what comes out is not exactly what went in. If the plug-in holds its dry sound back itself, export orng_latency and leave that to the kit.")? }
+            return true
+        }
+        say("FAIL: switched off, the sound has to be exactly what went in, as late as the plug-in tells ($said). It is not.")?
+        return false
+    }
+    if tells && !elsewhere { say("Its sound comes out late, and the music program knows: $said. Switched off it is just as late.")? }
+    true
+}

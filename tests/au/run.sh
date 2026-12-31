@@ -5,7 +5,8 @@
 # the frame a change lands on, damaged states, wrong stream formats, block sizes,
 # two copies, stop and close during a render. Then the same under the address
 # and thread sanitizers, and with faults planted on purpose that each have to be
-# caught. Then a plug-in whose knobs speak in dB and Hz, and a product made with
+# caught. Then a plug-in whose knobs speak in dB and Hz, one whose sound comes out
+# late (how late it says, and that it is as late switched off), and a product made with
 # new.py, also with 1, 5, 12 and 30 knobs of other ranges, and as a drum that
 # answers one key. Apple silicon. No window, no audio device, nothing installed.
 set -eu
@@ -44,7 +45,8 @@ planted() { # fault number, check, what was broken, log, then the host and its a
 }
 
 say "== Blood tests of the event translation"
-blood test orng.au --engine native --offline --frozen --db "$out/test-db" | tail -n 1
+blood test orng.au --engine native --offline --frozen --db "$out/test-db" >"$out/blood-tests.log" 2>&1 || { say "FAIL the Blood tests, see $out/blood-tests.log"; status=1; }
+tail -n 1 "$out/blood-tests.log"
 # The same tests have to fail when the translation is broken: no hold before a step.
 mkdir "$out/broken" "$out/broken/au"
 cp pkg/au/package.blood pkg/au/exports.blood pkg/au/lanes_tests.blood "$out/broken/au/"
@@ -53,6 +55,8 @@ if cmp -s pkg/au/lanes.blood "$out/broken/au/lanes.blood"; then say "FAIL could 
 printf 'Workspace { members: ["au"], toolchain: "0.0.28" }\n' >"$out/broken/workspace.blood"
 if (cd "$out/broken" && blood test orng.au --engine native --offline --db "$out/broken/db" >"$out/broken/log" 2>&1); then
     say "FAIL the Blood tests passed with the hold before a step removed"; status=1
+elif ! grep -q 'fail cases' "$out/broken/log"; then
+    say "FAIL the Blood tests ended before one of them could fail, see $out/broken/log"; status=1
 else
     say "caught: with the hold before a step removed, $(grep -c 'fail cases' "$out/broken/log") Blood tests fail"
 fi
@@ -183,8 +187,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller "$out/kit/"
-sed 's/members: \[/members: ["teller", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller tests/late/latecomer "$out/kit/"
+sed 's/members: \[/members: ["teller", "latecomer", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_AU_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -201,6 +205,81 @@ while IFS='|' read -r fault check what; do
 done <<FAULTS
 10|units|every knob is asked about as if it were the first in the list
 11|parameters|every knob is shown as 0 to 100 percent, whatever its unit
+FAULTS
+
+say "== a plug-in whose sound comes out late: tests/late/latecomer, the kit's drive and one millisecond more"
+late() { # fault number, sanitizer or nothing, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" ORNG_AU_SANITIZE="$2" sh pkg/au/edge/component.sh latecomer org.example.latecomer "$3") >"$3.log" 2>&1 || { cat "$3.log"; exit 1; }
+}
+late 0 "" "$out/late-au"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh latecomer org.example.latecomer "$out/late-vst3") >"$out/late-vst3.log" 2>&1 || { cat "$out/late-vst3.log"; exit 1; }
+vst3="$out/late-vst3/latecomer.vst3/Contents/MacOS/latecomer"
+"$out/dualgain-host" "$out/late-au/latecomer.component/Contents/MacOS/latecomer" "$vst3" >"$out/late-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/late-plain.log"
+# The sound that waits lies in memory the edge counts out itself: both sanitizers look at it.
+late 0 asan "$out/late-asan-unit"
+clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
+    "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/late-asan-unit/unit.a" $linked -o "$out/late-asan"
+if ASAN_OPTIONS=$asan "$out/late-asan" linked "$vst3" >"$out/late-asan.log" 2>&1; then
+    say "address sanitizer clean: $(tail -n 1 "$out/late-asan.log")"
+else
+    say "FAIL under the address sanitizer, see $out/late-asan.log"; tail -n 5 "$out/late-asan.log"; status=1
+fi
+late 0 tsan "$out/late-tsan-unit"
+clang $flags -O1 -fsanitize=thread -DLINKED -I"$tests" "$tests/host.c" "$tests/atomics.c" "$out/dualgain-vst3-tsan.o" \
+    -Wl,-force_load,"$out/late-tsan-unit/unit.a" $linked -o "$out/late-tsan"
+if "$out/late-tsan" linked "$vst3" >"$out/late-tsan.log" 2>&1 && ! grep -q 'ThreadSanitizer' "$out/late-tsan.log"; then
+    say "thread sanitizer clean: $(tail -n 1 "$out/late-tsan.log")"
+else
+    say "FAIL under the thread sanitizer, see $out/late-tsan.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/late-tsan.log" || tail -n 5 "$out/late-tsan.log"; status=1
+fi
+while IFS='|' read -r fault check what; do
+    late "$fault" "" "$out/late-fault$fault"
+    planted "$fault" "$check" "$what" "$out/late-fault$fault.log" "$out/dualgain-host" "$out/late-fault$fault/latecomer.component/Contents/MacOS/latecomer" "$vst3" "$check"
+done <<FAULTS
+43|delay|the host is told that nothing is late
+44|delay|the host is told one sample too many
+45|delay|at a new rate the host is not told that the delay is another one
+46|delay|switched off, the sound is not held back
+47|delay|after a reset the sound that waited comes out
+FAULTS
+# More than a second: the same plug-in with one line changed, in a kit copy of its own.
+cp -R "$out/kit" "$out/hour-kit"
+sed 's/(orng.sound.Drive.new().latency() + ahead(rate)).to_u32()/rate.to_u32() + 1/' tests/late/latecomer/main.blood >"$out/hour-kit/latecomer/main.blood"
+if cmp -s tests/late/latecomer/main.blood "$out/hour-kit/latecomer/main.blood"; then say "FAIL could not make latecomer more than a second late"; status=1; fi
+export ORNG_AU_WORKSPACE="$out/hour-workspace"
+hour() { # fault number, new folder
+    (cd "$out/hour-kit" && ORNG_FAULT="$1" sh pkg/au/edge/component.sh latecomer org.example.latecomer "$2") >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+hour 0 "$out/hour-au"
+if "$out/dualgain-host" "$out/hour-au/latecomer.component/Contents/MacOS/latecomer" "$vst3" too-late >"$out/hour.log" 2>&1; then
+    say "more than a second: $(sed 's/^PASS too-late: //' "$out/hour.log")"
+else
+    say "FAIL more than a second, see $out/hour.log"; cat "$out/hour.log"; status=1
+fi
+hour 48 "$out/hour-fault48"
+planted 48 too-late "a plug-in more than a second late is switched on" "$out/hour-fault48.log" "$out/dualgain-host" "$out/hour-fault48/latecomer.component/Contents/MacOS/latecomer" "$vst3" too-late
+# A long delay that is allowed, a tenth of a second: more samples than many a block, and than this check once took for granted.
+cp -R "$out/kit" "$out/long-kit"
+sed 's/rate\*0.001/rate*0.1/' tests/late/latecomer/main.blood >"$out/long-kit/latecomer/main.blood"
+if cmp -s tests/late/latecomer/main.blood "$out/long-kit/latecomer/main.blood"; then say "FAIL could not make latecomer a tenth of a second late"; status=1; fi
+export ORNG_AU_WORKSPACE="$out/long-workspace"
+(cd "$out/long-kit" && sh pkg/au/edge/component.sh latecomer org.example.latecomer "$out/long-au") >"$out/long-au.log" 2>&1 || { cat "$out/long-au.log"; exit 1; }
+(cd "$out/long-kit" && sh pkg/vst3/edge/bundle.sh latecomer org.example.latecomer "$out/long-vst3") >"$out/long-vst3.log" 2>&1 || { cat "$out/long-vst3.log"; exit 1; }
+"$out/dualgain-host" "$out/long-au/latecomer.component/Contents/MacOS/latecomer" "$out/long-vst3/latecomer.vst3/Contents/MacOS/latecomer" >"$out/long.log" 2>&1 || status=1
+grep -E '^FAIL|^  FAIL|^FAILED|told [0-9]+ samples' "$out/long.log"
+for told in "44100 Hz: told 4518" "48000 Hz: told 4908" "96000 Hz: told 9708"; do
+    grep -q "at $told samples" "$out/long.log" || { say "FAIL a tenth of a second: no line 'at $told samples', see $out/long.log"; status=1; }
+done
+if test "$(tail -n 1 "$out/long.log")" = "ALL PASS: 0 failure(s)"; then say "a tenth of a second late: every check of the host passes, $(grep -c '^PASS' "$out/long.log") of them"; fi
+# The checks listen longer for a late plug-in. That must not let more through: the same late plug-in, broken
+# on purpose, is still caught, each fault by its own check. (No fault makes two copies share a value, see above.)
+while IFS='|' read -r fault check what; do
+    (cd "$out/long-kit" && ORNG_FAULT="$fault" sh pkg/au/edge/component.sh latecomer org.example.latecomer "$out/long-fault$fault") >"$out/long-fault$fault.build" 2>&1 || { cat "$out/long-fault$fault.build"; exit 1; }
+    planted "$fault" "$check" "a tenth of a second late, and $what" "$out/long-fault$fault.log" "$out/dualgain-host" "$out/long-fault$fault/latecomer.component/Contents/MacOS/latecomer" "$out/long-vst3/latecomer.vst3/Contents/MacOS/latecomer" "$check"
+done <<FAULTS
+1|same-samples|every edit lands at the start of its block
+5|close-during-render|stop and close do not wait for a render in flight
 FAULTS
 
 say "== a product made with new.py, by a vendor with an ampersand"

@@ -80,6 +80,9 @@ const SOURCE: u64 = 4032    // a buffer list of two, for the pull
 const PULL_FLAGS: u64 = 4072
 const TAP_FLAGS: u64 = 4076
 const OWN_FLAGS: u64 = 4080
+// How late the plug-in's sound is, in samples at the output's rate. Written when
+// the unit opens and when a rate is set, read from any thread.
+const LATE: u64 = 4084
 // Where the queue of host calls ended at the last reset and at the last preset. Shared.
 const RESET_TAIL: u64 = 4088
 const RECALL_TAIL: u64 = 4096

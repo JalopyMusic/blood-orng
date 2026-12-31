@@ -142,7 +142,7 @@ On an Intel Mac with macOS 26.6.2 the three universal Audio Units gave the same 
 
 Not there yet: your own window inside the Audio Unit (the host shows its controls, so pads that you play in the window are VST3 only for now). `sh pack.sh` packs and signs both formats for other people's Macs, see [SELLING.md](SELLING.md).
 
-`sh tests/au/run.sh /absolute/new/folder` checks all three plug-ins of this repository as Audio Units, also under Blood's address and thread sanitizers and with faults planted on purpose, runs the Intel half of the starter through Rosetta if the Mac has it, checks knobs in dB and Hz against the VST3, and builds a product with `new.py` to try `sh au.sh` there. It needs about ten minutes.
+`sh tests/au/run.sh /absolute/new/folder` checks all three plug-ins of this repository as Audio Units, also under Blood's address and thread sanitizers and with faults planted on purpose, runs the Intel half of the starter through Rosetta if the Mac has it, checks knobs in dB and Hz against the VST3 and a late plug-in's delay with Bypass on and off, and builds a product with `new.py` to try `sh au.sh` there. It needs about ten minutes.
 
 **See what your DAW sends.** `ORNG_AU_TRACE=1 sh pkg/au/edge/component.sh dualgain music.jalopy.orng.dualgain /absolute/new/folder` makes a unit that notes every block, parameter change and key. When the DAW closes it, the list is written to `orng-au-trace-PID.tsv` in your temporary folder (`echo $TMPDIR`), and `python3 tests/au/trace.py FILE` sums it up. Use it to find out how a host automates. Do not give a trace build to anyone else.
 
@@ -232,6 +232,13 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 4. Export `orng_process_held` in place of `orng_process_many`. It calls `orng.vst3.render_held` with your function, which receives the struct.
 
 Export `orng_tail` as well if the sound rings on after the input ends.
+
+Some sound comes out late: the drive stage by 108 samples, a band split by its radius, anything that looks ahead. Export `orng_latency` and return the number of samples at that rate, one second at most. The music program moves the other tracks to match. The kit then does the switching off: it keeps the untouched sound back for just as long and fades over to it, so your own function never sees Bypass switched on. An Audio Unit tells the same number, in seconds as its hosts want it. The build measures an effect at four rates and says so when the sound clearly comes out at another place than told. It cannot tell a delay from an echo that is meant, and it does not measure an instrument.
+
+```blood
+@export("orng_latency")
+pub fn latency(_rate: f64) -> u32 { orng.sound.Drive.new().latency().to_u32() }
+```
 
 An echo that dies away ends in numbers far too small to hear, and Intel and AMD processors are slow with them. While your sound runs they count as zero, on every system, as a VST3 and as an Audio Unit. You need no code of your own for that.
 

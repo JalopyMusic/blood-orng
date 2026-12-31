@@ -43,6 +43,7 @@ pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut valu
     orng.vst3.render_held<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, stereo)
 }
 // If it rings on after the music, tell the host to wait:  @export("orng_tail") pub fn tail(_rate: f64) -> u32 { 0xffffffff }
+// If a block has latency(), as Drive has, tell the host how late the sound is:  @export("orng_latency") pub fn latency(_rate: f64) -> u32 { 108 }
 """
 
 def fitted(body):

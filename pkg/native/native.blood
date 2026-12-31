@@ -90,6 +90,7 @@ pub extern service Plugin {
     fn clear(memory: u64) = "orng_clear"
     fn close(memory: u64) = "orng_close"
     fn tail(rate: f64) -> u32 = "orng_tail"
+    fn latency(rate: f64) -> u32 = "orng_latency"
     fn made(host: u64, n: u64) -> u64 = "orng_made"
     fn gone(made: u64) = "orng_gone"
     fn join_sound(made: u64, memory: u64) = "orng_join_sound"

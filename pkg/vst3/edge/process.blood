@@ -62,6 +62,9 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     let state = u + STATE + 8*controls
     let before = get<f64>(state)
     let rate = setup.rate
+    let dry = get<u64>(u + DRY)
+    let off = bypass(u)
+    if dry != 0 && !orng.native.late_before(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS)) { return NO }
     let done = if get<u32>(c + HAS_MEMORY) != 0 {
         orng.native.Plugin.process_held(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
@@ -69,6 +72,7 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
         orng.native.Plugin.process(state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
     }
+    if dry != 0 { orng.native.late_after(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS), done != 0) }
     if done == 0 { return NO }
     if own { give_docs(u, get<u64>(u + MEMORY)) }
     for j in 0..controls {

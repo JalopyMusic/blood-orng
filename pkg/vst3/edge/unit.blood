@@ -109,7 +109,9 @@ const DIRTY_TO: u64 = DESK + 16   // the host's handler, held
 const CLOCK: u64 = DESK + 24      // the block of its clock, 0 when none runs
 const DESK_ASKS: u64 = DESK + 32  // how often its clock may still ask for a desk that it has not got
 const DESK_TURN: u64 = DESK + 36  // counts the desks it has got: a new one may lie where the old one was
-const UNIT_BYTES: u64 = DESK + 40
+const LATE: u64 = DESK + 40       // how many samples late the sound is, for any thread
+const DRY: u64 = DESK + 48        // the untouched sound, just as late, see pkg/native/late.blood. 0 for one that is in time
+const UNIT_BYTES: u64 = DESK + 56
 /// So often after a handler or a connection: two seconds of the clock.
 const DESK_ASK_TIMES: u32 = 8
 
@@ -337,6 +339,7 @@ fn rest(u: u64) needs { std.Unsafe, orng.native.Native } {
     put<u32>(u + RENDERED, 0)
     let fade = u + STATE + 8*count(card(u))
     let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
+    if get<u64>(u + DRY) != 0 { orng.native.late_rest(get<u64>(u + DRY)) }
     put<f64>(fade, step(get<f64>(u + STATE + 8*bypass(u))))
 }
 

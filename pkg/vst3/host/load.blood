@@ -151,7 +151,7 @@ pub fn Instance.parameters(inst: Instance) -> Vec<Parameter> needs { Bridge } fa
 }
 
 /// Host dry/wet audition. Keep processing while listening dry so delay lines
-/// keep their history. For reported latency, align a separate dry path instead.
+/// keep their history. For a plug-in that is late, switch its own Bypass instead.
 pub fn Instance.monitor(mut inst: Instance, input: [f32], mut output: [f32], wet: f32)
     needs { Bridge } fails { Error } {
     if !(wet >= 0.0 && wet <= 1.0) || inst.latency() != 0 { fail Error.Shape }

@@ -130,6 +130,7 @@ int v3_process(V3 *v, float **in, float **out, int frames, const V3Point *points
                    .changes = point_count ? &edits : NULL, .events = note_count ? &keys : NULL};
     return VT(Processor, v->processor)->process(v->processor, &block) == OK;
 }
+long v3_latency(V3 *v) { return (long)VT(Processor, v->processor)->latency(v->processor); }
 void v3_close(V3 *v) {
     if (!v) return;
     VT(Processor, v->processor)->start(v->processor, 0);

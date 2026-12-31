@@ -91,6 +91,26 @@ fn tail_seconds(u: u64, rate: f64) -> f64 needs { std.Unsafe, orng.native.Plugin
     // The endless tail of a held pedal, as one day.
     if frames == 4294967295 { 86400.0 } else { frames.to_f64() / rate }
 }
+/// Ask the plug-in how late its sound is at the output's rate and keep the answer.
+/// When the unit opens and when a rate is set, never while a block runs.
+fn learn_delay(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let samples = orng.native.Plugin.latency(gf(u + OUT))
+    if FAULT == 43 { samples = 0 } // planted 43: the host is told that nothing is late
+    if FAULT == 44 { samples += 1 } // planted 44: one sample too many
+    orng.native.Native.store_4(u + LATE, samples, ORDER)
+}
+/// The same in seconds, as an Audio Unit says it.
+fn delay_seconds(u: u64) -> f64 needs { std.Unsafe, orng.native.Native } {
+    let rate = gf(u + OUT)
+    if rate > 0.0 { orng.native.Native.load_4(u + LATE, ORDER).to_f64() / rate } else { 0.0 }
+}
+/// Where the untouched sound of a late effect waits, so that switched off it is
+/// just as late (orng.native's late.blood). It lies behind the block's lists, in
+/// the same piece of memory. 0: nothing is held back.
+fn held_back(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if !effect(u) || g64(u + IO) == 0 || orng.native.Native.load_4(u + LATE, ORDER) == 0 { return 0 }
+    g64(u + IO) + 8*(2*g32(u + MAX).to_u64() + 14*(MAX_EVENTS + MAX_CONTROLS))
+}
 /// Apple's number for the unit a knob names, or 26 for one Apple has no number for:
 /// then the host shows the letters themselves. A switch never comes here.
 fn unit_number(letters: u64, n: u64) -> u32 needs { std.Unsafe } {
@@ -177,7 +197,7 @@ fn parameter_info(u: u64, i: u64, p: u64) needs { std.Unsafe, orng.native.Native
             orng.native.put<i16>(out + 4, if effect(u) { 2 } else { 0 })
             orng.native.put<i16>(out + 6, 2)
         } else if id == LATENCY {
-            pf(out, 0.0)
+            pf(out, delay_seconds(u))
         } else if id == TAIL_TIME {
             pf(out, tail_seconds(u, gf(u + OUT)))
         } else if id == INSTRUMENT_COUNT {
@@ -238,6 +258,7 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
     if !a.writable { return NOT_WRITABLE }
     if from == 0 || size != a.size { return INVALID_VALUE }
     let status = 0i32
+    let late = false
     if id == CLASS_INFO {
         status = load_state(u, g64(from))
     } else if id == BYPASS_EFFECT {
@@ -266,10 +287,16 @@ fn set_value(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) ->
         let _ = orng.native.Native.unlock(u + GATE)
     } else {
         let _ = orng.native.Native.lock(u + GATE)
+        let rate = gf(u + OUT)
+        let before = delay_seconds(u)
         status = set_shape(u, id, scope == 1, from)
+        // A new rate is set while nothing plays: the one moment to ask again.
+        if status == 0 && gf(u + OUT) != rate { learn_delay(u) }
+        late = delay_seconds(u) != before
         let _ = orng.native.Native.unlock(u + GATE)
     }
     if status == 0 { changed(u, id, scope, element) }
+    if late && FAULT != 45 { changed(u, LATENCY, 0, 0) } // planted 45: the host is not told that the delay is another one now
     status
 }
 @c_fn("orng_au_set_property") pub fn set_property(u: u64, id: u32, scope: u32, element: u32, from: u64, size: u32) -> i32 {

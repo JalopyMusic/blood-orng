@@ -1,0 +1,100 @@
+namespace late
+
+// late BUNDLE CLASS TOLD_44 TOLD_48 TOLD_96   The numbers it has to tell. Exit 0 all right, 1 one is wrong, 3 the host could not work.
+const BLOCKS: [u64; 7] = [1, 31, 256, 7, 64, 200, 128]
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+// A slow, quiet wave: nothing in it moves by more than 0.002 from one sample to the next.
+fn wave(i: u64) -> f32 { (0.1*(i.to_f64()*0.0196).sin()).to_f32() }
+
+/// Bypass thrown again and again inside blocks of every size. At full level the
+/// late dry sound and the late wet one are the same wave, so any other place in it
+/// is a jump. At level 0 the two are far apart, there it has to fade.
+fn smooth(path: str, cid: [u8; 16], switch: u32, level: f64) -> f64 needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let fx = orng.vst3host.load(path, cid, 48000, 256)?
+    defer orng.vst3host.Instance.close(move fx)
+    fx.edit(101, level)?
+    let at = 0u64
+    let last = 0.0f64
+    let most = 0.0f64
+    for turn in 0..210u64 {
+        let n = BLOCKS[turn%7]
+        let input = Vec.filled(2*n, 0.0f32)
+        let out = Vec.filled(2*n, 0.0f32)
+        for i in 0..n { input[2*i] = wave(at + i); input[2*i + 1] = wave(at + i) }
+        if turn > 20 && turn%7 == 5 {
+            fx.curve(switch, [orng.vst3host.Point { offset: 90, value: if (turn/7)%2 == 0 { 1.0 } else { 0.0 } }])?
+        }
+        fx.process(input, mut out)?
+        for i in 0..n {
+            let x = out[2*i].to_f64()
+            if at + i > 1000 { most = most.max((x - last).abs()) }
+            last = x
+        }
+        at += n
+    }
+    most
+}
+
+fn check(path: str, cid: [u8; 16], told: [u32; 3]) -> u8
+    needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let wrong = 0u8
+    let rates = [44100u32, 48000, 96000]
+    for k in 0..3u64 {
+        let rate = rates[k]
+        let want = told[k]
+        let .Some(l) = orng.vst3host.lateness(path, cid, rate)? else { say("no Bypass")?; return 1 }
+        let got = l.told
+        if got != want { say("FAIL at $rate Hz it tells $got and has to tell $want")?; wrong = 1 }
+        if !l.off_in_time { say("FAIL at $rate Hz, switched off: not the input, $got samples late")?; wrong = 1 }
+        if l.elsewhere is .Some(there) { say("FAIL at $rate Hz it tells $got and its sound is $there late")?; wrong = 1 }
+        if wrong == 0 { say("ok $rate Hz: $got samples, told, heard and switched off")? }
+    }
+    wrong
+}
+
+fn hex(text: str) -> [u8; 16] {
+    let id = [0u8; 16]
+    let b = std.bytes.of_str(text)
+    for i in 0..if b.len() < 32 { b.len() } else { 32 } {
+        let d = if b[i] >= 97 { b[i] - 87 } else { b[i] - 48 }
+        id[i/2] = id[i/2]*16 + d
+    }
+    id
+}
+
+fn all(args: [str]) -> u8 needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
+    let cid = hex(args[1])
+    let told = [0u32; 3]
+    for k in 0..3u64 { told[k] = std.num.parse_u32(args[2 + k]) ?? 4294967295 }
+    let wrong = check(args[0], cid, told)?
+    let step = smooth(args[0], cid, 102, 1.0)?
+    if step > 0.0021 { say("FAIL switching Bypass goes to another place in the sound, a jump of $step")?; wrong = 1 }
+    let fade = smooth(args[0], cid, 102, 0.0)?
+    if fade > 0.0055 { say("FAIL switching Bypass does not fade, a jump of $fade")?; wrong = 1 }
+    if wrong == 0 { say("ok Bypass thrown in the middle of blocks: no jump")? }
+    wrong
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 5 { return 2 }
+    provide { orng.vst3host.Bridge } {
+        all(args) catch {
+            orng.vst3host.Error.Path => { say("The host could not work: Path")?; 3 }
+            orng.vst3host.Error.Module => { say("The host could not work: Module")?; 3 }
+            orng.vst3host.Error.Class => { say("The host could not work: Class")?; 3 }
+            orng.vst3host.Error.Ambiguous => { say("The host could not work: Ambiguous")?; 3 }
+            orng.vst3host.Error.Instance => { say("The host could not work: Instance")?; 3 }
+            orng.vst3host.Error.Layout => { say("The host could not work: Layout")?; 3 }
+            orng.vst3host.Error.Shape => { say("The host could not work: Shape")?; 3 }
+            orng.vst3host.Error.Edit => { say("The host could not work: Edit")?; 3 }
+            orng.vst3host.Error.Render => { say("The host could not work: Render")?; 3 }
+            orng.vst3host.Error.NonFinite => { say("The host could not work: NonFinite")?; 3 }
+            orng.vst3host.Error.Pending => { say("The host could not work: Pending")?; 3 }
+            orng.vst3host.Error.State => { say("The host could not work: State")?; 3 }
+            _ => ?
+        }
+    }
+}

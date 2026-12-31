@@ -169,7 +169,9 @@ pub fn arrangement(this: u64, direction: i32, i: i32, to: u64) -> i32 {
 @c_fn("oe3_supports")
 pub fn supports(_this: u64, bits: i32) -> i32 { if bits == 0 || bits == 1 { OK } else { NO } }
 @c_fn("oe3_latency")
-pub fn latency(_this: u64) -> u32 { 0 }
+pub fn latency(this: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Native } { orng.native.Native.load_4(unit(this) + LATE, 5) }
+}
 @c_fn("oe3_tail")
 pub fn tail(this: u64) -> u32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
@@ -194,7 +196,12 @@ pub fn setup(this: u64, from: u64) -> i32 {
         let slots = get<i32>(c + COUNT)*2*capacity
         let notes = if get<u8>(c + KIND) != INSTRUMENT { 0 } else if capacity > 65536 { capacity } else { 65536 }
         let sound = 2*s.max.to_u64()
-        let io = orng.native.Native.calloc(sound + slots.to_u64() + 6*(notes.to_u64() + if notes == 0 { 0 } else { 2*TAP_ROOM }), 8)
+        let late = orng.native.Plugin.latency(s.rate)
+        if !orng.native.late_fits(late, s.rate) { return invalid() }
+        let words = sound + slots.to_u64() + 6*(notes.to_u64() + if notes == 0 { 0 } else { 2*TAP_ROOM })
+        // An instrument has no untouched sound to go back to.
+        let hold = late != 0 && get<u8>(c + KIND) != INSTRUMENT
+        let io = orng.native.Native.calloc(words + if !hold { 0 } else { orng.native.late_bytes(late, s.max.to_u64())/8 }, 8)
         if io == 0 { return broken() }
         orng.native.Native.free(get<u64>(u + IO))
         put<Setup>(u + SETUP, s)
@@ -204,6 +211,9 @@ pub fn setup(this: u64, from: u64) -> i32 {
         put<i32>(u + CAPACITY, capacity)
         put<i32>(u + SLOTS, slots)
         put<i32>(u + NOTE_CAPACITY, notes)
+        put<u64>(u + DRY, if hold { io + 8*words } else { 0 })
+        if hold { orng.native.late_open(io + 8*words, late) }
+        orng.native.Native.store_4(u + LATE, late, 5)
         OK
     }
 }

@@ -1,0 +1,84 @@
+namespace orng.vst3host
+
+// Is an effect as late as it says? Switched off that has one answer: what
+// comes out is what went in, sample for sample, late by the number it told.
+// Switched on nobody can know, an echo is late on purpose. There a clear peak
+// at another place is worth a sentence, no more.
+
+const SIZE: u32 = 256
+const HEARD: u64 = 2048     // frames that are compared
+const FARTHEST: u64 = 16384 // how much later than told a sound is looked for: more than any block of ours
+
+@derive(Copy, Eq, Show)
+pub struct Lateness {
+    pub told: u32
+    /// Switched off: exactly the input, late by `told`.
+    pub off_in_time: bool
+    /// Switched on: where a copy of the input clearly comes out, if not where it was told.
+    pub elsewhere: Option<u32>
+}
+
+// Every sample another one, the same in each run, far below full level.
+priv fn noise(frames: u64) -> Vec<f32> {
+    let list: Vec<f32> = []
+    let x = 1u32
+    for _ in 0..2*frames {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        list.push(((x >> 9).to_f64()/4194304.0 - 1.0).to_f32()*0.125f32)
+    }
+    list
+}
+priv fn through(mut fx: Instance, input: [f32]) -> Vec<f32> needs { Bridge } fails { Error } {
+    let out = Vec.filled(input.len(), 0.0f32)
+    let n = 2*SIZE.to_u64()
+    for i in 0..input.len()/n { fx.process(input[i*n..(i + 1)*n], mut out[i*n..(i + 1)*n])? }
+    out
+}
+priv fn energy(x: [f32]) -> f64 {
+    let sum = 0.0f64
+    for i in 0..x.len() { sum += x[i].to_f64()*x[i].to_f64() }
+    sum
+}
+
+/// An effect at its starting values. Nothing for a plug-in without a Bypass.
+pub fn lateness(path: str, cid: [u8; 16], rate: u32) -> Option<Lateness> needs { Bridge } fails { Error } {
+    let fx = load(path, cid, rate, SIZE)?
+    defer Instance.close(move fx)
+    let switch = 0u32
+    let found = false
+    for p in fx.parameters()? { if p.bypass { switch = p.id; found = true } }
+    if !found { return .None }
+    let told = fx.latency()
+    let late = told.to_u64()
+    let start = 4096 + late // any fade is over by then
+    let frames = ((start + HEARD + FARTHEST + late)/SIZE.to_u64() + 1)*SIZE.to_u64()
+    let input = noise(frames)
+
+    let on = through(mut fx, input)?
+    let from = input[2*start..2*(start + HEARD)]
+    let whole = energy(from)
+    let best = 0.0f64
+    let place = 0u64
+    let here = 0.0f64
+    for lag in 0..FARTHEST + late {
+        let to = on[2*(start + lag)..2*(start + lag + HEARD)]
+        let sum = 0.0f64
+        for i in 0..to.len() { sum += from[i].to_f64()*to[i].to_f64() }
+        if lag == late { here = sum.abs() }
+        if sum.abs() > best { best = sum.abs(); place = lag }
+    }
+    let heard = energy(on[2*(start + place)..2*(start + place + HEARD)])
+    // 1 is a clean copy of the input, a delay and nothing else.
+    let copy = if whole > 0.0 && heard > 0.0 { best/(whole*heard).sqrt() } else { 0.0 }
+    // A filter smears the sound over the next few samples and is not late by that.
+    let smear = place > late && place - late <= 8
+    let clear = place != late && here < 0.5*best && copy > if smear { 0.9 } else { 0.5 }
+
+    fx.edit(switch, 1.0)?
+    let off = through(mut fx, input)?
+    let same = true
+    for i in 2*start..2*frames { if off[i] != input[i - 2*late] { same = false } }
+    .Some(Lateness { told, off_in_time: same, elsewhere: if clear { .Some(place.to_u32()) } else { .None } })
+}

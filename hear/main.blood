@@ -284,6 +284,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
                 say("Drum keys that sound:$keys.")?
             }
             turn(path, cid, true, pitches, [], sound)?
+            let _ = in_time(path, cid, true)?
             return 0
         }
         let before = tune()
@@ -318,6 +319,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         if db(peak(still)) > -90.0 { say("LOOK: it makes a sound of its own when nothing goes in.")? }
         sides(path, cid, before)?
         turn(path, cid, false, TUNE, before, after)?
+        if !in_time(path, cid, false)? { return 6 }
     }
     0
 }

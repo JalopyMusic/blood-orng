@@ -222,6 +222,7 @@ def wrap(work, name, header, project=ROOT):
         "orng_clear": "(_memory: u64) { }",
         "orng_close": "(_memory: u64) { }",
         "orng_tail": "(_rate: f64) -> u32 { 0 }",
+        "orng_latency": "(_rate: f64) -> u32 { 0 }",
         "orng_gesture": "(_dial: u64, _event: i32, _x: i32, _y: i32, _now: f64) -> u32 { 0 }",
         "orng_editor_size": "(_size: u64, _n: u64) -> i32 { 0 }",
         "orng_made": "(_host: u64, _n: u64) -> u64 { 0 }",
