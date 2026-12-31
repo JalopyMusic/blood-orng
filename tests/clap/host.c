@@ -124,7 +124,7 @@ typedef Tail Latency;
 _Static_assert(sizeof(ParamInfo) == 1320 && sizeof(PortInfo) == 288 && sizeof(Value) == 56 && sizeof(Note) == 40 &&
                sizeof(Midi) == 24 && sizeof(Plugin) == 96 && sizeof(Buffer) == 32 && sizeof(Process) == 64, "CLAP's records");
 
-static int failures, instrument, plain_gain, id_count, continuous_count, has_data, asked_for_tape, asked_for_life;
+static int failures, instrument, notes_only, no_input, plain_gain, id_count, continuous_count, has_data, asked_for_tape, asked_for_life;
 // The most bytes of one saved song this test keeps. A plug-in with data of its
 // own, a recording for one, saves far more than its controls.
 #define SONG (1 << 20)
@@ -254,7 +254,7 @@ static int32_t rig_block(Rig *r, float *in_l, float *in_r, float *out_l, float *
     Buffer ib = {in, NULL, 2, 0, 0}, ob = {out, NULL, 2, 0, 0};
     List list = {events, count};
     Events ev = {&list, list_size, list_get};
-    Process pr = {0, frames, NULL, instrument ? NULL : &ib, &ob, instrument ? 0 : 1, 1, &ev, &nowhere};
+    Process pr = {0, frames, NULL, no_input ? NULL : &ib, &ob, no_input ? 0 : 1, 1, &ev, &nowhere};
     return r->p->process(r->p, &pr);
 }
 static double get(Rig *r, uint32_t id) { double v = NAN; return r->params->value(r->p, id, &v) ? v : NAN; }
@@ -393,7 +393,7 @@ static void compare(const Score *s, double rate, bool in_place, const char *what
         CHECK(d < 0, "%s: right differs from the VST3 at frame %ld: %.9g against %.9g", what, d, cr[d < 0 ? 0 : d], vr[d < 0 ? 0 : d]);
         double energy = 0;
         for (long i = 0; i < s->frames; i++) energy += fabs(cl[i]);
-        CHECK(energy > 1, "%s: the output is silent, so the comparison says nothing", what);
+        CHECK(notes_only || energy > 1, "%s: the output is silent, so the comparison says nothing", what);
         if (failures == before) printf("  %s: %ld frames at %.0f Hz, every sample equal to the VST3\n", what, s->frames, rate);
     }
     rig_free(r);
@@ -453,8 +453,8 @@ static void test_entry(void) {
     printf("  %s, \"%s\" by %s, version %s\n", d->id, d->name ? d->name : "", d->vendor ? d->vendor : "", d->release ? d->release : "");
     bool kind = false;
     int n = 0;
-    for (; d->features && d->features[n]; n++) if (!strcmp(d->features[n], instrument ? "instrument" : "audio-effect")) kind = true;
-    CHECK(kind && n >= 2, "the features say what it is");
+    for (; d->features && d->features[n]; n++) if (!strcmp(d->features[n], instrument ? "instrument" : notes_only ? "note-effect" : "audio-effect")) kind = true;
+    CHECK(kind && n >= (notes_only ? 1 : 2), "the features say what it is");
     char longer[300];
     snprintf(longer, sizeof longer, "%sx", plugin_id);
     CHECK(!factory->create(factory, &host, longer) && !factory->create(factory, &host, "") , "a plug-in under another id");
@@ -471,19 +471,20 @@ static void test_entry(void) {
         CHECK(!r->p->extension(r->p, "clap.nothing-like-this"), "an extension nobody knows");
         const Ports *ports = r->p->extension(r->p, "clap.audio-ports");
         PortInfo info;
-        uint32_t own = instrument ? 0 : 1, inputs = ports ? ports->count(r->p, true) : 9;
+        uint32_t own = no_input ? 0 : 1, inputs = ports ? ports->count(r->p, true) : 9;
         CHECK(ports && ports->count(r->p, false) == 1 && (inputs == own || inputs == own + 1), "ports");
         CHECK(ports && !ports->get(r->p, inputs, true, &info), "no input after the last");
         CHECK(ports && ports->get(r->p, 0, false, &info) && info.channels == 2 && (info.flags & 1) && !strcmp(info.type, "stereo"), "a stereo main output");
         CHECK(ports && !ports->get(r->p, 1, false, &info), "no second output");
-        if (!instrument) {
+        if (!no_input) {
             PortInfo in;
             CHECK(ports->get(r->p, 0, true, &in) && in.channels == 2 && in.pair == info.id && info.pair == in.id && in.id != info.id, "input and output may share memory");
         }
         const NotePorts *notes = r->p->extension(r->p, "clap.note-ports");
-        CHECK(!!notes == !!instrument, "note ports only on an instrument");
+        uint32_t outs = (uint32_t)v3_note_outputs(told);
+        CHECK(!!notes == (instrument || outs), "note ports only on an instrument and on a plug-in that sends notes");
         NotePortInfo np;
-        if (notes) CHECK(notes->count(r->p, true) == 1 && notes->count(r->p, false) == 0 && notes->get(r->p, 0, true, &np) && (np.dialects & 1), "one note input that takes CLAP notes");
+        if (notes) CHECK(notes->count(r->p, true) == 1 && notes->count(r->p, false) == outs && notes->get(r->p, 0, true, &np) && (np.dialects & 1), "one note input that takes CLAP notes, and an output if the VST3 has one");
     }
     rig_free(r);
 }
@@ -927,7 +928,7 @@ static void test_latency(void) {
         uint32_t told = latency->get(r->p);
         CHECK(told <= rates[k], "%u samples are more than a second", told);
         printf("  %g Hz: %u samples late\n", rates[k], told);
-        if (instrument || !bypass_id || told > rates[k]) { rig_free(r); continue; }
+        if (no_input || !bypass_id || told > rates[k]) { rig_free(r); continue; }
         // Always as long as the delay and a good piece more, however long it is.
         uint32_t frames = told + 16384;
         float *input = noise(frames), *in[2], *out[2];
@@ -1105,6 +1106,111 @@ static void test_song(void) {
     for (int k = 0; k < 5; k++) { t.tempo = bad[k]; CHECK(told_song(r, 1, &t, out) && level(out, n, 0, 0), "a tempo of %g is believed", bad[k]); }
     rig_free(r);
 }
+// The notes the plug-in of tests/notes sends, with an account of every key.
+typedef struct { Note got[4096]; int n, on[128], begun, ended, wrong, asked; uint32_t last; bool refuse; } Sent;
+static bool take_note(const OutEvents *o, const Header *h) {
+    Sent *s = o->ctx;
+    const Note *e = (const Note *)h;
+    if (++s->asked > 5000) { printf("  FAIL the plug-in asks for ever\n"); exit(1); }
+    if (s->refuse) return false;
+    if (h->size != sizeof(Note) || h->space || h->type > 1 || e->channel != 0 || e->port != 0 || e->key < 0 || e->key > 127 || h->time < s->last || h->time >= SIDE_MOST) { s->wrong++; return false; }
+    s->last = h->time;
+    if (h->type == 0) { s->wrong += s->on[e->key]++ != 0; s->begun++; } else { s->wrong += s->on[e->key]-- != 1; s->ended++; }
+    if (s->n < 4096) s->got[s->n++] = *e;
+    return true;
+}
+static uint32_t too_long; // a frame more than promised, so that the plug-in has to refuse the block
+static bool send_block(Rig *r, Sent *s, bool listed, Any *events, uint32_t count) {
+    float a[SIDE_MOST], b[SIDE_MOST], *out[2] = {a, b};
+    Buffer ob = {out, NULL, 2, 0, 0};
+    List list = {events, count};
+    Events ev = {&list, list_size, list_get};
+    OutEvents to = {s, take_note};
+    Process pr = {0, SIDE_MOST + too_long, NULL, NULL, &ob, 0, 1, &ev, listed ? &to : NULL};
+    s->n = 0; s->last = 0; s->asked = 0;
+    return r->p->process(r->p, &pr) != 0;
+}
+static bool was(const Sent *s, int i, bool on, uint32_t time, int key) { return i < s->n && s->got[i].h.type == !on && s->got[i].h.time == time && s->got[i].key == key; }
+static int ringing(const Sent *s) { int n = 0; for (int k = 0; k < 128; k++) n += s->on[k]; return n; }
+static bool stop_start(Rig *r) { rig_stop(r); r->active = r->p->activate(r->p, r->rate, 1, r->max) && r->p->start(r->p); return r->active; }
+static void test_notes_out(void) {
+    if (strcmp(plugin_id, "org.example.sender")) { printf("  not run: only the plug-in of tests/notes sends notes\n"); return; }
+    Rig *r = rig_new(48000, SIDE_MOST);
+    CHECK(r != NULL, "it does not open");
+    if (!r) return;
+    const NotePorts *ports = r->p->extension(r->p, "clap.note-ports");
+    const Ports *sound = r->p->extension(r->p, "clap.audio-ports");
+    NotePortInfo port;
+    CHECK(ports && ports->count(r->p, true) == 1 && ports->count(r->p, false) == 1 && ports->get(r->p, 0, false, &port) && !ports->get(r->p, 1, false, &port), "no way in or out for notes");
+    CHECK(sound && sound->count(r->p, true) == 0 && sound->count(r->p, false) == 1, "it has a sound input");
+    static Sent s;
+    memset(&s, 0, sizeof s);
+    Any e[40];
+    for (int k = 0; k < 50; k++) { // a thousand notes, an octave higher than they come
+        for (int i = 0; i < 20; i++) e[i] = note_event((uint32_t)(i * 3 + k % 3), true, 20 + i, 0, (i + 1) / 20.0);
+        CHECK(send_block(r, &s, true, e, 20) && s.n == 20, "20 notes in, %d out", s.n);
+        for (int i = 0; i < s.n; i++) CHECK(was(&s, i, true, (uint32_t)(i * 3 + k % 3), 32 + i) && fabs(s.got[i].velocity - (i + 1) / 20.0) < 1e-6, "note %d is not where it was played", i);
+        for (int i = 0; i < 20; i++) e[i] = note_event((uint32_t)(i * 3), false, 20 + i, 0, 0);
+        CHECK(send_block(r, &s, true, e, 20) && s.n == 20, "20 ends in, %d out", s.n);
+        for (int i = 0; i < s.n; i++) CHECK(was(&s, i, false, (uint32_t)(i * 3), 32 + i), "end %d is not where it was let go", i);
+    }
+    CHECK(s.begun == 1000 && s.ended == 1000 && !ringing(&s) && !s.wrong, "1000 notes: %d beginnings, %d ends, %d hang", s.begun, s.ended, ringing(&s));
+    // From here on the sound function forgets every end.
+    set(r, continuous[0], 0.25);
+    CHECK(send_block(r, &s, true, NULL, 0), "refused");
+    e[0] = note_event(5, true, 60, 0, 0.5); e[1] = note_event(6, true, 64, 0, 0.5);
+    CHECK(send_block(r, &s, true, e, 2) && ringing(&s) == 2, "two notes begin, %d are on", ringing(&s));
+    CHECK(stop_start(r), "it does not start again");
+    e[0].h.time = 0;
+    CHECK(send_block(r, &s, true, e, 1) && s.n == 3 && was(&s, 0, false, 0, 60) && was(&s, 1, false, 0, 64) && was(&s, 2, true, 0, 60), "the first block after a stop has %d events, not both ends and then the new note", s.n);
+    r->p->reset(r->p);
+    CHECK(send_block(r, &s, true, NULL, 0) && s.n == 1 && !ringing(&s), "a reset leaves %d on", ringing(&s));
+    e[0].h.time = 5;
+    CHECK(send_block(r, &s, true, e, 2) && ringing(&s) == 2, "two notes begin, %d are on", ringing(&s));
+    r->p->stop(r->p); CHECK(r->p->start(r->p), "it does not start again after a stop");
+    CHECK(send_block(r, &s, true, NULL, 0) && s.n == 2 && !ringing(&s), "a stop alone leaves %d on", ringing(&s));
+    // Bypass at its sample. After it what comes in goes through.
+    e[0] = note_event(0, true, 50, 0, 1); e[1] = value_event(30, bypass_id, 1); e[2] = note_event(30, true, 51, 0, 1); e[3] = note_event(40, false, 51, 0, 0);
+    CHECK(send_block(r, &s, true, e, 4) && s.n == 4 && was(&s, 0, true, 0, 50) && was(&s, 1, false, 30, 50) && was(&s, 2, true, 30, 51) && was(&s, 3, false, 40, 51), "Bypass: %d events", s.n);
+    e[0] = value_event(0, bypass_id, 0);
+    CHECK(send_block(r, &s, true, e, 1) && !ringing(&s), "after Bypass %d are on", ringing(&s));
+    // A host that has no room, and one without a list.
+    e[0] = note_event(3, true, 40, 0, 1);
+    CHECK(send_block(r, &s, true, e, 1) && ringing(&s) == 1, "refused");
+    s.refuse = true; CHECK(stop_start(r) && send_block(r, &s, true, NULL, 0), "refused"); s.refuse = false;
+    CHECK(send_block(r, &s, true, NULL, 0) && was(&s, 0, false, 0, 40), "an end the host did not take is not told again");
+    CHECK(send_block(r, &s, true, e, 1) && send_block(r, &s, false, NULL, 0) && send_block(r, &s, true, NULL, 0) && was(&s, 0, false, 0, 40), "a block without a list leaves a note on");
+    // A key that is on begins again, and the host has no room for its end: asked once, not for ever.
+    CHECK(send_block(r, &s, true, e, 1) && ringing(&s) == 1, "refused");
+    s.refuse = true; s.asked = 0; CHECK(send_block(r, &s, true, e, 1) && s.asked == 1, "a full host is asked %d times", s.asked); s.refuse = false;
+    CHECK(send_block(r, &s, true, NULL, 0) && s.n == 1 && !ringing(&s), "after a full host %d are on", ringing(&s));
+    // A list that breaks a rule: nothing of it is sent, what is on ends, and the block is refused.
+    CHECK(send_block(r, &s, true, e, 1) && ringing(&s) == 1, "refused");
+    set(r, continuous[0], 0.75);
+    e[1] = note_event(5, true, 41, 0, 1);
+    CHECK(!send_block(r, &s, true, e + 1, 1) && s.n == 1 && was(&s, 0, false, 0, 40), "a broken list: %d events, %d on", s.n, ringing(&s));
+    // The end of a key comes in a refused block: what the plug-in holds is forgotten with it.
+    set(r, continuous[0], 1);
+    e[0] = note_event(0, true, 40, 0, 1); e[1] = note_event(0, false, 40, 0, 0);
+    CHECK(send_block(r, &s, true, e, 1) && s.n == 2 && was(&s, 0, true, 8, 40), "it does not go on: %d events", s.n);
+    too_long = 1; CHECK(!send_block(r, &s, true, e + 1, 1), "%d frames were taken", SIDE_MOST + 1); too_long = 0;
+    for (int k = 0; k < 9; k++) CHECK(send_block(r, &s, true, k == 5 ? e + 1 : NULL, k == 5) && s.n == 0, "after a refused block it goes on with a key that nobody holds");
+    // As many ends at one sample as there is room for, then two more: refused whole, never two as one.
+    static Any many[258];
+    set(r, continuous[0], 0);
+    for (int i = 0; i < 258; i++) many[i] = note_event(9, false, i < 2 ? 40 : i % 128, i / 128, 0);
+    CHECK(send_block(r, &s, true, e, 1) && ringing(&s) == 1 && send_block(r, &s, true, many + 2, 256), "256 ends at one sample are refused");
+    CHECK(send_block(r, &s, true, NULL, 0) && !ringing(&s), "256 ends at one sample leave %d on", ringing(&s));
+    CHECK(send_block(r, &s, true, e, 1) && ringing(&s) == 1 && !send_block(r, &s, true, many, 258), "258 ends at one sample are taken");
+    CHECK(send_block(r, &s, true, NULL, 0) && !ringing(&s), "258 ends at one sample leave %d on", ringing(&s));
+    // Far too many.
+    set(r, continuous[0], 0.5);
+    for (int k = 0; k < 4; k++) CHECK(send_block(r, &s, true, NULL, 0) && s.n > 0 && s.n < 4096, "a flood: %d events", s.n);
+    set(r, continuous[0], 0);
+    CHECK(send_block(r, &s, true, NULL, 0) && stop_start(r) && send_block(r, &s, true, NULL, 0) && !ringing(&s), "after a flood %d hang", ringing(&s));
+    CHECK(!s.wrong, "%d notes begin twice, end without a beginning or are out of order", s.wrong);
+    rig_free(r);
+}
 static void test_two_copies(void) {
     Rig *a = rig_new(48000, 512), *b = rig_new(48000, 512);
     uint32_t id = continuous[0];
@@ -1217,7 +1323,7 @@ static bool answers_release(void) {
     return memcmp(let_go, kept, sizeof kept) != 0;
 }
 static void test_notes(void) {
-    if (!instrument) { printf("  not run: an effect takes no notes\n"); return; }
+    if (!instrument) { printf("  not run: no notes are answered with sound here\n"); return; }
     Any plain[2] = {note_event(5, true, key_a, 0, 100 / 127.0), note_event(200, false, key_a, 0, 0)};
     Told ended = tell_one(plain, 2), goes_on = tell_one(plain, 1);
     double energy = 0;
@@ -1824,7 +1930,11 @@ int main(int argc, char **argv) {
     if (!first) { fprintf(stderr, "the library makes no plug-in with the ID %s, or it has no parameters or no state\n", plugin_id); return 2; }
     rig_free(first);
     const Descriptor *d = factory->descriptor(factory, 0);
-    for (int n = 0; d && d->features && d->features[n]; n++) if (!strcmp(d->features[n], "instrument")) instrument = 1;
+    for (int n = 0; d && d->features && d->features[n]; n++) {
+        if (!strcmp(d->features[n], "instrument")) instrument = 1;
+        if (!strcmp(d->features[n], "note-effect")) notes_only = 1;
+    }
+    no_input = instrument || notes_only; // played with notes, no sound goes in
     V3Knob knob;
     for (; id_count < 32 && v3_knob(told, id_count, &knob); id_count++) {
         ids[id_count] = knob.id;
@@ -1850,7 +1960,7 @@ int main(int argc, char **argv) {
     has_data = song_of(told, first_song) > 28 + 12 * id_count;
     asked_for_tape = only && (!strcmp(only, "saved-data") || !strcmp(only, "random-songs") || !strcmp(only, "told"));
     asked_for_life = only && !strcmp(only, "life");
-    printf("%s with %d controls, %s\n", instrument ? "instrument" : "effect", id_count, clap_path);
+    printf("%s with %d controls, %s\n", instrument ? "instrument" : notes_only ? "plug-in only for notes" : "effect", id_count, clap_path);
     if (instrument) {
         find_keys();
         printf("  keys %d and %d\n", key_a, key_b);
@@ -1868,6 +1978,7 @@ int main(int argc, char **argv) {
     run("refused", test_refused, only);
     run("side", test_side, only);
     run("song", test_song, only);
+    run("notes-out", test_notes_out, only);
     run("two-copies", test_two_copies, only);
     run("life", test_life, only);
     run("notes", test_notes, only);

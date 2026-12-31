@@ -32,6 +32,13 @@ pub fn Profile.is_instrument(profile: Profile) -> bool {
     profile.instrument && profile.note_inputs > 0 && profile.audio_outputs > 0
 }
 
+/// Notes in and notes out, and no sound goes in: an arpeggiator for one.
+pub fn Profile.is_for_notes(profile: Profile) -> bool {
+    !profile.instrument && profile.audio_inputs == 0 && profile.audio_outputs > 0 && profile.note_inputs > 0 && profile.note_outputs > 0
+}
+/// It is played with notes and not with sound: open it with `instrument`.
+pub fn Profile.is_played(profile: Profile) -> bool { profile.is_instrument() || profile.is_for_notes() }
+
 fn utf16(bytes: [u8]) -> str {
     let i = 0u64
     let result = ""

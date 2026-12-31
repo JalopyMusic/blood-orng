@@ -629,7 +629,7 @@ def hear(stage):
     if code:
         sys.exit(f"Listening to the plug-in failed (exit {code}).")
     promote(folder)
-    print("Play build\\hear\\1-before.wav and 2-after.wav, or sound.wav of an instrument. picture.png shows what changed.")
+    print("Play build\\hear\\1-before.wav and 2-after.wav, or sound.wav of an instrument. notes.txt lists what a plug-in only for notes sends. picture.png shows what changed.")
     print("Nothing was opened. AGENTS.md says how to finish with your person.")
 
 

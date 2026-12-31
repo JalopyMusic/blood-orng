@@ -1,12 +1,14 @@
 namespace orng.vst3
 
 // A sound function that hears more than its own input. orng_wants says what it
-// is after, added up: `SIDE | SONG`. orng_block stands in place of orng_process_held
+// is after, added up: `SIDE | SONG | NOTES`. orng_block stands in place of orng_process_held
 // and hands everything on to render_block.
 /// A second input: another track that this one listens to.
 pub const SIDE: u32 = 1
 /// The song: tempo, beat, bar and meter, as far as the music program tells them.
 pub const SONG: u32 = 2
+/// Notes: those that come in, and those it sends with b.on and b.off.
+pub const NOTES: u32 = 4
 
 /// One sample of the second input. While nothing is connected `on` is false and
 /// both are 0. One channel is given on both sides.
@@ -64,6 +66,46 @@ pub struct Block {
     priv notes: Option<[Note; 256]> = .None
     priv count: u64 = 0
     priv next: u64 = 0
+    // What the sound function sends at this sample, made only for a plug-in that asked for NOTES.
+    priv sent: Option<[Out; 256]> = .None
+    priv sent_n: u64 = 0
+    priv room: u64 = 0  // rows left in this block, the last one for "every key off"
+    priv begun: u64 = 0 // beginnings in this block
+    priv full: bool = false
+}
+
+// One row on its way: 0 on, 1 off, 2 every key off.
+@derive(Copy)
+priv struct Out { kind: u8 = 0, channel: u8 = 0, key: u8 = 0, velocity: f32 = 0.0 }
+priv const MOST_OUT: u64 = 1024 // in a block, and at one sample AT_ONCE
+
+fn Block.send(mut b: Block, out: Out) {
+    let .Some(rows) = b.sent else { return }
+    let more = rows
+    more[b.sent_n] = out
+    b.sent = .Some(more)
+    b.sent_n += 1
+    b.room -= 1
+}
+/// Send the beginning of a note at this sample, velocity 0 to 1. False when it
+/// was not sent: no NOTES in orng_wants, no such key or channel, or too many at
+/// once, 128 at one sample or 512 in a block. The rest of the room is for the ends.
+pub fn Block.on(mut b: Block, channel: u8, key: u8, velocity: f64) -> bool {
+    if channel > 15 || key > 127 || !(velocity >= 0.0) || b.room < 2 || b.begun >= MOST_OUT/2 ||
+        b.sent_n >= AT_ONCE/2 || b.full { return false }
+    b.begun += 1
+    b.send(Out { kind: 0, channel, key, velocity: velocity.min(1.0).to_f32() })
+    true
+}
+/// Send the end of a note at this sample. The end of one that is not on is left
+/// out. When Bypass goes on, and in the first block after a stop, the kit ends
+/// by itself whatever is still on.
+pub fn Block.off(mut b: Block, channel: u8, key: u8) {
+    if channel > 15 || key > 127 || b.room == 0 || b.full { return }
+    if b.room > 1 && b.sent_n + 1 < AT_ONCE { b.send(Out { kind: 1, channel, key }); return }
+    // No room for one more: no note may hang, so every key ends.
+    b.full = true
+    b.send(Out { kind: 2 })
 }
 
 /// The notes that come in at this sample, one after the other, then nothing.
@@ -105,6 +147,27 @@ fn too_many(notes: [f64]) -> bool {
         if ends > AT_ONCE { return true }
     }
     false
+}
+
+// This sample's rows into the list, behind the ones of the samples before.
+priv fn Block.write(mut b: Block, frame: u64, mut to: [f64]) {
+    if b.sent is .Some(rows) {
+        let at = 1 + 8*to[0].to_u64()
+        for i in 0..b.sent_n {
+            let o = rows[i]
+            let r = at + 8*i
+            to[r] = frame.to_f64()
+            to[r + 1] = o.kind.to_f64()
+            to[r + 2] = o.channel.to_f64()
+            to[r + 3] = o.key.to_f64()
+            to[r + 4] = o.velocity.to_f64()
+            to[r + 5] = 0.0
+            to[r + 6] = 0.0
+            to[r + 7] = 0.0
+        }
+        to[0] += b.sent_n.to_f64()
+    }
+    b.sent_n = 0
 }
 
 // Where a part lies in the list, or nothing when it is not there. False when
@@ -158,6 +221,13 @@ pub fn render_block<T: std.Storable>(memory: u64, mut state: [f64], mut io: [f64
         let .Some(told) = song_of(parts[song.from..song.from + song.n]) else { return 0 }
         b.song = told
     }
+    let sent = part_of(parts, pairs, 2)
+    if sent.n != 0 {
+        if sent.n%8 != 1 || sent.n < 9 { return 0 }
+        b.sent = .Some([Out {}; 256])
+        b.room = std.num.min((sent.n - 1)/8, MOST_OUT)
+        parts[sent.from] = 0.0
+    }
     let first = b.song.beat
     // How far one sample moves the song on. A song that stands stays where it is.
     let step = if b.song.plays && b.song.has_tempo && b.song.has_beat { b.song.tempo/(60.0*rate) } else { 0.0 }
@@ -168,6 +238,8 @@ pub fn render_block<T: std.Storable>(memory: u64, mut state: [f64], mut io: [f64
         }
         b.song.beat = first + f.offset.to_f64()*step
         if events.len() != 0 || b.count != 0 { b.take(events) }
-        tick(mut sound, f, p, mut b)
+        let out = tick(mut sound, f, p, mut b)
+        if b.sent_n != 0 { b.write(f.offset, mut parts[sent.from..sent.from + sent.n]) }
+        out
     })
 }

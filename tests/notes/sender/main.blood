@@ -1,0 +1,63 @@
+namespace sender
+
+// Sends notes. The knob chooses which: 0 what comes in an octave higher, 1 beginnings
+// without an end, 2 far too many, 3 as 0 and then a list with a row that cannot be, 4 the
+// last key that is down again in every block, as an arpeggiator goes on.
+const PROCESSOR: [u8; 16] = b"\x5c\x71\x2e\x40\xf5\x8e\x47\x23\x95\x7c\xe0\x1f\xa8\x36\xcb\x54"
+const CONTROLLER: [u8; 16] = b"\x48\x0b\xe6\x9d\x61\xb4\x4c\xe2\x80\x5f\x13\xd6\x7e\x29\xc5\x9a"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const CONTROLS: [orng.vst3.Control; 2] = [orng.vst3.control(100, "What", 0.0), orng.vst3.toggle(102, "Bypass", true)]
+
+struct Sound { seen: u64, held: i32 }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.NOTES }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    let what = (4.0*p[0]).round().to_u32()
+    while b.next_note() is .Some(note) {
+        let channel = note.channel
+        let key = note.key
+        if what == 0 || what == 3 {
+            // An octave up, on and off at the sample they came.
+            if note.on { let _ = b.on(channel, key + 12, note.velocity) } else { b.off(channel, key + 12) }
+        }
+        // Forgets every end: the kit has to see to them.
+        if note.on { s.held = key.to_i32() } else if s.held == key.to_i32() { s.held = -1 }
+        if what == 1 && note.on { let _ = b.on(channel, key, note.velocity) }
+    }
+    // Far more than there is room for, at every sample.
+    if what == 2 { for k in 0..128u8 { let _ = b.on(0, k, 1.0) }; for k in 0..128u8 { b.off(0, k) } }
+    if what == 4 && s.held >= 0 {
+        if f.offset == 8 { let _ = b.on(0, s.held.to_u8(), 1.0) }
+        if f.offset == 16 { b.off(0, s.held.to_u8()) }
+    }
+    s.seen += 1
+    orng.vst3.Stereo { left: f.left, right: f.right }
+}
+
+@export("orng_open")
+pub fn open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(Sound { seen: 0, held: -1 }) }
+@export("orng_clear")
+pub fn clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.seen = 0; s.held = -1 }) }
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+@export("orng_block")
+pub fn block(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+             ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    let done = orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+    // No plug-in on render_block can do this. One that writes the list by itself could.
+    if (4.0*values[0]).round() == 3.0 && parts.len() > 6 {
+        let at = parts[5].to_u64()
+        if parts[at] > 0.0 { parts[at + 1] = 1.0e9 }
+    }
+    done
+}
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Notes, b"Sender", b"What", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

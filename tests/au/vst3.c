@@ -94,9 +94,11 @@ V3 *v3_open(const char *binary, double rate, int max_frames, int channels) {
     if (VT(Component, c)->init(c, NULL) || VT(Component, c)->query(c, processorID, &v->processor)) return NULL;
     void *p = v->processor;
     Layout layout = channels == 1 ? MONO : STEREO, in = layout;
-    if (VT(Processor, p)->set(p, v->instrument ? NULL : &in, v->instrument ? 0 : 1, &layout, 1)) return NULL;
+    // An instrument, and a plug-in only for notes, has no sound input to name.
+    int ins = !v->instrument && VT(Component, c)->count(c, 0, 0) > 0;
+    if (VT(Processor, p)->set(p, ins ? &in : NULL, ins, &layout, 1)) return NULL;
     v->channels = channels;
-    if (!v->instrument) VT(Component, c)->activate(c, 0, 0, 0, 1);
+    if (ins) VT(Component, c)->activate(c, 0, 0, 0, 1);
     else VT(Component, c)->activate(c, 1, 0, 0, 1);
     VT(Component, c)->activate(c, 0, 1, 0, 1);
     Setup setup = {.mode = 0, .bits = 0, .max = max_frames, .rate = rate};
@@ -106,6 +108,7 @@ V3 *v3_open(const char *binary, double rate, int max_frames, int channels) {
         VT(Controller, v->controller)->init(v->controller, NULL)) return NULL;
     return v;
 }
+int v3_note_outputs(V3 *v) { return VT(Component, v->component)->count(v->component, 1, 1); }
 int v3_knob(V3 *v, int place, V3Knob *out) {
     Param p;
     if (place < 0 || place >= VT(Controller, v->controller)->count(v->controller) ||

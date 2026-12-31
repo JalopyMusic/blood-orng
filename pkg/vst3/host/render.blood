@@ -71,9 +71,10 @@ priv fn block<T: Sample + std.Copy + std.Storable>(mut h: Host, mut plane: [T], 
             [all.len() << 32, h.notes, if h.cued { clock[0] | 1 } else { 0 }, clock[5], clock[9], clock[1]], 48)
         if all.len() != 0 { let _ = Bridge.write_notes(h.notes, all, 24*all.len()) }
     }
+    if h.sent != 0 { put(h.desk + SENT_LIST + 32, 0) }
     let _ = Bridge.write_words(h.desk + BLOCK, [
         h.mode(), n | (h.inputs << 32), 1, if playing { 0 } else { h.desk + AUDIO }, h.desk + AUDIO + 48,
-        h.desk + CHANGE_LIST, 0, list, 0, if h.cued { h.desk + CLOCK } else { 0 }
+        h.desk + CHANGE_LIST, 0, list, if h.sent != 0 { h.desk + SENT_LIST } else { 0 }, if h.cued { h.desk + CLOCK } else { 0 }
     ], 80)
     if Bridge.cp(method(h.audio, 9), h.audio, h.desk + BLOCK) != OK { fail Error.Render }
     h.count_lanes(0)

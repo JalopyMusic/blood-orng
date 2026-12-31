@@ -131,8 +131,38 @@ fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) ->
 pub fn sound_open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(Sound { own: 0.0, depth: [0.0; 2] }) }
 """
 
+SENDS = """\
+// notes | a plug-in that sends notes, for arpeggiators, chords and transposers | midi out arpeggiator chord transpose
+// Put this in starter/main.blood in place of `stereo` and of `process` with its @export line. The rest stays.
+// For notes alone write .Notes in place of .Effect in describe(): notes in, notes out, no sound.
+// It adds a fifth above every note, as loud as the knob says.
+struct Sound { above: [bool; 128] }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.NOTES }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    while b.next_note() is .Some(note) {
+        let k = note.key.to_u64()
+        if note.on {
+            let _ = b.on(note.channel, note.key, note.velocity) // false when it could not be sent
+            s.above[k] = k + 7 < 128 && p[0] > 0.0 && b.on(note.channel, note.key + 7, note.velocity*p[0])
+        } else {
+            b.off(note.channel, note.key)
+            if s.above[k] { b.off(note.channel, note.key + 7) }
+        }
+    }
+    orng.vst3.Stereo { left: f.left, right: f.right }
+}
+
+// Before playback, never during it: what is dear to work out, and memory.
+@export("orng_open")
+pub fn sound_open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(Sound { above: [false; 128] }) }
+"""
+ENDS = "// After a stop and when Bypass goes on the kit ends every note that is still on.\n"
+
 def fitted(body):
-    """`memory`, `side` or `song` for the sound of this very project, which may have another name or this shape already."""
+    """`memory`, `side`, `song` or `notes` for the sound of this very project, which may have another name or this shape already."""
     text = (root / "starter/main.blood").read_text(encoding="utf-8")
     now = re.search(r"^fn (\w+)\(mut _?(\w+): (\[f64\]|Sound), f: orng\.vst3\.Frame", text, re.M)
     if now is None: return body
@@ -154,7 +184,7 @@ def examples():
             found[name] = what, words, re.sub(r"^    (assert .*\n)?", "", body, flags=re.M)
         if folder == FOLDERS[0]:
             block = lambda shape, reset, last: shape + BLOCK.replace("RESET", reset) + last
-            for shape in (MEMORY, block(SIDE, "s.level = 0.0", NOTES), block(SONG, "s.own = 0.0; s.depth = [0.0; 2]", BOTH), SYNTH):
+            for shape in (MEMORY, block(SIDE, "s.level = 0.0", NOTES), block(SONG, "s.own = 0.0; s.depth = [0.0; 2]", BOTH), block(SENDS, "s.above = [false; 128]", ENDS), SYNTH):
                 head, body = shape.split("\n", 1)
                 name, what, words = head[3:].split(" | ")
                 found[name] = what, words, body
@@ -199,7 +229,7 @@ def main(asked):
     where = ["pkg/synth"] if name == "synth" else FOLDERS # only a project made with --from keys has that folder
     lines = [line for one in listed for line in functions(one, where)]
     if lines: print("\n".join(lines) + "\n")
-    print((fitted(body) if name in ("memory", "side", "song") else body).rstrip())
+    print((fitted(body) if name in ("memory", "side", "song", "notes") else body).rstrip())
     return 0
 
 if __name__ == "__main__":

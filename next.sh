@@ -25,7 +25,7 @@ fi
 bundle="build/$(sed -n 's/^pkg=//p' build.sh).vst3"
 if ! test -d "$bundle"; then echo "Nothing is built yet. Run sh build.sh first." >&2; exit 2; fi
 name=$(basename "$bundle" .vst3)
-if ! test -f build/hear/2-after.wav && ! test -f build/hear/sound.wav; then
+if ! test -f build/hear/2-after.wav && ! test -f build/hear/sound.wav && ! test -f build/hear/notes.txt; then
     echo "Nobody has listened to this build, or listening found something broken. Run sh hear.sh first. Until it ends well, do not hand it on." >&2
     exit 2
 fi
@@ -72,6 +72,7 @@ helper=$(echo "$screen" | head -1)
 sounds=
 if test -f build/hear/2-after.wav; then sounds="build/hear/1-before.wav and 2-after.wav"; fi
 if test -f build/hear/sound.wav; then sounds="build/hear/sound.wav"; fi
+if test -f build/hear/notes.txt; then sounds="nothing, it only sends notes. They are in build/hear/notes.txt"; fi
 
 if test "${1:-}" = --short; then
     echo

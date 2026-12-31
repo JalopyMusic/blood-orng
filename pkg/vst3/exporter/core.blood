@@ -1,7 +1,7 @@
 namespace orng.vst3
 
 @derive(Copy)
-pub enum Kind { Effect, Instrument, Keyed }
+pub enum Kind { Effect, Instrument, Keyed, Notes }
 
 @derive(Copy)
 pub struct Pair {
@@ -40,6 +40,7 @@ pub fn describe(mut out: [u8], kind: Kind, name: [u8], control: [u8],
     for i in 0..control.len() { out[i + 96] = control[i] }
     if kind is .Instrument { out[160] = 1 }
     if kind is .Keyed { out[160] = 2 }
+    if kind is .Notes { out[160] = 3 } // notes in and notes out, no sound of its own
     1
 }
 

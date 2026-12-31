@@ -145,7 +145,7 @@ fn save(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let classes = orng.vst3host.scan(path)?
     if classes.len() != 2 || classes[0].cid != PROCESSOR || classes[1].cid != CONTROLLER { return 3 }
-    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_played()
     let fx = if synth { orng.vst3host.instrument(path, PROCESSOR, 48000, 32)? } else { orng.vst3host.load(path, PROCESSOR, 48000, 32)? }
     defer orng.vst3host.Instance.close(move fx)
     let outside = outsiders(mut fx, synth)?
@@ -186,7 +186,7 @@ fn save(path: str, file: str) -> u8
 fn reopen_switches(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let data = std.sys.Fs.read("$file.switches")?
-    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_played()
     let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
     defer orng.vst3host.Instance.close(move fx)
     let outside = listed("$file.outside")
@@ -201,7 +201,7 @@ fn reopen_switches(path: str, file: str) -> u8
 fn reopen(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let data = std.sys.Fs.read(file)?
-    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
+    let synth = orng.vst3host.profile(path, PROCESSOR)?.is_played()
     let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
     defer orng.vst3host.Instance.close(move fx)
     // Read the controller before processing can refresh it.

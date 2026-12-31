@@ -12,6 +12,7 @@ int v3_process(V3 *v, float **in, float **out, int frames, const V3Point *points
 // What the VST3 host is told about a control: by its place in the list, and a value there and back.
 typedef struct { uint32_t id; int steps; int bypass; double first; char unit[128]; } V3Knob;
 int v3_knob(V3 *v, int place, V3Knob *out);
+int v3_note_outputs(V3 *v); // ways out for notes, 0 for most plug-ins
 double v3_plain(V3 *v, uint32_t id, double normalized);
 // The text the VST3 shows for a value, without the unit. Letters outside ASCII become '?'. 0 if it has none.
 int v3_text(V3 *v, uint32_t id, double normalized, char text[128]);

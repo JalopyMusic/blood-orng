@@ -72,10 +72,15 @@ fn buses(c: u64, media: i32, direction: i32) -> i32 needs { std.Unsafe } {
     let instrument = get<u8>(c + KIND) == INSTRUMENT
     if media == AUDIO && direction == OUTPUT { return 1 }
     if media == AUDIO && direction == INPUT {
-        return if !instrument || takes_sound(c) { 1i32 } else { 0i32 } + if listens(c) { 1i32 } else { 0i32 }
+        return if (!instrument && get<u8>(c + KIND) != NOTES_ONLY) || takes_sound(c) { 1i32 } else { 0i32 } + if listens(c) { 1i32 } else { 0i32 }
     }
-    if media == EVENTS && direction == INPUT && instrument { 1 } else { 0 }
+    if media == EVENTS && ((direction == INPUT && hears_notes(c)) || (direction == OUTPUT && sends_notes(c))) { 1 } else { 0 }
 }
+/// Does it send notes? Such a plug-in hears them as well.
+fn sends_notes(c: u64) -> bool needs { std.Unsafe } {
+    get<u32>(c + HAS_BLOCK) != 0 && get<u32>(c + WANTS) & orng.native.WANTS_NOTES != 0
+}
+fn hears_notes(c: u64) -> bool needs { std.Unsafe } { get<u8>(c + KIND) == INSTRUMENT || sends_notes(c) }
 /// Does it want a second input? That one is always the last.
 fn listens(c: u64) -> bool needs { std.Unsafe } {
     get<u32>(c + HAS_BLOCK) != 0 && get<u32>(c + WANTS) & orng.native.WANTS_SIDE != 0
@@ -213,7 +218,7 @@ pub fn setup(this: u64, from: u64) -> i32 {
         if plays(c) { return inst_setup(u, s) }
         let capacity = if s.max > MIN_POINTS { s.max } else { MIN_POINTS }
         let slots = get<i32>(c + COUNT)*2*capacity
-        let notes = if get<u8>(c + KIND) != INSTRUMENT { 0 } else if capacity > 65536 { capacity } else { 65536 }
+        let notes = if !hears_notes(c) { 0 } else if capacity > 65536 { capacity } else { 65536 }
         let sound = 2*s.max.to_u64()
         let late = orng.native.Plugin.latency(s.rate)
         if !orng.native.late_fits(late, s.rate) { return invalid() }

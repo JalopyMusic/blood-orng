@@ -1,0 +1,172 @@
+namespace orng.native
+
+// The notes that a plug-in sends, as a host may hear them. The plug-in only says
+// "on" and "off". This walk sees to the rest, once for VST3, Audio Unit and CLAP:
+//   - every beginning gets its end. A key that is still on ends before it begins
+//     again, and an end without a beginning is left out;
+//   - when Bypass changes, everything that is on ends at that very sample;
+//   - after a stop, a reset or a new switching on everything that was on ends in
+//     the first block. No format can send a note while nothing runs;
+//   - switched off, a plug-in only for notes lets the incoming notes through;
+//   - a list that breaks a rule is not sent at all, and a block that is refused
+//     ends everything: sent_good and sent_refused. The edge then also clears the
+//     plug-in before the next block, so that it holds no key whose end was lost;
+//   - every note is offered to the host once. If it refuses an end it hears nothing
+//     more in this block, and everything ends first in the next one.
+// Audio thread. It asks for no memory and never waits.
+
+// 16 channels of 128 keys, one bit for each that is on, then two words.
+priv const KEYS: u64 = 2048
+priv const WAS_OFF: u64 = 256
+priv const FROM_NEW: u64 = 260
+/// Bytes that a plug-in keeps for this from its beginning to its end, zeroed.
+pub const SENT_BYTES: u64 = 264
+
+/// No block runs, or one could not send: the next one that can ends everything first.
+pub fn sent_anew(at: u64) needs { std.Unsafe } { put<u32>(at + FROM_NEW, 1) }
+
+@derive(Copy)
+pub struct Sent { pub frame: u64, pub on: bool, pub channel: u32, pub key: u32, pub velocity: f64 }
+
+pub struct Walk {
+    priv at: u64
+    priv frames: u64
+    // The plug-in's own rows of eight, the incoming ones of six, Bypass in pairs.
+    priv rows: u64, priv row: u64, priv rows_n: u64
+    priv notes: u64, priv note: u64, priv notes_n: u64
+    priv points: u64, priv point: u64, priv points_n: u64
+    priv off: bool
+    priv now: u64    // the frame reached so far
+    priv over: bool  // the host refused an end
+    priv ending: u64 // the next key to look at, KEYS when nothing has to end
+}
+
+/// After a block that is good. `parts` is the list the plug-in wrote into. `off` says whether
+/// Bypass was on before it, `points` its changes in it: frame and value. `notes`
+/// are the ones that came in, or none for a plug-in that keeps them to itself.
+pub fn sent_walk(at: u64, parts: u64, frames: u64, off: bool, points: u64, points_n: u64, notes: u64, notes_n: u64) -> Walk needs { std.Unsafe } {
+    let all = get<u32>(at + FROM_NEW) != 0 || (get<u32>(at + WAS_OFF) != 0) != off
+    put<u32>(at + FROM_NEW, 0)
+    put<u32>(at + WAS_OFF, if off { 1 } else { 0 })
+    let written = parts_written(parts)
+    Walk { at, frames, rows: written.at, row: 0, rows_n: written.n.unwrap_or(0), notes, note: 0, notes_n: notes_n/6,
+           points, point: 0, points_n: points_n/2, off, now: 0, over: false, ending: if all { 0 } else { KEYS } }
+}
+
+priv fn Walk.end_one(mut w: Walk) -> Option<Sent> needs { std.Unsafe } {
+    while w.ending < KEYS {
+        let word = w.at + 8*(w.ending/64)
+        let bits = get<u64>(word)
+        if bits == 0 { w.ending = 64*(w.ending/64 + 1); continue }
+        let k = w.ending
+        w.ending += 1
+        if (bits >> (k%64)) & 1 != 0 {
+            put<u64>(word, bits & ~(1u64 << (k%64)))
+            return .Some(Sent { frame: w.now, on: false, channel: (k/128).to_u32(), key: (k%128).to_u32(), velocity: 0.0 })
+        }
+    }
+    .None
+}
+/// Does the list keep every rule? A number of rows that there is room for, each with a whole
+/// sample of this block and none before the last one, a kind that is known, a channel and a
+/// key there are, and a beginning as loud as 0 to 1. If not, the block is refused: nobody
+/// guesses which half of a wrong list was meant.
+pub fn sent_good(parts: u64, frames: u64) -> bool needs { std.Unsafe } {
+    let from = parts_written(parts)
+    let .Some(n) = from.n else { return false }
+    let last = 0.0f64
+    for i in 0..n {
+        let r = from.at + 64*i
+        let frame = get<f64>(r)
+        let kind = get<f64>(r + 8)
+        let velocity = get<f64>(r + 32)
+        if !one_of(frame, frames) || frame < last || !one_of(kind, 3) || !one_of(get<f64>(r + 16), 16) || !one_of(get<f64>(r + 24), 128) { return false }
+        if kind == 0.0 && !(velocity >= 0.0 && velocity <= 1.0) { return false }
+        last = frame
+    }
+    true
+}
+priv fn one_of(x: f64, below: u64) -> bool { x >= 0.0 && x < below.to_f64() && x == x.floor() }
+
+/// The block was refused, by the plug-in or for its list: everything that is on ends in it.
+pub fn sent_refused(at: u64) -> Walk needs { std.Unsafe } {
+    put<u32>(at + FROM_NEW, 0)
+    Walk { at, frames: 1, rows: 0, row: 0, rows_n: 0, notes: 0, note: 0, notes_n: 0, points: 0, point: 0, points_n: 0, off: false, now: 0, over: false, ending: 0 }
+}
+
+// The frame of a change, or the end of the block for none and for one that cannot be.
+priv fn frame_at(at: u64, frames: u64) -> u64 needs { std.Unsafe } {
+    let x = get<f64>(at)
+    if x >= 0.0 && x < frames.to_f64() { x.to_u64() } else { frames }
+}
+
+// The frame of a note that came in: never before the one already reached.
+priv fn Walk.when(w: Walk, at: u64) -> u64 needs { std.Unsafe } {
+    let f = frame_at(at, w.frames)
+    if f >= w.frames || f < w.now { w.now } else { f }
+}
+
+/// The next thing to tell the host, in order of time, then nothing.
+pub fn Walk.next(mut w: Walk) -> Option<Sent> needs { std.Unsafe } {
+    loop {
+        if w.over { return .None }
+        if w.end_one() is .Some(s) { return .Some(s) }
+        // The next change of Bypass that is one.
+        while w.point < w.points_n && (get<f64>(w.points + 16*w.point + 8) >= 0.5) == w.off { w.point += 1 }
+        let change = if w.point < w.points_n { frame_at(w.points + 16*w.point, w.frames) } else { w.frames }
+        let own = if w.row < w.rows_n { frame_at(w.rows + 64*w.row, w.frames) } else { w.frames }
+        let passing = if w.note < w.notes_n { w.when(w.notes + 48*w.note) } else { w.frames }
+        if change < w.frames && change <= own && change <= passing {
+            w.off = !w.off
+            put<u32>(w.at + WAS_OFF, if w.off { 1 } else { 0 })
+            if change > w.now { w.now = change }
+            w.ending = 0
+            continue
+        }
+        if own >= w.frames && passing >= w.frames { return .None }
+        if own <= passing {
+            let r = w.rows + 64*w.row
+            let kind = get<f64>(r + 8)
+            w.now = own
+            if !w.off && kind == 2.0 { w.ending = 0 }
+            else if !w.off {
+                let (found, again) = w.pass(kind == 0.0, get<f64>(r + 16), get<f64>(r + 24), get<f64>(r + 32))
+                if !again { w.row += 1 }
+                if found is .Some(s) { return .Some(s) }
+                continue
+            }
+            w.row += 1
+        } else {
+            w.now = passing
+            if w.off {
+                let r = w.notes + 48*w.note
+                let v = get<f64>(r + 8)
+                let (found, again) = w.pass(v >= 0.0, get<f64>(r + 24), get<f64>(r + 16), v)
+                if !again { w.note += 1 }
+                if found is .Some(s) { return .Some(s) }
+                continue
+            }
+            w.note += 1
+        }
+    }
+}
+// One beginning or end, at the frame reached. True as well when the same row has to come again: its key had to end first.
+priv fn Walk.pass(mut w: Walk, on: bool, channel: f64, key: f64, velocity: f64) -> (Option<Sent>, bool) needs { std.Unsafe } {
+    if !(channel >= 0.0 && channel < 16.0 && key >= 0.0 && key < 128.0) || (on && !(velocity >= 0.0 && velocity <= 1.0)) { return (.None, false) }
+    let k = 128*channel.to_u64() + key.to_u64()
+    let word = w.at + 8*(k/64)
+    let bit = 1u64 << (k%64)
+    let is_on = get<u64>(word) & bit != 0
+    if !on && !is_on { return (.None, false) }
+    put<u64>(word, get<u64>(word) ^ bit)
+    let begins = on && !is_on
+    (.Some(Sent { frame: w.now, on: begins, channel: channel.to_u32(), key: key.to_u32(), velocity: if begins { velocity } else { 0.0 } }), on && is_on)
+}
+/// The host did not take it. A beginning is then as if it had never been. An end is still
+/// owed: the next block begins with it, and nothing more is told in this one.
+pub fn Walk.refused(mut w: Walk, s: Sent) needs { std.Unsafe } {
+    let k = 128*s.channel.to_u64() + s.key.to_u64()
+    let word = w.at + 8*(k/64)
+    put<u64>(word, get<u64>(word) ^ (1u64 << (k%64)))
+    if !s.on { w.over = true; sent_anew(w.at) }
+}

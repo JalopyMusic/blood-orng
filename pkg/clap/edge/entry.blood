@@ -56,7 +56,11 @@ fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Uns
     let c = orng.native.Native.calloc(1, CARD_BYTES)
     if c == 0 { return 0 }
     let d = c + C_DESCRIPTION
-    let whole = orng.native.Plugin.describe(d, 161) != 0 && orng.native.get<u8>(d + 160) <= 1
+    if features.block { p32(c + C_WANTS, orng.native.Plugin.wants()) }
+    let whole = orng.native.Plugin.describe(d, 161) != 0
+    let kind = orng.native.get<u8>(d + 160).to_u32()
+    p32(c + C_KIND, kind)
+    if kind > 1 && !(notes_only(c) && sends_notes(c)) { whole = false }
     let n = if whole { orng.native.Plugin.controls(c + C_CONTROLS, MAX_CONTROLS*CONTROL_BYTES) } else { 0 }
     if n < 2 || n > 32 { whole = false }
     p32(c + C_COUNT, if whole { n.to_u32() } else { 0 })
@@ -80,9 +84,7 @@ fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Uns
         return 0
     }
     p32(c + C_REFS, 1)
-    p32(c + C_KIND, orng.native.get<u8>(d + 160).to_u32())
     p32(c + C_HAS, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join) + 32*one(features.block))
-    if features.block { p32(c + C_WANTS, orng.native.Plugin.wants()) }
     let blank = c + C_NAME + 255
     let desc = c + C_DESC
     p32(desc, 1) // the CLAP version these places were read from
@@ -101,6 +103,8 @@ fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Uns
         p64(c + C_FEATURES, c"instrument".as_ptr())
         p64(c + C_FEATURES + 8, c"synthesizer".as_ptr())
         p64(c + C_FEATURES + 16, c"stereo".as_ptr())
+    } else if notes_only(c) {
+        p64(c + C_FEATURES, c"note-effect".as_ptr())
     } else {
         p64(c + C_FEATURES, c"audio-effect".as_ptr())
         p64(c + C_FEATURES + 8, c"stereo".as_ptr())

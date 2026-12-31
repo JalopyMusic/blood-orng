@@ -10,7 +10,7 @@ pub fn process(this: u64, block: u64) -> i32 {
         let done = run(u, get<Block>(block))
         counting.back()
         // The end of a note may have been in it, and the plug-in would hold that key for ever.
-        if done != OK && get<u8>(card(u) + KIND) == INSTRUMENT { put<u32>(u + WAS_REFUSED, 1) }
+        if done != OK && hears_notes(card(u)) { put<u32>(u + WAS_REFUSED, 1) }
         done
     }
 }
@@ -68,10 +68,12 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     let rate = setup.rate
     let dry = get<u64>(u + DRY)
     let off = bypass(u)
+    let was_off = get<f64>(u + STATE + 8*off) >= 0.5
     if dry != 0 && !orng.native.late_before(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS)) { return NO }
     let done = if get<u32>(c + HAS_BLOCK) != 0 {
         hear_side(u, c, d, n)
         hear_song(u, c, d)
+        if get<u64>(u + PARTS) != 0 && sends_notes(c) { orng.native.parts_notes(get<u64>(u + PARTS)) }
         orng.native.Plugin.block(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes, get<u64>(u + PARTS), get<u64>(u + PARTS_N))
     } else if get<u32>(c + HAS_MEMORY) != 0 {
@@ -81,7 +83,11 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
         orng.native.Plugin.process(state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
     }
+    // Notes that break a rule are not sent, and the block is refused with them.
+    let sends = n != 0 && sends_notes(c)
+    if sends && done != 0 && !orng.native.sent_good(get<u64>(u + PARTS), n) { done = 0 }
     if dry != 0 { orng.native.late_after(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS), done != 0) }
+    if sends { send_notes(u, c, d, n, done != 0, was_off, off, notes) }
     if done == 0 { return NO }
     if own { give_docs(u, get<u64>(u + MEMORY)) }
     for j in 0..controls {
@@ -170,6 +176,27 @@ priv fn gather_notes(u: u64, events: u64) -> Option<u64> needs { std.Unsafe, orn
         words = words + 6
     }
     .Some(words)
+}
+
+/// The notes it has written into its list go to the host, see pkg/native/sent.blood.
+priv fn send_notes(u: u64, c: u64, d: Block, n: u64, good: bool, was_off: bool, off: u64, notes: u64) needs { std.Unsafe, orng.native.Native } {
+    // A host without a list for them: the next block that has one ends what is on.
+    if d.out_events == 0 { orng.native.sent_anew(u + SENT); return }
+    let lane = u + LANES + 12*off
+    let walk = if !good { orng.native.sent_refused(u + SENT) } else { orng.native.sent_walk(u + SENT, get<u64>(u + PARTS), n, was_off, get<u64>(u + POINTS) + 8*get<u32>(lane).to_u64(), get<u32>(lane + 4).to_u64(),
+        get<u64>(u + NOTES), if get<u8>(c + KIND) == NOTES_ONLY { notes } else { 0 }) }
+    let add = orng.native.method(d.out_events, EVENTS_ADD)
+    let e = u + EVENT
+    while walk.next() is .Some(s) {
+        let _ = orng.native.Native.fill(e, 0, EVENT_BYTES)
+        put<i32>(e + EVENT_OFFSET, s.frame.to_i32())
+        put<u16>(e + EVENT_TYPE, if s.on { 0 } else { 1 })
+        put<i16>(e + NOTE_CHANNEL, s.channel.to_i16())
+        put<i16>(e + NOTE_PITCH, s.key.to_i16())
+        if s.on { put<f32>(e + ON_VELOCITY, s.velocity.to_f32()) }
+        put<i32>(e + if s.on { ON_ID } else { OFF_ID }, -1)
+        if orng.native.Native.item_to(add, d.out_events, e) != OK { walk.refused(s) }
+    }
 }
 
 /// The song's tempo and place into the plug-in's list.

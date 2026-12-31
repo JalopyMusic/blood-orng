@@ -28,7 +28,7 @@ const C_REFS: u64 = 24         // the entry while it is in, and each plug-in
 const C_ENTRIES: u64 = 28      // how often init was called and deinit not yet
 const C_COUNT: u64 = 32        // controls
 const C_BYPASS: u64 = 36       // the place of the bypass control
-const C_KIND: u64 = 40         // 0 effect, 1 instrument
+const C_KIND: u64 = 40         // 0 effect, 1 instrument, 3 only notes
 const C_HAS: u64 = 44          // 1: memory of its own, 2: it names its tail, 4: data of its own in the song,
                                // 8: it wants to know when a plug-in begins and ends, 16: and its sound which one it belongs to,
                                // 32: orng_block makes its sound
@@ -81,7 +81,9 @@ const DELAY: u64 = 8864        // how many samples late the sound is, for any th
 const DRY: u64 = 8872          // the untouched sound, just as late: pkg/native/late.blood. 0 for one that is in time
 const PARTS: u64 = 8880        // the list for orng_block
 const PARTS_N: u64 = 8888      // and how many numbers it has
-const UNIT_BYTES: u64 = 8896
+const SENT: u64 = 8896         // which notes it has sent and not ended: pkg/native/sent.blood
+const NOTE_OUT: u64 = SENT + orng.native.SENT_BYTES // one event for the host, 40 bytes
+const UNIT_BYTES: u64 = NOTE_OUT + 40
 
 // Who owns the controls. While a plug-in is not active the main thread does:
 // it reads and writes STATE. While it is active the audio thread does. The main
@@ -104,7 +106,10 @@ fn bypass(c: u64) -> u64 needs { std.Unsafe } { g32(c + C_BYPASS).to_u64() }
 fn instrument(c: u64) -> bool needs { std.Unsafe } { g32(c + C_KIND) == 1 }
 fn listens(c: u64) -> bool needs { std.Unsafe } { g32(c + C_WANTS) & orng.native.WANTS_SIDE != 0 }
 /// How many inputs for sound: its own, and the second one, which is always the last.
-fn inputs(c: u64) -> u32 needs { std.Unsafe } { one(!instrument(c)) + one(listens(c)) }
+fn inputs(c: u64) -> u32 needs { std.Unsafe } { one(!instrument(c) && !notes_only(c)) + one(listens(c)) }
+fn notes_only(c: u64) -> bool needs { std.Unsafe } { g32(c + C_KIND) == 3 }
+fn sends_notes(c: u64) -> bool needs { std.Unsafe } { g32(c + C_WANTS) & orng.native.WANTS_NOTES != 0 }
+fn hears_notes(c: u64) -> bool needs { std.Unsafe } { instrument(c) || sends_notes(c) }
 fn control(c: u64, j: u64) -> u64 { c + C_CONTROLS + CONTROL_BYTES*j }
 fn switched(c: u64, j: u64) -> bool needs { std.Unsafe } { orng.native.get<i32>(control(c, j) + 772) != 0 }
 fn first_value(c: u64, j: u64) -> f64 needs { std.Unsafe } { gf(control(c, j) + 776) }

@@ -80,7 +80,12 @@ sentence() { # fault number, check
         46/*) echo "or no possible level, gets in" ;;
         47/*) echo "no song, and number 0 says" ;;
         48/*) echo "the beat is wrong at" ;;
+        49/*) echo "the first block after a stop has" ;;
+        50/*) echo "20 ends in, 0 out" ;;
+        51/*) echo "is not where it was played" ;;
         52/latency) echo "after a stop alone .* samples of old sound" ;;
+        52/*) echo "a stop alone leaves" ;;
+        53/*) echo "a broken list" ;;
         54/*) echo "after a refused block, in block .*, it does not sound like a fresh one" ;;
         *) echo "no sentence for fault $1" ;;
     esac
@@ -205,8 +210,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller "$tests/drone" tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller "$out/kit/"
-sed 's/members: \[/members: ["teller", "drone", "tape", "latecomer", "listener", "songteller", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller "$tests/drone" tests/doc/tape tests/late/latecomer tests/side/listener tests/song/songteller tests/notes/sender "$out/kit/"
+sed 's/members: \[/members: ["teller", "drone", "tape", "latecomer", "listener", "songteller", "sender", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_CLAP_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -296,6 +301,22 @@ for line in "47:the song that was told last stays when none is told" "48:one bea
     fault=${line%%:*}
     song "$fault" "$out/song-fault$fault"
     planted "$fault" song "${line#*:}" "$out/song-fault$fault.log" "$out/host" "$(clap_of "$out/song-fault$fault" songteller)" "$vst3" org.example.songteller song
+done
+
+say "== notes going out: the plug-in of tests/notes"
+sender() { # fault number, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" sh pkg/clap/edge/plugin.sh sender org.example.sender "$2") >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+sender 0 "$out/sender-clap"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh sender org.example.sender "$out/sender-vst3") >"$out/sender-vst3.log" 2>&1 || { cat "$out/sender-vst3.log"; exit 1; }
+vst3=$(vst3_of "$out/sender-vst3" sender)
+"$out/host" "$(clap_of "$out/sender-clap" sender)" "$vst3" org.example.sender notes-out >"$out/sender-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/sender-plain.log"
+for line in "49:what was on at a stop never ends" "50:the ends are lost" "51:every note at the start of its block" "52:a stop without a reset leaves notes on" \
+    "53:a list that breaks a rule is taken"; do
+    fault=${line%%:*}
+    sender "$fault" "$out/sender-fault$fault"
+    planted "$fault" notes-out "${line#*:}" "$out/sender-fault$fault.log" "$out/host" "$(clap_of "$out/sender-fault$fault" sender)" "$vst3" org.example.sender notes-out
 done
 
 say "== data of its own: the tape recorder of tests/doc, in the song of a CLAP plug-in and of a VST3"

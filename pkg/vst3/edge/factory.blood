@@ -98,7 +98,7 @@ pub fn factory(has: orng.native.Features) -> u64
 priv fn describe(c: u64) -> bool needs { std.Unsafe, orng.native.Plugin } {
     let inst = plays(c)
     let known = if inst { orng.native.Plugin.inst_describe(c + DESCRIPTION, 161) } else { orng.native.Plugin.describe(c + DESCRIPTION, 161) }
-    if known == 0 || get<u8>(c + KIND) == 2 || (inst && get<u8>(c + KIND) != INSTRUMENT) { return false }
+    if known == 0 || get<u8>(c + KIND) == 2 || (get<u8>(c + KIND) == NOTES_ONLY && !sends_notes(c)) || (inst && get<u8>(c + KIND) != INSTRUMENT) { return false }
     // Keep each class ID in the host's byte order from here on. The
     // plug-in's portable preset format still uses the original bytes.
     if std.os.target() is .Windows {
@@ -233,7 +233,7 @@ pub fn factory_class_2(this: u64, i: i32, to: u64) -> i32 {
         let _ = orng.native.Native.fill(to, 0, 440)
         class_info(this, i, to)
         if i == 0 {
-            let tags: [u8] = if get<u8>(this + KIND) == INSTRUMENT { b"Instrument|Synth" } else { b"Fx|Tools" }
+            let tags: [u8] = if get<u8>(this + KIND) == INSTRUMENT { b"Instrument|Synth" } else if get<u8>(this + KIND) == NOTES_ONLY { b"Fx" } else { b"Fx|Tools" }
             let _ = orng.native.Native.write_bytes(to + 120, tags, tags.len())
         }
         let _ = orng.native.Native.write_bytes(to + 248, VENDOR, VENDOR.len())

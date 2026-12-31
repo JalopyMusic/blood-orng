@@ -27,7 +27,11 @@ priv const LANE_LIST: u64 = 848
 priv const COURIER_TABLE: u64 = 3408
 priv const COURIERS: u64 = 3456 // one to each half
 priv const COURIER_BYTES: u64 = 40
-priv const DESK_BYTES: u64 = 3536
+// The notes a plug-in sends: an object of its own, then how many lie at the address behind.
+priv const SENT_TABLE: u64 = 3536
+priv const SENT_LIST: u64 = 3584
+priv const MOST_SENT: u64 = 4096
+priv const DESK_BYTES: u64 = 3632
 
 /// Queued automation for one control. The plug-in reads the points at `values`.
 @derive(Copy)
@@ -44,6 +48,7 @@ linear struct Host {
     priv desk: u64
     priv planes: u64
     priv notes: u64
+    priv sent: u64
     priv controller_id: Option<[u8; 16]>
     priv ready: bool
     priv owns_controller: bool
@@ -80,6 +85,7 @@ fn Host.close(move h: Host) needs { Bridge } {
     unload(h.bundle)
     for lane in h.lanes { Bridge.free(lane.values) }
     Bridge.free(h.notes)
+    Bridge.free(h.sent)
     Bridge.free(h.planes)
     Bridge.free(h.desk)
     let Host { .. } = move h
@@ -105,6 +111,8 @@ priv fn furnish(desk: u64) needs { Bridge } {
         [query, fixed, fixed, count, Bridge.at_lane().raw(), Bridge.at_add_lane().raw()], 48)
     let _ = Bridge.write_words(desk + EVENTS_TABLE,
         [query, fixed, fixed, count, Bridge.at_event().raw(), Bridge.at_add_event().raw()], 48)
+    let _ = Bridge.write_words(desk + SENT_TABLE,
+        [query, fixed, fixed, count, Bridge.at_event().raw(), Bridge.at_take_event().raw()], 48)
     let _ = Bridge.write_words(desk + STREAM_TABLE,
         [query, fixed, fixed, Bridge.at_read().raw(), Bridge.at_write().raw(), Bridge.at_seek().raw(), Bridge.at_tell().raw()], 56)
     let courier = Bridge.at_courier().raw()
@@ -114,6 +122,7 @@ priv fn furnish(desk: u64) needs { Bridge } {
     place(desk + CHANGE_LIST, desk + CHANGES_TABLE, CHANGES)
     put(desk + CHANGE_LIST + 32, desk + LANE_LIST)
     place(desk + NOTE_LIST, desk + EVENTS_TABLE, EVENTS)
+    place(desk + SENT_LIST, desk + SENT_TABLE, EVENTS)
     place(desk + TAPE, desk + STREAM_TABLE, STREAM)
     for i in 0..LANES { place(desk + LANE_LIST + LANE_BYTES*i, desk + QUEUE_TABLE, QUEUE) }
 }
@@ -137,7 +146,7 @@ priv fn open(path: str) -> Host needs { Bridge } fails { Error } {
     let none = Lane { id: 0, n: 0, room: 0, last: Point { offset: 0, value: 0.0 }, values: 0 }
     let h = Host {
         bundle: 0, leave: 0, factory: 0, unit: 0, audio: 0, edit: 0, units: 0
-        desk: Bridge.calloc(1, DESK_BYTES), planes: 0, notes: 0, controller_id: .None
+        desk: Bridge.calloc(1, DESK_BYTES), planes: 0, notes: 0, sent: 0, controller_id: .None
         ready: false, owns_controller: false, listening: false, introduced: false, between: false, active: false, started: false
         synth: false, wide: false, cued: false
         inputs: 0, channels: 0, key: 0, key_width: 0, maximum: 0, queued: 0, lanes: [none; 64]
@@ -290,6 +299,11 @@ priv fn prepare(mut h: Host, rate: u32, frames: u32, synth: bool, wide: bool, la
     h.synth = synth
     h.wide = wide
     if synth && (h.buses(1, 0) != 1 || !h.activate(1, 0, 0, true)) { return false }
+    if synth && h.buses(1, 1) == 1 {
+        h.sent = Bridge.calloc(MOST_SENT, 24)
+        if h.sent == 0 || !h.activate(1, 1, 0, true) { return false }
+        put(h.desk + SENT_LIST + 40, h.sent)
+    }
     for direction in (if synth { 1i32 } else { 0i32 })..2i32 {
         if !h.bus(0, direction, 0, mut info, mut speakers) || std.bytes.load_u64_le(speakers, 0) != wanted ||
            std.bytes.load_i32_le(info, 268) != 0 || std.bytes.load_i32_le(info, 8) != main.to_i32() ||

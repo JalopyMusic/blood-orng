@@ -62,6 +62,7 @@ fn rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) }
         if g64(u + DRY) != 0 && FAULT != 43 { orng.native.late_rest(g64(u + DRY)) } // planted 43: old sound waits on
     }
+    if FAULT != 49 { orng.native.sent_anew(u + SENT) } // planted 49: what was on at a stop never ends
     pf(fade, step(gf(u + STATE + 8*bypass(c))))
 }
 /// A plug-in begins: tell it, once, and by which name the host goes. It gives
@@ -205,7 +206,7 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         if same_text(id, b"clap.audio-ports") { return c + C_PORTS }
         if g32(c + C_HAS) & 2 != 0 && same_text(id, b"clap.tail") { return c + C_TAIL }
         if same_text(id, b"clap.latency") { return c + C_LATENCY }
-        if instrument(c) && same_text(id, b"clap.note-ports") { return c + C_NOTE_PORTS }
+        if hears_notes(c) && same_text(id, b"clap.note-ports") { return c + C_NOTE_PORTS }
         0
     }
 }
@@ -226,16 +227,16 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         p32(to + 264, 2)
         p64(to + 272, c"stereo".as_ptr())
         // The id of the port on the other side that may share its memory with this one, or none.
-        p32(to + 280, if side || instrument(card(u)) { 4294967295 } else if input { 1 } else { 0 })
+        p32(to + 280, if side || inputs(card(u)) == one(listens(card(u))) { 4294967295 } else if input { 1 } else { 0 })
         true
     }
 }
 @c_fn("orng_clap_note_ports") pub fn note_ports(u: u64, input: bool) -> u32 {
-    provide { std.Unsafe } { if u != 0 && input && instrument(card(u)) { 1 } else { 0 } }
+    provide { std.Unsafe } { if u != 0 && (if input { hears_notes(card(u)) } else { sends_notes(card(u)) }) { 1 } else { 0 } }
 }
 @c_fn("orng_clap_note_port") pub fn note_port(u: u64, index: u32, input: bool, to: u64) -> bool {
     provide { std.Unsafe, orng.native.Native } {
-        if u == 0 || to == 0 || index != 0 || !input || !instrument(card(u)) { return false }
+        if u == 0 || to == 0 || index != 0 || !(if input { hears_notes(card(u)) } else { sends_notes(card(u)) }) { return false }
         let _ = orng.native.Native.fill(to, 0, 268)
         p32(to + 4, 3)  // notes as CLAP events or as MIDI
         p32(to + 8, 1)  // CLAP events rather

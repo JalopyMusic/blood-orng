@@ -117,7 +117,8 @@ const PARTS_N: u64 = DESK + 64    // and how many numbers it has
 const SIDE_LAYOUT: u64 = DESK + 72 // the second input: one channel or two
 const SIDE_ON: u64 = DESK + 80    // the host has turned it on
 const WAS_REFUSED: u64 = DESK + 84    // the last block was refused: forget the sound before the next one
-const UNIT_BYTES: u64 = DESK + 88
+const SENT: u64 = DESK + 88       // which notes it has sent and not ended, see pkg/native/sent.blood
+const UNIT_BYTES: u64 = SENT + orng.native.SENT_BYTES
 /// So often after a handler or a connection: two seconds of the clock.
 const DESK_ASK_TIMES: u32 = 8
 
@@ -141,6 +142,7 @@ const MIN_POINTS: i32 = 4096
 const MOST_SAVED: u32 = 4096    // controls in a song
 const MOST_PACKET: u64 = 28 + 12*4096
 const INSTRUMENT: u8 = 1
+const NOTES_ONLY: u8 = 3 // notes in, notes out, and a sound output that stays silent
 
 fn get<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { orng.native.get<T>(at) }
 fn put<T: std.Copy>(at: u64, value: T) needs { std.Unsafe } { orng.native.put<T>(at, value) }
@@ -347,6 +349,7 @@ fn rest(u: u64) needs { std.Unsafe, orng.native.Native } {
     let fade = u + STATE + 8*count(card(u))
     let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
     if get<u64>(u + DRY) != 0 { orng.native.late_rest(get<u64>(u + DRY)) }
+    orng.native.sent_anew(u + SENT)
     put<f64>(fade, step(get<f64>(u + STATE + 8*bypass(u))))
 }
 

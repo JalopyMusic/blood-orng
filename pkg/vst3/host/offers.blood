@@ -124,6 +124,23 @@ pub fn offer_event(this: u64, index: i32, to: u64) -> i32 needs { Bridge } {
 }
 @c_fn("ov3_add_event")
 pub fn offer_add_event(this: u64, event: u64) -> i32 { NO }
+/// The plug-in sends a note. The list says 0 to whoever asks it how many there are
+/// (word 3): the number is in word 4 and the room for them at word 5.
+@c_fn("ov3_take_event")
+pub fn offer_take_event(this: u64, event: u64) -> i32 needs { Bridge } {
+    if event == 0 { return invalid() }
+    let s = [0u64; 2]
+    let _ = Bridge.read_words(mut s, this + 32, 16)
+    let e = [0u64; 5]
+    let _ = Bridge.read_words(mut e, event, 40)
+    let kind = e[2] >> 16 & 0xffff
+    if s[0] >= MOST_SENT || s[1] == 0 || kind > 1 { return NO }
+    // An end has its loudness where a beginning has its tuning, and no ID is kept.
+    let velocity = if kind == 0 { e[4] & 0xffffffff } else { e[3] >> 32 }
+    let _ = Bridge.write_words(s[1] + 24*s[0], [(e[0] >> 32) | (0xffffffff << 32), e[3] & 0xffffffff, velocity | (kind << 32)], 24)
+    put(this + 32, s[0] + 1)
+    OK
+}
 
 /// A stream over one block of memory. `from` is what it reads, `to` where it
 /// writes, the other one is zero.

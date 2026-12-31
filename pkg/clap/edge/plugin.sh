@@ -28,12 +28,12 @@ version=$(sed -n 's/^ *version: *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' "${own:-/d
 if test -z "$version"; then echo "Write the version of $pkg as three numbers, such as 1.0.0, in its package.blood." >&2; exit 2; fi
 case "$plugin_id" in *[!a-zA-Z0-9._-]*|'') echo "PLUGIN_ID is letters, digits, dots and dashes, like com.you.gain." >&2; exit 2 ;; esac
 case "$vendor" in '') echo "The vendor name may not be empty. It is ORNG_CLAP_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
-# For tests/clap/run.sh: ORNG_FAULT=1..34 and 40..48, 52 and 54 plants a fault (20 only pauses where 19 breaks), ORNG_CLAP_SANITIZE=asan|tsan
+# For tests/clap/run.sh: ORNG_FAULT=1..34 and 40..54 plants a fault (20 only pauses where 19 breaks), ORNG_CLAP_SANITIZE=asan|tsan
 # builds the Blood code with that sanitizer, as an archive for the test host.
 sanitize=${ORNG_CLAP_SANITIZE:-}
 case "$sanitize" in ''|asan|tsan) ;; *) echo "ORNG_CLAP_SANITIZE is asan or tsan." >&2; exit 2 ;; esac
 fault=${ORNG_FAULT:-0}
-case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-8] | 52 | 54) ;; *) echo "ORNG_FAULT is a number from 1 to 34, or 40..48, 52 and 54." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-9] | 5[0-4]) ;; *) echo "ORNG_FAULT is a number from 0 to 54." >&2; exit 2 ;; esac
 case "$mac/$mode/$sanitize" in
     */native/*|true/universal/) ;;
     *) echo "Use native, or universal on an Apple silicon Mac and without ORNG_CLAP_SANITIZE." >&2; exit 2 ;;

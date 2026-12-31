@@ -1,0 +1,85 @@
+namespace arpeggiator
+
+// Hold a chord and it comes out one key after the other, in time with the song. It
+// makes no sound: put an instrument behind it. While the song stands, or its beat is
+// not told, it runs on a clock of its own that begins with the first key.
+const PROCESSOR: [u8; 16] = b"\x72\x1d\xb6\x58\xe3\x09\x4f\xca\x94\x2b\x7e\x05\xd1\x6c\xa8\x43"
+const CONTROLLER: [u8; 16] = b"\x0a\x85\x3e\xf1\x67\xdc\x42\x90\xbd\x54\xc8\x19\x36\xef\x7b\x20"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.knob(100, "Speed", 1.0, 8.0, 4.0, "per beat", 0),
+    orng.vst3.knob(101, "Length", 10.0, 100.0, 50.0, "%", 0),
+    orng.vst3.toggle(110, "Bypass", true)
+]
+
+// `step` begins at -1, so that the first step counts as a new one. `on` and `last` are keys, -1 for none,
+// and `on_channel` is where `on` began: the next key may come on another one.
+struct Sound { held: [bool; 128], count: u64, channel: u8, velocity: f64, beat: f64, step: f64, on: i32, on_channel: u8, last: i32 }
+fn silent() -> Sound { Sound { held: [false; 128], count: 0, channel: 0, velocity: 0.0, beat: 0.0, step: -1.0, on: -1, on_channel: 0, last: -1 } }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.NOTES | orng.vst3.SONG }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    let follows = b.song.plays && b.song.has_beat
+    while b.next_note() is .Some(note) {
+        let k = note.key.to_u64()
+        if note.on {
+            if s.count == 0 {
+                s.last = -1
+                if !follows { s.beat = 0.0; s.step = -1.0 }
+            }
+            if !s.held[k] { s.count += 1 }
+            s.channel = note.channel
+            s.velocity = note.velocity
+        } else if s.held[k] { s.count -= 1 }
+        s.held[k] = note.on
+    }
+    if follows { s.beat = b.song.beat }
+    // A beat adds up from many small numbers: a hair before the step is the step.
+    let place = s.beat*orng.vst3.real(CONTROLS[0], p[0]).round() + 1.0e-9
+    let step = place.floor()
+    if step != s.step || place - step >= orng.vst3.real(CONTROLS[1], p[1])/100.0 { s.end(mut b) }
+    if step != s.step {
+        s.step = step
+        s.begin(mut b)
+    }
+    if !follows { s.beat += if b.song.has_tempo { b.song.tempo } else { 120.0 }/(60.0*f.rate) }
+    orng.vst3.Stereo { left: 0.0, right: 0.0 }
+}
+fn Sound.end(mut s: Sound, mut b: orng.vst3.Block) {
+    if s.on >= 0 { b.off(s.on_channel, s.on.to_u8()) }
+    s.on = -1
+}
+// The next key up that is held, and from the top back to the lowest.
+fn Sound.begin(mut s: Sound, mut b: orng.vst3.Block) {
+    if s.count == 0 { return }
+    let k = (s.last + 1)%128
+    while !s.held[k.to_u64()] { k = (k + 1)%128 }
+    s.last = k
+    s.on_channel = s.channel
+    if b.on(s.channel, k.to_u8(), s.velocity) { s.on = k }
+}
+
+@export("orng_open")
+pub fn open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(silent()) }
+@export("orng_clear")
+pub fn clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s = silent() }) }
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_block")
+pub fn block(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+             ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Notes, b"Arpeggiator", b"Speed", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

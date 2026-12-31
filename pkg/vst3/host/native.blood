@@ -77,6 +77,7 @@ pub extern service Bridge {
     @c_symbol("ov3_add_lane") priv fn at_add_lane() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
     @c_symbol("ov3_event") priv fn at_event() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
     @c_symbol("ov3_add_event") priv fn at_add_event() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("ov3_take_event") priv fn at_take_event() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("ov3_read") priv fn at_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("ov3_write") priv fn at_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("ov3_seek") priv fn at_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>

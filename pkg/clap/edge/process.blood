@@ -34,6 +34,27 @@ pub fn give(io: [f64], mut to: [f32], k: u64) {
 @export("orng_clap_tame")
 pub fn tame(mut io: [f64]) { for i in 0..io.len() { if !(io[i] >= -1000.0 && io[i] <= 1000.0) { io[i] = 0.0 } } }
 
+/// The notes it has written into its list go to the host: pkg/native/sent.blood. The host's
+/// list has its function at 8, which says whether it took the event.
+fn send_notes(u: u64, list: u64, n: u64, good: bool, was_off: bool, changes: u64, changes_n: u64) needs { std.Unsafe, orng.native.Native } {
+    if list == 0 || g64(list + 8) == 0 { orng.native.sent_anew(u + SENT); return }
+    let walk = if !good { orng.native.sent_refused(u + SENT) } else { orng.native.sent_walk(u + SENT, g64(u + PARTS), n, was_off, changes, changes_n, g64(u + NOTES), if notes_only(card(u)) { g64(u + NOTE_WORDS) } else { 0 }) }
+    let e = u + NOTE_OUT
+    while walk.next() is .Some(s) {
+        if FAULT == 50 && !s.on { continue } // planted 50: ends are lost
+        p32(e, 40)
+        p32(e + 4, if FAULT == 51 { 0 } else { s.frame.to_u32() }) // planted 51: every note at the start of its block
+        orng.native.put<u16>(e + 8, 0u16)
+        orng.native.put<u16>(e + 10, if s.on { 0u16 } else { 1u16 })
+        p32(e + 12, 0)
+        orng.native.put<i32>(e + 16, -1)
+        orng.native.put<i16>(e + 20, 0i16)
+        orng.native.put<i16>(e + 22, s.channel.to_i16())
+        orng.native.put<i16>(e + 24, s.key.to_i16())
+        pf(e + 32, s.velocity)
+        if orng.native.Native.item_to(g64(list + 8), list, e) & 255 == 0 { walk.refused(s) }
+    }
+}
 /// The song's tempo and place into the plug-in's list. Places in CLAP's transport event, from
 /// events.h: flags 16, the beat 24, the seconds 32, tempo 40, the bar's beat 88, meter 100 and
 /// 102. Beats and seconds are whole numbers there, 2 to the 31st for one.
@@ -104,7 +125,7 @@ fn gather(u: u64, list: u64, frames: u32) needs { std.Unsafe, orng.native.Native
     p64(u + NOTE_WORDS, 0)
     p32(u + LATE_MASK, 0)
     let c = card(u)
-    let notes = instrument(c)
+    let notes = hears_notes(c)
     let keys = notes && frames != 0 // a block without sound begins no note; a release waits for the next
     if keys { owed_notes(u) }
     if list == 0 || g64(list + 8) == 0 || g64(list + 16) == 0 { return }
@@ -197,7 +218,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
     let to = g64(out)
     if g64(to) == 0 || g64(to + 8) == 0 { return 0 }
     let from = 0u64
-    if !instrument(c) && g32(p + 40) != 0 && g64(p + 24) != 0 {
+    if !instrument(c) && !notes_only(c) && g32(p + 40) != 0 && g64(p + 24) != 0 {
         let input = g64(p + 24)
         if g32(input + 16) != 2 || g64(input) == 0 { return 0 }
         from = g64(input)
@@ -216,7 +237,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
     } else {
         for k in 0..2u64 { Loop.take(work, 2*n, g64(from + 8*k), n, k) }
     }
-    if g64(u + PARTS) != 0 { hear_side(u, p, n); hear_song(u, p) }
+    if g64(u + PARTS) != 0 { hear_side(u, p, n); hear_song(u, p); if sends_notes(c) { orng.native.parts_notes(g64(u + PARTS)) } }
     let ranges = u + RANGES
     for j in 0..controls { p32(ranges + 4*(3*j + 2), if j == bypass(c) { 2 } else { one(switched(c, j)) }) }
     let points = g64(u + POINTS)
@@ -241,6 +262,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
     let memory = g64(u + MEMORY)
     let dry = g64(u + DRY)
     let off = bypass(c)
+    let was_off = gf(u + STATE + 8*off) >= 0.5
     if dry != 0 && !orng.native.late_before(dry, work, n, state, u + STATE + 8*off, ranges + 12*off, points) { return 0 }
     let ok = if g32(c + C_HAS) & 32 != 0 {
         orng.native.Plugin.block(memory, state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
@@ -252,7 +274,10 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
         orng.native.Plugin.process(state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
             ranges, 3*controls, points, used, g64(u + NOTES), g64(u + NOTE_WORDS))
     }
+    // Notes that break a rule are not sent, and the block is refused with them. Planted 53: they are.
+    if FAULT != 53 && sends_notes(c) && ok != 0 && !orng.native.sent_good(g64(u + PARTS), n) { ok = 0 }
     if dry != 0 { orng.native.late_after(dry, work, n, state, u + STATE + 8*off, ranges + 12*off, points, ok != 0) }
+    if sends_notes(c) { send_notes(u, g64(p + 56), n, ok != 0, was_off, points + 8*g32(ranges + 12*off).to_u64(), g32(ranges + 12*off + 4).to_u64()) }
     if ok == 0 { return 0 }
     if FAULT != 7 { // planted: what found no room is forgotten
         for j in 0..controls {
@@ -277,7 +302,7 @@ fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.nativ
         if u == 0 || p == 0 { return 0 }
         let ok = run(u, p)
         // The end of a note may have been in it, and the plug-in would hold that key for ever.
-        if ok == 0 && instrument(card(u)) { p32(u + WAS_REFUSED, 1) }
+        if ok == 0 && hears_notes(card(u)) { p32(u + WAS_REFUSED, 1) }
         ok
     }
 }

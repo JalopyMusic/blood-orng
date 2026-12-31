@@ -253,6 +253,7 @@ To hear them play something of yours, add a MIDI file: `sh examples/listen.sh YO
 - [Glint](examples/glint) is a small synthesizer with one Brightness knob. On Mac and Windows it draws its own window. [Duet](examples/duet) has two knobs in one.
 - [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
 - [Ducker](examples/ducker) listens to another track through a second input and makes room for it.
+- [Arpeggiator](examples/arpeggiator) turns a held chord into single notes, in time with the song, and sends them to the instrument behind it.
 - [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
 
 The first process turns the knobs, saves them and plays in blocks of 480 samples. The second has only the saved files and plays in blocks of 64. The script fails unless both WAVs hold the same bytes.
@@ -302,6 +303,16 @@ The music program shows the input as Sidechain. While nothing is connected `on` 
 An echo or a tremolo in time needs the tempo. Return `orng.vst3.SONG` from `orng_wants`, or `orng.vst3.SIDE | orng.vst3.SONG` for both, and your `Block` has `b.song`: `tempo`, `beat`, `bar`, `upper` and `lower`, and whether it `plays`. While the song plays and the host tells both tempo and beat, `beat` moves on with every sample. `python3 show.py song` prints a tremolo that does it.
 
 Not every music program tells everything. What it leaves out is 0, and `has_tempo`, `has_beat`, `has_bar` or `has_meter` is false. The kit never makes up 120: you choose what your sound does then. A program may also tell the tempo and not the beat. Then count one yourself from `b.song.tempo` and `f.rate`.
+
+### Send notes
+
+An arpeggiator or a chord maker sends notes on to the next plug-in. Return `orng.vst3.NOTES` from `orng_wants`, with the others if you need them, and your `Block` has three calls: `b.next_note()` gives the notes that come in at this sample, `b.on(channel, key, velocity)` begins one and `b.off(channel, key)` ends it. `python3 show.py notes` prints an example, and [Arpeggiator](examples/arpeggiator) is a whole one. In `describe` write `.Notes` in place of `.Effect` for a plug-in that has no sound of its own.
+
+The kit keeps account of what is on. A key that begins twice ends first, an end without a beginning is not sent, and when Bypass goes on everything ends at that sample. A `.Notes` plug-in that is switched off lets the incoming notes through.
+
+A note that sounds when the music program stops the plug-in ends in the first block after it. No format can send one in between: until then the program's own "all notes off" has to do it.
+
+When a block is refused, because it breaks a rule or because your function returned 0, everything that is on ends and `orng_clear` is called, once before the next block: the end of a held key may have been lost with it. A music program that takes no more notes is asked once for each: it may miss a new note, and an end comes first in the next block.
 
 ### Save data of your own in the song
 

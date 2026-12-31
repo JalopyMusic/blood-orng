@@ -1,0 +1,80 @@
+namespace hear
+
+// A plug-in that only sends notes makes no sound to hear. So three keys are held for
+// two seconds, and what comes out until a second after is written down, one line for each note.
+
+const CHORD: [i16; 3] = [57i16, 60, 64]
+const HELD: u64 = 96000 // samples: two seconds
+
+priv struct Answer { lines: str, begun: u64, first: u64, still_on: u64 }
+
+fn answered(path: str, cid: [u8; 16], block: u64, edits: [(u32, f64)]) -> Answer
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let fx = orng.vst3host.instrument(path, cid, RATE, block.to_u32())?
+    defer orng.vst3host.Instance.close(move fx)
+    for e in edits { fx.edit(e.0, e.1)? }
+    let out = Vec.filled(2*block, 0.0f32)
+    let all = Answer { lines: "", begun: 0, first: 0, still_on: 0 }
+    let on = [[false; 128]; 16]
+    // A second before: a knob that was turned has arrived.
+    for b in 0..2*HELD/block {
+        let at = b*block
+        let notes: Vec<orng.vst3host.Note> = []
+        if at == HELD/2 || at == HELD/2 + HELD {
+            for key in CHORD {
+                notes.push(orng.vst3host.Note { offset: 0, id: -1, channel: 0, pitch: key, tuning: 0.0, velocity: 0.8, release: if at == HELD/2 { 0 } else { 1 } })
+            }
+        }
+        fx.play(notes, mut out)?
+        for n in fx.sent() {
+            let place = at + n.offset.to_u64()
+            let since = if place > HELD/2 { place - HELD/2 } else { 0 }
+            let key = n.pitch.to_u64()
+            let channel = n.channel.to_u64()
+            if channel > 15 || key > 127 { continue }
+            on[channel][key] = n.release == 0
+            if n.release == 0 {
+                if all.begun == 0 { all.first = since }
+                all.begun += 1
+                let loud = (100.0*n.velocity.to_f64()).round().to_u32()
+                all.lines = "${all.lines}sample $since: key $key begins, $loud % loud, channel ${channel + 1}\n"
+            } else { all.lines = "${all.lines}sample $since: key $key ends, channel ${channel + 1}\n" }
+        }
+    }
+    for c in on { for k in c { if k { all.still_on += 1 } } }
+    all
+}
+
+/// False when nothing comes out at all.
+fn notes(path: str, cid: [u8; 16], folder: str) -> bool needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge }
+    fails { std.sys.IoError, orng.vst3host.Error } {
+    let own = answered(path, cid, 480, [])?
+    std.sys.Fs.write("$folder/notes.txt", std.bytes.of_str(own.lines))?
+    if own.begun == 0 {
+        say("LOOK: three keys are held for two seconds, 57, 60 and 64, and no note comes out.")?
+        return false
+    }
+    let after = tenth(own.first.to_f64()*1000.0/RATE.to_f64())
+    say("It sends notes and makes no sound. Three keys are held for two seconds, 57, 60 and 64: ${own.begun} notes come out, the first after $after ms.")?
+    if own.still_on != 0 { say("LOOK: a second after the keys are let go ${own.still_on} of its notes are still on. For every b.on there has to come a b.off.")? }
+    if answered(path, cid, 64, [])?.lines != own.lines { say("LOOK: the notes change with the block length of the host (480 against 64 samples). They have to be the same.")? }
+    let fx = orng.vst3host.instrument(path, cid, RATE, 480)?
+    defer orng.vst3host.Instance.close(move fx)
+    let still = ""
+    say("Knobs, as a person reads them:")?
+    for p in fx.parameters()? {
+        if p.read_only || p.bypass || p.steps != 0 { continue }
+        let low = fx.display(p.id, 0.0)?
+        let high = fx.display(p.id, 1.0)?
+        let now = fx.display(p.id, p.initial)?
+        let name = p.title()
+        let unit = p.unit()
+        let least = answered(path, cid, 480, [(p.id, 0.0)])?
+        let most = answered(path, cid, 480, [(p.id, 1.0)])?
+        say("  $name: $now $unit (from $low to $high $unit)")?
+        say("    all the way down: ${least.begun} notes, all the way up: ${most.begun} notes")?
+        if least.lines == most.lines { still = if still == "" { name.clone() } else { "$still, $name" } }
+    }
+    if still != "" { say("LOOK: turned alone, from one end to the other, no note changes with: $still. A person will take that for broken.")? }
+    true
+}
