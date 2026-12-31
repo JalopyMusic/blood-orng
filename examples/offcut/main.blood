@@ -1,0 +1,199 @@
+namespace offcut
+
+// An instrument that cuts a drum loop into four pieces and plays them in an order of yours. The loops are worked out from
+// the time alone, so there is no file to load. window.blood shows the wave, the cuts and the order.
+
+// Permanent class identities. Give each new product its own pair.
+const PROCESSOR: [u8; 16] = b"\x71\xd9\x0e\x4a\x35\xc8\x4b\x16\xa2\x5f\x88\xe3\x1c\x60\xb7\x9d"
+const CONTROLLER: [u8; 16] = b"\x2e\x86\xf1\x53\xca\x07\x4d\xb8\x91\x3a\x6c\xd4\x0f\xe5\x72\xab"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+// The places in this list. IDs stay for ever, and Bypass stays last.
+const LOOP: u64 = 0
+const START: u64 = 1
+const END: u64 = 2
+const CUTS: u64 = 3 // three
+const PITCH: u64 = 6
+const LEVEL: u64 = 7
+const ORDER: u64 = 8 // eight steps, each with the number of a piece, 0 to 3
+const COUNT: u64 = 17
+const STEPS: u64 = 8
+
+const CONTROLS: [orng.vst3.Control; 17] = [
+    orng.vst3.knob(100, "Loop", 1.0, 4.0, 1.0, "", 0),
+    orng.vst3.control(101, "Start", 0.0),
+    orng.vst3.control(102, "End", 1.0),
+    orng.vst3.control(103, "Cut 1", 0.25),
+    orng.vst3.control(104, "Cut 2", 0.5),
+    orng.vst3.control(105, "Cut 3", 0.75),
+    orng.vst3.knob(106, "Pitch", -12.0, 12.0, 0.0, "st", 0),
+    orng.vst3.knob(107, "Level", -30.0, 6.0, -6.0, "dB", 1),
+    step(110, "Step 1", 1.0), step(111, "Step 2", 2.0), step(112, "Step 3", 1.0), step(113, "Step 4", 4.0),
+    step(114, "Step 5", 3.0), step(115, "Step 6", 3.0), step(116, "Step 7", 1.0), step(117, "Step 8", 2.0),
+    orng.vst3.toggle(120, "Bypass", true)
+]
+fn step(id: u32, name: str, piece: f64) -> orng.vst3.Control { orng.vst3.knob(id, name, 1.0, 4.0, piece, "", 0) }
+
+const LONG: f64 = 2.0 // seconds of a loop: eight eighths
+// What is hit on each eighth: 1 a kick, 2 a snare, 3 a hat, 0 nothing.
+const HITS: [[u8; 8]; 4] = [[1, 3, 2, 3, 1, 1, 2, 3], [1, 0, 3, 1, 2, 0, 3, 3], [1, 3, 3, 1, 3, 3, 2, 3], [1, 0, 2, 0, 0, 1, 2, 2]]
+
+/// How far a hit has rung out after `age` seconds. The wave in the window is drawn from this.
+fn ring(kind: u8, age: f64) -> f64 {
+    if kind == 0 || age < 0.0 { return 0.0 }
+    let strong = if kind == 1 { 0.9 } else if kind == 2 { 0.6 } else { 0.3 }
+    let long = if kind == 1 { 0.11 } else if kind == 2 { 0.06 } else { 0.022 }
+    strong*(age*1000.0).min(1.0)*(-age/long).exp()
+}
+
+// Noise that is the same at the same place of the loop.
+fn hiss(t: f64) -> f64 {
+    let n = (t*48000.0).to_u64()
+    let k = (n*2654435761 + 1013904223) % 4294967296
+    let k = ((k/65536 + k)*1664525 + 97) % 4294967296
+    k.to_f64()/2147483648.0 - 1.0
+}
+
+/// Loop `which`, 0 to 3, at `t` seconds, 0 to 2.
+fn sound(which: u64, t: f64) -> f64 {
+    let out = 0.0
+    // A hit rings for three eighths at most, then it is below hearing.
+    let last = (t*4.0).max(0.0).min(7.0).to_u64()
+    for i in last - std.num.min(last, 2)..last + 1 {
+        let kind = HITS[which][i]
+        let age = t - i.to_f64()*0.25
+        let loud = ring(kind, age)
+        if loud < 0.0001 { continue }
+        out += loud*match kind {
+            1 => (std.f64.TAU*(48.0*age + 5.0*(1.0 - (-age*40.0).exp()))).sin(),
+            2 => 0.45*(std.f64.TAU*190.0*age).sin() + 0.55*hiss(t),
+            _ => hiss(t)
+        }
+    }
+    out
+}
+
+/// The four pieces: from where to where, 0 to 1. A cut that was dragged past its neighbour or out of the stretch does no harm.
+fn pieces(p: [f64]) -> [f64; 5] {
+    let from = p[START].min(p[END])
+    let to = p[START].max(p[END])
+    let at = [from, p[CUTS].max(from).min(to), p[CUTS + 1].max(from).min(to), p[CUTS + 2].max(from).min(to), to]
+    for _i in 0..2u64 { for k in 1..3u64 { if at[k] > at[k + 1] { let was = at[k]; at[k] = at[k + 1]; at[k + 1] = was } } }
+    at
+}
+/// Which piece a step plays, 0 to 3. The host keeps 0 to 1.
+fn piece(v: f64) -> u64 { (v*3.0).round().max(0.0).min(3.0).to_u64() }
+
+// Where the sound keeps things. `play` sees these places, `meters` sees them one later: state[0] is the bypass.
+const KEY: u64 = 0 // the key that sounds and 1, 0 for none
+const HELD: u64 = 1 // 1 while it is down
+const STEP: u64 = 2 // which step of the order plays, and 1. 0 when a key plays one piece
+const NOW: u64 = 3 // which piece
+const AT: u64 = 4 // where in the loop, seconds
+const HARD: u64 = 5
+const GAIN: u64 = 6
+const LOUD: u64 = 7
+const PEAK: u64 = 8
+const VOICE: u64 = 9 // which note: its channel and its ID
+const IDENT: u64 = 10
+const WORDS: u64 = 11
+const FIRST: f64 = 36.0 // four keys that play one piece each
+const UPWARDS: f64 = 48.0 // from here on a key plays the order, 60 as it is
+
+fn play(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    let at = pieces(p)
+    // Six numbers for each note: sample, how hard (below 0 when it is let go), key, channel, ID, tuning.
+    for n in 0..notes.len()/6 {
+        let (hard, key) = (notes[n*6 + 1], notes[n*6 + 2])
+        let (voice, id) = (notes[n*6 + 3], notes[n*6 + 4])
+        if hard < 0.0 {
+            // The same key may have been pressed again since. A host that counts its notes says which one it means, others say -1.
+            let same = if id >= 0.0 && s[IDENT] >= 0.0 { id == s[IDENT] } else { voice == s[VOICE] && s[KEY] == key + 1.0 }
+            if same { s[HELD] = 0.0 }
+            continue
+        }
+        if hard == 0.0 || key < FIRST || (key >= FIRST + 4.0 && key < UPWARDS) { continue }
+        // The order begins with its first step that has any length.
+        let first = if key >= UPWARDS { after(STEPS - 1, at, p) ?? continue } else { 0 }
+        s[KEY] = key + 1.0
+        s[VOICE] = voice
+        s[IDENT] = id
+        s[HELD] = 1.0
+        s[HARD] = hard
+        s[GAIN] = 0.0
+        s[STEP] = if key >= UPWARDS { first.to_f64() + 1.0 } else { 0.0 }
+        s[NOW] = if key >= UPWARDS { piece(p[ORDER + first]).to_f64() } else { key - FIRST }
+        s[AT] = at[s[NOW].to_u64()]*LONG
+    }
+    let out = 0.0
+    if s[KEY] > 0.0 {
+        let now = s[NOW].to_u64()
+        let end = at[now + 1]*LONG
+        // At its end a piece is let go within 2 ms, and so is a key. The same when its beginning was moved past what plays.
+        let open = s[HELD] > 0.0 && s[AT] < end && s[AT] >= at[now]*LONG
+        s[GAIN] = if open { (s[GAIN] + 500.0/f.rate).min(1.0) } else { (s[GAIN] - 500.0/f.rate).max(0.0) }
+        out = sound(which(p), s[AT])*s[GAIN]*s[HARD]*10.0f64.pow(orng.vst3.real(CONTROLS[LEVEL], p[LEVEL])/20.0)
+        let key = if s[STEP] > 0.0 { s[KEY] - 61.0 } else { 0.0 }
+        s[AT] += ((orng.vst3.real(CONTROLS[PITCH], p[PITCH]).round() + key)/12.0).exp2()/f.rate
+        if !open && s[GAIN] == 0.0 { onward(mut s, at, p) }
+    }
+    let out = (out*1.4).tanh()
+    s[LOUD] = out.abs().max(s[LOUD]*(1.0 - 8.0/f.rate))
+    s[PEAK] = out.abs().max(s[PEAK]*(1.0 - 1.5/f.rate))
+    orng.vst3.Stereo { left: out, right: out }
+}
+fn which(p: [f64]) -> u64 { piece(p[LOOP]) }
+
+// The step after this one, 0 to 7: the next that has any length. None when there is nothing to play. The window shows the same.
+fn after(step: u64, at: [f64; 5], p: [f64]) -> Option<u64> {
+    for i in 1..STEPS + 1 {
+        let next = (step + i) % STEPS
+        let k = piece(p[ORDER + next])
+        if (at[k + 1] - at[k])*LONG >= 0.005 { return .Some(next) }
+    }
+    .None
+}
+
+// The piece is over: the next step, or silence.
+fn onward(mut s: [f64], at: [f64; 5], p: [f64]) {
+    if s[STEP] > 0.0 && s[HELD] > 0.0 && after(s[STEP].to_u64() - 1, at, p) is .Some(next) {
+        s[STEP] = next.to_f64() + 1.0
+        s[NOW] = piece(p[ORDER + next]).to_f64()
+        s[AT] = at[s[NOW].to_u64()]*LONG
+    } else { s[KEY] = 0.0 }
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Offcut", b"Loop", PROCESSOR, CONTROLLER) }
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64], ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    if state.len() <= WORDS || values.len() != CONTROLS.len() { return 0 }
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, play)
+}
+
+/// What the window gets as `live`: where it plays, which piece, how far in the order, each with 1 more and 0 for nothing.
+/// Then how loud it is now, and was at its loudest.
+@export("orng_meters")
+pub fn meters(_memory: u64, state: [f64], mut out: [f64]) -> i32 { shown(state, mut out) }
+fn shown(state: [f64], mut out: [f64]) -> i32 {
+    if state.len() <= WORDS || out.len() < 5 { return 0 }
+    let s = state[1..]
+    let on = s[KEY] > 0.0
+    out[0] = if on { 1.0 + (s[AT]/LONG).min(1.0) } else { 0.0 }
+    out[1] = if on { 1.0 + s[NOW] } else { 0.0 }
+    out[2] = if on { s[STEP] } else { 0.0 }
+    out[3] = s[LOUD].min(4.0)
+    out[4] = s[PEAK].min(4.0)
+    5
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

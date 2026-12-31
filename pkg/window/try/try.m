@@ -68,6 +68,12 @@ static void mouse(NSEventType type,NSPoint at){
 - (NSWindow *)window{return nil;}
 @end
 static void notch(NSPoint at){Notch *e=[[[Notch alloc] init] autorelease];e->at=[child convertPoint:at toView:nil];[child scrollWheel:e];}
+// What stands now where `item` stood. The list is made anew when something changes.
+static id fresh(id item){
+    for(id other in child.accessibilityChildren)if([[other accessibilityLabel] isEqual:[item accessibilityLabel]])return other;
+    return item;
+}
+static NSRect place(NSWindow *window,id item){return [child convertRect:[window convertRectFromScreen:[item accessibilityFrame]] fromView:nil];}
 static void tick(void){if([child respondsToSelector:@selector(tick:)])[child performSelector:@selector(tick:) withObject:nil];}
 static NSBitmapImageRep *picture(void){
     NSBitmapImageRep *b=[child bitmapImageRepForCachingDisplayInRect:child.bounds];
@@ -232,7 +238,8 @@ int main(int argc,char **argv){@autoreleasepool{
     int count=c->count(edit),shown=0;
     NSMutableArray *inside=[NSMutableArray array];
     tick();
-    for(id item in [[child.accessibilityChildren copy] autorelease]){
+    for(id each in [[child.accessibilityChildren copy] autorelease]){
+        id item=each;
         Param p={0};
         const char *label=[item accessibilityLabel].UTF8String,*words=[[item accessibilityValueDescription] description].UTF8String;
         NEED(label && *label,"something in the window has no name");
@@ -240,10 +247,10 @@ int main(int argc,char **argv){@autoreleasepool{
         for(;at<count;at++){
             NEED(c->info(edit,at,&p)==OK,"parameter %d has no name",at);
             NSString *title=[NSString stringWithCharacters:p.title length:letters(p.title)];
-            if([title isEqual:[item accessibilityLabel]] || [[item accessibilityLabel] hasPrefix:[title stringByAppendingString:@", "]])break; // "Shape, Sine"
+            if([title isEqual:[item accessibilityLabel]] || [[item accessibilityLabel] hasPrefix:[title stringByAppendingString:@", "]] || [[item accessibilityLabel] hasSuffix:[@", " stringByAppendingString:title]])break; // "Shape, Sine", "Part, Start"
         }
         if(at==count){[inside addObject:[item accessibilityLabel]];continue;} // a pad, a button, a meter
-        NSRect a=[child convertRect:[window convertRectFromScreen:[item accessibilityFrame]] fromView:nil];
+        NSRect a=place(window,item);
         NSPoint mid=NSMakePoint(NSMidX(a),NSMidY(a));
         bool dial=[item isAccessibilitySelectorAllowed:@selector(accessibilityPerformIncrement)];
         if(!dial){
@@ -251,10 +258,15 @@ int main(int argc,char **argv){@autoreleasepool{
             NSBitmapImageRep *before=picture();
             calls[0]=0;others=0;
             mouse(NSEventTypeLeftMouseDown,mid);
-            if(!strcmp(calls,"BP")){ // a pad: above 0 while it is down
-                NEED(heard==p.id && !others && c->get(edit,p.id)>0,"%s: the pad is down and its parameter is 0",label);
-                NEED(!same(before,picture()),"%s: nobody can see that the pad is down",label);
-                mouse(NSEventTypeLeftMouseUp,mid);
+            // Both a pad and a row of a list change on the press and end on the release. The row stays taken, the pad comes up.
+            bool held=!strcmp(calls,"BP");
+            double down=c->get(edit,p.id);
+            NSBitmapImageRep *pressed=held?picture():nil;
+            mouse(NSEventTypeLeftMouseUp,mid);
+            if(held)tick();
+            if(held && [[fresh(item) accessibilityValue] doubleValue]!=1){ // a pad: above 0 while it is down
+                NEED(heard==p.id && !others && down>0,"%s: the pad is down and its parameter is 0",label);
+                NEED(!same(before,pressed),"%s: nobody can see that the pad is down",label);
                 NEED(!strcmp(calls,"BPPE") && c->get(edit,p.id)==0,"%s: the pad came up and the host heard \"%s\", its parameter is %.2f",label,calls,c->get(edit,p.id));
                 calls[0]=0;
                 NEED([item accessibilityPerformPress] && !strncmp(calls,"BPE",3),"%s: VoiceOver cannot press it, the host heard \"%s\"",label,calls);
@@ -263,7 +275,6 @@ int main(int argc,char **argv){@autoreleasepool{
                 printf("%-14s parameter %u: pad, up while it is down, seen. VoiceOver: the same.\n",label,p.id);
                 shown++;continue;
             }
-            mouse(NSEventTypeLeftMouseUp,mid);
             double now=c->get(edit,p.id);
             if(now==from && !calls[0] && [[item accessibilityValue] doubleValue]==1){printf("%-14s parameter %u: this option is on already\n",label,p.id);shown++;continue;}
             NEED(!strcmp(calls,"BPE") && heard==p.id && !others,"%s: a click told the host \"%s\", not begin, change, end",label,calls);
@@ -276,7 +287,12 @@ int main(int argc,char **argv){@autoreleasepool{
             shown++;continue;
         }
         double from=0.4;
+        c->set(edit,p.id,0.9);tick();
+        double far=place(window,fresh(item)).origin.x;
         c->set(edit,p.id,from);tick();
+        item=fresh(item);a=place(window,item);
+        bool rides=fabs(far-a.origin.x)>1; // it stands where its value is, along a picture
+        mid=NSMakePoint(NSMidX(a),NSMidY(a)); // a mark or an edge has moved with its value
         NSBitmapImageRep *before=picture();
         // The way of the hand: up for a knob or an upright fader, right for one that lies.
         bool across=a.size.width>2.5*a.size.height;
@@ -284,6 +300,13 @@ int main(int argc,char **argv){@autoreleasepool{
         calls[0]=0;others=0;
         mouse(NSEventTypeLeftMouseDown,low);mouse(NSEventTypeLeftMouseDragged,high);mouse(NSEventTypeLeftMouseUp,high);
         double now=c->get(edit,p.id);
+        bool sideways=now==from && !across && rides;
+        if(sideways){ // the edge of a stretch, or a mark on a wave
+            NEED(!calls[0] || !strcmp(calls,"BE"),"%s: a drag straight up changes nothing, and the host heard \"%s\"",label,calls);
+            calls[0]=0;others=0;high=NSMakePoint(mid.x+20,mid.y);
+            mouse(NSEventTypeLeftMouseDown,mid);mouse(NSEventTypeLeftMouseDragged,high);mouse(NSEventTypeLeftMouseUp,high);
+            now=c->get(edit,p.id);
+        }
         size_t n=strlen(calls);
         NEED(n>=3 && calls[0]=='B' && calls[n-1]=='E' && strchr(calls,'P') && heard==p.id && !others,
             "%s: a drag told the host \"%s\", not begin, change, end",label,calls);
@@ -291,15 +314,17 @@ int main(int argc,char **argv){@autoreleasepool{
         NEED(!same(before,picture()),"%s: the drag cannot be seen",label);
         c->set(edit,p.id,from);tick();calls[0]=0;
         notch(mid);
-        NEED(!strcmp(calls,"BPE") && heard==p.id && c->get(edit,p.id)>from,"%s: a notch of the wheel told the host \"%s\"",label,calls);
-        c->set(edit,p.id,from);tick();calls[0]=0;
+        // What goes sideways on a picture may leave the wheel to the page. Then the host hears nothing at all.
+        bool still=sideways && !calls[0] && c->get(edit,p.id)==from;
+        NEED(still || !strcmp(calls,"BPE") && heard==p.id && c->get(edit,p.id)>from,"%s: a notch of the wheel told the host \"%s\"",label,calls);
+        c->set(edit,p.id,from);tick();calls[0]=0;item=fresh(item);
         NEED([item accessibilityPerformIncrement] && !strcmp(calls,"BPE") && c->get(edit,p.id)>from,"%s: VoiceOver cannot turn it up, the host heard \"%s\"",label,calls);
         NSBitmapImageRep *turned=picture();
         c->set(edit,p.id,0.9);tick(); // automation
         NEED(!same(turned,picture()),"%s: automation cannot be seen",label);
         NEED(words && strcmp(words,[[item accessibilityValueDescription] description].UTF8String),"%s: VoiceOver says \"%s\" at every value",label,words?words:"nothing");
         c->set(edit,p.id,p.value);tick();
-        printf("%-14s parameter %u: drag %.2f to %.2f, wheel, VoiceOver: begin change end, seen. Automation seen. Says \"%s\".\n",label,p.id,from,now,[[item accessibilityValueDescription] description].UTF8String);
+        printf("%-14s parameter %u: drag %.2f to %.2f, %sVoiceOver: begin change end, seen. Automation seen. Says \"%s\".\n",label,p.id,from,now,still?"":"wheel, ",[[item accessibilityValueDescription] description].UTF8String);
         shown++;
     }
     if(inside.count)printf("No parameter of the host: %s.\n",[inside componentsJoinedByString:@", "].UTF8String);

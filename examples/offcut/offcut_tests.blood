@@ -1,0 +1,179 @@
+namespace offcut
+
+const RATE: f64 = 8000.0
+struct Played { out: Vec<f64>, steps: Vec<u64>, pieces: Vec<u64> }
+// Plays `key` for `held` seconds and listens for `seconds`. Which steps and pieces were heard, one after the other.
+fn heard(p: [f64], key: f64, held: f64, seconds: f64) -> Played {
+    let r = Played { out: [], steps: [], pieces: [] }
+    let s = Vec.filled(WORDS + 1, 0.0f64)
+    let live = [0.0f64; 5]
+    for i in 0..(seconds*RATE).to_u64() {
+        let notes: Vec<f64> = []
+        if i == 0 { notes = [0.0, 1.0, key, 0.0, 0.0, 0.0] }
+        if i == (held*RATE).to_u64() { notes = [0.0, -1.0, key, 0.0, 0.0, 0.0] }
+        r.out.push(play(mut s[1..], orng.vst3.Frame { left: 0.0, right: 0.0, offset: i, rate: RATE, value: 0.0 }, p, notes[..]).left)
+        assert shown(s[..], mut live) == 5
+        for x in live { assert x.is_finite() && x >= 0.0 }
+        if live[1] > 0.0 && (r.pieces.len() == 0 || r.pieces[r.pieces.len() - 1] != live[1].to_u64()) { r.pieces.push(live[1].to_u64()) }
+        if live[2] > 0.0 && (r.steps.len() == 0 || r.steps[r.steps.len() - 1] != live[2].to_u64()) { r.steps.push(live[2].to_u64()) }
+    }
+    r
+}
+fn loudest(x: [f64]) -> f64 { let top = 0.0f64; for v in x { assert v.is_finite(); top = top.max(v.abs()) }; top }
+
+test "a low key plays one piece and ends, and the keys between do nothing" {
+    for k in 0..4u64 {
+        let r = heard(start()[..], FIRST + k.to_f64(), 9.0, 1.0)
+        assert r.pieces == [k + 1] && r.steps.len() == 0 && loudest(r.out[..4000]) > 0.05 && loudest(r.out[4100..]) == 0.0
+    }
+    for key in [35.0f64, 40.0, 47.0] { assert loudest(heard(start()[..], key, 1.0, 0.5).out[..]) == 0.0 }
+}
+
+test "a key from 48 on plays the order, round and round, until it is let go" {
+    let r = heard(start()[..], 60.0, 4.6, 5.0)
+    assert r.steps == [1, 2, 3, 4, 5, 6, 7, 8, 1, 2] && r.pieces == [1, 2, 1, 4, 3, 1, 2, 1, 2]
+    assert loudest(r.out[..36000]) > 0.2 && loudest(r.out[37000..]) == 0.0
+    // An octave up it is twice as fast.
+    assert heard(start()[..], 72.0, 2.1, 2.1).steps == [1, 2, 3, 4, 5, 6, 7, 8, 1]
+}
+
+test "cuts in any order, on one place, or outside of the stretch do no harm, and a piece without length is left out" {
+    let p = start()
+    p[START] = 0.6
+    p[END] = 0.2
+    p[CUTS] = 0.9
+    p[CUTS + 1] = 0.5
+    p[CUTS + 2] = 0.3
+    let at = pieces(p[..])
+    for k in 0..4u64 { assert at[k] <= at[k + 1] }
+    assert at[0] == 0.2 && at[4] == 0.6
+    p[CUTS] = 0.2
+    p[CUTS + 1] = 0.2
+    p[CUTS + 2] = 0.2
+    let r = heard(p[..], 60.0, 2.0, 2.0)
+    assert loudest(r.out[..]) > 0.01
+    for k in r.pieces[1..] { assert k == 4 }
+    // All on one place: nothing to play, and it ends.
+    p[END] = 0.6
+    assert loudest(heard(p[..], 60.0, 2.0, 2.0).out[..]) < 0.01
+}
+
+test "the wave in the window is what sounds" {
+    for k in 0..4u64 {
+        let seen = drawn(k, 256)
+        for c in 1..256u64 {
+            let top = 0.0f64
+            for i in 0..375u64 { top = top.max(sound(k, (c.to_f64() + i.to_f64()/375.0)*LONG/256.0).abs()) }
+            assert top <= seen[c*2 + 1].max(if (c % 32) == 31 || (c % 32) == 0 { 1.0 } else { seen[c*2 + 1] }) + 0.02
+        }
+    }
+}
+
+test "every value of the window can be reached, in each size" {
+    assert orng.pane.hostable(pane()) == "" && pane().spans.len() == COUNT
+    let wanted = [LOOP.to_u32(), START.to_u32(), END.to_u32(), CUTS.to_u32(), CUTS.to_u32() + 1, CUTS.to_u32() + 2, PITCH.to_u32(), LEVEL.to_u32(), CHOSEN.to_u32()]
+    let live = [1.3f64, 2.0, 2.0, 0.5, 0.7]
+    let v = numbers()
+    for size in [pane().least, 1.0, pane().most] {
+        let (w, h) = (pane().width*size, pane().height*size)
+        assert orng.pane.spilled(pane(), start()[..], w, h) == ""
+        // Also with everything at one end, or anywhere, while it plays.
+        for end in 0..5u64 {
+            let at = numbers()
+            for i in 0..COUNT { at[i] = pane().spans[i]*(if end < 2 { end.to_f64() } else { ((i*7 + end*5) % 11).to_f64()/10.0 }) }
+            assert orng.page.spilled(w, h, at[..], live, [], { (mut p: orng.page.Page) -> () => page(mut p) }) == ""
+        }
+        assert orng.page.missing(w, h, v[..], live, [], wanted[..], { (mut p: orng.page.Page) -> () => page(mut p) }).len() == 0
+    }
+}
+
+test "a click on a step puts the next piece there, and nothing else changes" {
+    let v = numbers()
+    let ui = Vec.filled(orng.page.MEMORY, 0.0f64)
+    let live = [0.0f64; 5]
+    for turn in [1.0f64, 2.0, 3.0, 0.0, 1.0] {
+        let was = v.clone()
+        for c in orng.page.controls(760.0, 500.0, v[..], live, ui[..], { (mut p: orng.page.Page) -> () => page(mut p) }) {
+            if c.id != CHOSEN.to_u32() || c.option != 4 { continue }
+            for phase in [orng.hands.Phase.Press, .Release] {
+                orng.page.input(mut ui[..], mut v[..], live, 760.0, 500.0, orng.hands.Event { phase, x: c.area.x + c.area.w*0.5, y: c.area.y + c.area.h*0.5 }, { (mut p: orng.page.Page) -> () => page(mut p) })
+            }
+        }
+        // The fifth step begins with the third piece.
+        assert v[ORDER + 4] == (was[ORDER + 4] + 1.0) % 4.0 && v[CHOSEN] == 4.0
+        for i in 0..COUNT { if i != ORDER + 4 { assert v[i] == was[i] } }
+        if turn == 0.0 { assert v[ORDER + 4] == 2.0 }
+    }
+}
+
+// Through the kit's own block, as a host sends it. Six numbers for each note: sample, how hard, key, channel, ID, tuning.
+fn blocks(mut s: [f64], mut p: [f64], notes: [f64], many: u64) -> Vec<f64> {
+    let io = Vec.filled(many*2, 0.0f64)
+    let ranges = Vec.filled(COUNT*3, 0u32)
+    ranges[COUNT*3 - 1] = 2
+    assert orng.vst3.render_many(mut s, mut io[..], 48000.0, mut p, ranges[..], [], notes, play) == 1
+    move io
+}
+
+test "letting go of an older note leaves the one that sounds, by its ID, or by its channel and key when there is none" {
+    for (first, channel, second, lets, stays) in [(10.0f64, 0.0f64, 11.0f64, 10.0f64, true), (10.0, 1.0, 11.0, 10.0, true), (-1.0, 1.0, -1.0, -1.0, true),
+        (10.0, 0.0, 11.0, 11.0, false), (-1.0, 0.0, -1.0, -1.0, false)] {
+        let s = Vec.filled(WORDS + 1, 0.0f64)
+        let p = start()
+        let io = blocks(mut s[..], mut p[..], [0.0, 1.0, 60.0, 0.0, first, 0.0, 128.0, 1.0, 60.0, channel, second, 0.0, 256.0, -1.0, 60.0, 0.0, lets, 0.0], 1024)
+        assert loudest(io[..500]) > 0.01 && (loudest(io[1024..]) > 0.01) == stays
+    }
+}
+
+test "the step the window says is next is the one that comes, also when pieces have no length" {
+    for (a, b, c) in [(0.25f64, 0.5f64, 0.75f64), (0.25, 0.25, 0.75), (0.0, 0.5, 0.75), (0.5, 0.5, 0.5), (0.25, 0.5, 0.5), (0.1, 0.1, 1.0)] {
+        let p = start()
+        p[CUTS] = a
+        p[CUTS + 1] = b
+        p[CUTS + 2] = c
+        let s = Vec.filled(WORDS + 1, 0.0f64)
+        let _ = blocks(mut s[..], mut p[..], [0.0, 1.0, 60.0, 0.0, 10.0, 0.0], 512)
+        for _turn in 0..12u64 {
+            let live = [0.0f64; 5]
+            assert shown(s[..], mut live) == 5
+            let v = [p[i]*pane().spans[i] for i in 0..COUNT]
+            v.push(0.0)
+            let said: Option<u64> = .None
+            for k in orng.page.controls(760.0, 500.0, v[..], live, [], { (mut q: orng.page.Page) -> () => page(mut q) }) {
+                if k.id == CHOSEN.to_u32() && k.words.contains(", next") { said = .Some(k.option.to_u64()) }
+            }
+            let step = s[1 + STEP]
+            for _i in 0..400u64 { if s[1 + STEP] == step { let _ = blocks(mut s[..], mut p[..], [], 256) } }
+            // When only one step is left it comes again and again.
+            assert s[1 + STEP] != step && said == .Some(s[1 + STEP].to_u64() - 1)
+        }
+    }
+}
+
+test "the level in the window is that of the sound, and the first step without length is left out like any other" {
+    let p = start()
+    p[LEVEL] = 1.0
+    p[PITCH] = 0.0
+    let s = Vec.filled(WORDS + 1, 0.0f64)
+    let live = [0.0f64; 5]
+    let top = loudest(blocks(mut s[..], mut p[..], [0.0, 1.0, 60.0, 0.0, 10.0, 0.0], 4096)[..])
+    assert shown(s[..], mut live) == 5 && top > 0.8 && top < 1.0 && live[4] <= top && live[4] > top*0.8
+    // The first piece is 2 ms long, and steps 1, 3 and 7 play it.
+    p[CUTS] = 0.001
+    let r = heard(p[..], 60.0, 9.0, 9.0)
+    assert r.steps[0] == 2
+    for k in r.pieces { assert k != 1 }
+}
+
+test "a beginning that is moved past what plays lets it go, and nothing plays outside of the stretch" {
+    let p = start()
+    let s = Vec.filled(WORDS + 1, 0.0f64)
+    let _ = blocks(mut s[..], mut p[..], [0.0, 1.0, 60.0, 0.0, 10.0, 0.0], 1024)
+    p[START] = 0.2
+    let _ = blocks(mut s[..], mut p[..], [], 512)
+    let live = [0.0f64; 5]
+    for _i in 0..40u64 {
+        let _ = blocks(mut s[..], mut p[..], [], 2048)
+        assert shown(s[..], mut live) == 5 && live[0] >= 1.2
+    }
+}

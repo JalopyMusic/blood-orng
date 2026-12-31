@@ -4,28 +4,29 @@ namespace orng.song
 /// plays. When you have a real reading give it as `level`, 0 to 1, and the mark becomes a meter; else give -1. `view` is the strip of
 /// all names: the text stays readable while a row is partly out of it.
 pub fn track(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, view: orng.hands.Area, color: u32, name: str, sounds: bool, level: f64, chosen: bool) {
-    let q = p.only(view)
-    if !q.touches(a) { return }
-    let r = q.snapped(a)
+    let all = p.narrow(view)
+    defer p.widen(all)
+    if !p.touches(a) { return }
+    let r = p.snapped(a)
     let ground = if chosen { orng.draw.mix(l.panel, l.ink, 0.16) } else { l.panel }
-    q.fill(r, 0.0, l.back, 1.0)
-    q.fill(orng.hands.area(r.x, r.y, r.w, r.h - 1.0), 0.0, ground, 1.0)
-    q.fill(orng.hands.area(r.x, r.y, if chosen { 6.0 } else { 4.0 }, r.h - 1.0), 0.0, color, 1.0)
+    p.fill(r, 0.0, l.back, 1.0)
+    p.fill(orng.hands.area(r.x, r.y, r.w, r.h - 1.0), 0.0, ground, 1.0)
+    p.fill(orng.hands.area(r.x, r.y, if chosen { 6.0 } else { 4.0 }, r.h - 1.0), 0.0, color, 1.0)
     let seen = orng.field.cut(r, view)
     if seen.h < l.text + 3.0 { return }
     let mid = orng.hands.area(r.x + 15.0, seen.y, r.w - 44.0, seen.h - 1.0)
-    q.words(name, mid, l.text + 0.5, if chosen { .Bold } else { .Regular }, .Left, if chosen || sounds { l.ink } else { orng.draw.mix(l.ink, ground, 0.22) })
+    p.words(name, mid, l.text + 0.5, if chosen { .Bold } else { .Regular }, .Left, if chosen || sounds { l.ink } else { orng.draw.mix(l.ink, ground, 0.22) })
     if level >= 0.0 {
         let h = (seen.h - 9.0).max(0.0)
         let at = orng.hands.area(r.x + r.w - 14.0, seen.y + 4.0, 5.0, h)
-        let up = q.snap(h*level.min(1.0))
-        q.fill(at, 0.0, l.back, 1.0)
-        q.fill(orng.hands.area(at.x, at.y + h - up, at.w, up), 0.0, color, 1.0)
+        let up = p.snap(h*level.min(1.0))
+        p.fill(at, 0.0, l.back, 1.0)
+        p.fill(orng.hands.area(at.x, at.y + h - up, at.w, up), 0.0, color, 1.0)
     } else if sounds && seen.h >= 12.0 {
-        let y = q.snap(seen.y + seen.h*0.5)
-        for i in 0..(9.0*q.scale).to_u64() {
-            let d = (i.to_f64() + 0.5)/q.scale
-            q.fill(orng.hands.area(r.x + r.w - 20.0, y - 5.0 + d, 8.0*(1.0 - (d - 4.5).abs()/4.5), q.hair()), 0.0, color, 1.0)
+        let y = p.snap(seen.y + seen.h*0.5)
+        for i in 0..(9.0*p.scale).to_u64() {
+            let d = (i.to_f64() + 0.5)/p.scale
+            p.fill(orng.hands.area(r.x + r.w - 20.0, y - 5.0 + d, 8.0*(1.0 - (d - 4.5).abs()/4.5), p.hair()), 0.0, color, 1.0)
         }
     }
 }

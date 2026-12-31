@@ -1,0 +1,76 @@
+namespace orng.draw
+
+// Text in more than one line, broken by its real width.
+
+fn piece(b: [u8], from: u64, to: u64) -> str { std.text.from_utf8_slice(b[from..to]) catch { std.Malformed { .. } => "\u{fffd}" } }
+
+/// The words in lines no wider than `wide`. Words stay whole. One that is too long alone is broken between two letters, and
+/// a line break in the text is one here.
+pub fn lines(words: str, size: f64, weight: Weight, wide: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    if !(size > 0.0) || !(wide > 0.0) { return out }
+    // A tab, and the first half of a line break from Windows, are spaces.
+    let b = [if c == 9 || c == 13 { 32u8 } else { c } for c in std.bytes.of_str(words)]
+    let at = 0u64
+    while at < b.len() {
+        if b[at] == 32 { at += 1; continue }
+        // The last place between two words up to where it fits.
+        let good = at
+        let i = at
+        while i <= b.len() {
+            if i == b.len() || b[i] == 32 || b[i] == 10 {
+                if width(piece(b, at, i), size, weight) > wide + 0.5 { break }
+                good = i
+                if i == b.len() || b[i] == 10 { break }
+            }
+            i += 1
+        }
+        if good == at && b[at] != 10 {
+            // One long word: as many letters as fit, at least one. A letter may have several bytes.
+            let end = at
+            i = at + 1
+            while i <= b.len() {
+                if i == b.len() || (b[i] & 0xc0) != 0x80 {
+                    if end > at && width(piece(b, at, i), size, weight) > wide + 0.5 { break }
+                    end = i
+                    if i == b.len() || b[i] == 32 || b[i] == 10 { break }
+                }
+                i += 1
+            }
+            out.push(piece(b, at, end))
+            at = end
+            if at < b.len() && b[at] == 10 { at += 1 }
+            continue
+        }
+        let end = good
+        while end > at && b[end - 1] == 32 { end = end - 1 }
+        out.push(piece(b, at, end))
+        at = good + 1
+    }
+    out
+}
+
+/// From one line to the next.
+pub fn line_height(size: f64) -> f64 { (size*1.35).round() }
+
+/// Words in as many lines as the area has room for, from its top on. False when there are more: then the last line ends in
+/// "..." and `spilled` keeps the words. `lines(...).len()*line_height(size)` is the height they need.
+pub fn Canvas.paragraph(mut c: Canvas, words: str, a: orng.hands.Area, size: f64, weight: Weight, align: Align, color: u32) -> bool {
+    let all = lines(words, size, weight, a.w)
+    if all.len() == 0 { return words.len() == 0 }
+    let high = line_height(size)
+    let room = ((a.h + high - size*1.2)/high).floor().max(0.0).min(1.0e6).to_u64()
+    let whole = all.len() <= room
+    for i in 0..std.num.min(all.len(), room) {
+        let line = all[i].clone()
+        if i + 1 == room && all.len() > room {
+            let short = lines(line, size, weight, a.w - width("...", size, weight))
+            line = if short.len() > 0 { "${short[0]}..." } else { "..." }
+        }
+        // A single letter may be wider than the room.
+        if !c.words(line, orng.hands.area(a.x, a.y + i.to_f64()*high, a.w, high), size, weight, align, color) { whole = false }
+    }
+    if whole { return true }
+    if c.spilled == "" { c.spilled = words.clone() }
+    false
+}

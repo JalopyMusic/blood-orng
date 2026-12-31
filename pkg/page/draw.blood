@@ -16,7 +16,8 @@ fn Page.draw(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: 
 
     let held = p.s.touch.moving()
     let plain = l.hue(s.hue)
-    let q = p.q.only(p.q.area())
+    let whole = p.q.area()
+    let q = aside(mut p.q, whole)
     let _rooms = orng.song.under_by(mut q, l, f, clips, seen[..], s.chosen, held, now, s.parts, false,
         { (c: orng.field.Clip) -> u32 => match find(clips, seen[..], c.id) { .Some(i) => tints[i], .None => plain } },
         { (c: orng.field.Clip) -> orng.song.Words => match find(clips, seen[..], c.id) {
@@ -29,6 +30,7 @@ fn Page.draw(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: 
         .Some(i) => orng.song.Words { names: [blocks[i].name.clone(), blocks[i].short.clone()], more: "" }
         .None => orng.song.Words { names: [], more: "" }
     } })
+    heard(mut p.q, q.lines, q.spilled)
     if pick is .Some(i) && orng.hands.focused(p.s.hands, BLOCKS, -1) {
         let at = f.place(clips[i], orng.song.GAP)
         let q = p.q.only(f.area())
@@ -39,6 +41,21 @@ fn Page.draw(mut p: Page, s: Sheet, a: orng.hands.Area, blocks: [Block], clips: 
     p.around(s, g, blocks, clips, seen[..], pick, now, tints[..])
 }
 
+// For a painter that also gets values of yours, which `narrow` cannot serve: a canvas of its own that knows the words so far.
+// Afterwards `heard` gives back what it noted.
+fn aside(mut c: orng.draw.Canvas, a: orng.hands.Area) -> orng.draw.Canvas {
+    let lines = c.lines.clone()
+    let listed = c.listed
+    let q = c.only(a)
+    q.listed = listed
+    q.lines = move lines
+    q
+}
+fn heard(mut c: orng.draw.Canvas, lines: [orng.draw.Line], spilled: str) {
+    c.lines = lines.to_vec()
+    if c.spilled == "" { c.spilled = spilled.clone() }
+}
+
 // Everything around the field: ruler, names or keys, scroll handle, bars, overview.
 fn Page.around(mut p: Page, s: Sheet, g: Plan, blocks: [Block], clips: [orng.field.Clip], seen: [u32], pick: Option<u64>, now: f64, tints: [u32]) {
     let l = p.look
@@ -46,10 +63,9 @@ fn Page.around(mut p: Page, s: Sheet, g: Plan, blocks: [Block], clips: [orng.fie
     let row: Option<u64> = match pick { .Some(i) => .Some(clips[i].row.to_u64()), .None => .None }
     p.q.fill(g.corner, 0.0, l.panel, 1.0)
     let long: (f64, f64) = match pick { .Some(i) => (clips[i].start, clips[i].start + clips[i].long), .None => (0.0, 0.0) }
-    let q = p.q.only(p.q.area())
     let strip = orng.hands.area(g.ruler.x, g.ruler.y, f.x.long, g.ruler.h)
-    if s.clock { orng.song.ruler_by(mut q, l, strip, f.x, s.parts, long, now, { (at: f64) -> str => orng.song.clock(at*s.unit) }) }
-    else { orng.song.ruler(mut q, l, strip, f.x, s.first, s.parts, long, now) }
+    if s.clock { orng.song.ruler_by(mut p.q, l, strip, f.x, s.parts, long, now, { (at: f64) -> str => orng.song.clock(at*s.unit) }) }
+    else { orng.song.ruler(mut p.q, l, strip, f.x, s.first, s.parts, long, now) }
     p.q.fill(orng.hands.area(g.corner.x, g.corner.y + g.corner.h - p.q.hair(), g.corner.w, p.q.hair()), 0.0, l.back, 1.0)
 
     // Which rows sound now.
@@ -85,16 +101,17 @@ fn Page.read(mut p: Page, s: Sheet, blocks: [Block], pick: Option<u64>, tints: [
     let l = p.look
     let r = p.reading
     if !p.read_room() { return }
-    let q = p.q.only(r)
+    let all = p.q.narrow(r)
+    defer p.q.widen(all)
     let i = pick ?? {
-        q.words("Nothing chosen", orng.hands.area(r.x, first_line(r, s.hint), r.w, 17.0), 14.0, .Bold, .Left, l.ink)
-        q.words(s.hint, orng.hands.area(r.x, r.y + 18.0, r.w, 17.0), l.text, .Regular, .Left, l.quiet)
+        p.q.words("Nothing chosen", orng.hands.area(r.x, first_line(r, s.hint), r.w, 17.0), 14.0, .Bold, .Left, l.ink)
+        p.q.words(s.hint, orng.hands.area(r.x, r.y + 18.0, r.w, 17.0), l.text, .Regular, .Left, l.quiet)
         return
     }
-    q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, tints[i], 1.0)
-    q.words(blocks[i].name, orng.hands.area(r.x + 13.0, first_line(r, if s.level.len() > 0 { s.level } else { blocks[i].words }), r.w - 13.0, 17.0), 14.0, .Bold, .Left, l.ink)
+    p.q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, tints[i], 1.0)
+    p.q.words(blocks[i].name, orng.hands.area(r.x + 13.0, first_line(r, if s.level.len() > 0 { s.level } else { blocks[i].words }), r.w - 13.0, 17.0), 14.0, .Bold, .Left, l.ink)
     let more = if s.level.len() > 0 { ["${blocks[i].words}, ${s.level} ${said(blocks[i])}", blocks[i].words.clone()] } else { [blocks[i].words.clone(), ""] }
-    let _ = q.best(more, orng.hands.area(r.x + 13.0, r.y + 18.0, r.w - 13.0, 17.0), l.text, .Regular, .Left, l.quiet)
+    let _ = p.q.best(more, orng.hands.area(r.x + 13.0, r.y + 18.0, r.w - 13.0, 17.0), l.text, .Regular, .Left, l.quiet)
 }
 
 fn Page.bars(mut p: Page, s: Sheet, g: Plan, blocks: [Block], clips: [orng.field.Clip], seen: [u32], pick: Option<u64>, now: f64, tints: [u32]) {

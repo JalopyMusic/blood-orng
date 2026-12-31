@@ -1,0 +1,215 @@
+namespace orng.page
+
+// A sound with two marks and a stretch. 0 and 1 the stretch, 2 and 3 the marks, 4 and 5 what is in sight.
+fn a_sound(many: u64) -> Vec<f64> { let v: Vec<f64> = []; for i in 0..many { let x = 0.2 + 0.7*(i%7).to_f64()/7.0; v.push(-x); v.push(x) }; v }
+fn cutting(mut p: Page) {
+    let v = p.v.clone()
+    p.wave(orng.hands.area(20.0, 20.0, 402.0, 200.0), Wave {
+        peaks: a_sound(100), ready: v[6], first: v[4], last: v[5], now: if p.live[0] >= 0.0 { .Some(p.live[0]) } else { .None }
+        span: .Some(Span { least: 0.05, ..span("Pad", way(0, "Start", "s ${v[0]}"), way(1, "End", "e ${v[1]}")) })
+        marks: [way(2, "Cut 1", "c ${v[2]}"), way(3, "Cut 2", "d ${v[3]}").by(0.05)] })
+}
+struct Cutter { v: Vec<f64>, ui: Vec<f64> }
+fn a_cutter() -> Cutter { Cutter { v: [0.2, 0.8, 0.4, 0.6, 0.0, 1.0, 1.0], ui: Vec.filled(MEMORY, 0.0f64) } }
+fn Cutter.send(mut d: Cutter, e: orng.hands.Event) -> bool { input(mut d.ui[..], mut d.v[..], [0.5], 442.0, 240.0, e, { (mut p: Page) -> () => cutting(mut p) }) }
+fn Cutter.list(d: Cutter) -> Vec<orng.hands.Control> { controls(442.0, 240.0, d.v[..], [0.5], d.ui[..], { (mut p: Page) -> () => cutting(mut p) }) }
+fn Cutter.names(d: Cutter) -> Vec<str> { [c.name.clone() for c in d.list()] }
+fn Cutter.picture(d: Cutter, live: f64) -> Vec<u32> { let px = Vec.filled(442*240, 0u32); paint(mut px[..], 442, 240, 1.0, d.v[..], [live], d.ui[..], { (mut p: Page) -> () => cutting(mut p) }); px }
+fn Cutter.drag(mut d: Cutter, x: f64, y: f64, by: f64) { d.send(ev(.Press, 0, x, y)); d.send(ev(.Move, 0, x + by, y)); let _ = d.send(ev(.Release, 0, x + by, y)) }
+fn tone(px: [u32], x: f64) -> u32 { px[118*442 + (21.0 + x*400.0).to_u64()] }
+fn press_key(k: orng.hands.Key) -> orng.hands.Event { orng.hands.Event { phase: .KeyDown, key: k } }
+fn about(a: f64, b: f64) -> bool { (a - b).abs() < 0.0001 }
+
+// The field is 400 wide and starts at 21.
+test "wave: a mark goes by its line and by its flag, the edges and the middle go too, and each says its value" {
+    let d = a_cutter()
+    assert d.names() == ["Pad, Start", "Pad, End", "Cut 1", "Cut 2"]
+    d.drag(21.0 + 160.0 + 2.0, 150.0, 40.0)
+    assert about(d.v[2], 0.5) && d.v[0] == 0.2 && d.v[1] == 0.8 && d.v[3] == 0.6
+    d.drag(21.0 + 240.0, 24.0, -20.0)
+    assert about(d.v[3], 0.55)
+    d.drag(21.0 + 80.0, 150.0, 20.0)
+    assert about(d.v[0], 0.25)
+    d.drag(21.0 + 320.0, 150.0, 40.0)
+    assert about(d.v[1], 0.9)
+    // Between the marks and the edges lies the middle of the stretch.
+    d.drag(21.0 + 300.0, 150.0, -40.0)
+    assert about(d.v[0], 0.15) && about(d.v[1], 0.8) && about(d.v[2], 0.5)
+}
+
+test "wave: a mark on an edge is taken by its flag, and the edge below it" {
+    let d = a_cutter()
+    d.v[2] = 0.2
+    d.drag(21.0 + 80.0, 26.0, 40.0)
+    assert about(d.v[2], 0.3) && d.v[0] == 0.2
+    d.v[2] = 0.2
+    d.drag(21.0 + 80.0, 150.0, 40.0)
+    assert d.v[2] == 0.2 && about(d.v[0], 0.3)
+}
+
+test "wave: when a part is in sight, a hand moves by what it sees and takes nothing out of sight" {
+    let d = a_cutter()
+    d.v[4] = 0.3
+    d.v[5] = 0.5
+    // Only the first mark is there: 0.4 is in the middle.
+    assert d.names() == ["Cut 1"]
+    d.drag(21.0 + 200.0, 150.0, 100.0)
+    assert about(d.v[2], 0.45)
+    d.drag(21.0 + 300.0, 150.0, 3000.0)
+    assert about(d.v[2], 0.5)
+    d.drag(21.0 + 400.0, 150.0, -3000.0)
+    assert about(d.v[2], 0.3)
+}
+
+test "wave: arrows go a hundredth of what is in sight, or the step you say, and Escape brings a mark back" {
+    let d = a_cutter()
+    d.v[4] = 0.3
+    d.v[5] = 0.7
+    d.send(ev(.Press, 0, 21.0 + 100.0, 150.0))
+    d.send(ev(.Move, 0, 21.0 + 180.0, 150.0))
+    assert about(d.v[2], 0.48)
+    d.send(press_key(.Escape))
+    assert d.v[2] == 0.4
+    d.send(ev(.Release, 0, 21.0 + 180.0, 150.0))
+    d.drag(21.0 + 100.0, 150.0, 0.0)
+    d.send(press_key(.Right))
+    assert about(d.v[2], 0.404)
+    d.drag(21.0 + 300.0, 150.0, 0.0)
+    d.send(press_key(.Left))
+    assert about(d.v[3], 0.58)
+    // Arrows may take it out of sight. It stays under the keys and comes back.
+    d.v[5] = 0.57
+    d.send(press_key(.Right))
+    assert about(d.v[3], 0.5935) && d.names() == ["Cut 1", "Cut 2"]
+    // An edge as well.
+    d.v[0] = 0.31
+    d.drag(21.0 + 400.0*0.01/0.27, 210.0, 0.0)
+    d.v[4] = 0.33
+    assert d.names() == ["Pad, Start", "Cut 1"]
+    d.send(press_key(.Right))
+    assert d.v[0] > 0.31 && d.v[0] < 0.33
+    // The keys have it, but no press at the edge of the picture finds it: that one takes the whole stretch.
+    let long = d.v[1] - d.v[0]
+    d.drag(23.0, 210.0, 40.0)
+    assert about(d.v[1] - d.v[0], long)
+    // Nor a mark: there is nothing to take.
+    let d = a_cutter()
+    d.drag(21.0 + 160.0, 150.0, 0.0)
+    d.send(press_key(.Right))
+    d.v[4] = 0.85
+    d.drag(23.0, 150.0, 40.0)
+    assert about(d.v[2], 0.41)
+}
+
+test "wave: the place where it plays repaints two thin strips, exactly what a full picture shows" {
+    let d = a_cutter()
+    for (was, now) in [(0.3f64, 0.5f64), (0.5, 0.505), (-1.0, 0.5), (0.5, -1.0)] {
+        let parts = changed(442.0, 240.0, d.v[..], [was], [now], d.ui[..], { (mut p: Page) -> () => cutting(mut p) })
+        let wide = 0.0f64
+        for a in parts { wide = wide + a.w }
+        assert parts.len() >= 1 && parts.len() <= 2 && wide <= 24.0
+        let px = d.picture(was)
+        for a in parts { paint_part(mut px[..], 442, 240, 1.0, a, d.v[..], [now], d.ui[..], { (mut p: Page) -> () => cutting(mut p) }) }
+        assert px == d.picture(now)
+    }
+}
+
+test "wave: the stretch is bright and the rest stands back, what is not worked out yet is a thin line, and wrong numbers draw nothing" {
+    let d = a_cutter()
+    let px = d.picture(-1.0)
+    // Off the middle line, where every column of this sound reaches: 20 points above it.
+    assert orng.draw.light(tone(px[..], 0.5)) > orng.draw.light(tone(px[..], 0.1))*2.0
+    d.v[6] = 0.45
+    let half = d.picture(-1.0)
+    assert tone(half[..], 0.3) == tone(px[..], 0.3) && tone(half[..], 0.5) != tone(px[..], 0.5)
+    // Not a number, turned round, none at all, a view without width.
+    let nan = 0.0f64/0.0
+    for w in [Wave { peaks: [nan, nan, -1.0, 1.0] }, Wave { peaks: [0.5, -0.5] }, Wave {}, Wave { peaks: [-1.0, 1.0], first: 0.5, last: 0.5, now: .Some(nan) }, Wave { peaks: [-1.0], first: nan, last: nan, ready: nan }] {
+        let m = Vec.filled(200*80, 0u32)
+        paint(mut m[..], 200, 80, 1.0, [], [], [], { (mut p: Page) -> () => p.wave(orng.hands.area(0.0, 0.0, 200.0, 80.0), w.clone()) })
+    }
+}
+
+test "wave: in every look the wave and the words stand out from their field" {
+    for l in [orng.song.NIGHT, orng.song.PAPER, orng.song.POSTER, orng.song.PRINT, orng.song.ENAMEL, orng.song.CREAM] {
+        assert orng.draw.contrast(on_lane(l, accent(l), 4.0), l.lane) >= 4.0
+        assert orng.draw.contrast(on_lane(l, l.quiet, 4.5), l.lane) >= 4.5
+    }
+}
+
+// 0 and 1 a stretch whose edges stand in steps of v[4], v[2] to v[3] in sight.
+fn stepped(mut p: Page) { let v = p.v.clone(); p.wave(orng.hands.area(20.0, 20.0, 402.0, 200.0), Wave { first: v[2], last: v[3], span: .Some(Span { least: 0.01, step: v[4], ..span("Pad", way(0, "Start", ""), way(1, "End", "")) }) }) }
+test "wave: on a grid no pull takes an edge out of sight, both ways, also when no place of the grid is in sight" {
+    for (step, low, high) in [(0.1f64, 0.34f64, 0.66f64), (0.05, 0.31, 0.69), (0.25, 0.3, 0.7), (0.5, 0.34, 0.45), (0.3, 0.32, 0.58)] {
+        for k in 0..2u64 { for by in [-3000.0f64, -190.0, -55.0, -3.0, 3.0, 55.0, 190.0, 3000.0] {
+            let v = [0.4f64, 0.6, low, high, step]
+            if v[k] > high { continue }
+            let ui = Vec.filled(MEMORY, 0.0f64)
+            let x = 21.0 + (v[k] - low)/(high - low)*400.0
+            for e in [ev(.Press, 0, x, 100.0), ev(.Move, 0, x + by, 100.0), ev(.Release, 0, x + by, 100.0)] { input(mut ui[..], mut v[..], [], 442.0, 240.0, e, { (mut p: Page) -> () => stepped(mut p) }) }
+            assert v[k] >= low - 0.00001 && v[k] <= high + 0.00001 && v[0] < v[1] && (v[0] == 0.4 || k == 0) && (v[1] == 0.6 || k == 1)
+        } }
+    }
+    let v = [0.4f64, 0.6, 0.34, 0.66, 0.1]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    for e in [ev(.Press, 0, 21.0 + 75.0, 100.0), ev(.Move, 0, 21.0 + 75.0 + 125.0, 100.0), ev(.Release, 0, 21.0 + 200.0, 100.0)] { input(mut ui[..], mut v[..], [], 442.0, 240.0, e, { (mut p: Page) -> () => stepped(mut p) }) }
+    assert about(v[0], 0.5)
+    // Pulled far out in one go it stands on the last place in sight.
+    for e in [ev(.Press, 0, 21.0 + 200.0, 100.0), ev(.Move, 0, -3000.0, 100.0), ev(.Release, 0, -3000.0, 100.0)] { input(mut ui[..], mut v[..], [], 442.0, 240.0, e, { (mut p: Page) -> () => stepped(mut p) }) }
+    assert about(v[0], 0.4)
+}
+
+fn engine_tints(mut p: Page) {
+    let on = p.live[0] > 0.5
+    p.wave(p.rest, Wave { span: .Some(Span { color: .Some(if on { 0xffffff } else { 0xffcc33 }), ..span("Pad", way(0, "Start", ""), way(1, "End", "")) }), marks: [way(2, "Cut", if p.live[1] > 0.5 { "a" } else { "b" })] })
+}
+test "wave: when the engine changes the color of the stretch or the words of a mark, it is painted again" {
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    for (one, two, many) in [(1.0f64, 0.0f64, 1u64), (0.0, 1.0, 1), (0.1, 0.1, 0)] {
+        assert changed(442.0, 240.0, [0.2, 0.8, 0.5], [0.0, 0.0], [one, two], ui[..], { (mut p: Page) -> () => engine_tints(mut p) }).len() == many
+    }
+}
+
+fn blackened(mut p: Page) {
+    let c: Option<u32> = if p.live[0] > 0.5 { .Some(0x000000) } else { .None }
+    let k = p.live[1]
+    // On a pale field, where black stays black.
+    p.look = orng.song.Look { lane: 0xf0f0f0, ink: 0x505050, ..orng.song.NIGHT }
+    p.wave(orng.hands.area(0.0, 0.0, 200.0, 100.0), Wave { color: if k == 0.0 { c } else { .None }, peaks: [-1.0, 1.0], span: .Some(Span { color: if k == 1.0 { c } else { .None }, ..span("Pad", way(0, "Start", ""), way(1, "End", "")) }) })
+    p.spans(orng.hands.area(20.0, 120.0, 160.0, 40.0), [Span { color: if k == 2.0 { c } else { .None }, ..span("Loop", way(2, "Start", ""), way(3, "End", "")) }])
+    p.handles(orng.hands.area(20.0, 180.0, 160.0, 40.0), [Handle { color: if k == 3.0 { c } else { .None }, ..handle("Dot", way(4, "Across", ""), way(5, "Up", "")) }])
+}
+test "changed: from no color of its own to black is a change, in every part that takes a color" {
+    let v = [0.2f64, 0.8, 0.2, 0.8, 0.5, 0.5]
+    for k in 0..4u64 {
+        let (was, now) = ([0.0f64, k.to_f64()], [1.0f64, k.to_f64()])
+        let px = Vec.filled(200*240, 0u32)
+        paint(mut px[..], 200, 240, 1.0, v[..], was[..], [], { (mut p: Page) -> () => blackened(mut p) })
+        let full = Vec.filled(200*240, 0u32)
+        paint(mut full[..], 200, 240, 1.0, v[..], now[..], [], { (mut p: Page) -> () => blackened(mut p) })
+        assert px != full
+        for a in changed(200.0, 240.0, v[..], was[..], now[..], [], { (mut p: Page) -> () => blackened(mut p) }) { paint_part(mut px[..], 200, 240, 1.0, a, v[..], now[..], [], { (mut p: Page) -> () => blackened(mut p) }) }
+        assert px == full
+    }
+}
+
+fn one_cut(mut p: Page) {
+    p.wave(p.rest, Wave { name: "One", peaks: [-0.5, 0.5], span: .Some(span("Part", way(0, "Start", ""), way(1, "End", ""))), marks: [way(2, "Cut", "")] })
+}
+test "wave: a drag that goes nowhere leaves a mark and an edge exactly as they were, or the host would note a change" {
+    for k in 1..60u64 {
+        let v = [0.013*k.to_f64()*0.3, 1.0 - 0.0031*k.to_f64(), 0.3 + 0.0067*k.to_f64()]
+        let was = v
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        for which in 0..3u32 {
+            for c in controls(613.0, 377.0, v[..], [], ui[..], { (mut p: Page) -> () => one_cut(mut p) }) {
+                if c.id != which || c.role == .Custom { continue }
+                let (x, y) = (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5)
+                for (phase, by) in [(orng.hands.Phase.Press, 0.0f64), (.Move, 9.0), (.Move, 3.0), (.Release, 3.0)] {
+                    input(mut ui[..], mut v[..], [], 613.0, 377.0, orng.hands.Event { phase, x, y: y - by }, { (mut p: Page) -> () => one_cut(mut p) })
+                }
+            }
+        }
+        for i in 0..3u64 { assert v[i].to_bits() == was[i].to_bits() }
+    }
+}

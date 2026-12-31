@@ -31,10 +31,11 @@ fn Page.say(mut p: Page, title: str, more: str, tint: Option<u32>) {
     let l = p.look
     let r = p.reading
     if !p.read_room() { return }
-    let q = p.q.only(r)
-    let x = if tint is .Some(c) { q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, c, 1.0); 13.0 } else { 0.0 }
-    q.words(title, orng.hands.area(r.x + x, first_line(r, more), r.w - x, 17.0), 14.0, .Bold, .Left, l.ink)
-    let _ = q.words(more, orng.hands.area(r.x + x, r.y + 18.0, r.w - x, 17.0), l.text, .Regular, .Left, l.quiet)
+    let all = p.q.narrow(r)
+    defer p.q.widen(all)
+    let x = if tint is .Some(c) { p.q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, c, 1.0); 13.0 } else { 0.0 }
+    p.q.words(title, orng.hands.area(r.x + x, first_line(r, more), r.w - x, 17.0), 14.0, .Bold, .Left, l.ink)
+    let _ = p.q.words(more, orng.hands.area(r.x + x, r.y + 18.0, r.w - x, 17.0), l.text, .Regular, .Left, l.quiet)
 }
 
 fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wires: [Wire], face: (mut orng.draw.Canvas, orng.song.Look, Thing, orng.hands.Area) -> ()) {
@@ -86,7 +87,6 @@ fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], w
         }
     }
 
-    let long = ""
     let pick: Option<u64> = .None
     let keys = orng.hands.focused(p.s.hands, THINGS, -1)
     for i in p.order(things, b.chosen) {
@@ -94,35 +94,34 @@ fn Page.draw_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], w
         let c = p.card(b, f, t)
         let mine = b.chosen is .Some(id) && id == t.id
         if mine { pick = .Some(i) }
-        let q = p.q.only(g.view)
-        if !q.touches(orng.hands.area(c.x - 20.0, c.y - 20.0, c.w + 40.0, c.h + 40.0)) { continue }
+        let all = p.q.narrow(g.view)
+        defer p.q.widen(all)
+        if !p.q.touches(orng.hands.area(c.x - 20.0, c.y - 20.0, c.w + 40.0, c.h + 40.0)) { continue }
         let held = r.has is .Thing | .Edge && r.going && r.id == t.id
         let round = (c.w.min(c.h)*0.09).max(3.0).min(9.0)*l.depth
         let tint = t.tint(l)
-        if l.depth > 0.0 { q.glow(orng.hands.area(c.x, c.y + if held { 10.0 } else { 3.0 }, c.w, c.h), round, if held { 18.0 } else { 7.0 }, 0x000000, if held { 0.5 } else { 0.35 }) }
-        q.fade(c, round, orng.draw.mix(tint, 0xffffff, 0.10*l.depth + if r.hot == t.id + 1 { 0.05 } else { 0.0 }), orng.draw.mix(tint, 0x000000, 0.14*l.depth), 1.0)
-        { let on = q.only(c); face(mut on, l, t, c); if on.spilled != "" && long == "" { long = on.spilled.clone() } }
-        q.border(c, round, 1.0, orng.draw.mix(tint, l.ink, 0.35), if l.edge > 0.0 { 1.0 } else { 0.5 })
-        if mine { q.border(orng.hands.area(c.x - 2.0, c.y - 2.0, c.w + 4.0, c.h + 4.0), round + 2.0, 2.5, if lands || !held { l.chosen } else { l.head }, 1.0) }
-        if mine && keys { q.border(orng.hands.area(c.x - 6.0, c.y - 6.0, c.w + 12.0, c.h + 12.0), round + 6.0, 2.0, l.ink, 1.0) }
+        if l.depth > 0.0 { p.q.glow(orng.hands.area(c.x, c.y + if held { 10.0 } else { 3.0 }, c.w, c.h), round, if held { 18.0 } else { 7.0 }, 0x000000, if held { 0.5 } else { 0.35 }) }
+        p.q.fade(c, round, orng.draw.mix(tint, 0xffffff, 0.10*l.depth + if r.hot == t.id + 1 { 0.05 } else { 0.0 }), orng.draw.mix(tint, 0x000000, 0.14*l.depth), 1.0)
+        { let q = aside(mut p.q, c); face(mut q, l, t, c); heard(mut p.q, q.lines, q.spilled) }
+        p.q.border(c, round, 1.0, orng.draw.mix(tint, l.ink, 0.35), if l.edge > 0.0 { 1.0 } else { 0.5 })
+        if mine { p.q.border(orng.hands.area(c.x - 2.0, c.y - 2.0, c.w + 4.0, c.h + 4.0), round + 2.0, 2.5, if lands || !held { l.chosen } else { l.head }, 1.0) }
+        if mine && keys { p.q.border(orng.hands.area(c.x - 6.0, c.y - 6.0, c.w + 12.0, c.h + 12.0), round + 6.0, 2.0, l.ink, 1.0) }
         // Where its edges can be taken.
         if b.sized && (mine || r.hot == t.id + 1) && c.w >= 18.0 && c.h >= 18.0 {
             for (x, y) in [(c.x, c.y), (c.x + c.w, c.y), (c.x, c.y + c.h), (c.x + c.w, c.y + c.h)] {
-                q.fill(orng.hands.area(x - 4.5, y - 4.5, 9.0, 9.0), 2.0, l.dark, 1.0)
-                q.fill(orng.hands.area(x - 3.5, y - 3.5, 7.0, 7.0), 1.5, if mine { l.chosen } else { l.ink }, 1.0)
+                p.q.fill(orng.hands.area(x - 4.5, y - 4.5, 9.0, 9.0), 2.0, l.dark, 1.0)
+                p.q.fill(orng.hands.area(x - 3.5, y - 3.5, 7.0, 7.0), 1.5, if mine { l.chosen } else { l.ink }, 1.0)
             }
         }
         for s in plugs {
             if s.thing != t.id { continue }
             let on = joined(wires, s)
             let open = r.from is .Some(m) && m.0 == s.thing && m.1 == s.code()
-            q.circle(s.x, s.y, SOCKET + 1.5, l.back, 1.0)
-            q.circle(s.x, s.y, SOCKET, if open { l.head } else { orng.draw.mix(l.panel, l.ink, 0.55) }, 1.0)
-            q.circle(s.x, s.y, SOCKET - 2.5, if on { orng.draw.mix(tint, l.ink, 0.5) } else { l.back }, 1.0)
+            p.q.circle(s.x, s.y, SOCKET + 1.5, l.back, 1.0)
+            p.q.circle(s.x, s.y, SOCKET, if open { l.head } else { orng.draw.mix(l.panel, l.ink, 0.55) }, 1.0)
+            p.q.circle(s.x, s.y, SOCKET - 2.5, if on { orng.draw.mix(tint, l.ink, 0.5) } else { l.back }, 1.0)
         }
     }
-
-    if long != "" { p.spill(long) }
 
     // The cable in the hand, and where it would go in.
     if r.has == .Cable && r.going && plug(plugs[..], r.id, r.socket >= 32, r.socket & 31) is .Some(s) {

@@ -13,28 +13,29 @@ pub fn black(p: u32) -> bool { let k = p%12; k == 1 || k == 3 || k == 6 || k == 
 /// A piano keyboard at the side of a field whose rows are pitches, `top` in row 0 and one lower in each row below.
 /// Every C has its name, every white key when rows are high enough, and the chosen row always. `sounds` lights keys.
 pub fn keys(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, y: orng.field.Axis, top: u32, chosen: Option<u64>, color: u32, sounds: u64 -> bool) {
-    let q = p.only(a)
-    if !q.touches(a) { return }
-    q.fill(a, 0.0, l.back, 1.0)
+    let all = p.narrow(a)
+    defer p.widen(all)
+    if !p.touches(a) { return }
+    p.fill(a, 0.0, l.back, 1.0)
     let rows = y.seen()
-    let short = q.snap(a.w*0.6)
+    let short = p.snap(a.w*0.6)
     let line = orng.draw.mix(IVORY, 0x000000, 0.35)
     for r in rows.first..rows.end {
         if r > top.to_u64() { break }
         let k = top - r.to_u32()
-        let at = q.snap(y.pos(r.to_f64()))
-        let end = q.snap(y.pos((r + 1).to_f64()))
+        let at = p.snap(y.pos(r.to_f64()))
+        let end = p.snap(y.pos((r + 1).to_f64()))
         let on = if chosen is .Some(c) { c == r } else { false }
         let lit = sounds(r)
         let white = if on { l.head } else if lit { orng.draw.mix(IVORY, color, 0.6) } else { IVORY }
-        q.fill(orng.hands.area(a.x, at, a.w - 1.0, end - at), 0.0, if black(k) { IVORY } else { white }, 1.0)
+        p.fill(orng.hands.area(a.x, at, a.w - 1.0, end - at), 0.0, if black(k) { IVORY } else { white }, 1.0)
         if black(k) {
             // Two white keys meet behind the middle of a black one.
-            q.fill(orng.hands.area(a.x + short, q.snap((at + end)*0.5), a.w - 1.0 - short, q.hair()), 0.0, line, 1.0)
-            q.fill(orng.hands.area(a.x, at, short, end - at), 0.0, EBONY, 1.0)
-            q.fade(orng.hands.area(a.x, at + q.hair(), short - 2.0, (end - at - 2.0*q.hair()).max(q.hair())), 0.0,
+            p.fill(orng.hands.area(a.x + short, p.snap((at + end)*0.5), a.w - 1.0 - short, p.hair()), 0.0, line, 1.0)
+            p.fill(orng.hands.area(a.x, at, short, end - at), 0.0, EBONY, 1.0)
+            p.fade(orng.hands.area(a.x, at + p.hair(), short - 2.0, (end - at - 2.0*p.hair()).max(p.hair())), 0.0,
                 if on { l.head } else if lit { color } else { 0x3a3e45 }, if on { l.head } else if lit { color } else { 0x25282d }, 1.0)
-        } else if k%12 == 0 || k%12 == 5 { q.fill(orng.hands.area(a.x, end - q.hair(), a.w - 1.0, q.hair()), 0.0, line, 1.0) }
+        } else if k%12 == 0 || k%12 == 5 { p.fill(orng.hands.area(a.x, end - p.hair(), a.w - 1.0, p.hair()), 0.0, line, 1.0) }
         // Names stand on the white part, the chosen one on its key.
         let small = l.small.min(end - at - 1.0)
         if small < 8.0 && !(on || k%12 == 0) { continue }
@@ -43,7 +44,7 @@ pub fn keys(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, y: orng.field.
             let ink = orng.draw.readable(ground, 0xffffff, 0x14171b)
             let size = small.max(9.5)
             let box = orng.hands.area(a.x + 3.0, (at + end)*0.5 - size, if black(k) { short - 6.0 } else { a.w - 9.0 }, size*2.0)
-            q.words(pitch(k), box, size, if on || k%12 == 0 { .Bold } else { .Regular }, .Right, if on || k%12 == 0 { ink } else { orng.draw.mix(ink, ground, 0.3) })
+            p.words(pitch(k), box, size, if on || k%12 == 0 { .Bold } else { .Regular }, .Right, if on || k%12 == 0 { ink } else { orng.draw.mix(ink, ground, 0.3) })
         }
     }
 }

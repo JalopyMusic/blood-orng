@@ -1,0 +1,52 @@
+namespace orng.draw
+
+const SAID: str = "Save and reopen in your DAW. Become a patron to keep it going."
+
+test "lines: whole words, none wider than the room, nothing lost, whatever the width" {
+    for w in 60..400u64 {
+        let all = lines(SAID, 14.0, .Regular, w.to_f64())
+        let joined = ""
+        for i in 0..all.len() {
+            assert width(all[i], 14.0, .Regular) <= w.to_f64() + 0.5
+            joined = if i == 0 { all[i].clone() } else { "$joined ${all[i]}" }
+            // The next word would not have fitted.
+            if i + 1 < all.len() { let next = lines(all[i + 1], 14.0, .Regular, 1.0e6)[0].clone(); assert width("${all[i]} ${first_word(next)}", 14.0, .Regular) > w.to_f64() + 0.5 }
+        }
+        assert joined == SAID
+    }
+}
+fn first_word(s: str) -> str { let b = std.bytes.of_str(s); for i in 0..b.len() { if b[i] == 32 { return piece(b, 0, i) } }; s.clone() }
+
+test "lines: a word that is too long is broken between letters, also those of several bytes, and breaks of yours stay" {
+    let all = lines("on Donaudampfschifffahrt °°°°°°°°°°°°°°°°°°°°°°°", 14.0, .Regular, 60.0)
+    let sum = ""
+    for l in all { assert width(l, 14.0, .Regular) <= 60.5 && l != ""; sum = "$sum$l" }
+    assert sum == "onDonaudampfschifffahrt°°°°°°°°°°°°°°°°°°°°°°°"
+    assert lines("one\ntwo\n\nfour", 14.0, .Regular, 500.0) == ["one", "two", "", "four"]
+    assert lines("  a  b  ", 14.0, .Regular, 500.0) == ["a  b"]
+    assert lines("", 14.0, .Regular, 100.0).len() == 0 && lines("   ", 14.0, .Regular, 100.0).len() == 0
+    assert lines("a", 14.0, .Regular, 0.0/0.0).len() == 0 && lines("a", 0.0, .Regular, 9.0).len() == 0
+    assert lines("one\ttwo", 14.0, .Regular, 30.0) == ["one", "two"] && lines("one\r\ntwo\r\n", 14.0, .Regular, 500.0) == ["one", "two"]
+    // Narrower than a letter: one letter in each line, and it ends.
+    assert lines("abc", 14.0, .Regular, 1.0) == ["a", "b", "c"]
+}
+
+test "lines: a paragraph says when it runs out and paints nothing outside of its area" {
+    let px = Vec.filled(200*120, 0u32)
+    let c = canvas(mut px[..], 200, 120, 1.0, 0, 0, 200, 120)
+    assert c.paragraph(SAID, orng.hands.area(20.0, 10.0, 160.0, 100.0), 14.0, .Regular, .Left, 0xffffff) && c.spilled == ""
+    let full = Vec.filled(200*120, 0u32)
+    let c = canvas(mut full[..], 200, 120, 1.0, 0, 0, 200, 120)
+    assert !c.paragraph(SAID, orng.hands.area(20.0, 10.0, 160.0, 40.0), 14.0, .Regular, .Left, 0xffffff) && c.spilled == SAID
+    for y in 0..120u64 { for x in 0..200u64 {
+        if full[y*200 + x] != 0 { assert x >= 18 && x <= 182 && y >= 9 && y <= 51 }
+        if px[y*200 + x] != 0 { assert x >= 18 && x <= 182 && y >= 9 && y <= 111 }
+    } }
+    // The first line is the same, the second ends in dots.
+    for i in 0..200*28u64 { assert px[i] == full[i] }
+    let dots = false
+    for i in 200*30..200*48u64 { if px[i] != full[i] { dots = true } }
+    assert dots
+    let c = canvas(mut px[..], 200, 120, 1.0, 0, 0, 200, 120)
+    assert !c.paragraph("W", orng.hands.area(20.0, 10.0, 1.0, 100.0), 14.0, .Regular, .Left, 0xffffff)
+}

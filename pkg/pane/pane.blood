@@ -327,7 +327,7 @@ pub fn picture(pane: Pane, values: [f64], width: f64, height: f64, scale: f64) -
     }
     move rgb
 }
-/// The first words that run out of their place at this size, "" when all fit.
+/// The first words that run out of their place at this size, or two that stand on each other. "" when all can be read.
 pub fn spilled(pane: Pane, values: [f64], width: f64, height: f64) -> str {
     if values.len() < pane.spans.len() { return "" }
     orng.page.spilled(width, height, seen(pane, values, pane.own[..])[..], [], Vec.filled(orng.page.MEMORY, 0.0f64)[..], { (mut p: orng.page.Page) -> () => (pane.window)(mut p) })

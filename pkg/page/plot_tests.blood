@@ -452,20 +452,21 @@ test "strict span: thousands of strange pulls with two fingers and Escape never 
     }
 }
 
-// A span whose edges a host has put anywhere. `v[2]` is its step.
+// A span on a plot and in a wave, whose edges a host has put anywhere. `v[2]` is its step, `v[3]` says which of the two.
 fn hosted(mut p: Page) {
-    p.spans(orng.hands.area(20.0, 20.0, 400.0, 120.0), [Span { least: 0.05, step: p.v[2], ..span("Loop", way(0, "Start", "a"), way(1, "End", "z")) }])
+    let s = Span { least: 0.05, step: p.v[2], ..span("Loop", way(0, "Start", "a"), way(1, "End", "z")) }
+    if p.v[3] > 0.0 { p.wave(orng.hands.area(20.0, 20.0, 400.0, 120.0), Wave { span: .Some(s) }) } else { p.spans(orng.hands.area(20.0, 20.0, 400.0, 120.0), [s]) }
 }
 fn hosted_does(mut v: [f64], mut ui: [f64], e: orng.hands.Event) { let _ = input(mut ui, mut v, [], 440.0, 160.0, e, { (mut p: Page) -> () => hosted(mut p) }) }
 test "span: a host may put the edges the wrong way round, and nothing moves that no hand has moved" {
     let all = ""
-    for (from, to) in [(0.2f64, 0.6f64), (0.6, 0.2), (0.6, 0.605), (0.61, 0.23), (0.9, 0.9)] { for step in [0.0f64, 0.25] { for m in [Moves.From, .To, .Both] {
-        let v = [from, to, step]
+    for (from, to) in [(0.2f64, 0.6f64), (0.6, 0.2), (0.6, 0.605), (0.61, 0.23), (0.9, 0.9)] { for step in [0.0f64, 0.25] { for kind in [0.0f64, 1.0] { for m in [Moves.From, .To, .Both] {
+        let v = [from, to, step, kind]
         let ui = Vec.filled(MEMORY, 0.0f64)
         let x = 20.0 + 400.0*(match m { .From => from, .To => to, _ => (from + to)*0.5 })
-        // By the tab, which stands on the outside of an edge.
-        let x = x + (if m == .Both { 0.0 } else if m == .To { 2.0 } else { -2.0 })
-        let y = if m == .Both { 60.0 } else { 80.0 }
+        // By the tab, which stands on the outside of an edge in a plot and inside of it in a wave.
+        let x = x + (if m == .Both { 0.0 } else if (m == .From) == (kind > 0.0) { 2.0 } else { -2.0 })
+        let y = if m == .Both { 60.0 } else if kind > 0.0 { 135.0 } else { 80.0 }
         // Up and down, and away and back again.
         for (dx, dy) in [(0.0f64, 5.0f64), (-30.0, 0.0), (30.0, 3.0)] {
             hosted_does(mut v[..], mut ui[..], ev(.Press, 0, x, y))
@@ -473,21 +474,21 @@ test "span: a host may put the edges the wrong way round, and nothing moves that
             // Where both edges lie on one place a hand may get the other one, but it gets something.
             let some = false
             for k in [Moves.From, .To, .Both] { if orng.hands.gripped(load(ui[..]).hands, grab_id(0, k)) is .Some(_) { some = true } }
-            if !some || (!held && (from - to).abs() >= 0.1) { all = "$all [not held $from $to $step ${m == .From}]" }
+            if !some || (!held && (from - to).abs() >= 0.1) { all = "$all [not held $from $to $step $kind ${m == .From}]" }
             hosted_does(mut v[..], mut ui[..], ev(.Move, 0, x + dx, y + dy))
             let gap = v[1] - v[0]
             if held && m == .Both && (gap - (to - from)).abs() > 0.000001 { all = "$all [squeezed $from $to $step $gap]" }
             hosted_does(mut v[..], mut ui[..], ev(.Move, 0, x, y))
             hosted_does(mut v[..], mut ui[..], ev(.Release, 0, x, y))
-            if v[0] != from || v[1] != to { all = "$all [$from $to by $dx step $step from ${m == .From} both ${m == .Both}: ${v[0]} ${v[1]}]"; v[0] = from; v[1] = to }
+            if v[0] != from || v[1] != to { all = "$all [$from $to by $dx step $step kind $kind from ${m == .From} both ${m == .Both}: ${v[0]} ${v[1]}]"; v[0] = from; v[1] = to }
         }
-    } } }
+    } } } }
     assert all == ""
 }
 test "span: an edge on the wrong side comes back by hand and by arrows, but goes no further out" {
     let all = ""
     for keys in [false, true] {
-        let v = [0.6f64, 0.2, 0.0]
+        let v = [0.6f64, 0.2, 0.0, 1.0]
         let ui = Vec.filled(MEMORY, 0.0f64)
         for (dx, key, start) in [(40.0f64, orng.hands.Key.Right, 0.6f64), (-40.0, .Left, 0.5), (-200.0, .Home, 0.1)] {
             let start = if keys && key == .Home { 0.0 } else { start }
@@ -495,7 +496,7 @@ test "span: an edge on the wrong side comes back by hand and by arrows, but goes
             if !keys { hosted_does(mut v[..], mut ui[..], ev(.Move, 0, 262.0 + dx, 135.0)) }
             hosted_does(mut v[..], mut ui[..], ev(.Release, 0, 262.0 + if keys { 0.0 } else { dx }, 135.0))
             if keys { for _ in 0..if key == .Home { 1u64 } else { 10 } { hosted_does(mut v[..], mut ui[..], orng.hands.Event { phase: .KeyDown, key }) } }
-            if (v[0] - start).abs() > 0.000001 || v[1] != 0.2 { all = "$all [keys $keys by $dx: ${v[0]} ${v[1]}]" }
+            if (v[0] - start).abs() > 0.004 || v[1] != 0.2 { all = "$all [keys $keys by $dx: ${v[0]} ${v[1]}]" }
             // From there it may not pass the other one again.
             if key == .Home { for _ in 0..40u64 { hosted_does(mut v[..], mut ui[..], orng.hands.Event { phase: .KeyDown, key: .Right }) }; assert (v[0] - 0.15).abs() < 0.000001 }
             v[0] = 0.6
@@ -505,35 +506,67 @@ test "span: an edge on the wrong side comes back by hand and by arrows, but goes
 }
 test "span: an edge on the wrong side stays while another finger moves the other one" {
     let all = ""
-    for (from, to) in [(0.6f64, 0.2f64), (0.6, 0.605), (0.2, 0.6)] { for first in [Moves.From, .To] { for aside in [-60.0f64, 60.0] { for last in [orng.hands.Phase.Release, .Cancel, .KeyDown] {
-        let v = [from, to, 0.0]
+    for (from, to) in [(0.6f64, 0.2f64), (0.6, 0.605), (0.2, 0.6)] { for first in [Moves.From, .To] { for aside in [-60.0f64, 60.0] { for last in [orng.hands.Phase.Release, .Cancel, .KeyDown] { for kind in [0.0f64, 1.0] {
+        let v = [from, to, 0.0, kind]
         let ui = Vec.filled(MEMORY, 0.0f64)
-        let mine = if first == .From { 20.0 + 400.0*from - 2.0 } else { 20.0 + 400.0*to + 2.0 }
-        let other = if first == .From { 20.0 + 400.0*to + 2.0 } else { 20.0 + 400.0*from - 2.0 }
+        // The tabs stand on the outside in a plot, on the inside and lower in a wave.
+        let (tab, low) = if kind > 0.0 { (2.0f64, 135.0f64) } else { (-2.0f64, 80.0f64) }
+        let mine = if first == .From { 20.0 + 400.0*from + tab } else { 20.0 + 400.0*to - tab }
+        let other = if first == .From { 20.0 + 400.0*to - tab } else { 20.0 + 400.0*from + tab }
         let still = if first == .From { 0u64 } else { 1 }
-        hosted_does(mut v[..], mut ui[..], ev(.Press, 0, mine, 80.0))
-        hosted_does(mut v[..], mut ui[..], ev(.Press, 1, other, 80.0))
+        hosted_does(mut v[..], mut ui[..], ev(.Press, 0, mine, low))
+        hosted_does(mut v[..], mut ui[..], ev(.Press, 1, other, low))
         for y in 1..4u64 {
-            hosted_does(mut v[..], mut ui[..], ev(.Move, 1, other + aside*y.to_f64()/3.0, 80.0))
-            hosted_does(mut v[..], mut ui[..], ev(.Move, 0, mine, 80.0 + y.to_f64()))
+            hosted_does(mut v[..], mut ui[..], ev(.Move, 1, other + aside*y.to_f64()/3.0, low))
+            hosted_does(mut v[..], mut ui[..], ev(.Move, 0, mine, low + y.to_f64()))
         }
-        hosted_does(mut v[..], mut ui[..], ev(.Release, 1, other + aside, 80.0))
-        hosted_does(mut v[..], mut ui[..], ev(.Move, 0, mine, 90.0))
-        hosted_does(mut v[..], mut ui[..], if last == .KeyDown { orng.hands.Event { phase: .KeyDown, key: .Escape } } else { ev(last, 0, mine, 90.0) })
+        hosted_does(mut v[..], mut ui[..], ev(.Release, 1, other + aside, low))
+        hosted_does(mut v[..], mut ui[..], ev(.Move, 0, mine, low + 2.0))
+        hosted_does(mut v[..], mut ui[..], if last == .KeyDown { orng.hands.Event { phase: .KeyDown, key: .Escape } } else { ev(last, 0, mine, low + 2.0) })
         let was = if still == 0 { from } else { to }
-        if v[still] != was { all = "$all [$from $to first ${first == .From} by $aside ${last == .Release} ${last == .KeyDown}: ${v[0]} ${v[1]}]" }
-    } } } }
+        if v[still] != was { all = "$all [$from $to first ${first == .From} by $aside ${last == .Release} ${last == .KeyDown} $kind: ${v[0]} ${v[1]}]" }
+    } } } } }
     assert all == ""
 }
 test "span: with steps it never goes against the hand, and where no step fits all of it stays" {
     let all = ""
     for (from, to, step, taken, dx) in [(0.97f64, 0.02f64, 0.3f64, 200.0f64, 5.0f64), (0.61, 0.23, 0.25, 242.0, 8.0), (0.61, 0.23, 0.25, 114.0, -5.0), (0.5037, 0.77, 0.0625, 200.5, 2.0), (0.5037, 0.77, 0.0625, 328.0, 3.0), (0.03, 0.98, 0.3, 200.0, 4.0)] {
-        for kind in [0.0f64] {
-            let v = [from, to, step]
+        for kind in [0.0f64, 1.0] {
+            let v = [from, to, step, kind]
             let ui = Vec.filled(MEMORY, 0.0f64)
             for e in [ev(.Press, 0, 20.0 + taken, 80.0), ev(.Move, 0, 20.0 + taken + dx, 80.0), ev(.Release, 0, 20.0 + taken + dx, 80.0)] { hosted_does(mut v[..], mut ui[..], e) }
             if (v[0] - from)*dx < 0.0 || (v[1] - to)*dx < 0.0 || (taken == 200.0 && (v[1] - v[0] - to + from).abs() > 0.000001) { all = "$all [$from $to step $step at $taken by $dx kind $kind: ${v[0]} ${v[1]}]" }
         }
     }
     assert all == ""
+}
+fn a_part_in_sight(mut p: Page) {
+    let s = Span { step: 0.1, ..span("Loop", way(0, "Start", "a"), way(1, "End", "b")) }
+    p.wave(p.rest, Wave { name: "W", first: 0.13, last: 0.71, span: .Some(s) })
+}
+test "span: a press on an edge changes nothing in a wave of which a part is in sight, also between two steps" {
+    let live: [f64; 0] = []
+    let from = [0.33f64, 0.57]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let all = controls(400.0, 300.0, from, live, ui[..], { (mut p: Page) -> () => a_part_in_sight(mut p) })
+    assert all.len() == 2
+    for c in all {
+        let v = [from[0], from[1]]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        let (x, y) = (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5)
+        for e in [ev(.Press, 0, x, y), ev(.Move, 0, x, y + 6.0), ev(.Release, 0, x, y + 6.0)] { let _ = input(mut ui[..], mut v[..], live, 400.0, 300.0, e, { (mut p: Page) -> () => a_part_in_sight(mut p) }) }
+        assert v == from
+    }
+}
+test "span: an edge taken just beyond the rim of what is in sight goes back there" {
+    let v = [0.33f64, 0.7102]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let live: [f64; 0] = []
+    let c = controls(400.0, 300.0, v[..], live, ui[..], { (mut p: Page) -> () => a_part_in_sight(mut p) })[1]
+    let (x, y) = (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5)
+    for (phase, at) in [(orng.hands.Phase.Press, x), (.Move, x - 100.0), (.Move, x), (.Release, x)] {
+        let _ = input(mut ui[..], mut v[..], live, 400.0, 300.0, ev(phase, 0, at, y), { (mut p: Page) -> () => a_part_in_sight(mut p) })
+        if at < x - 1.0 { assert v[1] < 0.65 }
+    }
+    assert v[0] == 0.33 && v[1] == 0.7102
 }

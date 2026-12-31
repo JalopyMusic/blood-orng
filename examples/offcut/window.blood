@@ -1,0 +1,92 @@
+namespace offcut
+
+// The window: a list of loops, the wave with its cuts, what the pieces are, and the order they play in. `p.v` holds the
+// parameters in the order of CONTROLS, then which step is chosen. `p.live` is what `meters` in main.blood says.
+
+const LOOPS: [str; 4] = ["Kitchen", "Stairs", "Tin roof", "Long walk"]
+const DRUMS: [str; 4] = ["kick, snare, hats", "slow, with gaps", "mostly hats", "two snares"]
+const CHOSEN: u64 = COUNT // a step, 0 to 7
+
+pub fn pane() -> orng.pane.Pane {
+    let spans = Vec.filled(COUNT, 1.0f64)
+    spans[LOOP] = 3.0
+    for i in 0..STEPS { spans[ORDER + i] = 3.0 }
+    orng.pane.Pane { width: 760.0, height: 500.0, spans, own: [0.0], window: page }
+}
+
+pub fn page(mut p: orng.page.Page) {
+    // The sound reads its values as the host keeps them, 0 to 1.
+    let v = [if i == LOOP || (i >= ORDER && i < ORDER + STEPS) { p.v[i]/3.0 } else { p.v[i] } for i in 0..COUNT]
+    let at = pieces(v[..])
+    let playing: Option<u64> = if p.live[1] >= 1.0 { .Some(p.live[1].to_u64() - 1) } else { .None }
+
+    p.head(orng.page.Head { name: "Offcut" })
+    let (side, all) = p.rest.inset(14.0).left(p.rest.w*0.26, 14.0)
+    let (list, words) = side.top((side.h*0.62).min(184.0), 12.0)
+    let loops = [orng.page.entry(LOOPS[i], "") for i in 0..4u64]
+    let _ = p.rows(list, LOOP.to_u32(), "Loop", loops[..])
+    p.paragraph(words, "${LOOPS[which(v[..])]}: ${DRUMS[which(v[..])]}. From 48 on a key plays the order, 60 as it is. Click a step for another piece.")
+
+    // From below: values, the order, the pieces. The wave takes what is left.
+    let (cards, all) = all.bottom((all.h*0.24).max(84.0), 12.0)
+    let (order, all) = all.bottom((all.h*0.2).max(48.0).min(72.0), 12.0)
+    let (parts, all) = all.bottom(44.0, 2.0)
+    let (names, wave) = all.bottom(20.0, 6.0)
+    p.wave(wave, orng.page.Wave {
+        name: LOOPS[which(v[..])], words: seconds((at[4] - at[0])*LONG), peaks: drawn(which(v[..]), 256)
+        now: if playing is .Some(_) { .Some(p.live[0] - 1.0) } else { .None }
+        span: .Some(orng.page.span("Part", place(START, v[..]), place(END, v[..]))), marks: [place(CUTS, v[..]), place(CUTS + 1, v[..]), place(CUTS + 2, v[..])]
+    })
+    p.captions(names, ["key 36", "key 37", "key 38", "key 39"], playing)
+    let long = [orng.page.figure("Piece ${i + 1}", fixed((at[i + 1] - at[i])*LONG, 2), "s").room("8.88", "s") for i in 0..4u64]
+    p.columns(parts, long[..], playing)
+
+    // The same piece may stand there many times. To carry one out is to put the next piece in its place.
+    let song = [orng.page.entry("${piece(v[ORDER + i]) + 1}", "piece") for i in 0..STEPS]
+    let now: Option<f64> = .None
+    let next: Option<u64> = .None
+    if p.live[2] >= 1.0 && playing is .Some(k) {
+        let i = p.live[2].to_u64() - 1
+        now = .Some(i.to_f64() + ((p.live[0] - 1.0 - at[k])/(at[k + 1] - at[k]).max(0.001)).max(0.0).min(0.999))
+        next = after(i, at, v[..])
+    }
+    if p.strip(order, CHOSEN.to_u32(), "Order", song[..], now, next) is .Some(i) { p.v[ORDER + i] = ((piece(v[ORDER + i]) + 1) % 4).to_f64() }
+
+    let wide = (cards.w - 24.0)/3.0
+    let card = [orng.hands.area(cards.x + i.to_f64()*(wide + 12.0), cards.y, wide, cards.h) for i in 0..3u64]
+    let st = orng.vst3.real(CONTROLS[PITCH], p.v[PITCH]).round()
+    p.figures_at(card[..2], [
+        orng.page.figure("Pitch", if st > 0.0 { "+${st.to_i64()}" } else { "${st.to_i64()}" }, "st").room("+12", "st").moves(PITCH.to_u32(), 24, 4.0)
+        orng.page.figure("Level", fixed(orng.vst3.real(CONTROLS[LEVEL], p.v[LEVEL]), 1), "dB").room("-30.0", "dB").moves(LEVEL.to_u32(), 72, 2.0)
+    ])
+    let loud = orng.page.level("Out", orng.page.decibels(p.live[3]), orng.page.decibels(p.live[4]))
+    let (_air, meter) = card[2].top(card[2].h*0.5 - 16.0, 0.0)
+    p.lights(meter.top(32.0, 0.0).0, [loud], 19)
+}
+
+fn place(i: u64, v: [f64]) -> orng.page.Way { orng.page.way(i.to_u32(), CONTROLS[i].name, seconds(v[i]*LONG)) }
+fn seconds(t: f64) -> str { "${fixed(t, 2)} s" }
+fn fixed(x: f64, digits: u64) -> str {
+    let n = (x.abs()*10.0f64.pow(digits.to_f64())).round().to_u64()
+    let one = if digits == 1 { 10u64 } else { 100 }
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n/one}.${if digits == 2 && n%one < 10 { "0" } else { "" }}${n%one}"
+}
+
+/// The loop as far as each hit still rings: lowest and highest of every column.
+fn drawn(which: u64, columns: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in 0..columns {
+        let t = c.to_f64()/columns.to_f64()*LONG
+        let last = std.num.min((t*4.0).to_u64(), 7)
+        let high = 0.0f64
+        for i in last - std.num.min(last, 2)..last + 1 { high += ring(HITS[which][i], (t - i.to_f64()*0.25).max(0.001)) }
+        out.push(-high.min(1.0))
+        out.push(high.min(1.0))
+    }
+    move out
+}
+
+// What the host has at first, for a look at the window without a host.
+fn start() -> Vec<f64> { [CONTROLS[i].initial for i in 0..COUNT] }
+/// The same as the page has it, with the first step chosen.
+pub fn numbers() -> Vec<f64> { let v = [start()[i]*pane().spans[i] for i in 0..COUNT]; v.push(0.0); move v }

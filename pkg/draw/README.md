@@ -36,6 +36,9 @@ fn knob(mut c: orng.draw.Canvas, a: orng.hands.Area, value: f64, name: str) {
   wording that fits. `width` is the same at every scale. Below 16 pixels the
   foot, the x and the capital stand on whole pixels.
   `write` stands on a line you name and takes an alpha for thin print.
+  In a test, `c.listed = true` before the paint and `c.crossed()` after it name
+  words that stand on other words. To paint inside a smaller area use `narrow`
+  and `defer c.widen(...)` there: a canvas from `only` keeps its words to itself.
   Characters: ASCII, ° · – × ∞ −. Any other shows as a question mark.
 - Colors are 0xRRGGBB. `mix` blends as a web page does. `Ink` adds up as light
   does: use it for lamps and materials, where a plain blend looks dull.

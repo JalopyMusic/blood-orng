@@ -11,14 +11,15 @@ pub fn ruler(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.field
 
 /// The same with your own words for the numbers: `name` gets the place in units.
 pub fn ruler_by(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.field.Axis, parts: f64, chosen: (f64, f64), head: f64, name: f64 -> str) {
-    let q = p.only(a)
-    if !q.touches(a) { return }
-    q.fill(a, 0.0, l.panel, 1.0)
+    let all = p.narrow(a)
+    defer p.widen(all)
+    if !p.touches(a) { return }
+    p.fill(a, 0.0, l.panel, 1.0)
     if chosen.1 > chosen.0 {
-        let from = q.snap(x.pos(chosen.0))
-        let to = q.snap(x.pos(chosen.1))
-        q.fill(orng.hands.area(from, a.y, to - from, a.h), 0.0, l.ink, 0.12)
-        q.fill(orng.hands.area(from, a.y + a.h - 3.0, to - from, 2.0), 0.0, l.ink, 1.0)
+        let from = p.snap(x.pos(chosen.0))
+        let to = p.snap(x.pos(chosen.1))
+        p.fill(orng.hands.area(from, a.y, to - from, a.h), 0.0, l.ink, 0.12)
+        p.fill(orng.hands.area(from, a.y + a.h - 3.0, to - from, 2.0), 0.0, l.ink, 1.0)
     }
     let big = x.step(NUMBER, parts)
     let fine = (big/4.0).max(1.0/parts)
@@ -27,7 +28,7 @@ pub fn ruler_by(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.fi
         let at = k.to_f64()*fine
         let strong = (at/big).floor()*big == at
         let tall = if strong { a.h - 8.0 } else { 5.0 }
-        q.fill(orng.hands.area(q.snap(x.pos(at)), a.y + a.h - tall, q.hair(), tall), 0.0, if strong { orng.draw.mix(l.panel, l.ink, 0.45) } else { orng.draw.mix(l.panel, l.ink, 0.25) }, 1.0)
+        p.fill(orng.hands.area(p.snap(x.pos(at)), a.y + a.h - tall, p.hair(), tall), 0.0, if strong { orng.draw.mix(l.panel, l.ink, 0.45) } else { orng.draw.mix(l.panel, l.ink, 0.25) }, 1.0)
     }
     // One number may begin left of the window.
     let k = (x.first/big).floor().to_u64()
@@ -38,13 +39,13 @@ pub fn ruler_by(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: orng.fi
         // Whole units stand out from the parts between them.
         let whole = at == at.floor()
         let wide = orng.draw.width(said, l.text, if whole { .Bold } else { .Regular })
-        if left >= a.x + 2.0 && left + wide <= a.x + a.w { q.words(said, orng.hands.area(left, a.y, wide + 1.0, a.h - 9.0), l.text, if whole { .Bold } else { .Regular }, .Left, if whole { l.ink } else { l.quiet }) }
+        if left >= a.x + 2.0 && left + wide <= a.x + a.w { p.words(said, orng.hands.area(left, a.y, wide + 1.0, a.h - 9.0), l.text, if whole { .Bold } else { .Regular }, .Left, if whole { l.ink } else { l.quiet }) }
         k = k + 1
     }
-    q.fill(orng.hands.area(a.x, a.y + a.h - q.hair(), a.w, q.hair()), 0.0, l.back, 1.0)
+    p.fill(orng.hands.area(a.x, a.y + a.h - p.hair(), a.w, p.hair()), 0.0, l.back, 1.0)
     if head < 0.0 { return }
     let h = x.pos(head)
-    if h >= a.x - 1.0 && h <= a.x + a.w + 1.0 { q.tip(q.snap(h), a.y + a.h, 9.0, 1.0, l.head) }
+    if h >= a.x - 1.0 && h <= a.x + a.w + 1.0 { p.tip(p.snap(h), a.y + a.h, 9.0, 1.0, l.head) }
 }
 
 /// Unit and part, counted from `first`: 97, or 97.3 between two whole ones, as musicians count bars and beats.

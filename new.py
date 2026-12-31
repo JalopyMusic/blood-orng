@@ -30,7 +30,7 @@ if source in target.parents or target == source:
     parser.error("Choose a directory outside this workspace.")
 if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
-if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "patchbay", "pictures", "cream", "device", "enamel", "poster", "print"):
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "patchbay", "offcut", "pictures", "cream", "device", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
 # The words of the enum Keyword in Blood 0.0.28, compiler/syntax/parse/token/kinds.blood. checks/keywords has the same list.
 if name in ("namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur "

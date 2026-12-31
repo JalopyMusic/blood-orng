@@ -1,0 +1,194 @@
+namespace orng.page
+
+// A display of 320 x 240: words over keys, a level, three columns. 0 and 1 are values that a hand changes.
+fn glass(mut p: Page) {
+    p.look = orng.song.Look { panel: 0x05070a, lane: 0x05070a, ink: 0xf0f2f5, quiet: 0x9aa4b3, head: 0xffb23a, depth: 0.0, ..orng.song.NIGHT }
+    p.captions(orng.hands.area(8.0, 4.0, 304.0, 22.0), ["CHOP", "", "NAME"], .Some(0))
+    p.lights(orng.hands.area(120.0, 32.0, 120.0, 13.0), [level("L", p.live[0], p.live[0]), level("R", -20.0, -20.0)], 19)
+    p.columns(orng.hands.area(8.0, 190.0, 304.0, 44.0), [figure("START", "${(p.v[0]*100.0).round()/100.0}", "s").room("0.88", "s").moves(0, 100, 2.0), figure("END", "1.84", "s").moves(1, 100, 2.0), figure("PITCH", "+0", "")], .Some(2))
+}
+fn glass_parts(was: f64, now: f64) -> Vec<orng.hands.Area> { changed(320.0, 240.0, [0.2, 0.8], [was], [now], [], { (mut p: Page) -> () => glass(mut p) }) }
+fn glass_picture(live: f64) -> Vec<u32> { let px = Vec.filled(320*240, 0u32); paint(mut px[..], 320, 240, 1.0, [0.2, 0.8], [live], [], { (mut p: Page) -> () => glass(mut p) }); px }
+
+test "small: a level that stays in its step repaints nothing, and one that leaves it repaints its own row alone" {
+    assert glass_parts(-20.0, -20.05).len() == 0 && glass_picture(-20.0) == glass_picture(-20.05)
+    let moves = 0u64
+    for i in 0..120u64 {
+        let (was, now) = (-60.0 + i.to_f64()*0.5, -59.5 + i.to_f64()*0.5)
+        let parts = glass_parts(was, now)
+        assert parts.len() <= 1 && (parts.len() == 0) == (glass_picture(was) == glass_picture(now))
+        if parts.len() == 1 {
+            moves += 1
+            assert parts[0].y == 32.0 && parts[0].h < 7.0
+            let px = glass_picture(was)
+            paint_part(mut px[..], 320, 240, 1.0, parts[0], [0.2, 0.8], [now], [], { (mut p: Page) -> () => glass(mut p) })
+            assert px == glass_picture(now)
+        }
+    }
+    // Every step comes on once on the way up.
+    assert moves == 19
+    assert lit_steps(0.0, 19) == 19 && lit_steps(6.0, 19) == 19 && lit_steps(-200.0, 19) == 0 && lit_steps(0.0/0.0, 19) == 0
+}
+
+test "small: the values of a row have one size and one line, none leaves its column, whatever they say" {
+    for words in ["1", "123456", "-0.001", "a very long value"] {
+        let px = Vec.filled(300*50, 0u32)
+        paint(mut px[..], 300, 50, 1.0, [], [], [], { (mut p: Page) -> () => {
+            p.look = orng.song.Look { panel: 0x000000, ink: 0xffffff, depth: 0.0, ..orng.song.NIGHT }
+            p.columns(orng.hands.area(0.0, 0.0, 300.0, 50.0), [figure("A", words, "ms"), figure("B", "8", "%"), figure("C", "8", "")], .None)
+        } })
+        // Between two columns there is air on every line, and the two eights are the same picture.
+        for x in [99u64, 100, 199, 200] { for y in 0..50u64 { assert px[y*300 + x] == 0 } }
+        for y in 22..50u64 { for x in 100..112u64 { assert px[y*300 + x] == px[y*300 + x + 100] } }
+    }
+    // The long one may be any of them.
+    for k in 0..3u64 {
+        assert spilled(300.0, 50.0, [], [], [], { (mut p: Page) -> () => {
+            let all = [figure("A", if i == k { "12345678" } else { "8" }, "") for i in 0..3u64]
+            p.columns(orng.hands.area(0.0, 0.0, 300.0, 50.0), all[..], .None)
+        } }) == ""
+    }
+    let said = spilled(300.0, 50.0, [], [], [], { (mut p: Page) -> () => p.columns(orng.hands.area(0.0, 0.0, 300.0, 50.0), [figure("A", "a very long value that has no room at all", ""), figure("B", "8", ""), figure("C", "8", "")], .None) })
+    assert said == "a very long value that has no room at all"
+}
+
+test "small: words that stand on other words are named, those that something covers are not" {
+    assert spilled(200.0, 80.0, [], [], [], { (mut p: Page) -> () => { p.q.write("Rate", 20.0, 40.0, 14.0, .Regular, 0xffffff); p.q.write("Depth", 30.0, 44.0, 14.0, .Regular, 0xffffff) } }) == "Depth stand on Rate"
+    // Apart, one covered before the other is written, and the same words twice as a shadow.
+    assert spilled(200.0, 80.0, [], [], [], { (mut p: Page) -> () => { p.q.write("Rate", 20.0, 40.0, 14.0, .Regular, 0xffffff); p.q.write("Depth", 90.0, 40.0, 14.0, .Regular, 0xffffff) } }) == ""
+    assert spilled(200.0, 80.0, [], [], [], { (mut p: Page) -> () => {
+        p.q.write("Rate", 20.0, 40.0, 14.0, .Regular, 0xffffff)
+        p.q.fill(orng.hands.area(10.0, 20.0, 100.0, 40.0), 0.0, 0x202020, 1.0)
+        p.q.write("Depth", 30.0, 44.0, 14.0, .Regular, 0xffffff)
+    } }) == ""
+    assert spilled(200.0, 80.0, [], [], [], { (mut p: Page) -> () => { p.q.write("Rate", 21.0, 41.0, 14.0, .Regular, 0x808080); p.q.write("Rate", 20.0, 40.0, 14.0, .Regular, 0xffffff) } }) == ""
+}
+
+test "small: a column is dragged, turned and stepped like a figure, and a screen reader finds it" {
+    let v = [0.2f64, 0.8]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    for e in [ev(.Press, 0, 50.0, 210.0), ev(.Move, 0, 50.0, 190.0), ev(.Release, 0, 50.0, 190.0)] { input(mut ui[..], mut v[..], [0.0], 320.0, 240.0, e, { (mut p: Page) -> () => glass(mut p) }) }
+    assert (v[0] - 0.3).abs() < 0.0001 && v[1] == 0.8
+    input(mut ui[..], mut v[..], [0.0], 320.0, 240.0, orng.hands.Event { phase: .Wheel, x: 150.0, y: 210.0, steps: -1.0 }, { (mut p: Page) -> () => glass(mut p) })
+    assert (v[1] - 0.79).abs() < 0.0001
+    let all = controls(320.0, 240.0, v[..], [0.0], ui[..], { (mut p: Page) -> () => glass(mut p) })
+    assert all.len() == 2 && all[0].name == "START" && all[0].words == "0.3 s" && all[1].name == "END"
+    assert adjust(mut ui[..], mut v[..], [0.0], 320.0, 240.0, 1, 0.5, { (mut p: Page) -> () => glass(mut p) }) && v[1] == 0.5
+}
+
+fn relabeled(mut p: Page) {
+    let (a, b) = p.rest.top(60.0, 10.0)
+    p.lights(a, [level("L", -90.0, -90.0)], if p.live[0] == 1.0 { 19 } else { 10 })
+    p.columns(b, [figure(if p.live[0] == 2.0 { "N" } else { "" }, "8", ""), figure("", "8", "")], .None)
+}
+test "small: another number of steps, or the first name in a row, is painted again everywhere it shows" {
+    for now in [1.0f64, 2.0] {
+        let px = Vec.filled(450*240, 0u32)
+        paint(mut px[..], 450, 240, 1.5, [], [0.0], [], { (mut p: Page) -> () => relabeled(mut p) })
+        let full = Vec.filled(450*240, 0u32)
+        paint(mut full[..], 450, 240, 1.5, [], [now], [], { (mut p: Page) -> () => relabeled(mut p) })
+        assert px != full
+        for a in changed(300.0, 160.0, [], [0.0], [now], [], { (mut p: Page) -> () => relabeled(mut p) }) { paint_part(mut px[..], 450, 240, 1.5, a, [], [now], [], { (mut p: Page) -> () => relabeled(mut p) }) }
+        assert px == full
+    }
+}
+test "small: the tail of a letter stays in the area at every height, or the words stay away and it is said" {
+    for h in 6..60u64 {
+        let px = Vec.filled(200*90, 0u32)
+        paint(mut px[..], 200, 90, 1.0, [], [], [], { (mut p: Page) -> () => {
+            p.look = orng.song.Look { panel: 0, ink: 0xffffff, depth: 0.0, ..orng.song.NIGHT }
+            p.columns(orng.hands.area(0.0, 10.0, 200.0, h.to_f64()), [figure("", "gyp", "")], .None)
+        } })
+        let seen = false
+        for i in 0..px.len() { if px[i] != 0 { seen = true; assert i/200 >= 10 && i/200 < 10 + h } }
+        assert seen == (spilled(200.0, 90.0, [], [], [], { (mut p: Page) -> () => p.columns(orng.hands.area(0.0, 10.0, 200.0, h.to_f64()), [figure("", "gyp", "")], .None) }) == "")
+    }
+}
+
+// One part in the room it gets, with names and values that are too long for most of it.
+fn crammed(mut p: Page, k: u64) {
+    let long = "A name that is much too long"
+    match k {
+        0 => p.columns(p.rest, [figure(long, "1234567890123", "s").moves(0, 100, 2.0), figure("B", "8", "")], if p.live[0] > 0.5 { .Some(0) } else { .None }),
+        1 => { let _ = p.strip(p.rest, 0, "Song", [entry(long, ""), entry("B", "")], .Some(p.live[0]*0.5), .Some(1)) },
+        _ => { let _ = p.rows(p.rest, 0, "List", [entry(long, long), entry("B", "")]) },
+    }
+}
+test "small: whoever goes there with the keys sees where they are, in every size and however little room the words have" {
+    for k in 0..3u64 { for (w, h) in [(60u64, 24u64), (80, 40), (120, 30), (200, 60), (320, 90)] { for on in [0.0f64, 1.0] {
+        let v = [0.0f64]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        let before = Vec.filled(w*h, 0u32)
+        paint(mut before[..], w.to_u32(), h.to_u32(), 1.0, v[..], [on], ui[..], { (mut p: Page) -> () => crammed(mut p, k) })
+        let _ = input(mut ui[..], mut v[..], [on], w.to_f64(), h.to_f64(), orng.hands.Event { phase: .KeyDown, key: .Tab }, { (mut p: Page) -> () => crammed(mut p, k) })
+        assert focused(w.to_f64(), h.to_f64(), v[..], [on], ui[..], { (mut p: Page) -> () => crammed(mut p, k) }) is .Some(_)
+        let after = Vec.filled(w*h, 0u32)
+        paint(mut after[..], w.to_u32(), h.to_u32(), 1.0, v[..], [on], ui[..], { (mut p: Page) -> () => crammed(mut p, k) })
+        assert before != after
+    } } }
+}
+
+// A knob, a value to drag, a stretch with two edges, a list, and a knob that lies below the window unless it is high.
+fn reached(mut p: Page) {
+    p.tool_in(orng.hands.area(10.0, 10.0, 60.0, 80.0), dial(0, "Time", "1"))
+    p.columns(orng.hands.area(80.0, 10.0, 100.0, 50.0), [figure("A", "1", "").moves(1, 10, 2.0)], .None)
+    p.spans(orng.hands.area(20.0, 110.0, 160.0, 40.0), [span("Loop", way(2, "Start", ""), way(3, "End", ""))])
+    let _ = p.rows(orng.hands.area(10.0, 160.0, 180.0, 60.0), 4, "List", [entry("One", ""), entry("Two", "")])
+    p.tool_in(orng.hands.area(10.0, 300.0, 60.0, 80.0), dial(6, "Low", "1"))
+}
+test "missing: names the numbers that nobody can reach, and only those" {
+    let v = [0.5f64, 0.5, 0.2, 0.8, 0.0, 0.0, 0.5]
+    let wanted = [0u32, 1, 2, 3, 4, 5, 6]
+    assert missing(200.0, 400.0, v[..], [], [], wanted[..], { (mut p: Page) -> () => reached(mut p) }) == [5]
+    assert missing(200.0, 250.0, v[..], [], [], wanted[..], { (mut p: Page) -> () => reached(mut p) }) == [5, 6]
+    assert missing(200.0, 400.0, v[..], [], [], wanted[..5], { (mut p: Page) -> () => reached(mut p) }).len() == 0
+    // Two of the same number: neither works, so nobody can reach it.
+    assert missing(200.0, 100.0, v[..], [], [], [0], { (mut p: Page) -> () => {
+        p.tool_in(orng.hands.area(10.0, 10.0, 60.0, 80.0), dial(0, "One", "1"))
+        p.tool_in(orng.hands.area(100.0, 10.0, 60.0, 80.0), dial(0, "Two", "1"))
+    } }) == [0]
+    assert missing(200.0, 100.0, v[..], [], [], [0], { (mut p: Page) -> () => {
+        p.tool_in(orng.hands.area(10.0, 10.0, 60.0, 80.0), dial(0, "One", "1"))
+        let _ = p.rows(orng.hands.area(100.0, 10.0, 60.0, 80.0), 0, "Two", [entry("A", ""), entry("B", "")])
+    } }) == [0]
+}
+
+// A value under the ring that a hand can no longer move: the ring goes, and that is painted.
+fn settled(mut p: Page) { let f = figure("Time", "1", ""); p.columns(p.rest, [if p.live[0] > 0.5 { f } else { f.moves(0, 10, 2.0) }, figure("B", "2", "")], .None) }
+test "small: when a column can no longer be moved its ring is painted away" {
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let v = [0.0f64]
+    assert focus(mut ui[..], mut v[..], [0.0], 200.0, 60.0, 0, -1, { (mut p: Page) -> () => settled(mut p) })
+    let px = Vec.filled(200*60, 0u32)
+    paint(mut px[..], 200, 60, 1.0, [0.0], [0.0], ui[..], { (mut p: Page) -> () => settled(mut p) })
+    let full = Vec.filled(200*60, 0u32)
+    paint(mut full[..], 200, 60, 1.0, [0.0], [1.0], ui[..], { (mut p: Page) -> () => settled(mut p) })
+    assert px != full
+    for a in changed(200.0, 60.0, [0.0], [0.0], [1.0], ui[..], { (mut p: Page) -> () => settled(mut p) }) { paint_part(mut px[..], 200, 60, 1.0, a, [0.0], [1.0], ui[..], { (mut p: Page) -> () => settled(mut p) }) }
+    assert px == full
+}
+
+// The sample windows with a word of yours written on one that a part has written: `live[1]` picks which.
+const WRITTEN: [(u64, str); 11] = [(0, "Block 2"), (0, "2.3"), (0, "Row 3"), (0, "Bar"), (0, "12"), (0, "at 3"), (1, "Thing 1"), (1, "Thing 0"), (1, "at 3"), (2, "low"), (2, "440")]
+fn planted(mut p: Page) {
+    let (kind, word) = WRITTEN[p.live[1].to_u64()]
+    if kind == 0 { window(mut p) } else if kind == 1 { room(mut p) } else {
+        p.figures_at([orng.hands.area(20.0, 20.0, 200.0, 70.0)], [figure("Pitch", "440", "Hz")])
+        p.scale(orng.hands.area(20.0, 100.0, 400.0, 90.0), pointer(.Some(440.0), 20.0, 440.0).marks([(20.0, "low"), (440.0, "high")]))
+    }
+    if p.live[2] <= 0.0 { return }
+    for l in p.q.standing() { if l.words.starts_with(word) { p.q.write("XX", l.at.x + 1.0, l.at.y + l.at.h, 14.0, .Bold, 0xff00ff); return } }
+}
+test "small: a word on a word is seen in every kind of part, also where the part paints inside an area" {
+    let all = ""
+    for i in 0..WRITTEN.len() {
+        let (kind, word) = WRITTEN[i]
+        let v = if kind == 0 { desk().v } else { a_room().v }
+        if kind == 0 { v[3] = 0.0; v[8] = 1.0; v[9] = 3.0; v[10] = 24.0 } else { v[3] = 2.0 }
+        let (w, h) = (1000.0f64, 620.0f64)
+        let clean = spilled(w, h, v[..], [0.0, i.to_f64()], [], { (mut p: Page) -> () => planted(mut p) })
+        let named = spilled(w, h, v[..], [0.0, i.to_f64(), 1.0], [], { (mut p: Page) -> () => planted(mut p) })
+        if clean != "" || !named.starts_with("XX stand on $word") { all = "$all [$word: $clean, $named]" }
+    }
+    assert all == ""
+}

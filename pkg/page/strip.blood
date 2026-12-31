@@ -1,0 +1,91 @@
+namespace orng.page
+
+// Things that follow each other in time, one beside the other: the launches of a song, the scenes of a set, a queue.
+
+const CELL: f64 = 34.0 // least width of one
+
+/// A strip of what comes one after the other, each as wide as the next. The same name may stand there many times: what
+/// counts is the place, 0 for the first. `p.v[id]` is the one that is chosen, by a press, the wheel or the arrows, and the
+/// strip answers with a place when it is to be carried out, as `Page.rows` does. `now` is where it plays: 2.25 is a quarter
+/// through the third. `next` is the one that comes after it. More than there is room for stand on pages, with a line below that
+/// shows all of them, which part is in sight, and where it plays.
+pub fn Page.strip(mut p: Page, a: orng.hands.Area, id: u32, name: str, all: [Entry], now: Option<f64>, next: Option<u64>) -> Option<u64> {
+    let l = p.look
+    if all.len() == 0 { p.trace(a, 1); if p.job == .Paint { p.well(a, 5.0*l.depth, l.lane) }; return .None }
+    let chosen = std.num.min(p.option(id, worth(p.scales[..], id)).min(1.0e6).to_u64(), all.len() - 1)
+    if p.clicked(id) && all[chosen].on { return .Some(chosen) }
+
+    let gap = 4.0
+    let least = CELL
+    for e in all { least = least.max(orng.draw.width(e.name, l.text, .Bold) + 12.0) }
+    let shown = std.num.min(std.num.max(((a.w + gap)/(least + gap)).floor().max(1.0).min(1.0e6).to_u64(), 1), all.len())
+    let paged = shown < all.len()
+    let foot = if paged && a.h >= 30.0 { 10.0 } else { 0.0 }
+    // A short list does not become a row of posters.
+    let wide = ((a.w - gap*(shown.to_f64() - 1.0))/shown.to_f64()).min((a.h*2.2).max(least))
+    let first = chosen/shown*shown
+    let end = std.num.min(first + shown, all.len())
+    if p.job == .List { p.lists.push(Listed { id, area: a, on: [e.on for e in all], shown: end - first }) }
+    let plays: Option<u64> = .None
+    let at = -1.0f64
+    if now is .Some(n) && n >= 0.0 && n < all.len().to_f64() { at = n; plays = .Some(n.floor().to_u64()) }
+    let high = a.h - foot
+    let count = high >= l.small*1.4 + l.text*1.6
+    let main = accent(l)
+    let going = l.panel // under the bar of the one that plays
+    for i in first..end {
+        let e = all[i].clone()
+        let box = orng.hands.area(a.x + (i - first).to_f64()*(wide + gap), a.y, wide, high)
+        let on = plays is .Some(k) && k == i
+        let soon = next is .Some(k) && k == i
+        let taken = i == chosen
+        let way = taken && !e.on && some_on(all)
+        p.trace(box.inset(-5.0), yes(yes(yes(yes(yes(text(text(stir(6, i), e.name), e.words), on), soon), taken), e.on), way))
+        let state = "${if on { ", playing" } else { "" }}${if soon { ", next" } else { "" }}${if way { ", off" } else { "" }}"
+        let c = orng.hands.control(id, .Choice, aloud(name, e.name), "${i + 1}, ${told(e)}$state", box, chosen.to_f64())
+        c.option = i.to_i32()
+        c.enabled = e.on || way
+        p.enter(c)
+        if p.job != .Paint { continue }
+        let round = 5.0*l.depth
+        // What is off stands back, also while it plays.
+        let bed = if !on { cap(l, 0.09) } else if e.on { main } else { orng.draw.mix(l.panel, main, 0.45) }
+        if on { going = bed }
+        if orng.hands.hovered(p.s.hands, id, i.to_i32()) { bed = orng.draw.mix(bed, l.ink, 0.12) }
+        p.key(box, round, bed, orng.hands.held(p.s.hands, id, i.to_i32()))
+        let ink = if on { on_top(l, bed) } else if e.on { l.ink } else { seen_on(bed, orng.draw.mix(bed, l.ink, 0.5), l.ink, 3.0) }
+        // The next one has a frame in the strong color and a mark in its corner, the chosen one a frame of ink around it.
+        if soon {
+            p.q.border(box, round, 2.0, seen_on(bed, main, l.ink, 3.0), 1.0)
+            let s = (high*0.22).min(9.0)
+            p.q.shape(orng.hands.area(box.x + box.w - s - 5.0, box.y + 5.0, s, s), seen_on(bed, main, l.ink, 3.0), seen_on(bed, main, l.ink, 3.0), 1.0, { (x: f64, y: f64) -> f64 => (box.x + box.w - s - 5.0 - x).max((x - box.x - box.w + 5.0)*0.45 + (y - box.y - 5.0 - s*0.5).abs()*0.9) })
+        }
+        if taken { p.q.border(box.inset(-2.0), round + 2.0, 2.0, l.ink, 1.0) }
+        let words = orng.hands.area(box.x + 4.0, if count { box.y + l.small*1.2 } else { box.y }, box.w - 8.0, if count { box.h - l.small*1.2 - 4.0 } else { box.h })
+        if count { let _ = p.q.words("${i + 1}", orng.hands.area(box.x + 6.0, box.y + 3.0, box.w - 12.0, l.small + 3.0), l.small, .Regular, .Left, seen_on(bed, orng.draw.mix(bed, ink, 0.65), ink, 4.5)) }
+        let size = (words.h*0.5).max(l.text).min(17.0)
+        while size > l.text && orng.draw.width(e.name, size, .Bold) > words.w { size = size - 0.5 }
+        if words.h < size*1.1 || !p.q.words(e.name, words, size, .Bold, .Center, ink) { p.spill(e.name) }
+        if taken && (e.on || way) && ringed(p.s, id) { p.ring(box) }
+    }
+    // How far the one that plays has come. Its trace is always there.
+    let head = orng.hands.area(0.0, 0.0, 0.0, 0.0)
+    if plays is .Some(k) && k >= first && k < end {
+        let x = a.x + (k - first).to_f64()*(wide + gap)
+        head = orng.hands.area(x + 5.0, a.y + high - 7.0, (wide - 10.0)*(at - k.to_f64()), 3.0)
+        if p.job == .Paint { p.q.fill(head, 1.5*l.depth, on_top(l, going), 1.0) }
+    }
+    p.trace(head.inset(-1.0), number(1, head.w))
+    if foot == 0.0 { return .None }
+    let bar = orng.hands.area(a.x, a.y + a.h - 5.0, a.w, 5.0)
+    let one = bar.w/all.len().to_f64()
+    let tick = if at >= 0.0 { orng.hands.area(bar.x + (at.floor() + 0.5)*one - 1.5, bar.y - 1.0, 3.0, 7.0) } else { orng.hands.area(0.0, 0.0, 0.0, 0.0) }
+    p.trace(bar, stir(number(1, first.to_f64()), all.len()))
+    p.trace(tick, number(1, tick.x))
+    if p.job == .Paint {
+        p.q.fill(bar, 2.5*l.depth, orng.draw.mix(l.panel, l.ink, 0.15), 1.0)
+        p.q.fill(orng.hands.area(bar.x + first.to_f64()*one, bar.y, (end - first).to_f64()*one, bar.h), 2.5*l.depth, orng.draw.mix(l.panel, l.ink, 0.5), 1.0)
+        if at >= 0.0 { p.q.fill(tick, 1.0*l.depth, main, 1.0) }
+    }
+    .None
+}

@@ -1,0 +1,188 @@
+namespace orng.page
+
+// A sound to look at and to cut: its wave, the stretch that is taken, marks, and where it plays.
+//
+//     p.wave(area, orng.page.Wave { name: "Break 04", words: "A01", peaks, now: .Some(p.live[0])
+//         span: .Some(orng.page.span("Pad", orng.page.way(0, "Start", "0.21 s"), orng.page.way(1, "End", "1.86 s")))
+//         marks: [orng.page.way(2, "Cut 1", "0.80 s"), orng.page.way(3, "Cut 2", "1.20 s")] })
+
+/// Everything that `Page.wave` shows. All places go from 0 to 1 over the whole sound, also when only a part of it is in sight.
+pub struct Wave {
+    pub name: str = ""             // above it, on the left
+    pub words: str = ""            // above it, on the right
+    pub peaks: Vec<f64> = []       // lowest and highest of each column, -1 to 1, one after the other. Any number of columns
+    pub ready: f64 = 1.0           // how much of them has been worked out, 0 to 1. The rest stays a thin line
+    pub first: f64 = 0.0           // the stretch that is in sight, and which `peaks` are about
+    pub last: f64 = 1.0
+    pub span: Option<Span> = .None // what is taken. The rest stands back
+    pub marks: Vec<Way> = []       // each a number in `p.v`, dragged by its line or its flag, moved by arrows
+    pub now: Option<f64> = .None   // where it plays. Moving it paints two thin strips again and nothing else
+    pub color: Option<u32> = .None
+}
+
+const FLAG: f64 = 13.0
+const TAB: f64 = 16.0
+
+// A color on the field where pictures are, as near to itself as it can be seen there with this contrast.
+fn on_lane(l: orng.song.Look, c: u32, least: f64) -> u32 { seen_on(l.lane, c, orng.draw.readable(l.lane, l.ink, l.bright), least) }
+// Where a place of the sound stands. All of it may be wider than what is in sight.
+fn Wave.box(w: Wave, a: orng.hands.Area) -> orng.hands.Area {
+    let first = if w.first.is_finite() { w.first.max(0.0).min(1.0) } else { 0.0 }
+    let last = if w.last.is_finite() { w.last.max(0.0).min(1.0) } else { 1.0 }
+    if last - first < 0.000001 || (first == 0.0 && last == 1.0) { return a }
+    orng.hands.area(a.x - first/(last - first)*a.w, a.y, a.w/(last - first), a.h)
+}
+// Lowest and highest between two places of the peaks, 0 to 1. Between two columns it goes straight from one to the other.
+fn Wave.peak(w: Wave, from: f64, to: f64) -> Option<(f64, f64)> {
+    let many = w.peaks.len()/2
+    let n = many.to_f64()
+    if many == 0 || from >= w.ready { return .None }
+    let (low, high) = (1.0f64, -1.0f64)
+    if (to - from)*n >= 1.0 {
+        for i in (from*n).max(0.0).to_u64()..std.num.min((to*n).ceil().max(0.0).to_u64(), many) { low = low.min(w.peaks[i*2]); high = high.max(w.peaks[i*2 + 1]) }
+    } else {
+        let at = ((from + to)*0.5*n - 0.5).max(0.0).min(n - 1.0)
+        let i = at.floor().to_u64()
+        let k = std.num.min(i + 1, many - 1)
+        let f = at - i.to_f64()
+        low = w.peaks[i*2]*(1.0 - f) + w.peaks[k*2]*f
+        high = w.peaks[i*2 + 1]*(1.0 - f) + w.peaks[k*2 + 1]*f
+    }
+    if low.is_finite() && high.is_finite() && high >= low { .Some((low.max(-1.0), high.min(1.0))) } else { .None }
+}
+
+/// A sound in the area, with what a hand can take of it. Every number is written into `p.v` by itself: the edges of `span` with
+/// its middle, and each of the `marks`. Fingers, arrows, Shift, Escape and screen readers come with it. Arrows go a
+/// hundredth of what is in sight, or what `.by` says of it. A pointer takes nothing out of sight.
+pub fn Page.wave(mut p: Page, all: orng.hands.Area, w: Wave) {
+    let l = p.look
+    let handles = [Handle { name: "", across: m.clone() } for m in w.marks]
+    let spans: Vec<Span> = []
+    if w.span is .Some(s) { spans.push(s.clone()) }
+    if p.asked_grab(handles[..], spans[..]) { return }
+    let head = if w.name != "" || w.words != "" { l.small + 12.0 } else { 0.0 }
+    let a = orng.hands.area(all.x + 1.0, all.y + head, (all.w - 2.0).max(1.0), (all.h - head - 1.0).max(1.0))
+    let box = w.box(a)
+    let part = a.w/box.w
+    let low = (a.x - box.x)/box.w
+
+    // The span lies below the marks, so that a mark on its edge can be taken by its flag, and the edge below that.
+    let edges: Option<(Grab, Grab, Grab, f64, f64)> = .None
+    if w.span is .Some(s) { edges = .Some(p.enter_span(a, box, s)) }
+    let m = number(number(number(text(text(1, w.name), w.words), w.ready), w.first), w.last)
+    if p.job == .List {
+        for x in w.peaks { m = number(m, x) }
+        m = hue(m, w.color)
+        if w.span is .Some(s) { m = number(number(hue(text(text(text(m, s.name), s.from.words), s.to.words), s.color), p.number(s.from.id)), p.number(s.to.id)) }
+        for k in w.marks { m = number(text(text(m, k.name), k.words), p.number(k.id)) }
+        p.trace(all.inset(-14.0), m)
+    }
+    let c = w.color ?? on_lane(l, accent(l), 4.0)
+    if p.job == .Paint { p.paint_wave(all, a, w, c, match edges { .Some(e) => (e.3.min(e.4), e.3.max(e.4)), .None => (a.x, a.x + a.w) }) }
+    if w.span is .Some(s) && edges is .Some(e) && p.job == .Paint { p.paint_edges(a, s, e) }
+    for i in 0..w.marks.len() {
+        let k = w.marks[i].clone()
+        let at = p.number(k.id).max(0.0).min(1.0)
+        let x = box.x + at*box.w
+        let g = Grab { x_by: k.step*part, low, high: (low + part).min(1.0), ..a_grab(box, handles[i], false) }
+        let hidden = x < a.x - 0.5 || x > a.x + a.w + 0.5
+        if hidden && !p.lit(g.id) { continue }
+        let place = x.max(a.x).min(a.x + a.w)
+        let flag = orng.hands.area(place - FLAG*0.5, a.y, FLAG, FLAG)
+        // By its flag in any case, by its line where no edge of the span stands.
+        let clear = match edges { .Some(e) => (x - e.3).abs() > 9.0 && (x - e.4).abs() > 9.0, .None => true }
+        let touch = if clear { orng.hands.area(place - 6.0, a.y, 12.0, a.h) } else { flag }
+        p.enter_grab(g, k.name, if hidden { AWAY } else { touch }, false)
+        p.say_way("", k, .Across, touch)
+        if p.job != .Paint || hidden { continue }
+        let on = p.lit(g.id)
+        let ink = if on { l.ink } else { orng.draw.mix(l.lane, l.ink, 0.72) }
+        let ink = if orng.draw.contrast(ink, l.lane) >= 3.0 { ink } else { orng.draw.readable(l.lane, l.ink, l.bright) }
+        let thin = if on { 2.0 } else { p.q.hair().max(1.0) }
+        // A dark edge on both sides, so that it is seen on the wave as well.
+        p.q.fill(orng.hands.area(p.q.snap(x - thin*0.5) - 1.0, a.y, thin + 2.0, a.h), 0.0, l.lane, 0.6)
+        p.q.fill(orng.hands.area(p.q.snap(x - thin*0.5), a.y, thin, a.h), 0.0, ink, 1.0)
+        p.q.fill(flag, 3.0*l.depth, ink, 1.0)
+        // The number of the mark, when it can be read there.
+        let label = "${i + 1}"
+        let size = l.small.min(FLAG - 2.0)
+        if orng.draw.width(label, size, .Bold) <= FLAG - 2.0 { let _ = p.q.words(label, flag, size, .Bold, .Center, orng.draw.readable(ink, l.dark, l.bright)) }
+        if orng.hands.focused(p.s.hands, g.id, -1) { p.q.border(flag.inset(-3.0), 5.0*l.depth, 2.0, l.ink, 1.0) }
+        if on { p.bubble(a, x, a.y + FLAG, 6.0, if k.words == "" { k.name } else { k.words }) }
+    }
+
+    // Last of all, so that nothing covers it. Its trace is always there, or `changed` would think that all is different.
+    let strip = orng.hands.area(0.0, 0.0, 0.0, 0.0)
+    if w.now is .Some(now) && now.is_finite() {
+        let x = box.x + now*box.w
+        if x >= a.x - 0.5 && x <= a.x + a.w + 0.5 {
+            strip = orng.hands.area(x - 6.0, a.y, 12.0, a.h)
+            // A tip at both ends tells it from an edge.
+            if p.job == .Paint {
+                let ink = orng.draw.readable(l.lane, l.ink, l.bright)
+                let q = p.q.only(a)
+                q.fill(orng.hands.area(x - 1.75, a.y, 3.5, a.h), 0.0, l.lane, 0.6)
+                q.fill(orng.hands.area(x - 0.75, a.y, 1.5, a.h), 0.0, ink, 1.0)
+                q.tip(x, a.y + 7.0, 7.0, 1.0, ink)
+                q.tip(x, a.y + a.h - 7.0, 7.0, -1.0, ink)
+            }
+        }
+    }
+    p.trace(strip, number(1, strip.x))
+}
+
+fn Page.paint_wave(mut p: Page, all: orng.hands.Area, a: orng.hands.Area, w: Wave, c: u32, taken: (f64, f64)) {
+    let l = p.look
+    p.well(all, 6.0*l.depth, l.lane)
+    let words = on_lane(l, l.quiet, 4.5)
+    let row = orng.hands.area(all.x + 9.0, all.y + 3.0, all.w - 18.0, l.small + 7.0)
+    let right = if w.words == "" { 0.0 } else { orng.draw.width(w.words, l.small, .Bold) + 12.0 }
+    if w.name != "" && !p.q.words(w.name, orng.hands.area(row.x, row.y, (row.w - right).max(0.0), row.h), l.small, .Bold, .Left, words) { p.spill(w.name) }
+    if w.words != "" && !p.q.words(w.words, row, l.small, .Bold, .Right, orng.draw.readable(l.lane, l.ink, l.bright)) { p.spill(w.words) }
+    // The ground outside of what is taken is darker, on a pale field a little.
+    let shade = if pale(l.lane) { 0.07 } else { 0.35 }
+    if taken.0 > a.x { p.q.fill(orng.hands.area(a.x, a.y, taken.0.min(a.x + a.w) - a.x, a.h), 0.0, 0x000000, shade) }
+    if taken.1 < a.x + a.w { p.q.fill(orng.hands.area(taken.1.max(a.x), a.y, a.x + a.w - taken.1.max(a.x), a.h), 0.0, 0x000000, shade) }
+    let field = orng.hands.area(a.x, a.y + 4.0, a.w, (a.h - 8.0).max(1.0))
+    let mid = field.y + field.h*0.5
+    let back = orng.draw.mix(l.lane, c, 0.36)
+    let core = orng.draw.mix(c, 0xffffff, 0.22*p.deep())
+    let q = p.q.only(a)
+    // Pixel by pixel, so that it is sharp at every width and scale.
+    let one = q.hair()
+    let many = (field.w/one).round().max(1.0).min(20000.0).to_u64()
+    q.fill(orng.hands.area(field.x, q.snap(mid), field.w, one), 0.0, back, 1.0)
+    for i in 0..many {
+        let x = field.x + i.to_f64()*one
+        let at = orng.hands.area(x, field.y, one, field.h)
+        if !q.touches(at) { continue }
+        let peak = w.peak(i.to_f64()/many.to_f64(), (i + 1).to_f64()/many.to_f64()) ?? continue
+        let top = mid - peak.1*field.h*0.5
+        let foot = (mid - peak.0*field.h*0.5).max(top + one)
+        let on = x + one*0.5 >= taken.0 && x + one*0.5 < taken.1
+        q.fill(orng.hands.area(x, top, one, foot - top), 0.0, if on { c } else { back }, 1.0)
+        // The body of the sound is lighter than its tips.
+        if on && core != c { q.fill(orng.hands.area(x, top + (foot - top)*0.3, one, (foot - top)*0.4), 0.0, core, 0.8) }
+    }
+}
+
+// The two edges, each with a tab at its foot that lies inside of the span, away from the flags.
+fn Page.paint_edges(mut p: Page, a: orng.hands.Area, s: Span, e: (Grab, Grab, Grab, f64, f64)) {
+    let l = p.look
+    let c = orng.draw.readable(l.lane, s.color ?? l.ink, l.bright)
+    let (x, z) = (e.3, e.4)
+    if orng.hands.focused(p.s.hands, e.0.id, -1) { let q = p.q.only(a); q.border(orng.hands.area(x.min(z), a.y, (z - x).abs(), a.h), 2.0, 2.0, l.ink, 1.0) }
+    for i in 0..2u64 {
+        let (at, id) = if i == 0 { (x, e.1.id) } else { (z, e.2.id) }
+        let words = s.edge(i).words
+        if at < a.x - 0.5 || at > a.x + a.w + 0.5 { continue }
+        let wide = if p.lit(id) { 3.0 } else { 2.0 }
+        let line = (at - wide*0.5).max(a.x).min(a.x + a.w - wide)
+        p.q.fill(orng.hands.area(line, a.y, wide, a.h), 0.0, c, 1.0)
+        let tab = orng.hands.area(if i > 0 { line + wide - 9.0 } else { line }, a.y + a.h - TAB, 9.0, TAB)
+        p.q.fill(tab, 2.0*l.depth, c, 1.0)
+        if orng.hands.focused(p.s.hands, id, -1) { p.q.border(tab.inset(-3.0), 4.0, 2.0, l.ink, 1.0) }
+        if p.lit(id) { p.bubble(a, at, a.y + a.h - TAB, 6.0, words) }
+    }
+    if p.lit(e.0.id) { p.bubble(a, (x.min(z).max(a.x) + x.max(z).min(a.x + a.w))*0.5, a.y + a.h*0.5, 0.0, "${s.from.words} to ${s.to.words}") }
+}

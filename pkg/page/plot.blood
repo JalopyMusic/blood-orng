@@ -42,14 +42,18 @@ pub fn span(name: str, from: Way, to: Way) -> Span { Span { name: name.clone(), 
 @derive(Copy, Eq)
 priv enum Moves { Point, From, To, Both, Count }
 // What a hand can take in a plot. `a` and `b` are places in `v`.
+@derive(Copy)
 priv struct Grab { id: u32, moves: Moves, a: u32, b: Option<u32>, turn: Option<u32>, box: orng.hands.Area, least: f64, step: f64
     x_by: f64 = 0.01, y_by: f64 = 0.01, turn_by: f64 = 0.01 // one step of the arrows and of the wheel
-    jumps: bool = false } // it comes to where the area is pressed
+    jumps: bool = false // it comes to where the area is pressed
+    low: f64 = 0.0, high: f64 = 1.0 } // a pointer takes it no further than this: the stretch that is in sight
 
 const GRABS: u32 = 0x90000000 // the IDs of what the hands hold: this + 8 times the first place + which
 const DOT: f64 = 8.0
+// Where something lies that is out of sight, but in the hand or under the keys: they keep it, and no press finds it.
+const AWAY: orng.hands.Area = orng.hands.Area { x: -100000.0, y: -100000.0, w: 1.0, h: 1.0 }
 
-fn Grab.edge(g: Grab, m: Moves) -> Grab { Grab { id: grab_id(g.a, m), moves: m, a: g.a, b: g.b, turn: .None, box: g.box, least: g.least, step: g.step } }
+fn Grab.edge(g: Grab, m: Moves) -> Grab { Grab { id: grab_id(g.a, m), moves: m, a: g.a, b: g.b, turn: .None, box: g.box, least: g.least, step: g.step, x_by: g.x_by, low: g.low, high: g.high } }
 fn grab_id(a: u32, m: Moves) -> u32 { GRABS + (a & 0xffffff)*8 + match m { .Point => 0, .From => 1, .To => 2, .Both => 3, .Count => 4 } }
 
 /// Take `height` points for a plot, 0 for all that is left. Paints its ground and its lines, and gives you the place where
@@ -137,7 +141,7 @@ fn Page.enter_grab(mut p: Page, g: Grab, name: str, at: orng.hands.Area, round: 
     let c = orng.hands.control(g.id, .Custom, name, "", at, 0.0)
     c.circular = round
     p.stops.push(c)
-    p.grabs.push(g.clone())
+    p.grabs.push(g)
 }
 fn Page.say_way(mut p: Page, name: str, w: Way, role: orng.hands.Role, at: orng.hands.Area) {
     if p.job != .List { return }
@@ -173,7 +177,7 @@ fn Page.handles_on(mut p: Page, a: orng.hands.Area, all: [Handle], jumps: bool) 
         let tall = if jumps { a } else { at }
         if h.up is .Some(u) { p.say_way(h.name, u, .Upright, tall) }
         if h.turn is .Some(t) { p.say_way(h.name, t, .Dial, at) }
-        if p.job == .List { p.trace(a.inset(-DOT*2.0), number(number(letter(yes(text(1, h.name), h.on), h.color ?? 0), x), y)) }
+        if p.job == .List { p.trace(a.inset(-DOT*2.0), number(number(hue(yes(text(1, h.name), h.on), h.color), x), y)) }
         if p.job != .Paint { continue }
         let c = h.color ?? l.head
         if jumps { p.cross(a, x, y, two, c) }
@@ -226,26 +230,47 @@ fn Page.bubble(mut p: Page, a: orng.hands.Area, x: f64, y: f64, air: f64, words:
     let _ = p.q.words(words, orng.hands.area(at.x + 4.0, at.y, at.w - 8.0, at.h), l.text, .Bold, .Center, l.dark)
 }
 
+fn Span.edge(s: Span, i: u64) -> Way { if i == 0 { s.from.clone() } else { s.to.clone() } }
+
+// All of a span and its two edges, for the hands and for a screen reader. `box` is where 0 to 1 lie, `a` what is in sight
+// of it.
+fn Page.enter_span(mut p: Page, a: orng.hands.Area, box: orng.hands.Area, s: Span) -> (Grab, Grab, Grab, f64, f64) {
+    let (from, to) = (p.number(s.from.id).max(0.0).min(1.0), p.number(s.to.id).max(0.0).min(1.0))
+    let (x, z) = (box.x + from*box.w, box.x + to*box.w)
+    let part = (a.w/box.w.max(0.000001)).min(1.0)
+    let low = ((a.x - box.x)/box.w.max(0.000001)).max(0.0)
+    let g = Grab { id: grab_id(s.from.id, .Both), moves: .Both, a: s.from.id, b: .Some(s.to.id), turn: .None, box, least: s.least.max(0.0).min(1.0), step: s.step, x_by: s.from.step*part, low, high: (low + part).min(1.0) }
+    let f = g.edge(.From)
+    let t = Grab { x_by: s.to.step*part, ..g.edge(.To) }
+    // The edges reach outwards, so that both can be taken when nothing is left between them.
+    let (left, right) = (x.min(z), x.max(z))
+    let all = orng.hands.area(left.max(a.x), a.y, (right.min(a.x + a.w) - left.max(a.x)).max(0.0), a.h)
+    if all.w > 0.0 || a.w == box.w { p.enter_grab(g, s.name, all, false) } else if p.lit(g.id) { p.enter_grab(g, s.name, AWAY, false) }
+    for i in 0..2u64 {
+        let e = if i == 0 { f } else { t }
+        let w = s.edge(i)
+        let at = if i == 0 { x - 12.0 } else { z - 4.0 }
+        // Out of sight it cannot be taken. What is in the hand or under the keys stays, or it would be lost there.
+        let gone = a.w < box.w && (if i == 0 { x } else { z } < a.x - 0.5 || if i == 0 { x } else { z } > a.x + a.w + 0.5)
+        if gone && !p.lit(e.id) { continue }
+        let place = orng.hands.area(at.max(a.x - 12.0).min(a.x + a.w - 4.0), a.y, 16.0, a.h)
+        p.enter_grab(e, "${s.name}, ${w.name}", if gone { AWAY } else { place }, false)
+        p.say_way(s.name, w, .Across, place)
+    }
+    (g, f, t, x, z)
+}
+
 /// Spans on a plot, or on any place of yours. An edge never passes the other one, and moving the middle keeps the length.
 pub fn Page.spans(mut p: Page, a: orng.hands.Area, all: [Span]) {
     if p.asked_grab([], all) { return }
     let l = p.look
     for i in 0..all.len() {
         let s = all[i].clone()
-        let (from, to) = (p.number(s.from.id).max(0.0).min(1.0), p.number(s.to.id).max(0.0).min(1.0))
-        let (x, z) = (a.x + from*a.w, a.x + to*a.w)
-        let (left, wide) = (x.min(z), (z - x).abs())
-        let g = Grab { id: grab_id(s.from.id, .Both), moves: .Both, a: s.from.id, b: .Some(s.to.id), turn: .None, box: a, least: s.least.max(0.0).min(1.0), step: s.step }
-        let (f, t) = (g.edge(.From), g.edge(.To))
-        // The edges reach outwards, so that both can be taken when nothing is left between them.
-        p.enter_grab(g, s.name, orng.hands.area(left, a.y, wide, a.h), false)
-        p.enter_grab(f, "${s.name}, ${s.from.name}", orng.hands.area(x - 12.0, a.y, 16.0, a.h), false)
-        p.enter_grab(t, "${s.name}, ${s.to.name}", orng.hands.area(z - 4.0, a.y, 16.0, a.h), false)
-        p.say_way(s.name, s.from, .Across, orng.hands.area(x - 12.0, a.y, 16.0, a.h))
-        p.say_way(s.name, s.to, .Across, orng.hands.area(z - 4.0, a.y, 16.0, a.h))
-        if p.job == .List { p.trace(a.inset(-14.0), number(number(letter(text(1, s.name), s.color ?? 0), x), z)) }
+        let (g, f, t, x, z) = p.enter_span(a, a, s)
+        if p.job == .List { p.trace(a.inset(-14.0), number(number(hue(text(1, s.name), s.color), x), z)) }
         if p.job != .Paint { continue }
         let c = s.color ?? l.head
+        let (left, wide) = (x.min(z), (z - x).abs())
         p.q.fill(orng.hands.area(left, a.y, wide, a.h), 0.0, c, if p.lit(g.id) { 0.30 } else { 0.20 })
         for (at, id, way) in [(x, f.id, 1.0f64), (z, t.id, -1.0)] {
             let wide = if p.lit(id) { 3.0 } else { 2.0 }
@@ -284,7 +309,13 @@ fn Page.asked_grab(mut p: Page, handles: [Handle], spans: [Span]) -> bool {
 }
 
 fn value(v: [f64], id: u32) -> f64 { if id.to_u64() < v.len() { v[id.to_u64()].max(0.0).min(1.0) } else { 0.0 } }
-fn put(mut v: [f64], id: u32, x: f64) { if id.to_u64() < v.len() && x.is_finite() { v[id.to_u64()] = x.max(0.0).min(1.0) } }
+// What differs by rounding alone stays as it was: a host would note a change, and an undo, that nobody made.
+fn put(mut v: [f64], id: u32, x: f64) {
+    let i = id.to_u64()
+    if i >= v.len() || !x.is_finite() { return }
+    let to = x.max(0.0).min(1.0)
+    if !((to - v[i]).abs() < 0.000000000001) || to == 0.0 || to == 1.0 { v[i] = to }
+}
 // On the grid: the nearest place, but not above `most` or not below `least`.
 fn Grab.under(g: Grab, x: f64, most: f64) -> f64 { if g.step > 0.0 { ((x/g.step).round().min((most/g.step + 0.000001).floor())*g.step) } else { x.min(most) } }
 fn Grab.over(g: Grab, x: f64, least: f64) -> f64 { if g.step > 0.0 { ((x/g.step).round().max((least/g.step - 0.000001).ceil())*g.step) } else { x.max(least) } }
@@ -355,6 +386,21 @@ fn Grab.put(g: Grab, mut v: [f64], x: f64, y: f64, old: (f64, f64)) {
         }
     }
 }
+// A pointer takes it to (x, y). All of a span may leave the sight, one of its edges or a mark may not: on a grid the nearest
+// place that is in sight counts, and when there is none it stays.
+fn Grab.pull(g: Grab, mut v: [f64], x: f64, y: f64, old: (f64, f64)) {
+    if g.moves == .Both || (g.low <= 0.0 && g.high >= 1.0) { g.put(mut v, x, y, old); return }
+    let was = (value(v, g.a), value(v, g.b ?? g.a))
+    let to = x.max(g.low).min(g.high)
+    if g.step > 0.0 { to = (to/g.step).round().max((g.low/g.step - 0.000001).ceil()).min((g.high/g.step + 0.000001).floor())*g.step }
+    // It may have been taken just beyond the rim. There it may always go back to.
+    let mine = if g.moves == .To { old.1 } else { old.0 }
+    if g.moves is .From | .To { to = along(x, to, mine) }
+    g.put(mut v, to, y, old)
+    let now = g.at(v).0
+    if g.moves is .From | .To && now == mine { return }
+    if now < g.low - 0.000001 || now > g.high + 0.000001 { put(mut v, g.a, was.0); if g.b is .Some(b) { put(mut v, b, was.1) } }
+}
 fn Grab.at(g: Grab, v: [f64]) -> (f64, f64) {
     let x = if g.moves == .To { value(v, g.b ?? g.a) } else { value(v, g.a) }
     (x, if g.moves == .Point && g.b is .Some(b) { value(v, b) } else { 0.5 })
@@ -381,7 +427,8 @@ fn rivals(s: State, grabs: [Grab], stops: [orng.hands.Control], e: orng.hands.Ev
     let c = stops[i ?? return false]
     for g in grabs {
         if g.id != c.id { continue }
-        if e.phase == .Wheel { return g.turn is .Some(t) && taken(s, grabs, stops, t, .None) }
+        // The wheel turns the third number of a handle, and a figure itself.
+        if e.phase == .Wheel { return if g.moves == .Count { taken(s, grabs, stops, g.a, .None) } else { g.turn is .Some(t) && taken(s, grabs, stops, t, .None) } }
         return (g.moves != .To && taken(s, grabs, stops, g.a, .Some(c.id))) || (g.moves != .From && g.b is .Some(b) && taken(s, grabs, stops, b, .Some(c.id)))
     }
     taken(s, grabs, stops, c.id, .Some(c.id))
@@ -470,13 +517,13 @@ fn grabbed(mut s: State, mut v: [f64], grabs: [Grab], done: [orng.hands.Action])
                 }
             } else if a.kind == .Begin && g.jumps && !close(g, v, a.x, a.y) {
                 orng.hands.grip(mut s.hands, g.id, 0.0, 0.0, value(v, g.a), value(v, g.b ?? g.a))
-                g.put(mut v, (a.x - g.box.x)/g.box.w, 1.0 - (a.y - g.box.y)/g.box.h, (0.0, 1.0))
+                g.pull(mut v, (a.x - g.box.x)/g.box.w, 1.0 - (a.y - g.box.y)/g.box.h, (0.0, 1.0))
             } else if a.kind == .Begin {
                 let (x, y) = g.at(v)
                 orng.hands.grip(mut s.hands, g.id, a.x - (g.box.x + x*g.box.w), a.y - (g.box.y + (1.0 - y)*g.box.h), value(v, g.a), value(v, g.b ?? g.a))
                 settle(mut s.hands, grabs, g)
             } else if a.kind == .Perform && a.phase == .Move && orng.hands.gripped(s.hands, g.id) is .Some(k) {
-                g.put(mut v, (a.x - k.0 - g.box.x)/g.box.w, 1.0 - (a.y - k.1 - g.box.y)/g.box.h, (k.2, k.3))
+                g.pull(mut v, (a.x - k.0 - g.box.x)/g.box.w, 1.0 - (a.y - k.1 - g.box.y)/g.box.h, (k.2, k.3))
             }
         }
     }
@@ -520,6 +567,30 @@ pub fn loose(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page
     let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
     window(mut p)
     [c.id for c in p.stops if c.role == .Custom && c.id < 0x40000000 && c.id.to_u64() >= v.len()]
+}
+
+/// Those of the numbers in `wanted` that nobody can reach in this window as it stands now: no control carries them, or it
+/// lies outside, is off, or there are two of it, and then neither works. For a test of yours, with the parameters of the plug-in, once for each page and size of the window.
+pub fn missing(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], wanted: [u32], window: (mut Page) -> ()) -> Vec<u32> {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    p.only_list()
+    let all = move p.list
+    let out: Vec<u32> = []
+    for id in wanted {
+        let there = false
+        for c in all {
+            let across = (c.area.x + c.area.w).min(w) - c.area.x.max(0.0)
+            let down = (c.area.y + c.area.h).min(h) - c.area.y.max(0.0)
+            if c.id != id || !c.enabled || across < 1.0 || down < 1.0 { continue }
+            let twins = 0u64
+            for o in all { if o.id == id && (o.role != .Choice || c.role != .Choice || o.option == c.option) { twins += 1 } }
+            if twins == 1 { there = true }
+        }
+        if !there || shared(id, p.stops[..]) { out.push(id) }
+    }
+    out
 }
 
 fn inside(grabs: [Grab], id: u32) -> bool { for g in grabs { if g.id == id { return true } }; false }

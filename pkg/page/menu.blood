@@ -62,6 +62,7 @@ fn Page.opened(p: Page) -> Option<Opened> {
 fn Page.only_list(mut p: Page) {
     // A second control for the number of the open list may come with what the engine says. Then it is closed.
     if p.openers > 1 && p.s.open is .Some(id) { for i in 0..p.pops.len() { if p.pops[i].id == id { p.pops[i].on = false } } }
+    p.refuse_shared()
     // What you drag yourself and is a number of yours is listed as one, for screen readers and hosts.
     // Blocks and boxes are only in the list and no stops of their own: they stay what they are.
     for i in 0..p.list.len() {

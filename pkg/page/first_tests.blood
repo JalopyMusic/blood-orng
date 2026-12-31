@@ -1,0 +1,46 @@
+namespace orng.page
+
+// One number, p.v[0], in a picture and in a control beside it: whoever takes it first keeps it. v[1] the picture, v[2] the
+// control, v[3] which of the two is there: 0 both, 1 the picture alone, 2 the control alone.
+fn shared_front(mut p: Page) {
+    let top = orng.hands.area(20.0, 20.0, 300.0, 100.0)
+    if p.v[3] != 2.0 {
+        let w = way(0, "Tone", "half")
+        if p.v[1] == 0.0 { p.figures(top, [figure("Tone", "half", "").moves(0, 100, 3.0)]) }
+        else if p.v[1] == 1.0 { p.wave(top, Wave { marks: [w] }) }
+        else { p.handles(top, [handle("Tone", w, way(9, "Other", "half"))]) }
+    }
+    if p.v[3] != 1.0 {
+        let low = orng.hands.area(20.0, 160.0, 300.0, 80.0)
+        let t = if p.v[2] == 0.0 { slider(0, "Tone", "half") } else if p.v[2] == 1.0 { dial(0, "Tone", "half") } else if p.v[2] == 2.0 { choice(0, "Tone", ["One", "Two"]) } else { switch(0, "Tone") }
+        p.tool_in(low, t)
+    }
+}
+fn shared_does(mut v: [f64], mut ui: [f64], e: orng.hands.Event) { let _ = input(mut ui, mut v, [], 340.0, 260.0, e, { (mut p: Page) -> () => shared_front(mut p) }) }
+fn shared_at(kind: f64, tool: f64, only: f64) -> (f64, f64) {
+    let v = [0.5f64, kind, tool, only, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]
+    for c in controls(340.0, 260.0, v[..], [], [], { (mut p: Page) -> () => shared_front(mut p) }) { if c.id == 0 { return (c.area.x + c.area.w*0.5, c.area.y + c.area.h*0.5) } }
+    (-1.0, -1.0)
+}
+test "a number in a picture and in a control beside it belongs to the finger that came first" {
+    let all = ""
+    for kind in 0..3u64 { for tool in 0..4u64 { for first in 0..2u64 {
+        let (k, t) = (kind.to_f64(), tool.to_f64())
+        let (a, b) = (shared_at(k, t, if first == 0 { 1.0 } else { 2.0 }), shared_at(k, t, if first == 0 { 2.0 } else { 1.0 }))
+        if a.0 < 0.0 || b.0 < 0.0 { all = "$all [$kind $tool nowhere]"; continue }
+        let v = [0.5f64, k, t, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        shared_does(mut v[..], mut ui[..], ev(.Press, 1, a.0, a.1))
+        let was = v[0]
+        // The second finger: down, across, up, and the wheel under it.
+        for e in [ev(.Press, 2, b.0, b.1), ev(.Move, 2, b.0 + 25.0, b.1 - 25.0), orng.hands.Event { phase: .Wheel, x: b.0, y: b.1, steps: 1.0 }, ev(.Release, 2, b.0 + 25.0, b.1 - 25.0)] {
+            shared_does(mut v[..], mut ui[..], e)
+            if v[0] != was { all = "$all [picture $kind control $tool, first the ${if first == 0 { "picture" } else { "control" }}: ${was} to ${v[0]} by ${e.phase == .Press} ${e.phase == .Move} ${e.phase == .Wheel}]"; v[0] = was }
+        }
+        // The first one still has it.
+        shared_does(mut v[..], mut ui[..], ev(.Move, 1, a.0 + 30.0, a.1 - 30.0))
+        if (first == 0 || tool < 2) && v[0] == was { all = "$all [$kind $tool first $first lost it]" }
+        shared_does(mut v[..], mut ui[..], ev(.Release, 1, a.0 + 30.0, a.1 - 30.0))
+    } } }
+    assert all == ""
+}

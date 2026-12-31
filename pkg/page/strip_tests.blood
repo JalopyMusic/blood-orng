@@ -1,0 +1,176 @@
+namespace orng.page
+
+// Twenty launches of three patterns, on pages. 0 is the chosen one, 1 counts what was carried out, 2 says which. The engine
+// says where it plays and what is next.
+fn song(mut p: Page) {
+    let all = [entry("P${i%3 + 1}", "Pattern ${i%3 + 1}") for i in 0..20u64]
+    let next: Option<u64> = if p.live[1] >= 0.0 { .Some(p.live[1].to_u64()) } else { .None }
+    if p.strip(orng.hands.area(20.0, 20.0, 300.0, 70.0), 0, "Song", all[..], if p.live[0] >= 0.0 { .Some(p.live[0]) } else { .None }, next) is .Some(i) { p.v[1] = p.v[1] + 1.0; p.v[2] = i.to_f64() }
+}
+struct Songs { v: Vec<f64>, ui: Vec<f64> }
+fn some_songs() -> Songs { Songs { v: [0.0, 0.0, -1.0], ui: Vec.filled(MEMORY, 0.0f64) } }
+fn Songs.send(mut d: Songs, e: orng.hands.Event) -> bool { input(mut d.ui[..], mut d.v[..], [2.25, 4.0], 340.0, 110.0, e, { (mut p: Page) -> () => song(mut p) }) }
+fn Songs.list(d: Songs) -> Vec<orng.hands.Control> { controls(340.0, 110.0, d.v[..], [2.25, 4.0], d.ui[..], { (mut p: Page) -> () => song(mut p) }) }
+fn Songs.picture(d: Songs, live: [f64]) -> Vec<u32> { let px = Vec.filled(510*165, 0u32); paint(mut px[..], 510, 165, 1.5, d.v[..], live, d.ui[..], { (mut p: Page) -> () => song(mut p) }); px }
+
+test "strip: a hand takes the place it hits, however often the same name stands there, and Return carries out the chosen one" {
+    let d = some_songs()
+    let all = d.list()
+    let many = all.len()
+    assert many >= 6 && many < 20 && all[0].words == "1, P1, Pattern 1" && all[3].words == "4, P1, Pattern 1" && all[2].words == "3, P3, Pattern 3, playing" && all[4].words == "5, P2, Pattern 2, next"
+    let c = all[3].area
+    d.send(ev(.Press, 0, c.x + c.w*0.5, c.y + 20.0))
+    assert d.v[0] == 3.0 && d.v[1] == 0.0
+    d.send(ev(.Release, 0, c.x + c.w*0.5, c.y + 20.0))
+    assert d.v[1] == 1.0 && d.v[2] == 3.0
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Right })
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Enter })
+    assert d.v[0] == 4.0 && d.v[1] == 2.0 && d.v[2] == 4.0
+    // The last one of all, on the last page.
+    d.send(orng.hands.Event { phase: .KeyDown, key: .End })
+    let all = d.list()
+    assert d.v[0] == 19.0 && all[all.len() - 1].option == 19 && all[0].option.to_u64()%many == 0
+    d.send(orng.hands.Event { phase: .Wheel, x: 100.0, y: 40.0, steps: 1.0 })
+    assert d.v[0] == 18.0
+    for k in all { assert k.area.x >= 20.0 && k.area.x + k.area.w <= 320.01 && k.area.y >= 20.0 && k.area.y + k.area.h <= 90.0 }
+}
+
+test "strip: what moves is painted again and nothing else, from place to place, out of sight and when it stops" {
+    let d = some_songs()
+    for (was, now) in [([2.25f64, 4.0], [2.3f64, 4.0]), ([2.9, 3.0], [3.0, 4.0]), ([3.0, 4.0], [15.5, -1.0]), ([15.5, -1.0], [16.5, -1.0]), ([1.0, 2.0], [-1.0, -1.0]), ([-1.0, 5.0], [0.0/0.0, 5.0]), ([19.0, 1.0], [20.0, 1.0])] {
+        let px = d.picture(was[..])
+        let parts = changed(340.0, 110.0, d.v[..], was[..], now[..], d.ui[..], { (mut p: Page) -> () => song(mut p) })
+        for a in parts { paint_part(mut px[..], 510, 165, 1.5, a, d.v[..], now[..], d.ui[..], { (mut p: Page) -> () => song(mut p) }) }
+        assert px == d.picture(now[..])
+        // While it only goes on within one place, that is a line of a few points.
+        if was[0] == 2.25 { assert parts.len() == 1 && parts[0].h <= 6.0 }
+    }
+}
+
+test "strip: chosen, playing and next are three different pictures, and so is all of it at once" {
+    let d = some_songs()
+    let seen: Vec<Vec<u32>> = []
+    for (chosen, now, next) in [(0.0f64, -1.0f64, -1.0f64), (1.0, -1.0, -1.0), (0.0, 1.0, -1.0), (0.0, -1.0, 1.0), (1.0, 1.0, -1.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0)] {
+        d.v[0] = chosen
+        let px = d.picture([now, next])
+        let c = d.list()[1].area
+        let cell: Vec<u32> = []
+        for y in 0..(c.h*1.5).to_u64() { for x in 0..(c.w*1.5).to_u64() { cell.push(px[((c.y*1.5).to_u64() + y)*510 + (c.x*1.5).to_u64() + x]) } }
+        for o in seen { assert o != cell }
+        seen.push(move cell)
+    }
+}
+
+// Two that are off, then one that is on, with room for one at a time. 1 takes what is carried out, 2 says which part it is.
+fn waiting(mut p: Page) {
+    let all = [entry("A", "").off(), entry("B", "").off(), entry("C", "")]
+    let a = orng.hands.area(20.0, 20.0, 60.0, 30.0)
+    if (if p.v[2] == 0.0 { p.strip(a, 0, "Launch", all[..], .None, .None) } else { p.rows(a, 0, "Launch", all[..]) }) is .Some(k) { p.v[1] = k.to_f64() + 1.0 }
+}
+test "strip: when all in sight is off, Tab still finds a way in, for rows too, and what is off is not carried out" {
+    for part in [0.0f64, 1.0] {
+        let v = [0.0f64, 0.0, part]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        let steps = [(orng.hands.Key.Tab, 0.0f64, 0.0f64), (.Enter, 0.0, 0.0), (.Right, 2.0, 0.0), (.Enter, 2.0, 3.0)]
+        for (key, chosen, done) in steps {
+            input(mut ui[..], mut v[..], [], 100.0, 80.0, orng.hands.Event { phase: .KeyDown, key }, { (mut p: Page) -> () => waiting(mut p) })
+            assert v[0] == chosen && v[1] == done
+        }
+        v[0] = 0.0
+        assert controls(100.0, 80.0, v[..], [], ui[..], { (mut p: Page) -> () => waiting(mut p) })[0].words.ends_with("A, off")
+        for e in [ev(.Press, 0, 40.0, 35.0), ev(.Release, 0, 40.0, 35.0)] { input(mut ui[..], mut v[..], [], 100.0, 80.0, e, { (mut p: Page) -> () => waiting(mut p) }) }
+        assert v[1] == 3.0
+    }
+}
+
+test "strip: playing and next at once are both said, and what is off looks off, also while it plays or is chosen" {
+    let d = some_songs()
+    assert controls(340.0, 110.0, d.v[..], [2.25, 2.0], d.ui[..], { (mut p: Page) -> () => song(mut p) })[2].words == "3, P3, Pattern 3, playing, next"
+    for part in 0..2u64 { for now in [0.5f64, 1.5] {
+        let seen: Vec<Vec<u32>> = []
+        for off in [false, true] {
+            let px = Vec.filled(340*110, 0u32)
+            paint(mut px[..], 340, 110, 1.0, [1.0], [], [], { (mut p: Page) -> () => {
+                let last = entry("Solo", "")
+                let all = [entry("Verse", ""), if off { last.off() } else { last }]
+                if part == 0 { let _ = p.strip(p.rest, 0, "Song", all[..], .Some(now), .None) } else { let _ = p.rows(p.rest, 0, "Song", all[..]) }
+            } })
+            seen.push(move px)
+        }
+        assert seen[0] != seen[1]
+    } }
+}
+
+// A song that can lose a launch: `p.live[0]` says how many there are. The seventh and the eighth are the same pattern, and
+// seven stand on a page.
+fn shorter(mut p: Page) {
+    let all = [entry(if i == 6 || i == 7 { "P9" } else { "P${i + 1}" }, "") for i in 0..p.live[0].to_u64()]
+    if p.strip(orng.hands.area(20.0, 20.0, 290.0, 70.0), 0, "Song", all[..], .None, .None) is .Some(i) { p.v[1] = p.v[1] + 1.0; p.v[2] = i.to_f64() }
+}
+test "strip: the last launch of a page and the same one at the head of the next are two, and when that one is taken away the ring goes back" {
+    let v = [0.0f64, 0.0, -1.0]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let press = [orng.hands.Event { phase: .KeyDown, key: .Tab }, orng.hands.Event { phase: .KeyDown, key: .End }]
+    for e in press { input(mut ui[..], mut v[..], [8.0], 340.0, 110.0, e, { (mut p: Page) -> () => shorter(mut p) }) }
+    let all = controls(340.0, 110.0, v[..], [8.0], ui[..], { (mut p: Page) -> () => shorter(mut p) })
+    assert v[0] == 7.0 && all.len() == 1 && all[0].words == "8, P9" && all[0].option == 7
+    // Without it there is no second page. The chosen one is the seventh, by its place and in words.
+    let all = controls(340.0, 110.0, v[..], [7.0], ui[..], { (mut p: Page) -> () => shorter(mut p) })
+    assert all.len() == 7 && all[6].words == "7, P9" && all[6].value == 6.0
+    assert focused(340.0, 110.0, v[..], [7.0], ui[..], { (mut p: Page) -> () => shorter(mut p) }) == .Some((0, 6))
+    for (key, chosen, done, place) in [(orng.hands.Key.Enter, 7.0f64, 1.0f64, 6.0f64), (.Left, 5.0, 1.0, 6.0), (.Space, 5.0, 2.0, 5.0), (.Right, 6.0, 2.0, 5.0), (.Right, 6.0, 2.0, 5.0)] {
+        input(mut ui[..], mut v[..], [7.0], 340.0, 110.0, orng.hands.Event { phase: .KeyDown, key }, { (mut p: Page) -> () => shorter(mut p) })
+        assert v[0] == chosen && v[1] == done && v[2] == place
+    }
+    // Put back in, it is the eighth again, one step further.
+    input(mut ui[..], mut v[..], [8.0], 340.0, 110.0, orng.hands.Event { phase: .KeyDown, key: .Right }, { (mut p: Page) -> () => shorter(mut p) })
+    assert v[0] == 7.0
+}
+
+// All that `part` says: 0 the strip, 1 rows. The second is off, `p.live[0]` how many there are, `p.live[1]` 1 when all are off.
+fn spoken(mut p: Page, part: u64) {
+    let all = [entry("E${i + 1}", "") for i in 0..p.live[0].to_u64()]
+    for i in 0..all.len() { if i == 1 || p.live[1] > 0.5 { all[i].on = false } }
+    let done = if part == 0 { p.strip(p.rest, 0, "Launch", all[..], .None, .None) } else { p.rows(p.rest, 0, "Launch", all[..]) }
+    if done is .Some(k) { p.v[1] = k.to_f64() + 1.0 }
+}
+test "strip: a screen reader goes to the one it names, for rows too, not to one that is off, and an empty one has nothing" {
+    for part in 0..2u64 {
+        let v = [0.0f64, 0.0]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        let four = [4.0f64, 0.0]
+        assert focus(mut ui[..], mut v[..], four[..], 300.0, 160.0, 0, 3, { (mut p: Page) -> () => spoken(mut p, part) }) && v[0] == 3.0 && v[1] == 0.0
+        assert focused(300.0, 160.0, v[..], four[..], ui[..], { (mut p: Page) -> () => spoken(mut p, part) }) == .Some((0, 3))
+        input(mut ui[..], mut v[..], four[..], 300.0, 160.0, orng.hands.Event { phase: .KeyDown, key: .Enter }, { (mut p: Page) -> () => spoken(mut p, part) })
+        assert v[1] == 4.0
+        assert !focus(mut ui[..], mut v[..], four[..], 300.0, 160.0, 0, 1, { (mut p: Page) -> () => spoken(mut p, part) }) && v[0] == 3.0
+        // The last one that is on goes off, wherever it stands: the ring goes, and that is painted.
+        let px = Vec.filled(300*160, 0u32)
+        paint(mut px[..], 300, 160, 1.0, [1.0, 0.0], [2.0, 0.0], ui[..], { (mut p: Page) -> () => spoken(mut p, part) })
+        for a in changed(300.0, 160.0, [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], ui[..], { (mut p: Page) -> () => spoken(mut p, part) }) { paint_part(mut px[..], 300, 160, 1.0, a, [1.0, 0.0], [2.0, 1.0], ui[..], { (mut p: Page) -> () => spoken(mut p, part) }) }
+        let full = Vec.filled(300*160, 0u32)
+        paint(mut full[..], 300, 160, 1.0, [1.0, 0.0], [2.0, 1.0], ui[..], { (mut p: Page) -> () => spoken(mut p, part) })
+        assert px == full
+        // A voice cannot go to one that is off, chosen or not.
+        v[0] = 1.0
+        assert !focus(mut ui[..], mut v[..], four[..], 300.0, 160.0, 0, 1, { (mut p: Page) -> () => spoken(mut p, part) })
+        // The chosen one goes off under the ring: said so, and the arrows lead on, back to one that is on.
+        v[0] = 1.0
+        let all = controls(300.0, 160.0, v[..], four[..], ui[..], { (mut p: Page) -> () => spoken(mut p, part) })
+        assert all[1].words.ends_with("E2, off") && all[1].enabled && all[0].enabled
+        input(mut ui[..], mut v[..], four[..], 300.0, 160.0, orng.hands.Event { phase: .KeyDown, key: .Enter }, { (mut p: Page) -> () => spoken(mut p, part) })
+        assert v[1] == 4.0
+        input(mut ui[..], mut v[..], four[..], 300.0, 160.0, orng.hands.Event { phase: .KeyDown, key: .Left }, { (mut p: Page) -> () => spoken(mut p, part) })
+        assert v[0] == 0.0
+        for gone in [[0.0f64, 0.0], [4.0, 1.0]] {
+            assert focused(300.0, 160.0, v[..], gone[..], ui[..], { (mut p: Page) -> () => spoken(mut p, part) }) is .None
+            assert !focus(mut ui[..], mut v[..], gone[..], 300.0, 160.0, 0, 0, { (mut p: Page) -> () => spoken(mut p, part) })
+            assert missing(300.0, 160.0, v[..], gone[..], ui[..], [0], { (mut p: Page) -> () => spoken(mut p, part) }) == [0]
+        }
+        assert missing(300.0, 160.0, v[..], four[..], ui[..], [0], { (mut p: Page) -> () => spoken(mut p, part) }).len() == 0
+        // A finger holds a row: the voice does not take it away.
+        v[0] = 0.0
+        input(mut ui[..], mut v[..], four[..], 300.0, 160.0, ev(.Press, 1, 20.0, 15.0), { (mut p: Page) -> () => spoken(mut p, part) })
+        assert !focus(mut ui[..], mut v[..], four[..], 300.0, 160.0, 0, 3, { (mut p: Page) -> () => spoken(mut p, part) }) && v[0] == 0.0
+    }
+}

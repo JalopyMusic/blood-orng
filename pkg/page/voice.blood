@@ -7,16 +7,22 @@ pub fn focused(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Pa
     let s = load(ui)
     let f = orng.hands.focus(s.hands) ?? return .None
     if !orng.hands.focused(s.hands, f.0, f.1) { return .None }
-    if f.0 < GRABS { return .Some(f) }
     let none: [u32; 0] = []
     let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
     window(mut p)
+    if f.0 < GRABS {
+        for k in p.lists { if k.id == f.0 { for o in k.on { if o { return .Some((f.0, chosen_row(k, v, p.scales[..]).to_i32())) } }; return .None } }
+        // It may be gone since the keys went there.
+        for c in p.stops { if c.id == f.0 { return .Some(f) } }
+        return .None
+    }
     if f.0 < BLOCKS { for g in p.grabs { if g.id == f.0 { return .Some((if g.moves == .To { g.b ?? g.a } else { g.a }, -1)) } }; return .Some(f) }
     let here = p.here ?? return .None
     .Some((if f.0 == BLOCKS { here.0 } else { here.1 }, -1))
 }
 
-/// Go to a control. A block is chosen with it and comes into view, a bar chooses its block. False if there is none.
+/// Go to a control. A block is chosen with it and comes into view, a bar chooses its block, and so is a row: as with the
+/// arrows, the keys are always on the chosen one. False if there is none.
 pub fn focus(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, id: u32, option: i32, window: (mut Page) -> ()) -> bool {
     let none: [u32; 0] = []
     let first = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
@@ -24,7 +30,13 @@ pub fn focus(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, id: u32, 
     if first.barred(id) { return false }
     first.only_list()
     if orng.hands.find(first.stops[..], id, option) is .Some(i) {
+        for k in first.lists {
+            if k.id == id && option >= 0 && option.to_u64() < k.on.len() && !k.on[option.to_u64()] { return false }
+            // A hand on the list has the say.
+            if k.id == id && row_held(first.s, first.stops[..], id) { return false }
+        }
         if !orng.hands.aim(mut first.s.hands, first.stops[..], i) { return false }
+        for k in first.lists { if k.id == id && option >= 0 && id.to_u64() < v.len() { v[id] = option.to_f64()*worth(first.scales[..], id) } }
         save(first.s, first.ui[..], mut ui)
         return true
     }

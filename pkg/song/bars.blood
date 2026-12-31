@@ -12,23 +12,24 @@ pub fn lane(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area) {
 /// One bar in the strip `a`, beginning where its clip begins. `wide` is how long that clip is in points.
 /// The chosen one is outlined and says its value.
 pub fn bar(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, x: f64, wide: f64, color: u32, level: f64, state: State, words: str) {
-    let q = p.only(a)
-    let r = q.snapped(bar_area(a, x, wide))
-    if !q.touches(orng.hands.area(r.x - 4.0, a.y, r.w + 80.0, a.h)) { return }
-    let top = q.snap(a.y + BAR_AIR + (a.h - BAR_AIR)*(1.0 - level.max(0.0).min(1.0)))
+    let all = p.narrow(a)
+    defer p.widen(all)
+    let r = p.snapped(bar_area(a, x, wide))
+    if !p.touches(orng.hands.area(r.x - 4.0, a.y, r.w + 80.0, a.h)) { return }
+    let top = p.snap(a.y + BAR_AIR + (a.h - BAR_AIR)*(1.0 - level.max(0.0).min(1.0)))
     let body = orng.hands.area(r.x, top, r.w, a.y + a.h - top)
     let up = state == .Chosen || state == .Held
     let c = l.clip(color, state)
-    if up { q.fill(orng.hands.area(body.x - 2.0, body.y - 2.0, body.w + 4.0, body.h + 4.0), l.radius, l.chosen, 1.0) }
-    q.fill(body, l.radius.min(2.0), c, 1.0)
-    q.fill(orng.hands.area(body.x, body.y, body.w, 3.0), l.radius.min(2.0), if up { l.chosen } else { color }, 1.0)
+    if up { p.fill(orng.hands.area(body.x - 2.0, body.y - 2.0, body.w + 4.0, body.h + 4.0), l.radius, l.chosen, 1.0) }
+    p.fill(body, l.radius.min(2.0), c, 1.0)
+    p.fill(orng.hands.area(body.x, body.y, body.w, 3.0), l.radius.min(2.0), if up { l.chosen } else { color }, 1.0)
     if !up || words.len() == 0 { return }
     let w = orng.draw.width(words, l.small, .Bold) + 10.0
     // The value stands beside the bar on its own ground, on the left when there is no room on the right.
     let at = if r.x + r.w + 5.0 + w <= a.x + a.w { r.x + r.w + 5.0 } else { r.x - 5.0 - w }
     let tag = orng.hands.area(at, (top - 2.0).min(a.y + a.h - 18.0).max(a.y + 1.0), w, 17.0)
-    q.fill(tag, l.radius, l.panel, 0.94)
-    let _ = q.words(words, tag, l.small, .Bold, .Center, l.ink)
+    p.fill(tag, l.radius, l.panel, 0.94)
+    let _ = p.words(words, tag, l.small, .Bold, .Center, l.ink)
 }
 
 /// Where a bar stands in its strip, over the whole height: this much is its own for a hand.

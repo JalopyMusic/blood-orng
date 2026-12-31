@@ -1024,3 +1024,99 @@ test "show: Enter on a menu with a second control opens nothing, also not when t
     let _ = input(mut ui[..], mut v, one, 400.0, 320.0, enter, { (mut p: Page) -> () => arriving(mut p) })
     assert controls(400.0, 320.0, v, one, ui[..], { (mut p: Page) -> () => arriving(mut p) }).len() == 3
 }
+
+// Three cards that stand apart, one wider, one higher. The first says more than the others. 0 to 2 move.
+fn cards(mut p: Page, together: bool) {
+    let at = [orng.hands.area(10.0, 10.0, 110.0, 90.0), orng.hands.area(150.0, 10.0, 150.0, 90.0), orng.hands.area(330.0, 10.0, 110.0, 120.0)]
+    let all = [figure("", "1234.56", "").moves(0, 10, 4.0), figure("", "40", "").moves(1, 10, 4.0), figure("", "8", "").moves(2, 10, 4.0)]
+    if together { p.figures_at(at[..], all[..]) } else { for i in 0..3u64 { p.figures_at(at[i..i + 1], all[i..i + 1]) } }
+}
+// How high the letters stand in a card, above its line.
+fn letters(px: [u32], x: u64, line: u64) -> u64 {
+    let (top, end) = (600u64, 0u64)
+    for y in 90..line*3 { for i in x*3..x*3 + 240 { if orng.draw.contrast(px[y*1350 + i], 0x101010) > 7.0 { top = std.num.min(top, y); end = std.num.max(end, y) } } }
+    if end > top { end - top + 1 } else { 0 }
+}
+test "figures: in cards that stand apart they have one size, and each is moved where it stands" {
+    let v = [0.5f64, 0.5, 0.5]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let one = Vec.filled(1350*420, 0u32)
+    paint(mut one[..], 1350, 420, 3.0, v[..], [], ui[..], { (mut p: Page) -> () => cards(mut p, true) })
+    let each = Vec.filled(1350*420, 0u32)
+    paint(mut each[..], 1350, 420, 3.0, v[..], [], ui[..], { (mut p: Page) -> () => cards(mut p, false) })
+    let (high, mix, tone) = (letters(one[..], 18, 77), letters(one[..], 164, 77), letters(one[..], 338, 107))
+    assert high > 20
+    // An 8 and a 0 are a little higher than a 1 and a 4.
+    assert mix <= high + 3 && mix + 3 >= high && tone <= high + 3 && tone + 3 >= high
+    assert letters(each[..], 164, 77) > high + 9
+    for (i, x) in [(0u64, 60.0f64), (1, 220.0), (2, 380.0)] {
+        for e in [ev(.Press, 0, x, 60.0), ev(.Move, 0, x, 48.0), ev(.Move, 0, x, 40.0), ev(.Release, 0, x, 40.0)] { input(mut ui[..], mut v[..], [], 450.0, 140.0, e, { (mut p: Page) -> () => cards(mut p, true) }) }
+        for k in 0..3u64 { assert (v[k] > 0.5) == (k <= i) }
+    }
+    assert missing(450.0, 140.0, v[..], [], ui[..], [0, 1, 2], { (mut p: Page) -> () => cards(mut p, true) }).len() == 0
+    // One that has no place is not there, for the voice either.
+    let two = [figure("One", "10", "").moves(0, 10, 4.0), figure("Two", "20", "").moves(1, 10, 4.0)]
+    let was = v[1]
+    assert missing(450.0, 140.0, v[..], [], ui[..], [0, 1], { (mut p: Page) -> () => p.figures_at([p.rest], two[..]) }) == [1]
+    assert !focus(mut ui[..], mut v[..], [], 450.0, 140.0, 1, -1, { (mut p: Page) -> () => p.figures_at([p.rest], two[..]) })
+    assert !adjust(mut ui[..], mut v[..], [], 450.0, 140.0, 1, 0.3, { (mut p: Page) -> () => p.figures_at([p.rest], two[..]) }) && v[1] == was
+    // More places than figures, or none at all, is nothing to fall over.
+    paint(mut each[..], 1350, 420, 3.0, v[..], [], ui[..], { (mut p: Page) -> () => { p.figures_at([p.rest, p.rest], [figure("A", "1", "")]); p.figures_at([], [figure("A", "1", "")]); p.figures(p.rest, []) } })
+}
+
+// 1 in `p.live[0]` lets the first say more than it has room for. The unit of it is drawn or blank.
+fn talkers(mut p: Page, unit: str) {
+    p.figures_at([orng.hands.area(10.0, 10.0, 130.0, 90.0), orng.hands.area(150.0, 10.0, 130.0, 90.0)],
+        [figure("Time", if p.live[0] > 0.5 { "123456" } else { "12" }, unit), figure("Mix", "40", "%")])
+}
+test "figures: when one says too much the others go along and are painted again, and a unit stays behind its words" {
+    let px = Vec.filled(580*220, 0u32)
+    paint(mut px[..], 580, 220, 2.0, [], [0.0], [], { (mut p: Page) -> () => talkers(mut p, "ms") })
+    let full = Vec.filled(580*220, 0u32)
+    paint(mut full[..], 580, 220, 2.0, [], [1.0], [], { (mut p: Page) -> () => talkers(mut p, "ms") })
+    let other = false
+    for y in 20..200u64 { for x in 300..560u64 { if px[y*580 + x] != full[y*580 + x] { other = true } } }
+    assert other
+    for a in changed(290.0, 110.0, [], [0.0], [1.0], [], { (mut p: Page) -> () => talkers(mut p, "ms") }) { paint_part(mut px[..], 580, 220, 2.0, a, [], [1.0], [], { (mut p: Page) -> () => talkers(mut p, "ms") }) }
+    assert px == full
+    let blank = Vec.filled(580*220, 0u32)
+    paint(mut blank[..], 580, 220, 2.0, [], [1.0], [], { (mut p: Page) -> () => talkers(mut p, " ") })
+    // Where the words stand nothing of the unit is seen.
+    let end = 0u64
+    for y in 90..160u64 { for x in 40..270u64 { if orng.draw.contrast(blank[y*580 + x], 0x101010) > 9.0 { end = std.num.max(end, x) } } }
+    let unit = 0u64
+    for y in 90..160u64 { for x in 40..270u64 { if blank[y*580 + x] != full[y*580 + x] { unit += 1; assert x > end } } }
+    assert end > 60 && unit > 10
+}
+
+// `k` 0: a zero that can be moved becomes one that cannot. 1: the only one that moves stands still, so all sit elsewhere.
+// 2: far more digits than there is room for.
+fn unsettled(mut p: Page, k: u64) {
+    let b = p.live[0] > 0.5
+    let one = figure("Time", if k == 2 && b { "123456789012345678901234" } else { "0" }, if k == 2 { "ms" } else { "" })
+    let two = figure("Mix", "50", "%")
+    if k == 0 { two = two.moves(1, 100, 2.0) }
+    let all = [if k < 2 && !b { one.moves(0, 10, 2.0) } else { one }, two]
+    // 3: two that look alike change places, and the ring goes with the number. 4 and 5: a unit and a name without end.
+    if k == 3 { let same = figure("Time", "0", "ms"); all = [same.moves(if b { 2 } else { 0 }, 10, 2.0), same.moves(if b { 0 } else { 2 }, 10, 2.0)] }
+    if k == 4 { all[0] = figure("Time", "0", if b { "milliseconds for every beat" } else { "ms" }) }
+    if k == 5 { all[0] = figure(if b { "Time from one beat to the next, and to the one after" } else { "Time" }, "0", "ms") }
+    p.figures_at([orng.hands.area(10.0, 10.0, 140.0, 90.0), orng.hands.area(180.0, 10.0, 180.0, 95.0)], all[..])
+    p.columns(orng.hands.area(10.0, 120.0, 350.0, 50.0), all[..], .None)
+}
+test "figures: one that no longer moves, or moves another number, is painted as such, and one that says far too much stays in its card" {
+    for k in 0..6u64 {
+        let v = [0.0f64, 0.5, 0.0]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        if k == 3 { assert focus(mut ui[..], mut v[..], [0.0], 380.0, 180.0, 0, -1, { (mut p: Page) -> () => unsettled(mut p, k) }) }
+        let px = Vec.filled(570*270, 0u32)
+        paint(mut px[..], 570, 270, 1.5, v[..], [0.0], ui[..], { (mut p: Page) -> () => unsettled(mut p, k) })
+        let full = Vec.filled(570*270, 0u32)
+        paint(mut full[..], 570, 270, 1.5, v[..], [1.0], ui[..], { (mut p: Page) -> () => unsettled(mut p, k) })
+        // Between the cards nothing changes.
+        for y in 0..160u64 { for x in 228..268u64 { assert px[y*570 + x] == full[y*570 + x] } }
+        assert px != full
+        for a in changed(380.0, 180.0, v[..], [0.0], [1.0], ui[..], { (mut p: Page) -> () => unsettled(mut p, k) }) { paint_part(mut px[..], 570, 270, 1.5, a, v[..], [1.0], ui[..], { (mut p: Page) -> () => unsettled(mut p, k) }) }
+        assert px == full
+    }
+}

@@ -38,6 +38,7 @@ pub struct Page {
     priv counts: Vec<orng.hands.Control> // numbers that are dragged as figures; a handle for the same number is listed instead
     priv plays: Vec<u32>            // whose Space is, wherever the keys are: transport buttons and those that ask for it
     priv scales: Vec<(u32, f64)> = [] // what one option of a menu or a choice is worth in `v`, when it is not 1
+    priv lists: Vec<Listed> = []    // rows to choose from and to carry out
     priv drags: Vec<(u32, Drag)>    // what the hands do with things of your own
     priv openers: u64              // how many controls the number of the open list has: it is open when there is one
     priv open_name: str
@@ -193,6 +194,7 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
     let grabs = move first.grabs
     let plays = move first.plays
     let scales = move first.scales
+    let lists = move first.lists
     let before: Vec<f64> = []
     for c in stops { before.push(c.value) }
     let s = load(ui)
@@ -213,7 +215,9 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
         if c.role is .Button | .Pad { up = .Some(c.id); down = .Some(c.id) }
         else if c.id.to_u64() < v.len() { v[c.id.to_u64()] = if v[c.id.to_u64()] >= 0.5 { 0.0 } else { 1.0 } }
     }
-    let notched = space is .Some(_) || notch(mut s, mut v, pops[..], scales[..], stops[..], e) || grabbed_keys(mut s, mut v, grabs[..], stops[..], e)
+    let row: (bool, Option<u32>) = if space is .Some(_) { (false, .None) } else { rowed(mut s, mut v, lists[..], scales[..], stops[..], e) }
+    if row.1 is .Some(id) { up = .Some(id) }
+    let notched = space is .Some(_) || row.0 || notch(mut s, mut v, pops[..], scales[..], stops[..], e) || grabbed_keys(mut s, mut v, grabs[..], stops[..], e)
     if notched {
         used = true
         for i in 0..v.len() { if v[i] != old[i] { turned = .Some((i.to_u32(), old[i])) } }
@@ -223,7 +227,17 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
     if !notched && (e.phase != .KeyDown || !sheet_has_keys || e.key is .Tab | .BackTab | .Escape) {
         let old: Vec<(u32, f64, f64)> = []
         for c in stops { if c.role == .Custom && c.id < BLOCKS && !inside(grabs[..], c.id) && orng.hands.gripped(s.hands, c.id) is .Some(k) { old.push((c.id, k.0, k.1)) } }
+        let under = rows_under(s, lists[..], stops[..])
         let done = orng.hands.handle(mut s.hands, mut stops[..], e)
+        // A row is carried out where it is let go, if the hand is still on it.
+        for i in under {
+            if e.phase != .Release || orng.hands.held(s.hands, stops[i].id, stops[i].option) { continue }
+            let (c, air) = (stops[i].clone(), (e.target*0.5).max(4.0))
+            // A little beside it counts, but not on the next row.
+            let other = false
+            for o in stops { if (o.id != c.id || o.option != c.option) && within(o.area, e.x, e.y) { other = true } }
+            if c.enabled && !other && within(c.area.inset(-air), e.x, e.y) && c.value == c.option.to_f64() { up = .Some(c.id) }
+        }
         used = s.hands.used
         grabbed(mut s, mut v, grabs[..], done[..])
         dragging = drags(grabs[..], done[..], old[..], e)
@@ -276,13 +290,17 @@ pub fn scrolls(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Pa
     p.moving
 }
 
-/// The first words that run out of their place at this size, "" when all fit. It paints the window once.
+/// The first words that run out of their place at this size, or else two that stand on each other: "Rate stand on Depth". "" when
+/// all can be read. It paints the window once, without its open menu.
 pub fn spilled(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> str {
     let (wide, high) = (w.max(1.0).to_u32(), h.max(1.0).to_u32())
     let rgb = Vec.filled(wide.to_u64()*high.to_u64(), 0u32)
+    let ground = ground_of(w, h, v, live, ui, window)
     let p = page(mut rgb[..], wide, high, 1.0, w, h, v, live, ui, .Paint, NO_EVENT)
+    p.ground_in(ground)
+    p.q.listed = true
     window(mut p)
-    if p.spilled != "" { p.spilled.clone() } else { p.q.spilled.clone() }
+    if p.spilled != "" { p.spilled.clone() } else if p.q.spilled != "" { p.q.spilled.clone() } else { p.q.crossed() }
 }
 fn Page.spill(mut p: Page, words: str) { if p.spilled == "" { p.spilled = words.clone() } }
 

@@ -1,0 +1,219 @@
+namespace orng.page
+
+// Two lists. 0 the first: four rows of 30 points, the third is off. 1 the second: ten rows on pages of three. 2 and 3 count
+// what was carried out and which.
+fn choosing(mut p: Page) {
+    let first = p.rows(orng.hands.area(20.0, 20.0, 200.0, 120.0), 0, "Project", [entry("Back", ""), entry("Patron", "Page requested"), entry("Updates", "").off(), entry("Export", "")])
+    if first is .Some(i) { p.v[2] = p.v[2] + 1.0; p.v[3] = i.to_f64() }
+    let sounds = [entry("Sound ${i + 1}", "") for i in 0..10u64]
+    if p.rows(orng.hands.area(20.0, 160.0, 200.0, 80.0), 1, "Sounds", sounds[..]) is .Some(i) { p.v[2] = p.v[2] + 1.0; p.v[3] = 100.0 + i.to_f64() }
+}
+struct Chooser { v: Vec<f64>, ui: Vec<f64> }
+fn a_chooser() -> Chooser { Chooser { v: [0.0, 0.0, 0.0, -1.0], ui: Vec.filled(MEMORY, 0.0f64) } }
+fn Chooser.send(mut d: Chooser, e: orng.hands.Event) -> bool { input(mut d.ui[..], mut d.v[..], [], 240.0, 260.0, e, { (mut p: Page) -> () => choosing(mut p) }) }
+fn Chooser.key(mut d: Chooser, k: orng.hands.Key) -> bool { d.send(orng.hands.Event { phase: .KeyDown, key: k }) }
+fn Chooser.turn(mut d: Chooser, y: f64, steps: f64) -> bool { d.send(orng.hands.Event { phase: .Wheel, x: 100.0, y, steps }) }
+fn Chooser.on(d: Chooser) -> Option<(u32, i32)> { focused(240.0, 260.0, d.v[..], [], d.ui[..], { (mut p: Page) -> () => choosing(mut p) }) }
+fn Chooser.said(d: Chooser) -> Vec<orng.hands.Control> { controls(240.0, 260.0, d.v[..], [], d.ui[..], { (mut p: Page) -> () => choosing(mut p) }) }
+
+test "rows: a press chooses, letting go on it carries it out, beside it does not, and nor does Escape" {
+    let d = a_chooser()
+    d.send(ev(.Press, 0, 100.0, 65.0))
+    assert d.v[0] == 1.0 && d.v[2] == 0.0
+    d.send(ev(.Release, 0, 100.0, 65.0))
+    assert d.v[2] == 1.0 && d.v[3] == 1.0
+    // Once only.
+    d.send(ev(.Move, 0, 100.0, 66.0))
+    assert d.v[2] == 1.0
+    d.send(ev(.Press, 0, 100.0, 125.0))
+    d.send(ev(.Release, 0, 100.0, 65.0))
+    assert d.v[0] == 3.0 && d.v[2] == 1.0
+    d.send(ev(.Press, 0, 100.0, 35.0))
+    d.key(.Escape)
+    d.send(ev(.Release, 0, 100.0, 35.0))
+    assert d.v[0] == 0.0 && d.v[2] == 1.0
+    d.send(ev(.Press, 0, 100.0, 35.0))
+    d.send(ev(.Cancel, 0, 100.0, 35.0))
+    assert d.v[2] == 1.0
+    // What is off is not touched.
+    d.send(ev(.Press, 0, 100.0, 95.0))
+    d.send(ev(.Release, 0, 100.0, 95.0))
+    assert d.v[0] == 0.0 && d.v[2] == 1.0
+}
+
+test "rows: wheel and arrows go to the next one that is on, stop at the ends, and Return carries out the chosen one" {
+    let d = a_chooser()
+    assert d.turn(50.0, -1.0) && d.v[0] == 1.0
+    // Over the row that is off as well.
+    assert d.turn(95.0, -1.0) && d.v[0] == 3.0
+    assert d.turn(50.0, -1.0) && d.v[0] == 3.0
+    assert d.turn(50.0, 1.0) && d.v[0] == 1.0 && d.v[2] == 0.0
+    d.key(.Tab)
+    assert d.key(.Down) && d.v[0] == 3.0 && d.on() == .Some((0, 3))
+    assert d.key(.Home) && d.v[0] == 0.0 && d.key(.Up) && d.v[0] == 0.0
+    assert d.key(.End) && d.v[0] == 3.0 && d.v[2] == 0.0
+    assert d.key(.Enter) && d.v[2] == 1.0 && d.v[3] == 3.0
+    assert d.key(.Space) && d.v[2] == 2.0
+    // Held down it is one press.
+    d.send(orng.hands.Event { phase: .KeyDown, key: .Enter, flags: orng.hands.REPEAT })
+    assert d.v[2] == 2.0 && d.v[1] == 0.0
+}
+
+test "rows: after a click Return carries out as well, while Space stays free for the window" {
+    let d = a_chooser()
+    d.send(ev(.Press, 0, 100.0, 65.0))
+    d.send(ev(.Release, 0, 100.0, 65.0))
+    assert !d.key(.Space) && d.v[2] == 1.0
+    d.v[0] = 2.0
+    assert d.key(.Enter) && d.v[2] == 1.0
+    d.v[0] = 1.0
+    assert d.key(.Enter) && d.v[2] == 2.0
+}
+
+test "rows: more than there is room for stand on pages, the ring goes along, and a click stays under the hand" {
+    let d = a_chooser()
+    let names = (0..4u64)
+    assert d.said().len() == 7
+    d.key(.Tab)
+    d.key(.Tab)
+    assert d.on() == .Some((1, 0))
+    for i in names { d.key(.Down) }
+    assert d.v[1] == 4.0 && d.on() == .Some((1, 4)) && d.said()[4].words == "Sound 4"
+    // The third row of the second page, and it is the same row that is let go.
+    d.send(ev(.Press, 0, 100.0, 230.0))
+    assert d.v[1] == 5.0 && d.said()[4].words == "Sound 4"
+    d.send(ev(.Release, 0, 100.0, 230.0))
+    assert d.v[3] == 105.0
+    d.key(.End)
+    assert d.v[1] == 9.0 && d.said().len() == 5
+}
+
+test "rows: a screen reader hears name, state and which are off" {
+    let d = a_chooser()
+    d.v[0] = 1.0
+    let all = d.said()
+    assert all[1].name == "Project" && all[1].words == "Patron, Page requested" && all[1].on() && !all[0].on() && all[0].enabled && !all[2].enabled
+}
+
+test "rows: with every row off, no row, or a strange number nothing is carried out and nothing breaks" {
+    for v in [0.0f64/0.0, -5.0, 1.0e300, 1.0] {
+        let d = Vec.filled(1, v)
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        for e in [ev(.Press, 0, 50.0, 20.0), ev(.Release, 0, 50.0, 20.0), orng.hands.Event { phase: .KeyDown, key: .Tab }, orng.hands.Event { phase: .KeyDown, key: .Home }, orng.hands.Event { phase: .KeyDown, key: .End }, orng.hands.Event { phase: .KeyDown, key: .Enter }, orng.hands.Event { phase: .Wheel, x: 50.0, y: 20.0, steps: 1.0 }] {
+            input(mut ui[..], mut d[..], [], 100.0, 60.0, e, { (mut p: Page) -> () => {
+                assert p.rows(orng.hands.area(0.0, 0.0, 100.0, 60.0), 0, "", [entry("a", "").off(), entry("b", "").off()]) is .None
+                assert p.rows(orng.hands.area(0.0, 0.0, 100.0, 60.0), 0, "", []) is .None
+            } })
+            assert d[0].to_bits() == v.to_bits()
+        }
+    }
+}
+
+test "rows: two fingers on two lists are two rows, whichever is let go first" {
+    for first in 1..3u64 {
+        let d = a_chooser()
+        d.send(ev(.Press, 1, 100.0, 65.0))
+        d.send(ev(.Press, 2, 100.0, 200.0))
+        for (n, k) in [(1u64, first), (2, 3 - first)] {
+            d.send(ev(.Release, k, 100.0, if k == 1 { 65.0 } else { 200.0 }))
+            assert d.v[2] == n.to_f64() && d.v[3] == (if k == 1 { 1.0 } else { 101.0 })
+        }
+    }
+}
+
+test "rows: what a trackpad sends while a row is held is not kept for later" {
+    let d = a_chooser()
+    d.send(ev(.Press, 1, 100.0, 65.0))
+    d.send(crumb(35.0))
+    d.send(ev(.Release, 1, 100.0, 65.0))
+    d.send(crumb(5.0))
+    assert d.v[0] == 1.0
+    d.send(crumb(36.0))
+    assert d.v[0] == 3.0
+}
+
+fn crumb(dy: f64) -> orng.hands.Event { orng.hands.Event { phase: .Wheel, x: 100.0, y: 50.0, dy, flags: orng.hands.PRECISE } }
+fn growing(mut p: Page) { let all = [entry("Item", "") for _i in 0..p.live[0].to_u64()]; let _ = p.rows(orng.hands.area(20.0, 20.0, 200.0, 80.0), 0, "Items", all[..]) }
+test "rows: when the engine makes the list longer, the thumb beside it is painted again" {
+    let px = Vec.filled(240*120, 0u32)
+    paint(mut px[..], 240, 120, 1.0, [0.0], [6.0], [], { (mut p: Page) -> () => growing(mut p) })
+    for a in changed(240.0, 120.0, [0.0], [6.0], [10.0], [], { (mut p: Page) -> () => growing(mut p) }) { paint_part(mut px[..], 240, 120, 1.0, a, [0.0], [10.0], [], { (mut p: Page) -> () => growing(mut p) }) }
+    let full = Vec.filled(240*120, 0u32)
+    paint(mut full[..], 240, 120, 1.0, [0.0], [10.0], [], { (mut p: Page) -> () => growing(mut p) })
+    assert px == full
+}
+
+test "rows: the ring is always on the row that Space carries out, after the wheel and when a host moves the number" {
+    let d = a_chooser()
+    d.key(.Tab)
+    d.turn(50.0, -1.0)
+    assert d.on() == .Some((0, 1)) && d.key(.Space) && d.v[3] == 1.0
+    d.v[0] = 3.0
+    assert d.on() == .Some((0, 3)) && d.key(.Space) && d.v[3] == 3.0
+    // On another page as well, and Tab goes on from there.
+    d.key(.Tab)
+    d.v[1] = 7.0
+    assert d.on() == .Some((1, 7)) && d.key(.Down) && d.v[1] == 8.0
+    d.v[1] = 0.0
+    d.key(.BackTab)
+    assert (d.on() ?? (9, 9)).0 == 0
+}
+
+test "rows: let go a little beside the list counts, on the next row it does not" {
+    let d = a_chooser()
+    d.send(ev(.Press, 0, 100.0, 49.0))
+    d.send(ev(.Release, 0, 100.0, 53.0))
+    assert d.v[2] == 0.0
+    d.send(ev(.Press, 0, 218.0, 35.0))
+    d.send(ev(.Release, 0, 223.0, 35.0))
+    assert d.v[2] == 1.0 && d.v[3] == 0.0
+}
+
+// The same number under a list and under something else: `v[1]` says what.
+fn doubled(mut p: Page) {
+    let _ = p.rows(orng.hands.area(20.0, 20.0, 200.0, 96.0), 0, "Song", [entry("First", ""), entry("Second", "")])
+    let below = orng.hands.area(20.0, 130.0, 200.0, 96.0)
+    if p.v[1] == 1.0 { let _ = p.rows(below, 0, "Song", [entry("First", ""), entry("Second", ""), entry("Third", "")]) }
+    if p.v[1] == 2.0 { let _ = p.strip(below, 0, "Song", [entry("First", ""), entry("Second", "")], .None, .None) }
+    if p.v[1] == 3.0 { p.tool_in(below, choice(0, "Song", ["First", "Second"])) }
+    if p.v[1] == 4.0 { p.tool_in(below, dial(0, "Song", "")) }
+}
+fn doubled_does(mut v: [f64], mut ui: [f64], e: orng.hands.Event) -> bool { input(mut ui, mut v, [], 240.0, 260.0, e, { (mut p: Page) -> () => doubled(mut p) }) }
+test "rows: a number with two controls belongs to neither, by wheel, hand or key" {
+    let all = ""
+    for kind in 0..5u64 { for (x, y) in [(100.0f64, 90.0f64), (100.0, 170.0), (190.0, 170.0), (100.0, 210.0)] {
+        if kind == 0 && y > 120.0 { continue }
+        let v = [0.0f64, kind.to_f64()]
+        let ui = Vec.filled(MEMORY, 0.0f64)
+        let _ = doubled_does(mut v[..], mut ui[..], orng.hands.Event { phase: .Wheel, x, y, steps: -1.0 })
+        let wheel = v[0]
+        v[0] = 0.0
+        for e in [ev(.Press, 0, x, y), ev(.Release, 0, x, y)] { let _ = doubled_does(mut v[..], mut ui[..], e) }
+        let hand = v[0]
+        v[0] = 0.0
+        for key in [orng.hands.Key.Down, .Tab, .Down, .Right, .End] { let _ = doubled_does(mut v[..], mut ui[..], orng.hands.Event { phase: .KeyDown, key }) }
+        let want = if kind == 0 { 1.0 } else { 0.0 }
+        if wheel != want || hand != want || v[0] != want { all = "$all [$kind at $y: wheel $wheel hand $hand keys ${v[0]}]" }
+    } }
+    assert all == ""
+}
+test "rows: a list on its second page shares its number with nobody either" {
+    for kind in 0..3u64 {
+        let two = kind.to_f64()
+        for e in [orng.hands.Event { phase: .Wheel, x: 90.0, y: 45.0, steps: -1.0 }, orng.hands.Event { phase: .Wheel, x: 60.0, y: 180.0, steps: -1.0 }, ev(.Press, 0, 90.0, 85.0), ev(.Press, 0, 60.0, 180.0)] {
+            if kind == 0 && e.y > 120.0 { continue }
+            let v = [6.0f64, two]
+            let ui = Vec.filled(MEMORY, 0.0f64)
+            let _ = paged_does(mut v[..], mut ui[..], e)
+            assert (v[0] != 6.0) == (kind == 0)
+        }
+        assert missing(240.0, 260.0, [6.0, two], [], [], [0], { (mut p: Page) -> () => paged(mut p) }) == if kind == 0 { [] } else { [0] }
+    }
+}
+fn paged_does(mut v: [f64], mut ui: [f64], e: orng.hands.Event) -> bool { input(mut ui, mut v, [], 240.0, 260.0, e, { (mut p: Page) -> () => paged(mut p) }) }
+fn paged(mut p: Page) {
+    let _ = p.rows(orng.hands.area(20.0, 20.0, 200.0, 80.0), 0, "Song", [entry("Song ${i + 1}", "") for i in 0..10u64])
+    let below = orng.hands.area(20.0, 130.0, 200.0, 96.0)
+    if p.v[1] == 1.0 { p.tool_in(below, choice(0, "Song", ["First", "Second"])) }
+    if p.v[1] == 2.0 { let _ = p.strip(below, 0, "Song", [entry("First", ""), entry("Second", "")], .None, .None) }
+}

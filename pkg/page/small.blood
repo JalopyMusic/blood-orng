@@ -1,0 +1,105 @@
+namespace orng.page
+
+// What stands in little room, such as the display of a device: columns of a name with its value, words over keys, a level in
+// steps.
+
+/// Columns of equal width, each a small name with its value below. All values have one size, the largest at which every one
+/// fits, and stand on one line with their units. `chosen` is the one the keys or a wheel of your device are on. Values
+/// `.moves` are changed by hand as in `Page.figures`; say `.room("12.88", "s")`, and the size does not go with the value.
+pub fn Page.columns(mut p: Page, a: orng.hands.Area, all: [Figure], chosen: Option<u64>) {
+    if p.asked_count(all) || all.len() == 0 { return }
+    let l = p.look
+    let wide = a.w/all.len().to_f64()
+    let air = (wide*0.06).min(8.0).max(2.0)
+    let named = false
+    for f in all { if f.name != "" { named = true } }
+    let top = if named { l.small + 5.0 } else { 0.0 }
+    let size = ((a.h - top)*0.8).min(40.0).max(l.small)
+    for f in all { while size > l.small && column_width(l, f, size) > wide - air*2.0 { size = size - 0.5 } }
+    // Both lines together stand in the middle of the height.
+    let high = top + size*1.2
+    let y = a.y + ((a.h - high)*0.5).max(0.0)
+    for i in 0..all.len() {
+        let f = all[i].clone()
+        let at = orng.hands.area(a.x + i.to_f64()*wide, a.y, wide, a.h)
+        let on = chosen is .Some(k) && k == i
+        let hand = f.id is .Some(id) && p.lit(grab_id(id, .Count))
+        p.trace(at.inset(-3.0), yes(yes(stir(number(text(text(text(1, f.name), f.words), f.unit), size), match f.id { .Some(id) => id.to_u64() + 1, .None => 0 }), on), named))
+        if f.id is .Some(id) { let _ = p.enter_count(f, id, at) }
+        if p.job != .Paint { continue }
+        let main = accent(l)
+        if on { p.q.fill(at.inset(1.0), 4.0*l.depth, main, 1.0) } else if hand { p.q.fill(at.inset(1.0), 4.0*l.depth, l.ink, 0.10) }
+        let ink = if on { on_top(l, main) } else { l.ink }
+        let still = if on { ink } else { soft(l) }
+        let cell = orng.hands.area(at.x + air, y, wide - air*2.0, high)
+        let name = l.small
+        while name > l.small*0.8 && orng.draw.width(f.name, name, .Regular) > cell.w { name = name - 0.25 }
+        if a.h < high || orng.draw.width(f.name, name, .Regular) > cell.w + 0.5 { p.spill(f.name) }
+        else { p.q.write(f.name, cell.x, cell.y + l.small*0.95, name, .Regular, still) }
+        let foot = y + top + size*0.9
+        let room = orng.draw.width(f.words, size, .Bold)
+        let unit = if f.unit == "" { 0.0 } else { orng.draw.width(f.unit, size*0.72, .Regular) + size*0.2 }
+        // With the tail of a g.
+        if foot + size*0.24 > a.y + a.h || room + unit > cell.w + 0.5 { p.spill(f.words) } else {
+            p.q.write(f.words, cell.x, foot, size, .Bold, ink)
+            if f.unit != "" { p.q.write(f.unit, cell.x + room + size*0.2, foot, size*0.72, .Regular, still) }
+        }
+        // The ring is there also when the words have no room.
+        if f.id is .Some(id) && orng.hands.focused(p.s.hands, grab_id(id, .Count), -1) { p.ring(at.inset(4.0)) }
+    }
+}
+fn column_width(l: orng.song.Look, f: Figure, size: f64) -> f64 {
+    let unit = if f.longest_unit != "" { f.longest_unit.clone() } else { f.unit.clone() }
+    orng.draw.width(f.words, size, .Bold).max(orng.draw.width(f.longest, size, .Bold)) + if unit == "" { 0.0 } else { size*0.2 + orng.draw.width(unit, size*0.72, .Regular).max(orng.draw.width(f.unit, size*0.72, .Regular)) }
+}
+
+/// Words in cells of equal width, in the middle of each and all of one size: what the keys above or below a display do now.
+/// An empty one leaves its cell empty. `chosen` is the one that is on.
+pub fn Page.captions(mut p: Page, a: orng.hands.Area, all: [str], chosen: Option<u64>) {
+    if all.len() == 0 { return }
+    let l = p.look
+    let gap = (a.w/all.len().to_f64()*0.08).min(8.0)
+    let wide = (a.w - gap*(all.len().to_f64() - 1.0))/all.len().to_f64()
+    let size = (a.h*0.66).min(l.text + 3.0)
+    for w in all { while size > l.small*0.8 && orng.draw.width(w, size, .Bold) > wide - 6.0 { size = size - 0.25 } }
+    for i in 0..all.len() {
+        let at = orng.hands.area(a.x + i.to_f64()*(wide + gap), a.y, wide, a.h)
+        let on = chosen is .Some(k) && k == i
+        p.trace(at, yes(number(text(1, all[i]), size), on))
+        if p.job != .Paint || all[i] == "" { continue }
+        let ground = if on { accent(l) } else { orng.draw.mix(l.panel, l.ink, 0.13) }
+        p.q.fill(at, 3.0*l.depth, ground, 1.0)
+        if a.h < size*1.2 || !p.q.words(all[i], at, size, .Bold, .Center, if on { on_top(l, ground) } else { l.ink }) { p.spill(all[i]) }
+    }
+}
+
+/// Levels in whole steps, green, amber and red, each a row of small lights; standing side by side in a high area. A level
+/// that moves within its step changes nothing, so most frames cost nothing. `steps` is how many each has, 19 for example.
+pub fn Page.lights(mut p: Page, a: orng.hands.Area, all: [Level], steps: u64) {
+    if all.len() == 0 || steps == 0 { return }
+    let l = p.look
+    let up = a.h > a.w
+    let n = all.len().to_f64()
+    let (long, room) = if up { (a.h, a.w) } else { (a.w, a.h) }
+    let gap = (room/n*0.3).min(4.0)
+    let thick = (room - gap*(n - 1.0))/n
+    let one = long/steps.to_f64()
+    for i in 0..all.len() {
+        let off = i.to_f64()*(thick + gap)
+        let b = if up { orng.hands.area(a.x + off, a.y, thick, a.h) } else { orng.hands.area(a.x, a.y + off, a.w, thick) }
+        let lit = lit_steps(all[i].now, steps)
+        let top = lit_steps(all[i].peak, steps)
+        p.trace(b, stir(stir(stir(1, lit), top), steps))
+        if p.job != .Paint { continue }
+        for k in 0..steps {
+            let db = (k.to_f64() + 0.5)/steps.to_f64()
+            let c = if db < height_of(-12.0) { CALM } else if db < height_of(-3.0) { WARM } else { HOT }
+            let on = k < lit || k + 1 == top
+            let from = k.to_f64()*one
+            let at = if up { orng.hands.area(b.x, b.y + b.h - from - one*0.76, b.w, one*0.76) } else { orng.hands.area(b.x + from, b.y, one*0.76, b.h) }
+            p.q.fill(at, 1.0*l.depth, if on { c } else { orng.draw.mix(l.lane, c, 0.17) }, 1.0)
+        }
+    }
+}
+// The first light goes on as soon as there is something to hear, the last one just below full.
+fn lit_steps(db: f64, steps: u64) -> u64 { (height_of(db)*steps.to_f64() + 0.5).floor().max(0.0).to_u64() }

@@ -84,6 +84,8 @@ fn stir(m: u64, v: u64) -> u64 {
 fn number(m: u64, v: f64) -> u64 { stir(m, v.to_bits()) }
 fn text(m: u64, s: str) -> u64 { let x = stir(m, s.len()); for c in s.chars() { x = letter(x, c) }; x }
 fn letter(m: u64, c: u32) -> u64 { stir(m, c.to_u64()) }
+// Black is a color, and none is not black.
+fn hue(m: u64, c: Option<u32>) -> u64 { stir(m, match c { .Some(k) => k.to_u64() + 1, .None => 0 }) }
 fn yes(m: u64, v: bool) -> u64 { stir(m, if v { 1 } else { 2 }) }
 
 fn colors(l: orng.song.Look) -> u64 {

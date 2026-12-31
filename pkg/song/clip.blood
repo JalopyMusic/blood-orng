@@ -14,31 +14,32 @@ pub fn clip(mut p: orng.draw.Canvas, l: Look, whole: orng.hands.Area, view: orng
 
 // `room` is where the name may stand: less than `view` when other clips lie on this one.
 fn face(mut p: orng.draw.Canvas, l: Look, whole: orng.hands.Area, view: orng.hands.Area, room: orng.hands.Area, color: u32, state: State, words: Words, full: bool) {
-    let q = p.only(view)
-    let a = q.snapped(whole)
+    let all = p.narrow(view)
+    defer p.widen(all)
+    let a = p.snapped(whole)
     let ground = l.clip(color, state)
     let up = state == .Chosen || state == .Held
     if up {
-        if !q.touches(orng.hands.area(a.x - 14.0, a.y - 14.0, a.w + 28.0, a.h + 28.0)) { return }
-        q.glow(a, l.radius, if state == .Held { 14.0 } else { 8.0 }, 0x000000, l.depth*(if orng.draw.light(l.lane) < 0.3 { 0.75 } else { 0.3 }))
-    } else if !q.touches(orng.hands.area(a.x - q.hair(), a.y, a.w + q.hair(), a.h)) { return }
+        if !p.touches(orng.hands.area(a.x - 14.0, a.y - 14.0, a.w + 28.0, a.h + 28.0)) { return }
+        p.glow(a, l.radius, if state == .Held { 14.0 } else { 8.0 }, 0x000000, l.depth*(if orng.draw.light(l.lane) < 0.3 { 0.75 } else { 0.3 }))
+    } else if !p.touches(orng.hands.area(a.x - p.hair(), a.y, a.w + p.hair(), a.h)) { return }
     // A pixel of ground stays between neighbours.
-    let body = orng.hands.area(a.x, a.y, (a.w - q.hair()).max(q.hair()), a.h)
+    let body = orng.hands.area(a.x, a.y, (a.w - p.hair()).max(p.hair()), a.h)
     // Two clips may lie on each other: a line at both ends keeps them apart.
     if !up {
-        q.fill(orng.hands.area(a.x - q.hair(), a.y, q.hair(), a.h), 0.0, l.lane, 1.0)
-        q.fill(orng.hands.area(body.x + body.w, a.y, q.hair(), a.h), 0.0, l.lane, 1.0)
+        p.fill(orng.hands.area(a.x - p.hair(), a.y, p.hair(), a.h), 0.0, l.lane, 1.0)
+        p.fill(orng.hands.area(body.x + body.w, a.y, p.hair(), a.h), 0.0, l.lane, 1.0)
     }
-    q.fade(body, l.radius, orng.draw.mix(ground, 0xffffff, 0.05*l.depth), orng.draw.mix(ground, 0x000000, 0.05*l.depth), 1.0)
-    if l.edge > 0.0 && !up { q.border(body, l.radius, l.edge, l.ink, 1.0) }
-    if l.depth > 0.0 && body.w > 6.0 && !up { q.fill(orng.hands.area(body.x + 2.0, body.y, body.w - 4.0, q.hair()), 0.0, 0xffffff, 0.22*l.depth) }
+    p.fade(body, l.radius, orng.draw.mix(ground, 0xffffff, 0.05*l.depth), orng.draw.mix(ground, 0x000000, 0.05*l.depth), 1.0)
+    if l.edge > 0.0 && !up { p.border(body, l.radius, l.edge, l.ink, 1.0) }
+    if l.depth > 0.0 && body.w > 6.0 && !up { p.fill(orng.hands.area(body.x + 2.0, body.y, body.w - 4.0, p.hair()), 0.0, 0xffffff, 0.22*l.depth) }
     if up {
         let out = orng.hands.area(body.x - 2.0, body.y - 2.0, body.w + 4.0, body.h + 4.0)
-        q.border(orng.hands.area(out.x, out.y, out.w, out.h), l.radius + 2.0, 2.0, l.chosen, 1.0)
+        p.border(orng.hands.area(out.x, out.y, out.w, out.h), l.radius + 2.0, 2.0, l.chosen, 1.0)
     }
     // The playhead is on this clip: an edge in its color says so, however long and bright the clip is.
-    if state == .Sounding && body.h > 8.0 { q.fill(orng.hands.area(body.x, body.y, body.w, 2.0), l.radius.min(1.0), l.head, 1.0) }
-    let _at = title(mut q, l, body, room, ground, words, full, state != .Sounding)
+    if state == .Sounding && body.h > 8.0 { p.fill(orng.hands.area(body.x, body.y, body.w, 2.0), l.radius.min(1.0), l.head, 1.0) }
+    let _at = title(mut p, l, body, room, ground, words, full, state != .Sounding)
 }
 
 // The place of the chosen clip in `seen`.
