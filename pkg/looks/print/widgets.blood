@@ -23,7 +23,7 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let color = if l.held { t.accent } else { t.ink }
     c.fill(orng.hands.area(a.x, a.y, a.w, if l.hover || l.held { 3.0 } else { 1.0 }), 0.0, color, 1.0)
     let small = sized(a, 0.085, t.small, 18.0)
-    c.text(k.name, orng.hands.area(a.x, a.y + 8.0, a.w, small*1.5), small, .Bold, .Left, color)
+    let head = orng.hands.area(a.x, a.y + 8.0, a.w, small*1.5)
     // One size for every number of the window: the widest is five signs and a unit.
     // It stands between the name and the rail, clear of both.
     let foot = if marks.len() > 0 { 18.0 } else { 3.0 }
@@ -31,20 +31,29 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let lowest = a.y + a.h - foot - 8.0
     let size = ((a.w - small*3.4)/orng.draw.width("−88.8", 1.0, .Bold)).min(a.h*0.5).min(96.0).min(((lowest - under)/0.76).max(small))
     let line = lowest.min(under + size*1.15)
-    figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet)
-    let floor = (line + 14.0).min(a.y + a.h - foot)
+    // A place too low for the number under the name: they share the line, the number at its end.
+    let low = lowest - under < small*0.76
+    let long = orng.draw.width(k.words, small, .Regular).max(orng.draw.width("−88.8 ms", small, .Regular)) // so that the name keeps its size while the value changes
+    let both = orng.draw.width(k.name, small, .Bold) + small*0.6 + long
+    let one = if low { small*(head.w/both).min(1.0).max(0.72) } else { small }
+    let (name, number) = head.left(if low { orng.draw.width(k.name, one, .Bold) } else { head.w }, one*0.6)
+    c.text(k.name, name, one, .Bold, .Left, color)
+    if low { c.text(k.words, number, one, .Regular, .Right, color) } else { figure(mut c, k.words, a.x - size*0.04, line, size, small, color, t.quiet) }
+    let floor = (if low { under + 4.0 } else { line + 14.0 }).min(a.y + a.h - foot)
     rail(mut c, a.x, floor, a.w, value, color, t)
     // Each number stands under its place on the rail. One that would touch its neighbour is left out, never the last.
     let end = a.x
+    let thin = false
     let last = if marks.len() > 0 { a.x + a.w - orng.draw.width(marks[marks.len() - 1], 9.5, .Mono) } else { 0.0 }
     for i in 0..marks.len() {
         let part = i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
         let wide = orng.draw.width(marks[i], 9.5, .Mono)
         let left = if i == 0 { a.x } else if i + 1 == marks.len() { last } else { a.x + a.w*part - wide*0.5 }
-        if i > 0 && i + 1 < marks.len() && (left < end + 5.0 || left + wide + 5.0 > last) { continue }
+        if i > 0 && i + 1 < marks.len() && (left < end + 5.0 || left + wide + 5.0 > last) { thin = true; continue }
         c.write(marks[i], left, floor + 13.0, 9.5, .Mono, t.quiet)
         end = left + wide
     }
+    if thin { c.thin(k.name) }
     ring(mut c, a, l, t)
 }
 

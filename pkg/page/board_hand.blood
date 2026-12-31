@@ -41,7 +41,7 @@ fn Page.act_board(mut p: Page, b: Board, a: orng.hands.Area, things: [Thing], wi
             if !within(a, e.x, e.y) { return }
             if b.turns && e.zoom == 1.0 && (e.modifiers & (orng.hands.CONTROL | orng.hands.COMMAND)) == 0 && within(g.view, e.x, e.y) && p.thing_at(b, f, things, e.x, e.y) is .Some(i) {
                 p.used = true
-                let notches = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+                let notches = turns(e)
                 if notches != 0.0 { out.push(Act { what: .Turn, id: things[i].id, y: if (e.modifiers & orng.hands.SHIFT) != 0 { notches/10.0 } else { notches }, wire: NO_WIRE }) }
                 return
             }

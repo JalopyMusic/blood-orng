@@ -23,7 +23,7 @@ fn window(mut p: orng.page.Page) {
     }
     let chosen: Option<u32> = if p.v[CHOSEN] > 0.0 { .Some(p.v[CHOSEN].to_u32() - 1) } else { .None }
 
-    p.head(orng.page.Head { name: "Patch" })
+    p.head(orng.page.Head { name: "Patch", chosen: true })
     for d in p.board(orng.page.Board { chosen, cell: 60.0, ..orng.page.board(12.0, 6.0) }, boxes[..], cables[..]) {
         match d.what {
             .Choose => { p.v[CHOSEN] = d.id.to_f64() + 1.0 }

@@ -1,0 +1,61 @@
+namespace orng.page
+
+// Light and material. It comes from above. `depth` in the look says how much of it there is: 1 for raised keys and sunken
+// fields, 0 for flat ink on paper. Nothing here paints outside of its area.
+// On a pale case it is weak, so that small words stay readable everywhere on it.
+
+fn Page.deep(p: Page) -> f64 { if p.look.depth > 0.0 { p.look.depth.min(1.0) } else { 0.0 } }
+
+// The ground of the window, lighter at the top. Every part that covers it lays the same stretch of it again.
+fn Page.bare(mut p: Page, a: orng.hands.Area) {
+    let d = p.deep()
+    let top = orng.draw.mix(p.look.panel, 0xffffff, 0.05*d)
+    let low = orng.draw.mix(p.look.panel, 0x000000, if pale(p.look.panel) { 0.03 } else { 0.12 }*d)
+    if top == low || !(p.h > 0.0) { p.q.fill(a, 0.0, p.look.panel, 1.0); return }
+    p.q.fade(a, 0.0, orng.draw.mix(top, low, (a.y/p.h).max(0.0).min(1.0)), orng.draw.mix(top, low, ((a.y + a.h)/p.h).max(0.0).min(1.0)), 1.0)
+}
+
+// A key: a cap with light on it above a darker side. Pressed, it goes down onto it.
+fn Page.key(mut p: Page, a: orng.hands.Area, round: f64, color: u32, down: bool) {
+    let d = p.deep()
+    if d == 0.0 || a.h < 14.0 || a.w < 10.0 { p.q.fill(a, round, color, 1.0); return }
+    let side = (a.h*0.07).max(1.5).min(3.0)
+    p.q.fill(a, round, orng.draw.mix(color, 0x000000, if pale(color) { 0.3 } else { 0.5 }*d), 1.0)
+    let cap = orng.hands.area(a.x, if down { a.y + side*0.7 } else { a.y }, a.w, a.h - side)
+    let (light, dark) = (orng.draw.mix(color, 0xffffff, 0.12*d), orng.draw.mix(color, 0x000000, 0.10*d))
+    p.q.fade(cap, round, if down { dark } else { light }, if down { color } else { dark }, 1.0)
+    if !down { p.q.fill(orng.hands.area(a.x + round, a.y, a.w - round*2.0, p.q.hair()), 0.0, 0xffffff, 0.28*d) }
+}
+
+// A field that lies a little deeper than the ground: dark at its upper edge, a glint at the lower one.
+fn Page.well(mut p: Page, a: orng.hands.Area, round: f64, color: u32) {
+    let d = p.deep()
+    if d == 0.0 { p.q.fill(a, round, color, 1.0); return }
+    p.q.fade(a, round, orng.draw.mix(color, shaded(color), d), color, 1.0)
+    p.q.fill(orng.hands.area(a.x + round, a.y, a.w - round*2.0, p.q.hair()), 0.0, 0x000000, if pale(color) { 0.16 } else { 0.35 }*d)
+    p.q.fill(orng.hands.area(a.x + round, a.y + a.h - p.q.hair(), a.w - round*2.0, p.q.hair()), 0.0, 0xffffff, if pale(color) { 0.6 } else { 0.16 }*d)
+}
+// The color of a field that is to be read: a little deeper than the ground. Nothing is deeper than black, so there it is lighter.
+fn sunk(l: orng.song.Look) -> u32 {
+    if orng.draw.light(l.panel) < 0.008 { return orng.draw.mix(l.panel, l.ink, 0.06) }
+    if l.depth <= 0.0 { return orng.draw.mix(l.panel, l.ink, 0.04) }
+    let on = orng.draw.mix(l.panel, 0x000000, if pale(l.panel) { 0.01 } else { 0.24 })
+    // On a middle grey dark words have no contrast to give away.
+    if orng.draw.contrast(l.ink, shaded(on)) < 4.5 && orng.draw.contrast(l.ink, on) < orng.draw.contrast(l.ink, l.panel) { l.panel } else { on }
+}
+// The darkest a field gets, at its upper edge.
+fn shaded(c: u32) -> u32 { orng.draw.mix(c, 0x000000, if pale(c) { 0.02 } else { 0.22 }) }
+// Where dark words read better than light ones.
+fn pale(c: u32) -> bool { orng.draw.light(c) > 0.18 }
+// The color of a key: white plastic in a pale case, else a little lighter than the ground.
+fn cap(l: orng.song.Look, much: f64) -> u32 { if l.depth > 0.0 && pale(l.panel) { orng.draw.mix(l.panel, 0xffffff, 0.62) } else { orng.draw.mix(l.panel, l.ink, much) } }
+// Small words on a field: as quiet as the look says, or as near to it as they can be read in colors of your own.
+fn soft(l: orng.song.Look) -> u32 {
+    let on = sunk(l)
+    let shade = if l.depth > 0.0 { shaded(on) } else { on }
+    for i in 0..5u64 {
+        let c = orng.draw.mix(l.quiet, l.ink, i.to_f64()*0.2)
+        if orng.draw.contrast(c, on) >= 4.5 && orng.draw.contrast(c, shade) >= 4.5 { return c }
+    }
+    l.ink
+}

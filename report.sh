@@ -87,7 +87,7 @@ END
         if has "$mark"; then echo "- Listening found: $words"; fi
     done <<'END'
 LOOK: at its starting knobs the plug-in changes nothing here.|it changes nothing at its starting knobs
- does nothing to this piece, from one end to the other.|a knob does nothing
+LOOK: turned alone, from one end to the other, nothing changes here with:|a knob does nothing
 LOOK: the sound changes with the block length of the host|the sound depends on the block length
 LOOK: music goes in and silence comes out.|it makes silence out of music
 LOOK: what comes out is more than 60 dB quieter|it is far too quiet

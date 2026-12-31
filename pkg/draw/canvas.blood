@@ -5,7 +5,70 @@ namespace orng.draw
 /// Colors are 0xRRGGBB, alpha is 0 to 1. Draw back to front. Make one per paint call.
 pub struct Canvas { pub px: [u32], pub w: u64, pub h: u64, pub scale: f64, priv x0: i64, priv y0: i64, priv x1: i64, priv y1: i64
     /// The first words that `text` could not fit into their place. "" when all fitted. For a check, not for painting.
-    pub spilled: str = "" }
+    pub spilled: str = ""
+    /// The controls whose numbers had no room, as `thin` was told. For a hint, not for painting.
+    pub thinned: str = ""
+    /// With `listed` on, `lines` holds the words written so far. For a check, not for painting: see `standing`.
+    pub listed: bool = false
+    pub lines: Vec<Line> = []
+    /// With `listed` on, the first words that leave the window. Words that an area of `only` or `narrow` cuts are not among them.
+    pub cut: str = "" }
+
+/// Words in a window, the box of their capitals in points as far as it is painted, and their ink: the pixels they made clearly lighter or darker.
+pub struct Line { pub words: str, pub at: orng.hands.Area, pub ink: Vec<(u64, u32)> = [], pub gone: bool = false }
+
+/// The words that can still be read: dim ones, like the unlit figures of a display, and those that something was painted over are not among them.
+pub fn Canvas.standing(c: Canvas) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in c.lines { if !l.gone && c.stands(l) { out.push(Line { words: l.words.clone(), at: l.at }) } }
+    move out
+}
+
+/// Two lines of words in the picture that touch, "310 stand on 157", or "". The same words twice are a shadow or a cut edge
+/// while they lie within 2.5 points, or a quarter of their height, of each other.
+/// Turn `listed` on before the paint. This is the one rule for a window, a page and a part of your own.
+pub fn Canvas.crossed(c: Canvas) -> str {
+    let lines = c.standing()
+    for i in 0..lines.len() {
+        for j in 0..i {
+            let (a, b) = (lines[j].at, lines[i].at)
+            let wide = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x)
+            let high = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y)
+            let near = (a.h.min(b.h)*0.25).max(2.5)
+            let shadow = lines[j].words == lines[i].words && (a.x - b.x).abs() <= near && (a.y - b.y).abs() <= near
+            if wide > 1.5 && high > 1.5 && !shadow { return "${lines[i].words} stand on ${lines[j].words}" }
+        }
+    }
+    ""
+}
+
+/// The first words that something other than words was painted over in part, or "". Words of which less than a third is left
+/// were meant to go, and where other words lie on them `crossed` decides.
+pub fn Canvas.covered(c: Canvas) -> str {
+    for i in 0..c.lines.len() {
+        let l = c.lines[i]
+        let lost = l.ink.len() - c.left(l)
+        if l.gone || !c.stands(l) || lost < 4 || lost*20 < l.ink.len() { continue }
+        let under = false
+        for j in i + 1..c.lines.len() {
+            let b = c.lines[j]
+            if !b.gone && b.ink.len() > 0 && c.stands(b) && l.at.x < b.at.x + b.at.w && b.at.x < l.at.x + l.at.w && l.at.y < b.at.y + b.at.h && b.at.y < l.at.y + l.at.h { under = true }
+        }
+        if !under { return l.words.clone() }
+    }
+    ""
+}
+
+// How much of the ink of these words is still to be seen.
+fn Canvas.left(c: Canvas, l: Line) -> u64 {
+    let left = 0u64
+    for (i, color) in l.ink { if contrast(c.px[i], color) < 1.5 { left += 1 } }
+    left
+}
+
+fn Canvas.stands(c: Canvas, l: Line) -> bool {
+    c.left(l)*3 > l.ink.len()
+}
 
 /// The numbers of a paint call as they come: size and the rectangle to paint in pixels, `scale` pixels per point.
 /// Draws nothing when the pixels are not width times height.
@@ -15,6 +78,9 @@ pub fn canvas(mut px: [u32], width: u32, height: u32, scale: f64, left: u32, top
              x1: if good { std.num.min(right, width).to_i64() } else { 0 }, y1: if good { std.num.min(bottom, height).to_i64() } else { 0 } }
 }
 
+/// Notes in `thinned` that this control is drawn without some or all of its numbers.
+pub fn Canvas.thin(mut c: Canvas, name: str) { c.thinned = if c.thinned == "" { name.clone() } else { "${c.thinned}, $name" } }
+
 /// The whole window in points.
 pub fn Canvas.area(c: Canvas) -> orng.hands.Area { orng.hands.area(0.0, 0.0, c.w.to_f64()/c.scale, c.h.to_f64()/c.scale) }
 
@@ -23,13 +89,31 @@ pub fn Canvas.damage(c: Canvas) -> (u64, u64, u64, u64) {
     (c.x0.to_u64(), c.y0.to_u64(), std.num.max(c.x0, c.x1).to_u64(), std.num.max(c.y0, c.y1).to_u64())
 }
 
-/// The same pixels, kept inside an area as well. What spills there is noted there.
+/// Paints only inside `a` until `widen` gets back what this returns: `let all = c.narrow(a)`, then `defer c.widen(all)`, which also holds
+/// at an early `return` or `continue`, then your painting. It is the same canvas, so `spilled`, `thinned` and `lines` go on.
+pub fn Canvas.narrow(mut c: Canvas, a: orng.hands.Area) -> Edges {
+    let was = Edges { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 }
+    let (x0, y0, x1, y1) = c.inner(a)
+    c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1
+    was
+}
+pub fn Canvas.widen(mut c: Canvas, was: Edges) { c.x0 = was.x0; c.y0 = was.y0; c.x1 = was.x1; c.y1 = was.y1 }
+/// Where a canvas painted before `narrow`.
+@derive(Copy)
+pub struct Edges { priv x0: i64, priv y0: i64, priv x1: i64, priv y1: i64 }
+
+/// The same pixels as a canvas of its own, kept inside an area as well. What spills there is noted there, and `crossed` of `c` does not
+/// know its words: with `narrow` it does.
 pub fn Canvas.only(mut c: Canvas, a: orng.hands.Area) -> Canvas {
+    let (x0, y0, x1, y1) = c.inner(a)
+    Canvas { px: c.px, w: c.w, h: c.h, scale: c.scale, x0, y0, x1, y1 }
+}
+fn Canvas.inner(c: Canvas, a: orng.hands.Area) -> (i64, i64, i64, i64) {
     let x0 = std.num.max(c.x0, (a.x*c.scale).round().to_i64())
     let y0 = std.num.max(c.y0, (a.y*c.scale).round().to_i64())
     let x1 = std.num.max(x0, std.num.min(c.x1, ((a.x + a.w)*c.scale).round().to_i64()))
     let y1 = std.num.max(y0, std.num.min(c.y1, ((a.y + a.h)*c.scale).round().to_i64()))
-    Canvas { px: c.px, w: c.w, h: c.h, scale: c.scale, x0, y0, x1, y1 }
+    (x0, y0, x1, y1)
 }
 
 /// False when nothing of the area is painted now: skip the work.

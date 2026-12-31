@@ -26,6 +26,7 @@ pub struct Page {
     priv turned: Option<(u32, f64)> // the control that changed, and its number before
     priv list: Vec<orng.hands.Control>
     priv stops: Vec<orng.hands.Control> // what the hands work with: the tools, and one entry for all blocks, one for all bars
+    priv step: f64 = 0.0
     priv reading: orng.hands.Area   // where the head says what is chosen
     priv s: State
     priv traces: Vec<Trace>
@@ -34,9 +35,14 @@ pub struct Page {
     priv pops: Vec<Popped>          // the menus
     priv grabs: Vec<Grab>           // what a hand can take in a plot
     priv ways: Vec<orng.hands.Control> // and its numbers one by one, for a screen reader
+    priv counts: Vec<orng.hands.Control> // numbers that are dragged as figures; a handle for the same number is listed instead
+    priv plays: Vec<u32>            // whose Space is, wherever the keys are: transport buttons and those that ask for it
+    priv scales: Vec<(u32, f64)> = [] // what one option of a menu or a choice is worth in `v`, when it is not 1
     priv drags: Vec<(u32, Drag)>    // what the hands do with things of your own
+    priv openers: u64              // how many controls the number of the open list has: it is open when there is one
     priv open_name: str
     priv open_names: Vec<str>
+    priv open_now: u64 = 0          // which of them is taken
     priv moving: bool               // something here scrolls
     priv spilled: str               // the first words of a part that do not fit their place
 }
@@ -54,7 +60,7 @@ priv enum What { Nothing, Bar, Overview, Rail }
 @derive(Copy)
 priv struct Hold { what: What = .Nothing, pointer: u64 = 0, id: u32 = 0, from: f64 = 0.0, y: f64 = 0.0 }
 
-priv struct State { hands: orng.hands.Hands, touch: orng.field.Touch, hold: Hold, across: f64, down: f64, zoom: f64, reach: Reach, open: Option<u32>, line: u64, notch: f64 }
+priv struct State { hands: orng.hands.Hands, touch: orng.field.Touch, hold: Hold, across: f64, down: f64, zoom: f64, reach: Reach, open: Option<u32>, line: u64, notch: f64, notch_of: u32 }
 
 /// How many numbers the memory of a window has.
 pub const MEMORY: u64 = 256
@@ -62,7 +68,7 @@ const OWN: u64 = 96
 const PAST: u64 = 123 // orng.hands.MEMORY and orng.field.MEMORY lie before it, and the last 96 are yours
 
 fn load(ui: [f64]) -> State {
-    let s = State { hands: orng.hands.hands(), touch: orng.field.touch(), hold: Hold {}, across: 0.0, down: 0.0, zoom: 0.0, reach: Reach {}, open: .None, line: 0, notch: 0.0 }
+    let s = State { hands: orng.hands.hands(), touch: orng.field.touch(), hold: Hold {}, across: 0.0, down: 0.0, zoom: 0.0, reach: Reach {}, open: .None, line: 0, notch: 0.0, notch_of: 0 }
     if ui.len() < MEMORY { return move s }
     s.hands = orng.hands.load(ui[0..orng.hands.MEMORY])
     s.touch = orng.field.load(ui[orng.hands.MEMORY..PAST])
@@ -73,10 +79,11 @@ fn load(ui: [f64]) -> State {
     s.down = m[7]
     s.zoom = m[8]
     s.reach = load_reach(ui[PAST + 9..PAST + 9 + REACH])
-    let n = ui[PAST + 9 + REACH..PAST + 12 + REACH]
+    let n = ui[PAST + 9 + REACH..PAST + 13 + REACH]
     if n[0] > 0.0 { s.open = .Some((n[0] - 1.0).to_u32()) }
     s.line = n[1].to_u64()
     s.notch = n[2]
+    s.notch_of = n[3].to_u32()
     move s
 }
 
@@ -97,6 +104,7 @@ fn save(s: State, own: [f64], mut ui: [f64]) {
     ui[PAST + 9 + REACH] = match s.open { .Some(id) => id.to_f64() + 1.0, .None => 0.0 }
     ui[PAST + 10 + REACH] = s.line.to_f64()
     ui[PAST + 11 + REACH] = s.notch
+    ui[PAST + 12 + REACH] = s.notch_of.to_f64()
     for i in 0..std.num.min(OWN, own.len()) { ui[MEMORY - OWN + i] = own[i] }
 }
 
@@ -109,17 +117,33 @@ fn page_part(mut rgb: [u32], width: u32, height: u32, scale: f64, part: (u32, u3
         v: v.to_vec(), live: padded(live), ui: if ui.len() >= MEMORY { ui[MEMORY - OWN..MEMORY].to_vec() } else { Vec.filled(OWN, 0.0f64) },
         look: orng.song.NIGHT, q: orng.draw.canvas(mut rgb, width, height, scale, part.0, part.1, part.2, part.3), w, h,
         rest: orng.hands.area(0.0, 0.0, w, h), used: false, job, e, up: .None, down: .None, turned: .None, list: [], stops: [],
-        reading: orng.hands.area(0.0, 0.0, 0.0, 0.0), s: load(ui), traces: [], ask: .Nothing, here: .None, pops: [], grabs: [], ways: [], drags: [], open_name: "", open_names: [], moving: false, spilled: ""
+        reading: orng.hands.area(0.0, 0.0, 0.0, 0.0), s: load(ui), traces: [], ask: .Nothing, here: .None, pops: [], grabs: [], ways: [], counts: [], plays: [], drags: [], openers: 0, open_name: "", open_names: [], moving: false, spilled: ""
     }
 }
 
 const NO_EVENT: orng.hands.Event = orng.hands.Event { phase: .KeyUp }
 
+// The ground is painted before the window has said its colors, and leaves them as they were.
+fn Page.ground_in(mut p: Page, l: orng.song.Look) {
+    let was = p.look
+    p.look = l
+    p.bare(p.rest)
+    p.look = was
+}
+// The window sets its colors itself, so it is asked for them before the ground is painted.
+fn ground_of(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> orng.song.Look {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .Act, NO_EVENT)
+    window(mut p)
+    p.look
+}
+
 /// Paint the whole window.
 pub fn paint(mut rgb: [u32], width: u32, height: u32, scale: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) {
     if !(scale > 0.0) { return }
+    let ground = ground_of(width.to_f64()/scale, height.to_f64()/scale, v, live, ui, window)
     let p = page(mut rgb, width, height, scale, width.to_f64()/scale, height.to_f64()/scale, v, live, ui, .Paint, NO_EVENT)
-    p.q.fill(p.rest, 0.0, p.look.panel, 1.0)
+    p.ground_in(ground)
     window(mut p)
     if p.opened() is .Some(o) { let q = orng.draw.canvas(mut rgb, width, height, scale, 0, 0, width, height); o.paint(mut q) }
 }
@@ -167,6 +191,8 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
     let pops = move first.pops
     let stops = move first.stops
     let grabs = move first.grabs
+    let plays = move first.plays
+    let scales = move first.scales
     let before: Vec<f64> = []
     for c in stops { before.push(c.value) }
     let s = load(ui)
@@ -175,15 +201,24 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
     let used = false
     let dragging: Vec<(u32, Drag)> = []
     // Arrows and letters on the blocks and bars belong to the sheet.
-    if menus(mut s, mut v, pops[..], stops[..], w, h, e) { save(s, first.ui[..], mut ui); return true }
+    // A key held down is one press: it does not switch on and off, or open a list and take a line of it.
+    if e.phase == .KeyDown && e.key is .Space | .Enter && (e.flags & orng.hands.REPEAT) != 0 && (plays.len() > 0 || s.open is .Some(_) || orng.hands.focus(s.hands) is .Some(_)) { return true }
+    if menus(mut s, mut v, pops[..], scales[..], stops[..], w, h, e) { save(s, first.ui[..], mut ui); return true }
     if rivals(s, grabs[..], stops[..], e) { return true }
     let turned: Option<(u32, f64)> = .None
     let old = v.to_vec()
-    let notched = notch(mut s, mut v, pops[..], stops[..], e) || grabbed_keys(mut s, mut v, grabs[..], stops[..], e)
+    let space = spaced(s, plays[..], stops[..], e)
+    if space is .Some(i) {
+        let c = stops[i]
+        if c.role is .Button | .Pad { up = .Some(c.id); down = .Some(c.id) }
+        else if c.id.to_u64() < v.len() { v[c.id.to_u64()] = if v[c.id.to_u64()] >= 0.5 { 0.0 } else { 1.0 } }
+    }
+    let notched = space is .Some(_) || notch(mut s, mut v, pops[..], scales[..], stops[..], e) || grabbed_keys(mut s, mut v, grabs[..], stops[..], e)
     if notched {
         used = true
         for i in 0..v.len() { if v[i] != old[i] { turned = .Some((i.to_u32(), old[i])) } }
     }
+    let step = if e.phase == .Wheel && !notched { whole(mut s, e, over(stops[..], e)) } else { 0.0 }
     let sheet_has_keys = match orng.hands.focus(s.hands) { .Some(f) => f.0 >= BLOCKS, .None => true }
     if !notched && (e.phase != .KeyDown || !sheet_has_keys || e.key is .Tab | .BackTab | .Escape) {
         let old: Vec<(u32, f64, f64)> = []
@@ -211,7 +246,7 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
         let at = stops[i].id.to_u64()
         if notched || stops[i].value == before[i] || at >= v.len() { continue }
         if turned is .None { turned = .Some((stops[i].id, v[at])) }
-        v[at] = stops[i].value
+        v[at] = if stops[i].role == .Choice { stops[i].value*worth(scales[..], stops[i].id) } else { stops[i].value }
     }
     // Then once more, and now the parts act.
     let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .Act, e)
@@ -220,6 +255,7 @@ pub fn input(mut ui: [f64], mut v: [f64], live: [f64], w: f64, h: f64, event: or
     p.down = down
     p.drags = move dragging
     p.turned = turned
+    p.step = step
     p.used = used
     window(mut p)
     // A key that did something on the sheet or the board: the ring is there from now on.
@@ -252,6 +288,40 @@ fn Page.spill(mut p: Page, words: str) { if p.spilled == "" { p.spilled = words.
 
 /// True once when the button with this ID was clicked, or pressed with Space or Enter.
 pub fn Page.clicked(p: Page, id: u32) -> bool { if p.up is .Some(u) { p.job == .Act && u == id } else { false } }
+
+/// Space presses this button from everywhere in the window, also when the keys are nowhere: "press Space to strum". Without it
+/// Space reaches a button only after Tab has gone to it. For a button of your own; one of the tools says `.space()`.
+pub fn Page.space(mut p: Page, id: u32) { if p.job == .List { p.plays.push(id) } }
+
+/// One option of the menu or choice with this ID is worth `step` in `p.v` instead of 1: with 1.0/11.0 the third of twelve
+/// notes is 2/11. For a choice of your own made with `p.part`, before or behind it; a tool says `.by(step)`.
+pub fn Page.by(mut p: Page, id: u32, step: f64) { if p.job == .List && step.is_finite() && step > 0.0 && step != 1.0 { p.scales.push((id, step)) } }
+
+fn worth(all: [(u32, f64)], id: u32) -> f64 { for k in all { if k.0 == id { return k.1 } }; 1.0 }
+// Which option a number means.
+fn Page.option(p: Page, id: u32, step: f64) -> f64 { (if step.is_finite() && step > 0.0 { p.number(id)/step } else { p.number(id) }).round().max(0.0) }
+
+/// What one option of a menu or a choice is worth in `p.v`: 1, or what `.by` says.
+pub fn option_step(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], id: u32, window: (mut Page) -> ()) -> f64 {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    worth(p.scales[..], id)
+}
+
+/// The first menu or choice whose number lies between two options, with its name. It needs `.by(step)`, or a number that is whole.
+pub fn between_options(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> Option<(u32, str)> {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    // When the window is done, so that `p.by` may stand before or behind what it speaks of.
+    for c in p.stops {
+        if c.id.to_u64() >= v.len() || !(c.role == .Choice || popped(p.pops[..], c.id) is .Some(_)) { continue }
+        let n = v[c.id.to_u64()]/worth(p.scales[..], c.id)
+        if !((n - n.round()).abs() <= 0.001) { return .Some((c.id, c.name.clone())) }
+    }
+    .None
+}
 
 /// True once when the button or pad with this ID went down, for what has to sound at once.
 pub fn Page.struck(p: Page, id: u32) -> bool { if p.down is .Some(d) { p.job == .Act && d == id } else { false } }
@@ -289,6 +359,7 @@ pub fn Page.own(mut p: Page, id: u32, role: orng.hands.Role, name: str, words: s
 fn Page.number(p: Page, id: u32) -> f64 { if id.to_u64() < p.v.len() { p.v[id.to_u64()] } else { 0.0 } }
 fn Page.put(mut p: Page, id: u32, value: f64) { if id.to_u64() < p.v.len() { p.v[id.to_u64()] = value } }
 fn Page.enter(mut p: Page, c: orng.hands.Control) {
+    if p.s.open is .Some(id) && id == c.id { p.openers += 1 }
     if p.job != .List { return }
     // In a window too small for it nothing is less than nothing wide.
     let k = c.clone()

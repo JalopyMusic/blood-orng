@@ -47,12 +47,23 @@ fn differs(win: orng.window.Window, seed0: u64) -> str {
             for shift in [0u32, 8, 16] { let (p, q) = (((screen[i] >> shift) & 255).to_u64(), ((all[i] >> shift) & 255).to_u64()); far = std.num.max(far, if p > q { p - q } else { q - p }) }
             bx = std.num.min(bx, i % pw); by = std.num.min(by, i/pw); tx = std.num.max(tx, i % pw); ty = std.num.max(ty, i/pw)
         } }
-        if bad > 0 && step == 69 { orng.window.close(w); return "step ${step}, event ${e.kind}: ${bad} pixels, up to ${far} of 255, from ${bx},${by} to ${tx},${ty}, screen ${screen[by*pw + bx]}" }
+        if bad > 0 { orng.window.close(w); return "step ${step}, event ${e.kind}: ${bad} pixels, up to ${far} of 255, from ${bx},${by} to ${tx},${ty}, screen ${screen[by*pw + bx]}" }
     }
     orng.window.close(w)
     ""
 }
+// Each walk is a test of its own: a slow computer gives each its own time, and they run side by side.
 @timeout(ms: 120000)
-test "the compressor: painted only where asked equals painted at once" { for s in 1..7u64 { assert differs(device.compressor.window(), s*7919) == "" } }
+test "the compressor, walk 1: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 7919) == "" }
+@timeout(ms: 120000)
+test "the compressor, walk 2: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 15838) == "" }
+@timeout(ms: 120000)
+test "the compressor, walk 3: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 23757) == "" }
+@timeout(ms: 120000)
+test "the compressor, walk 4: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 31676) == "" }
+@timeout(ms: 120000)
+test "the compressor, walk 5: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 39595) == "" }
+@timeout(ms: 120000)
+test "the compressor, walk 6: painted only where asked equals painted at once" { assert differs(device.compressor.window(), 47514) == "" }
 @timeout(ms: 120000)
 test "the drums: painted only where asked equals painted at once" { assert differs(device.drums.window(), 31) == "" }

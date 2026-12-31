@@ -9,8 +9,9 @@ const LINE_HIGH: f64 = 30.0
 
 /// A menu whose closed form you paint yourself, in this area. The list that opens is painted for you.
 /// Returns whether the pointer is over it, whether the keys are on it, and whether it is open.
-pub fn Page.menu_on(mut p: Page, id: u32, name: str, options: [str], a: orng.hands.Area) -> (bool, bool, bool) {
-    let now = p.number(id).round().max(0.0).to_u64()
+pub fn Page.menu_on(mut p: Page, id: u32, name: str, options: [str], a: orng.hands.Area, by: f64 = 1.0) -> (bool, bool, bool) {
+    p.by(id, by)
+    let now = p.option(id, by).to_u64()
     let c = orng.hands.control(id, .Button, name, if now < options.len() { options[now].clone() } else { "" }, a, 0.0)
     p.trace(a, number(text(text(1, name), c.words), p.number(id)))
     p.enter(c)
@@ -18,7 +19,7 @@ pub fn Page.menu_on(mut p: Page, id: u32, name: str, options: [str], a: orng.han
     for o in options { wide = wide.max(orng.draw.width(o, p.look.text + 0.5, .Bold) + 50.0) }
     p.pops.push(Popped { id, area: a, wide, many: options.len(), on: options.len() > 0 })
     let open = p.s.open is .Some(o) && o == id
-    if open { p.open_names = options.to_vec(); p.open_name = name.clone() }
+    if open { p.open_now = now; p.open_names = options.to_vec(); p.open_name = name.clone() }
     (orng.hands.hovered(p.s.hands, id, -1), orng.hands.focused(p.s.hands, id, -1), open)
 }
 
@@ -29,6 +30,8 @@ fn Popped.line(m: Popped, w: f64, h: f64, i: u64) -> orng.hands.Area {
     let wide = m.column(w, h)
     orng.hands.area(b.x + 4.0 + (i/high).to_f64()*wide, b.y + 4.0 + (i%high).to_f64()*line_high(h), wide, line_high(h))
 }
+// The list may have become shorter while it is open. Then the line goes to what is taken, and what is lit is what Enter takes.
+fn Popped.line_on(m: Popped, line: u64, now: u64) -> u64 { if line < m.many { line } else { std.num.min(now, m.many - 1) } }
 fn Popped.lines(m: Popped, h: f64) -> u64 { std.num.max(std.num.min(m.many, ((h - 16.0)/LINE_HIGH).floor().max(1.0).to_u64()), 1) }
 // In a window too small for it the columns and the line get narrower, so that nothing lies outside.
 fn Popped.column(m: Popped, w: f64, h: f64) -> f64 { let many = (m.many + m.lines(h) - 1)/m.lines(h); m.wide.min(((w - 16.0)/many.to_f64()).max(1.0)) }
@@ -50,12 +53,21 @@ struct Opened { m: Popped, names: Vec<str>, now: u64, line: u64, w: f64, h: f64,
 
 fn Page.opened(p: Page) -> Option<Opened> {
     let id = p.s.open ?? return .None
+    if p.openers > 1 { return .None }
     let m = popped(p.pops[..], id) ?? return .None
-    .Some(Opened { m, names: p.open_names.clone(), now: p.number(id).round().max(0.0).to_u64(), line: p.s.line, w: p.w, h: p.h, look: p.look })
+    .Some(Opened { m, names: p.open_names.clone(), now: p.open_now, line: m.line_on(p.s.line, p.open_now), w: p.w, h: p.h, look: p.look })
 }
 
 // Nothing else can be touched while a list is open.
 fn Page.only_list(mut p: Page) {
+    // A second control for the number of the open list may come with what the engine says. Then it is closed.
+    if p.openers > 1 && p.s.open is .Some(id) { for i in 0..p.pops.len() { if p.pops[i].id == id { p.pops[i].on = false } } }
+    // What you drag yourself and is a number of yours is listed as one, for screen readers and hosts.
+    // Blocks and boxes are only in the list and no stops of their own: they stay what they are.
+    for i in 0..p.list.len() {
+        if p.list[i].role != .Custom || p.list[i].id.to_u64() >= p.v.len() { continue }
+        for c in p.stops { if c.id == p.list[i].id && c.role == .Custom { p.list[i].role = .Across; break } }
+    }
     // A number with a dial or a slider of its own is not listed a second time for its handle.
     for i in 0..p.ways.len() {
         let c = p.ways[i].clone()
@@ -64,18 +76,43 @@ fn Page.only_list(mut p: Page) {
         if !twice { p.list.push(c) }
     }
     p.ways = []
+    for i in 0..p.counts.len() {
+        let c = p.counts[i].clone()
+        let twice = false
+        for k in p.list { if k.id == c.id { twice = true } }
+        if !twice { p.list.push(c) }
+    }
+    p.counts = []
+    // A choice counts its options for the hands, whatever one of them is worth to you.
+    for i in 0..p.stops.len() { if p.stops[i].role == .Choice { p.stops[i].value = p.counted(p.stops[i].id, p.stops[i].value) } }
+    for i in 0..p.list.len() { if p.list[i].role == .Choice { p.list[i].value = p.counted(p.list[i].id, p.list[i].value) } }
     let id = p.s.open ?? return
     let m = popped(p.pops[..], id) ?? return
     p.list = []
     p.stops = []
     for i in 0..m.many {
-        let c = orng.hands.control(id, .Choice, p.open_name, p.open_names[i], m.line(p.w, p.h, i), p.number(id))
+        let c = orng.hands.control(id, .Choice, p.open_name, p.open_names[i], m.line(p.w, p.h, i), p.open_now.to_f64())
         c.option = i.to_i32()
         p.list.push(c.clone())
         p.stops.push(c)
     }
 }
 
+fn Page.counted(p: Page, id: u32, value: f64) -> f64 {
+    let one = worth(p.scales[..], id)
+    if one == 1.0 || id.to_u64() >= p.v.len() { value } else { p.option(id, one) }
+}
+
+// Whether an open list keeps the hands and the screen reader from this control.
+fn Page.barred(p: Page, id: u32) -> bool { if p.openers > 1 { false } else if p.s.open is .Some(o) { popped(p.pops[..], o) is .Some(_) && o != id } else { false } }
+
+// Where it paints, soft shadow and all, and a number made of everything it shows.
+fn Opened.reach(o: Opened) -> orng.hands.Area { o.m.bed(o.w, o.h).inset(-24.0) }
+fn Opened.mark(o: Opened) -> u64 {
+    let m = stir(stir(stir(1, o.m.many), o.now), o.line)
+    for n in o.names { m = text(m, n) }
+    m
+}
 fn Opened.paint(o: Opened, mut q: orng.draw.Canvas) {
     let l = o.look
     let bed = o.m.bed(o.w, o.h)
@@ -98,9 +135,11 @@ fn Opened.paint(o: Opened, mut q: orng.draw.Canvas) {
 }
 
 // An event while a list is open, or one that opens it. None when it is for the rest of the window, else whether it was used.
-fn menus(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control], w: f64, h: f64, e: orng.hands.Event) -> bool {
+fn menus(mut s: State, mut v: [f64], all: [Popped], scales: [(u32, f64)], stops: [orng.hands.Control], w: f64, h: f64, e: orng.hands.Event) -> bool {
     if s.open is .Some(id) {
         let m = popped(all, id) ?? { s.open = .None; return false }
+        let now = if id.to_u64() < v.len() { (v[id.to_u64()]/worth(scales, id)).round().max(0.0).to_u64() } else { 0 }
+        s.line = m.line_on(s.line, now)
         let over = m.at(w, h, e.x, e.y)
         let take: Option<u64> = .None
         match e.phase {
@@ -126,34 +165,39 @@ fn menus(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control],
             .KeyUp | .Wheel => {}
         }
         if take is .Some(i) {
-            if id.to_u64() < v.len() { v[id.to_u64()] = i.to_f64() }
+            if id.to_u64() < v.len() { v[id.to_u64()] = i.to_f64()*worth(scales, id) }
             s.open = .None
         }
         return true
     }
     let hit: Option<Popped> = .None
     if e.phase == .Press && e.button < 2 { for m in all { if m.on && within(m.area, e.x, e.y) { hit = .Some(m) } } }
+    // (A number with two controls belongs to neither of them: `orng.hands` refuses both, and so do lists, wheel and Space.)
     if e.phase == .KeyDown && e.key is .Enter | .Space {
-        if orng.hands.focus(s.hands) is .Some(f) && orng.hands.focused(s.hands, f.0, f.1) { hit = popped(all, f.0) }
+        // Enter means nothing else in a window, so it opens the menu that was clicked last as well.
+        if orng.hands.focus(s.hands) is .Some(f) && (e.key is .Enter || orng.hands.focused(s.hands, f.0, f.1)) { hit = popped(all, f.0) }
     }
     let m = hit ?? return false
+    if orng.hands.find(stops, m.id, -1) is .None { return false }
     // Another finger holds something: its moves and its end must reach the window, and an open list takes them all.
     if s.reach.has != .Nothing || s.hold.what != .Nothing || s.touch.busy() { return true }
     for c in stops { if orng.hands.held(s.hands, c.id, c.option) { return true } }
     s.open = .Some(m.id)
-    s.line = if m.id.to_u64() < v.len() { std.num.min(v[m.id.to_u64()].round().max(0.0).to_u64(), m.many - 1) } else { 0 }
+    s.line = if m.id.to_u64() < v.len() { std.num.min((v[m.id.to_u64()]/worth(scales, m.id)).round().max(0.0).to_u64(), m.many - 1) } else { 0 }
     if orng.hands.find(stops, m.id, -1) is .Some(i) { let _ = orng.hands.aim(mut s.hands, stops, i) }
+    // Opened by a press the keys are not on it for the eye, as with every control: Space goes on to be what it is everywhere.
+    if e.phase == .Press { let nothing: [orng.hands.Control; 0] = []; let _ = orng.hands.handle(mut s.hands, mut nothing[..], e) }
     true
 }
 
 // One notch of the wheel over a tool: a hundredth, with Shift a tenth of that. A choice, a menu or a switch goes one on.
 // Arrow keys do the same for a closed menu. True when it was used.
-fn notch(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control], e: orng.hands.Event) -> bool {
+fn notch(mut s: State, mut v: [f64], all: [Popped], scales: [(u32, f64)], stops: [orng.hands.Control], e: orng.hands.Event) -> bool {
     let steps = 0.0f64
     let over: Option<u64> = .None
     if e.phase == .Wheel {
         if !e.dy.is_finite() || !e.steps.is_finite() || !e.x.is_finite() || !e.y.is_finite() { return false }
-        steps = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+        steps = turns(e)
         for i in 0..stops.len() { if stops[i].enabled && within(stops[i].area, e.x, e.y) { over = .Some(i) } }
     } else if e.phase == .KeyDown && e.key is .Up | .Down | .Left | .Right {
         let f = orng.hands.focus(s.hands) ?? return false
@@ -163,6 +207,7 @@ fn notch(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control],
     } else { return false }
     let i = over ?? return false
     let c = stops[i]
+    if orng.hands.find(stops, c.id, c.option) is .None { return false }
     let at = c.id.to_u64()
     if at >= v.len() { return false }
     let menu = popped(all, c.id)
@@ -176,13 +221,43 @@ fn notch(mut s: State, mut v: [f64], all: [Popped], stops: [orng.hands.Control],
         for o in stops { if o.id == c.id { n = n.max(o.option.to_f64()) } }
         n
     } else if c.role == .Toggle { 1.0 } else { return false }
-    // A trackpad sends many small pieces of one notch.
-    let whole = steps
-    if e.phase == .Wheel && (e.flags & orng.hands.PRECISE) != 0 {
-        s.notch = s.notch + steps
-        whole = if s.notch >= 0.0 { s.notch.floor() } else { s.notch.ceil() }
-        s.notch = s.notch - whole
-    }
-    if whole != 0.0 { v[at] = (v[at].round() + if whole > 0.0 { 1.0 } else { -1.0 }).max(0.0).min(last) }
+    let n = if e.phase == .Wheel { whole(mut s, e, c.id) } else { steps }
+    let one = worth(scales, c.id)
+    if n != 0.0 { v[at] = ((v[at]/one).round() + n).max(0.0).min(last)*one }
     true
+}
+// How far the wheel went. One step of a mouse is one, whatever number the system sends for it; a trackpad sends crumbs.
+fn turns(e: orng.hands.Event) -> f64 {
+    let n = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
+    if (e.flags & orng.hands.PRECISE) != 0 { n } else if n > 0.0 { 1.0 } else if n < 0.0 { -1.0 } else { 0.0 }
+}
+// What the pointer is over, so that crumbs collected there do not count elsewhere.
+fn over(stops: [orng.hands.Control], e: orng.hands.Event) -> u32 { if orng.hands.hit_test(stops, e.x, e.y, 0.0) is .Some(i) { stops[i].id } else { 0xffffffff } }
+// One step up or down, or none yet: the crumbs of a trackpad are collected until they are one.
+fn whole(mut s: State, e: orng.hands.Event, id: u32) -> f64 {
+    let n = turns(e)
+    if s.notch_of != id { s.notch = 0.0; s.notch_of = id }
+    if (e.flags & orng.hands.PRECISE) != 0 {
+        s.notch = s.notch + n
+        n = if s.notch >= 0.0 { s.notch.floor() } else { s.notch.ceil() }
+        s.notch = s.notch - n
+    } else { s.notch = 0.0 }
+    if n > 0.0 { 1.0 } else if n < 0.0 { -1.0 } else { 0.0 }
+}
+// Whom Space presses wherever the keys are, unless what they are on answers to Space itself: its place in `stops`.
+fn spaced(s: State, plays: [u32], stops: [orng.hands.Control], e: orng.hands.Event) -> Option<u64> {
+    if e.phase != .KeyDown || e.key != .Space || plays.len() == 0 || (e.modifiers & (orng.hands.CONTROL | orng.hands.COMMAND | orng.hands.OPTION)) != 0 { return .None }
+    let on: Option<u32> = .None
+    if orng.hands.focus(s.hands) is .Some(f) && orng.hands.focused(s.hands, f.0, f.1) { on = .Some(f.0) }
+    for id in plays {
+        for i in 0..stops.len() {
+            if stops[i].id != id || !stops[i].enabled || orng.hands.find(stops, id, stops[i].option) is .None { continue }
+            if on is .Some(f) && f != id {
+                if f == THINGS { return .None }
+                for c in stops { if c.id == f && c.role is .Button | .Toggle | .Pad | .Choice { return .None } }
+            }
+            return .Some(i)
+        }
+    }
+    .None
 }

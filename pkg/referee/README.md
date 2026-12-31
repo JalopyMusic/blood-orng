@@ -24,7 +24,8 @@ without a meter or playhead says `sound: false`.
 ## What it checks
 
 At the normal, a small and a large size: controls inside and apart, names and
-values in words that follow the value, no word that runs out of its place,
+values in words that follow the value, no word that runs out of its place
+or the window or lies half under something,
 room for a finger. Every control by
 press, drag and release, two fingers, a quick stroke over steps, Escape. The
 keyboard reaches each control, and the mark is drawn where the keys go. A

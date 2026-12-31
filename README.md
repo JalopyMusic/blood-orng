@@ -429,7 +429,7 @@ blood lint --frozen
 blood test --release --engine native --offline --frozen
 ```
 
-If the Mac linker reports `unknown architecture` for `arm64e.x1` with standalone Command Line Tools, retry with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk blood test --engine native --offline --frozen`.
+If the Mac linker reports `unknown architecture` for `arm64e.x1` with standalone Command Line Tools, retry with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk blood test --release --engine native --offline --frozen`.
 
 ## Save and restore audio engine state
 

@@ -95,6 +95,25 @@ pub fn Canvas.wave(mut c: Canvas, a: orng.hands.Area, wave: [f64], now: f64, col
 pub fn Canvas.write(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight: Weight, color: u32, alpha: f64 = 1.0, apart: f64 = 0.0) {
     // Also refuses numbers that are none, and places no window has.
     if !(size > 0.0 && size*c.scale < 1.0e5 && x.abs()*c.scale < 1.0e9 && y.abs()*c.scale < 1.0e9) { return }
+    // For a check only: a window that is painted measures nothing here.
+    let noted = c.listed && words.trim() != ""
+    let box = if noted { c.painted(orng.hands.area(x, y - size*0.7, width(words, size, weight, apart), size*0.7)) } else { orng.hands.area(0.0, 0.0, 0.0, 0.0) }
+    if noted && alpha > 0.05 && c.cut == "" && c.whole() {
+        let (wide, high) = (c.w.to_f64()/c.scale, c.h.to_f64()/c.scale)
+        if x < -1.0 || y - size*0.7 < -1.0 || x + width(words, size, weight, apart) > wide + 1.0 || y > high + 1.0 { c.cut = "${words}" }
+    }
+    let was: Vec<(u64, u32)> = if noted { c.inside(box) } else { [] }
+    // Words that were painted over must not come back by the ink of these.
+    if noted { for k in 0..c.lines.len() {
+        let a = c.lines[k].at
+        if a.x < box.x + box.w && box.x < a.x + a.w && a.y < box.y + box.h && box.y < a.y + a.h && !c.stands(c.lines[k]) { c.lines[k].gone = true }
+    } }
+    c.letters(words, x, y, size, weight, color, alpha, apart)
+    if was.len() > 0 { c.lines.push(Line { words: "${words}", at: box, ink: [(i, c.px[i]) for (i, before) in was if contrast(before, c.px[i]) >= 2.0] }) }
+}
+
+fn Canvas.letters(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight: Weight, color: u32, alpha: f64, apart: f64) {
+    if !(size > 0.0 && size*c.scale < 1.0e5 && x.abs()*c.scale < 1.0e9 && y.abs()*c.scale < 1.0e9) { return }
     let at = x
     let room: [f32; 4096] = [0.0; 4096]
     for ch in words.chars() {
@@ -102,6 +121,23 @@ pub fn Canvas.write(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight
         glyph(mut c, mut room[..], n, at*c.scale, y*c.scale, size*c.scale/2048.0, color, alpha)
         at = at + info(n*3).to_f64()*size/2048.0 + apart
     }
+}
+
+// Whether nothing but the window's own edge keeps the paint in.
+fn Canvas.whole(c: Canvas) -> bool { c.x0 == 0 && c.y0 == 0 && c.x1 == c.w.to_i64() && c.y1 == c.h.to_i64() }
+
+// What of an area is painted now, in points.
+fn Canvas.painted(c: Canvas, a: orng.hands.Area) -> orng.hands.Area {
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    let (x, y) = (a.x.max(x0.to_f64()/c.scale), a.y.max(y0.to_f64()/c.scale))
+    orng.hands.area(x, y, ((a.x + a.w).min(x1.to_f64()/c.scale) - x).max(0.0), ((a.y + a.h).min(y1.to_f64()/c.scale) - y).max(0.0))
+}
+
+fn Canvas.inside(c: Canvas, a: orng.hands.Area) -> Vec<(u64, u32)> {
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    let out: Vec<(u64, u32)> = []
+    for row in y0..y1 { for col in x0..x1 { let i = (row*c.w.to_i64() + col).to_u64(); out.push((i, c.px[i])) } }
+    move out
 }
 
 fn slot(ch: u32, weight: Weight) -> u64 {

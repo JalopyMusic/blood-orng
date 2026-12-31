@@ -1,0 +1,472 @@
+namespace orng.page
+
+// What people look at and play on besides sheets, boards and curves: figures, a transport button, level bars, cells.
+// Each stands in an area of yours. Cut it from what is left: `let (side, rest) = p.rest.right(90.0, 16.0); p.rest = rest`.
+
+/// A value to read: a small name, a thin large figure, a small unit. The figure never moves when it grows: it keeps room for
+/// four places and a unit like "BPM", or for the longest you name: `figure("Bar", "7", "of 9").room("256", "of 256")`.
+/// With `moves` it is changed by hand as well: dragged up or to the right, by the wheel and by arrows, always in whole steps.
+/// Then a line shows where it stands between its ends.
+pub struct Figure { pub name: str, pub words: str, pub unit: str, pub longest: str = "", pub longest_unit: str = "", pub id: Option<u32> = .None, pub steps: u32 = 1, pub points: f64 = 4.0, pub low: str = "", pub high: str = "" }
+pub fn figure(name: str, words: str, unit: str) -> Figure { Figure { name: name.clone(), words: words.clone(), unit: unit.clone() } }
+pub fn Figure.room(f: Figure, longest: str, unit: str) -> Figure { Figure { longest: longest.clone(), longest_unit: unit.clone(), ..f.clone() } }
+/// What stands at the two ends of its line: `.ends("40", "240")`. In `p.figures`, where there is room for a line beside it.
+pub fn Figure.ends(f: Figure, low: str, high: str) -> Figure { Figure { low: low.clone(), high: high.clone(), ..f.clone() } }
+/// `p.v[id]` runs from 0 to 1 in this many steps. A tempo from 30 to 280 has 250. Dragging takes `points` for each step.
+pub fn Figure.moves(f: Figure, id: u32, steps: u32, points: f64) -> Figure { Figure { id: .Some(id), steps: std.num.max(steps, 1), points: points.max(0.5), ..f.clone() } }
+
+// The one color for what is on or in the hand: that of the playhead, or the first hue where nobody would see it on a panel.
+fn accent(l: orng.song.Look) -> u32 { if orng.draw.contrast(l.head, l.panel) >= 1.8 { l.head } else { l.hues[0] } }
+fn on_top(l: orng.song.Look, c: u32) -> u32 { if orng.draw.contrast(l.dark, c) >= orng.draw.contrast(l.bright, c) { l.dark } else { l.bright } }
+
+const IN_HEAD: f64 = 22.0 // the figures of a head
+const NAME: f64 = 0.5     // air between the letters of a small name
+
+fn spread(words: str, size: f64) -> f64 { orng.draw.width(words, size, .Regular, NAME) }
+fn Figure.wide(f: Figure, size: f64) -> f64 { orng.draw.width(if f.longest == "" { "0000" } else { f.longest }, size, .Light) }
+fn unit_size(l: orng.song.Look, size: f64) -> f64 { (l.small + 0.5).max((size*0.3).min(18.0)) }
+// Never by the unit of the moment: "Hz" becomes "kHz" while a hand turns it.
+fn Figure.unit_wide(f: Figure, l: orng.song.Look, size: f64) -> f64 {
+    if f.longest_unit != "" { orng.draw.width(f.longest_unit, unit_size(l, size), .Regular) } else if f.unit != "" { orng.draw.width("beats", unit_size(l, size), .Regular) } else { 0.0 }
+}
+fn Figure.width(f: Figure, l: orng.song.Look, size: f64) -> f64 {
+    let unit = f.unit_wide(l, size)
+    (f.wide(size) + if unit > 0.0 { unit + 4.0 + size*0.06 } else { 0.0 }).max(spread(f.name, l.small))
+}
+
+// The name above, the figure below it, the unit on the line of the figure right behind it.
+fn Page.figure_in(mut p: Page, f: Figure, a: orng.hands.Area, size: f64) {
+    let l = p.look
+    p.trace(a.inset(-6.0), number(text(text(text(1, f.name), f.words), f.unit), if f.id is .Some(id) { p.number(id) } else { 0.0 }))
+    if f.id is .Some(id) {
+        let g = Grab { id: grab_id(id, .Count), moves: .Count, a: id, b: .None, turn: .None, box: a, least: f.points, step: 1.0/f.steps.to_f64() }
+        p.enter_grab(g, f.name, a, false)
+        if p.job == .List {
+            let c = orng.hands.control(id, .Upright, f.name, if f.unit == "" { f.words.clone() } else { "${f.words} ${f.unit}" }, a, p.number(id).max(0.0).min(1.0))
+            c.step = g.step
+            p.counts.push(c)
+        }
+        if p.job == .Paint && p.lit(g.id) { p.q.fill(a.inset(-5.0), 6.0*l.depth, l.ink, 0.08) }
+        if p.job == .Paint && orng.hands.focused(p.s.hands, g.id, -1) { p.ring(a) }
+        if p.job == .Paint { p.place_line(orng.hands.area(a.x, a.y + a.h + 1.0, a.w, 2.0), p.number(id), false) }
+    }
+    p.paint_figure(f, a, size)
+}
+fn Page.paint_figure(mut p: Page, f: Figure, a: orng.hands.Area, size: f64) {
+    if p.job != .Paint { return }
+    let l = p.look
+    let foot = a.y + a.h*0.5 + (l.small*0.72 + 6.0 + size*0.728)*0.5
+    p.q.write(f.name, a.x, foot - size*0.728 - 6.0 - size*0.06, l.small, .Regular, soft(l), 1.0, NAME)
+    let room = f.wide(size)
+    let wide = orng.draw.width(f.words, size, .Light)
+    // Words that need more than their room get smaller, and `look` says that the figure needs `.room`.
+    let fit = if wide > room { size*(room/wide).max(0.5) } else { size }
+    if wide > room + 0.5 { p.spill(f.words) }
+    if spread(f.name, l.small) > a.w + 0.5 { p.spill(f.name) }
+    // A figure has air on its left. Without it, it stands under the first letter of its name.
+    p.q.write(f.words, a.x - fit*0.05, foot, fit, .Light, l.ink)
+    if f.unit != "" && orng.draw.width(f.unit, unit_size(l, size), .Regular) > f.unit_wide(l, size) + 0.5 { p.spill(f.unit) }
+    if f.unit != "" { p.q.write(f.unit, a.x + wide.min(room) + 4.0 + size*0.06, foot, unit_size(l, size), .Regular, soft(l)) }
+}
+
+// Where a value stands between its ends: a line, filled up to there, and a knob where there is room for one.
+fn Page.place_line(mut p: Page, a: orng.hands.Area, v: f64, knob: bool) {
+    let l = p.look
+    let at = a.w*v.max(0.0).min(1.0)
+    p.q.fill(a, a.h*0.5*l.depth.min(1.0), orng.draw.mix(l.panel, l.ink, 0.2), 1.0)
+    p.q.fill(orng.hands.area(a.x, a.y, at, a.h), a.h*0.5*l.depth.min(1.0), accent(l), 1.0)
+    if knob { p.q.circle(a.x + at.max(7.0).min(a.w - 7.0), a.y + a.h*0.5, 7.0, l.ink, 1.0) }
+}
+
+/// Figures beside each other, all of one size, each in a field of its own. Those that move have a line that shows where they
+/// stand: beside the figure where the field is wide, else below it.
+pub fn Page.figures(mut p: Page, a: orng.hands.Area, all: [Figure]) {
+    let l = p.look
+    if p.asked_count(all) || all.len() == 0 { return }
+    let gap = (a.w/all.len().to_f64()*0.2).min(10.0)
+    let wide = (a.w - gap*(all.len().to_f64() - 1.0))/all.len().to_f64()
+    let side = (wide*0.09).max(10.0).min(22.0)
+    // The largest size at which every one of them fits.
+    let moving = false
+    for f in all { if f.id is .Some(_) { moving = true } }
+    let size = ((a.h - l.small - 26.0)/0.92).min(112.0).max(12.0)
+    for f in all { while size > 12.0 && f.width(l, size) > wide - side*2.0 { size = size - 0.5 } }
+    // Beside the figures, when each leaves room for a line that is worth it. Else below, and that takes a little height.
+    let widest = 0.0f64
+    for f in all { widest = widest.max(f.width(l, size)) }
+    let beside = moving && wide - side*3.0 - widest >= 90.0
+    let under = if moving && !beside { 14.0 } else { 0.0 }
+    size = size.min(((a.h - under - l.small - 26.0)/0.92).max(12.0))
+    // Too small even for the smallest: then only what it says stands there, without name, unit and arrows.
+    let tight = a.h < l.small*0.72 + size*0.95 + 14.0 + under
+    for f in all { if f.width(l, size) > wide - side*2.0 { tight = true } }
+    for i in 0..all.len() {
+        let at = orng.hands.area(a.x + i.to_f64()*(wide + gap), a.y, wide, a.h)
+        let f = all[i].clone()
+        // All of the row have one size, so a long word in one of them concerns every other.
+        p.trace(at.inset(-6.0), yes(yes(number(number(text(text(1, f.low), f.high), size), widest), beside), tight))
+        if p.job == .Paint {
+            let hand = f.id is .Some(id) && p.lit(grab_id(id, .Count))
+            p.well(at, 8.0*l.depth, orng.draw.mix(sunk(l), l.ink, if hand { 0.05 } else { 0.0 }))
+            if !tight && f.id is .Some(id) {
+                let v = p.number(id)
+                if beside {
+                    let x = at.x + side*2.0 + widest
+                    let line = orng.hands.area(x, at.y + at.h*0.5 - 2.0, at.x + at.w - side - x, 4.0)
+                    p.place_line(line, v, true)
+                    if at.h*0.5 >= 14.0 + l.small {
+                        let words = orng.hands.area(line.x, line.y + 14.0, line.w*0.5 - 4.0, l.small + 6.0)
+                        if f.low != "" && !p.q.words(f.low, words, l.small, .Regular, .Left, soft(l)) { p.spill(f.low) }
+                        if f.high != "" && !p.q.words(f.high, orng.hands.area(line.x + line.w*0.5 + 4.0, words.y, words.w, words.h), l.small, .Regular, .Right, soft(l)) { p.spill(f.high) }
+                    }
+                } else { p.place_line(orng.hands.area(at.x + side, at.y + at.h - 15.0, at.w - side*2.0, 4.0), v, true) }
+            }
+        }
+        // The hand has the whole field, the words stand inside.
+        if p.job != .Paint { p.figure_in(f, at, size); continue }
+        let grab = grab_id(f.id ?? 0, .Count)
+        if tight { p.spill(f.name); p.fitting(f.words, at.inset(2.0), .Bold, .Center, l.ink) }
+        else { p.paint_figure(f, orng.hands.area(at.x + side, at.y, at.w - side*2.0, at.h - under), size) }
+        if f.id is .Some(_) && orng.hands.focused(p.s.hands, grab, -1) { p.ring(at.inset(3.0)) }
+    }
+}
+// A screen reader sets one of them.
+fn Page.asked_count(mut p: Page, all: [Figure]) -> bool {
+    if p.job != .Act { return false }
+    let (id, to) = match p.ask { .Go { id } => (id, -1.0f64), .Set { id, value } => (id, value), _ => { return true } }
+    for f in all {
+        if f.id is .Some(k) && k == id {
+            p.used = orng.hands.aim(mut p.s.hands, [orng.hands.control(grab_id(id, .Count), .Custom, "", "", orng.hands.area(0.0, 0.0, 1.0, 1.0), 0.0)], 0)
+            if to >= 0.0 { let n = f.steps.to_f64(); put(mut p.v[..], id, (to*n).round()/n) }
+        }
+    }
+    true
+}
+
+/// Starts and stops, as large as you like: 0 and 1 in `p.v[id]`. It says what a press will do: a triangle and `start` while it
+/// stands, a square and `stop` while it runs. Space does the same from everywhere, unless the keys are on a button or a switch.
+pub fn Page.play(mut p: Page, a: orng.hands.Area, id: u32, start: str, stop: str) {
+    let l = p.look
+    let on = p.number(id) >= 0.5
+    let words = if on { stop.clone() } else { start.clone() }
+    p.trace(a.inset(-5.0), yes(text(1, words), on))
+    if p.job == .List { p.plays.push(id) }
+    p.enter(orng.hands.control(id, .Toggle, start, if on { "On" } else { "Off" }, a, p.number(id)))
+    if p.job != .Paint { return }
+    let hot = orng.hands.hovered(p.s.hands, id, -1)
+    let down = orng.hands.held(p.s.hands, id, -1)
+    let round = (a.h*0.5).min(10.0*l.depth)
+    let size = (a.h*0.4).max(l.text).min(17.0)
+    // In little room the word goes first: the mark alone says what a press does.
+    let word = size*0.6 + orng.draw.width(words, size, .Bold)
+    let worded = size*0.72 + word <= a.w - 8.0 && a.h >= size*1.3
+    if !worded { p.spill(words) }
+    let mark = if worded { size*0.72 } else { (size*0.72).min(a.w*0.6).min(a.h*0.6) }
+    let long = if worded { mark + word } else { mark }
+    let main = accent(l)
+    let ink = if on { let k = orng.draw.mix(main, l.ink, 0.25); if orng.draw.contrast(k, l.panel) >= 4.5 { k } else { orng.draw.mix(main, l.ink, 0.75) } } else { on_top(l, main) }
+    if on {
+        p.well(a, round, orng.draw.mix(l.panel, main, if down { 0.30 } else if hot { 0.22 } else { 0.12 }))
+        p.q.border(a, round, 1.5, main, 1.0)
+    } else { p.key(a, round, if down { orng.draw.mix(main, l.dark, 0.2) } else if hot { orng.draw.mix(main, l.bright, 0.2) } else { main }, down) }
+    let x = a.x + (a.w - long)*0.5
+    let y = a.y + a.h*0.5
+    if on { p.q.fill(orng.hands.area(x, y - mark*0.5, mark, mark), 1.5, ink, 1.0) }
+    else {
+        let box = orng.hands.area(x, y - mark*0.6, mark, mark*1.2)
+        p.q.shape(box, ink, ink, 1.0, { (px: f64, py: f64) -> f64 => (x - px).max(((px - x)*0.6 + (py - y).abs() - mark*0.6)*0.8575) })
+    }
+    if worded { let _ = p.q.words(words, orng.hands.area(x + mark + size*0.6, a.y, a.x + a.w - x - mark - size*0.6, a.h), size, .Bold, .Left, ink) }
+    if worded { p.key_hint(a, long, ink) }
+    if orng.hands.focused(p.s.hands, id, -1) { p.ring(a) }
+}
+
+/// One bar of a level meter, in decibels: 0 is full. `peak` is the mark that stays behind for a while, the same as `now` for none.
+pub struct Level { pub name: str, pub now: f64, pub peak: f64 }
+pub fn level(name: str, now: f64, peak: f64) -> Level { Level { name: name.clone(), now, peak } }
+/// Decibels of a strength where 1 is full. Nothing is -200.
+pub fn decibels(strength: f64) -> f64 { if strength > 1.0e-10 { 20.0*strength.log10() } else { -200.0 } }
+
+const FLOOR: f64 = -60.0
+const MARKS: [i32; 6] = [0, -6, -12, -24, -40, -60]
+const CALM: u32 = 0x45c596
+const WARM: u32 = 0xf2b84b
+const HOT: u32 = 0xff5a4a
+// Where a level stands, 0 to 1. The loud end, where people look, has more room.
+fn height_of(db: f64) -> f64 { if db > FLOOR { let x = ((db - FLOOR)/-FLOOR).min(1.0); x*(0.45 + 0.55*x) } else { 0.0 } }
+
+fn stretch(b: orng.hands.Area, up: bool, from: f64, to: f64) -> orng.hands.Area { if up { orng.hands.area(b.x, b.y + b.h*(1.0 - to), b.w, b.h*(to - from)) } else { orng.hands.area(b.x + b.w*from, b.y, b.w*(to - from), b.h) } }
+fn Page.one_level(mut p: Page, b: orng.hands.Area, up: bool, now: f64, peak: f64, clips: bool) {
+    let l = p.look
+    let q = p.q.only(b)
+    let long = if up { b.h } else { b.w }
+    let (warm, hot) = (height_of(-12.0), height_of(-3.0))
+    q.fill(stretch(b, up, 0.0, now.min(warm)), 0.0, CALM, 1.0)
+    if now > warm { q.fill(stretch(b, up, warm, now.min(hot)), 0.0, WARM, 1.0) }
+    if now > hot { q.fill(stretch(b, up, hot, now), 0.0, HOT, 1.0) }
+    if peak > 0.0 { q.fill(stretch(b, up, (peak - 2.0/long).max(0.0), peak), 0.0, if clips { HOT } else { orng.draw.readable(l.lane, l.ink, l.bright) }, 1.0) }
+    // The marks of the scale run through the bars.
+    for m in MARKS { let at = height_of(m.to_f64()); if at > 0.0 && at < 1.0 { q.fill(stretch(b, up, at, at + q.hair()/long), 0.0, l.panel, 0.65) } }
+}
+
+/// Level bars with a scale, colors for loud and too loud, and a mark for the peak. They stand in a high area and lie in a wide one.
+pub fn Page.meters(mut p: Page, a: orng.hands.Area, all: [Level]) {
+    if all.len() == 0 { return }
+    let l = p.look
+    let n = all.len().to_f64()
+    let up = a.h >= a.w*0.6
+    let names = l.small + 8.0
+    // Where room is short the bars come first: the scale and the names stay away before they squeeze the bars or leave the area.
+    let foot = a.h >= names*3.0
+    let side = 0.0f64
+    for m in MARKS { side = side.max(orng.draw.width("$m", l.small, .Regular)) }
+    side = if a.w >= (side + 8.0)*2.0 { side + 8.0 } else { 0.0 }
+    let name = 0.0f64
+    for k in all { name = name.max(orng.draw.width(k.name, l.text, .Bold)) }
+    let named = if up { foot } else { name + 10.0 <= a.w*0.5 }
+    let bed = if up { orng.hands.area(a.x + side, a.y, a.w - side, if foot { a.h - names } else { a.h }) }
+        else { orng.hands.area(if named { a.x + name + 10.0 } else { a.x }, a.y, if named { a.w - name - 10.0 } else { a.w }, if foot { a.h - names } else { a.h }) }
+    // Many of them in little room get thin and close, but stay inside.
+    let room = if up { bed.w } else { bed.h }
+    let gap = (room/n*0.3).min(6.0)
+    let thick = ((room - gap*(n - 1.0))/n).min(34.0)
+    let said = 1u64
+    for k in all { said = text(said, k.name) }
+    p.trace(a.inset(-6.0), said)
+    for i in 0..all.len() {
+        let k = all[i].clone()
+        let off = i.to_f64()*(thick + gap)
+        let b = if up { orng.hands.area(bed.x + off, bed.y, thick, bed.h) } else { orng.hands.area(bed.x, bed.y + off, bed.w, thick) }
+        p.trace(b, number(number(1, height_of(k.now)), height_of(k.peak)))
+        if p.job != .Paint { continue }
+        p.well(b, 3.0, l.lane)
+        p.one_level(b, up, height_of(k.now), height_of(k.peak), k.peak >= -3.0)
+        let words = if up { orng.hands.area(b.x, b.y + b.h + 3.0, b.w, names - 3.0) } else { orng.hands.area(a.x, b.y, name + 1.0, b.h) }
+        // Names higher than their bars, tails of letters and all, would run into each other and out of the area.
+        if !named || (!up && thick < l.text*1.3) || !p.q.words(k.name, words, if up { l.small } else { l.text }, .Bold, if up { .Center } else { .Left }, l.quiet) { p.spill(k.name) }
+    }
+    if p.job != .Paint { return }
+    let past = -100.0f64
+    for m in MARKS {
+        let at = height_of(m.to_f64())
+        let words = "$m"
+        let w = orng.draw.width(words, l.small, .Regular)
+        if up {
+            let y = (bed.y + bed.h*(1.0 - at)).max(bed.y + 5.0).min(bed.y + bed.h - 5.0)
+            if side == 0.0 || a.h < 16.0 || (y - past).abs() < 14.0 { continue }
+            let _ = p.q.words(words, orng.hands.area(a.x, y - 8.0, side - 8.0, 16.0), l.small, .Regular, .Right, l.quiet)
+            past = y
+        } else {
+            let x = (bed.x + bed.w*at - w*0.5).max(bed.x).min(bed.x + bed.w - w)
+            if !foot || w > bed.w || (x - past).abs() < 26.0 { continue }
+            let _ = p.q.words(words, orng.hands.area(x, bed.y + n*(thick + gap) - gap + 3.0, w + 1.0, names - 3.0), l.small, .Regular, .Left, l.quiet)
+            past = x
+        }
+    }
+}
+
+/// A scale with a pointer: how far something is from where it should be, a needle of any kind. `now` is `.None` while there is
+/// nothing to show. `good` marks a stretch, and the pointer takes its color while it stands in it.
+pub struct Pointer { pub now: Option<f64>, pub from: f64, pub to: f64, pub good: Option<(f64, f64)> = .None, pub marks: Vec<(f64, str)> = [] }
+pub fn pointer(now: Option<f64>, from: f64, to: f64) -> Pointer { Pointer { now, from, to } }
+pub fn Pointer.good(f: Pointer, from: f64, to: f64) -> Pointer { Pointer { good: .Some((from.min(to), from.max(to))), ..f.clone() } }
+/// The numbers that are written: `.marks([(-50.0, "-50"), (0.0, "0"), (50.0, "+50")])`. Without them it chooses round ones.
+pub fn Pointer.marks(f: Pointer, all: [(f64, str)]) -> Pointer { Pointer { marks: [(m.0, m.1.clone()) for m in all], ..f.clone() } }
+// In halves, so that the distance of two very large numbers is still a number.
+fn Pointer.at(f: Pointer, x: f64) -> f64 { if f.to == f.from { 0.0 } else { ((x*0.5 - f.from*0.5)/(f.to*0.5 - f.from*0.5)).max(0.0).min(1.0) } }
+fn Pointer.half(f: Pointer) -> f64 { (f.to*0.5 - f.from*0.5).abs() }
+// The distance of the round numbers: 1, 2 or 5 and noughts, about eight of them.
+fn Pointer.round_step(f: Pointer, most: f64) -> f64 {
+    let half = f.half()
+    let few = most.max(2.0)*0.5
+    if !(half > 0.0) || !half.is_finite() { return 1.0 }
+    let ten = std.f64.pow(10.0, (half/few).log10().floor())
+    for k in [1.0f64, 2.0, 5.0, 10.0] { if half/(ten*k) <= few + 0.000001 { return ten*k } }
+    ten*10.0
+}
+// A number with as many places as its neighbors need to differ from it: 0.0001, 25, -0.5, 2e9.
+fn on_scale(x: f64, step: f64) -> str {
+    if !(x.abs() > step*0.000001) || !x.is_finite() { return "0" }
+    // A little more than the logarithm, since 0.001 has none that is whole.
+    let small = (step.log10() + 0.000001).floor()
+    if small >= -6.0 && small < 7.0 && x.abs()*std.f64.pow(10.0, (-small).max(0.0)) < 9.0e15 { return with_places(x, (-small).max(0.0).to_u64()) }
+    let large = (x.abs().log10() + 0.000001).floor()
+    let ten = std.f64.pow(10.0, large)
+    if !(ten > 0.0) || !ten.is_finite() { return "$x" }
+    "${with_places(x/ten, (large - small).max(0.0).min(15.0).to_u64())}e${large.to_i64()}"
+}
+fn with_places(x: f64, places: u64) -> str {
+    let one = 1u64
+    for _ in 0..places { one = one*10 }
+    let n = (x.abs()*one.to_f64()).round().to_u64()
+    let sign = if x < 0.0 && n > 0 { "-" } else { "" }
+    if places == 0 { return "$sign$n" }
+    let rest = "${n%one}"
+    while rest.len() < places { rest = "0$rest" }
+    "$sign${n/one}.$rest"
+}
+
+/// It fills its area from edge to edge: give it the widest place of the window. Say the value in words beside it, with a figure.
+pub fn Page.scale(mut p: Page, a: orng.hands.Area, f: Pointer) {
+    let l = p.look
+    let m = number(number(1, f.from), f.to)
+    m = match f.now { .Some(x) => number(yes(m, true), x), .None => yes(m, false) }
+    if f.good is .Some(g) { m = number(number(m, g.0), g.1) }
+    for k in f.marks { m = text(number(m, k.0), k.1) }
+    p.trace(a.inset(-2.0), m)
+    if p.job != .Paint || !(a.w > 0.0) || !(a.h > 0.0) { return }
+    // On a dark field in a pale case the lines are pale as well.
+    let chalk = orng.draw.readable(l.lane, l.ink, l.bright)
+    let size = (a.h*0.13).max(l.small).min(17.0)
+    // The numbers stand below the band and never on a line.
+    let foot = if a.h >= size*3.0 { size + 10.0 } else { 0.0 }
+    let bed = orng.hands.area(a.x, a.y, a.w, a.h - foot)
+    p.well(bed, 6.0*l.depth, l.lane)
+    let q = p.q.only(a)
+    // Room at both ends, so that the pointer is whole there.
+    let line = orng.hands.area(a.x + (a.w*0.04).min(24.0), bed.y, a.w - (a.w*0.08).min(48.0), bed.h)
+    let good = false
+    if f.good is .Some(g) {
+        let (x, z) = (f.at(g.0).min(f.at(g.1)), f.at(g.0).max(f.at(g.1)))
+        q.fill(orng.hands.area(line.x + x*line.w, bed.y, (z - x)*line.w, bed.h), 0.0, CALM, 0.22)
+        for e in [x, z] { q.fill(orng.hands.area(q.snap(line.x + e*line.w), bed.y, q.hair(), bed.h), 0.0, CALM, 0.9) }
+        if f.now is .Some(n) { good = n >= g.0 && n <= g.1 }
+    }
+    let marks = [(k.0, k.1.clone()) for k in f.marks]
+    let step = f.round_step((line.w/64.0).max(2.0).min(10.0))
+    if marks.len() == 0 && step.is_finite() {
+        let (low, high) = (f.from.min(f.to), f.from.max(f.to))
+        let n = (low/step).ceil()
+        while n*step <= high + step*0.000001 && marks.len() < 24 {
+            let x = n*step
+            marks.push((x, on_scale(x, step)))
+            n = n + 1.0
+        }
+    }
+    // Fine lines: five to a step when they do not run together.
+    if f.marks.len() == 0 && line.w*(step*0.5/f.half())/5.0 >= 5.0 {
+        let part = step/5.0
+        let n = (f.from.min(f.to)/part).ceil()
+        for _ in 0..200u64 {
+            if n*part > f.from.max(f.to) + part*0.000001 { break }
+            q.fill(orng.hands.area(q.snap(line.x + f.at(n*part)*line.w), bed.y + bed.h - (bed.h*0.22).min(28.0), q.hair(), (bed.h*0.22).min(28.0)), 0.0, chalk, 0.35)
+            n = n + 1.0
+        }
+    }
+    // In a high band the lines stay lines and do not become a fence.
+    let long = (bed.h*0.42).min(56.0)
+    let past = -1.0e9
+    // From left to right, also when the scale runs the other way or yours come in no order.
+    for i in 1..marks.len() {
+        let k = i
+        while k > 0 && f.at(marks[k].0) < f.at(marks[k - 1].0) { let one = marks[k].clone(); marks[k] = marks[k - 1].clone(); marks[k - 1] = one; k -= 1 }
+    }
+    for k in marks {
+        let x = line.x + f.at(k.0)*line.w
+        // Zero is where the eye goes: a longer, stronger line.
+        let zero = k.0.abs() < step*0.000001 && f.from.min(f.to) < 0.0
+        let tall = if zero { bed.h } else { long }
+        q.fill(orng.hands.area(q.snap(x), bed.y + bed.h - tall, if zero { 2.0 } else { q.hair() }, tall), 0.0, chalk, if zero { 0.55 } else { 0.7 })
+        if foot == 0.0 { continue }
+        let w = orng.draw.width(k.1, size, .Regular)
+        let left = (x - w*0.5).max(a.x).min(a.x + a.w - w)
+        if left < past || w > a.w { continue }
+        let _ = q.words(k.1, orng.hands.area(left, bed.y + bed.h + 6.0, w + 1.0, size + 4.0), size, if zero { .Bold } else { .Regular }, .Left, if zero { l.ink } else { l.quiet })
+        past = left + w + 8.0
+    }
+    if f.now is .Some(n) && n.is_finite() {
+        let x = line.x + f.at(n)*line.w
+        let ink = if good { CALM } else { accent(l) }
+        let thick = (a.w*0.008).max(3.0).min(7.0)
+        q.fill(orng.hands.area(x - thick*0.5, bed.y, thick, bed.h), thick*0.5*l.depth.min(1.0), ink, 1.0)
+        q.tip(x, bed.y + (bed.h*0.2).min(16.0), (bed.h*0.2).min(16.0), 1.0, ink)
+    }
+}
+
+/// All options of a choice in sight, in even rows that fill the area: twelve notes, eight shapes. The tool is the same as in a
+/// row: `p.choices(area, orng.page.choice(0, "Note", names).by(1.0/11.0))`.
+pub fn Page.choices(mut p: Page, a: orng.hands.Area, t: Tool) {
+    let l = p.look
+    let many = t.words.len()
+    if many == 0 { return }
+    p.by(t.id, t.step)
+    let taken = p.option(t.id, t.step)
+    let least = FINGER
+    for w in t.words { least = least.max(orng.draw.width(w, l.text, .Bold) + 14.0) }
+    let gap = 6.0
+    let most = std.num.max(((a.w + gap)/(least + gap)).floor().max(1.0).min(1.0e6).to_u64(), 1)
+    let rows = std.num.max((many + most - 1)/most, 1)
+    // As many rows as make them even, when that costs no more than one or two.
+    for r in rows..rows + 3 { if many%r == 0 && a.h/r.to_f64() >= FINGER { rows = r; break } }
+    let row = (many + rows - 1)/rows
+    let apart = (a.h/rows.to_f64()*0.3).min(gap)
+    let high = (a.h - apart*(rows.to_f64() - 1.0))/rows.to_f64()
+    let between = (a.w/row.to_f64()*0.3).min(gap)
+    let wide = (a.w - between*(row.to_f64() - 1.0))/row.to_f64()
+    let round = (high.min(wide)*0.2).min(7.0)*l.depth
+    let main = accent(l)
+    for i in 0..many {
+        let at = orng.hands.area(a.x + (i%row).to_f64()*(wide + between), a.y + (i/row).to_f64()*(high + apart), wide, high)
+        let on = taken == i.to_f64()
+        p.trace(at.inset(-5.0), yes(text(stir(8, t.id.to_u64()), t.words[i]), on))
+        let c = orng.hands.control(t.id, .Choice, t.name, t.words[i], at, taken)
+        c.option = i.to_i32()
+        p.enter(c)
+        if p.job != .Paint { continue }
+        let bed = if on { main } else { cap(l, 0.09) }
+        p.key(at, round, if orng.hands.hovered(p.s.hands, t.id, i.to_i32()) { orng.draw.mix(bed, l.ink, 0.12) } else { bed }, false)
+        let size = (high*0.36).max(l.text).min(17.0)
+        while size > l.text && orng.draw.width(t.words[i], size, .Bold) > wide - 10.0 { size = size - 0.5 }
+        if high < size*1.3 || !p.q.words(t.words[i], at, size, .Bold, .Center, if on { on_top(l, main) } else { l.ink }) { p.spill(t.words[i]) }
+        if orng.hands.focused(p.s.hands, t.id, i.to_i32()) { p.ring(at) }
+    }
+}
+
+/// One of a row of switches such as the beats of a bar or the steps of a pattern: `label` is painted, `name` is what it is called.
+pub struct Cell { pub id: u32, pub label: str, pub name: str }
+pub fn cell(id: u32, label: str, name: str) -> Cell { Cell { id, label: label.clone(), name: name.clone() } }
+
+const FINGER: f64 = 28.0
+const BETWEEN: f64 = 8.0
+
+// How many stand in a row: all of them as long as a finger hits them, else rows as even as they get, never one left over.
+fn in_row(many: u64, wide: f64) -> u64 { let rows = cell_rows(many, wide); (many + rows - 1)/rows }
+/// How many rows `Page.cells` needs for so many in this width. Give it 28 points for each and 8 between them.
+pub fn cell_rows(many: u64, wide: f64) -> u64 {
+    let most = std.num.max(((wide + BETWEEN)/(FINGER + BETWEEN)).floor().max(1.0).min(1.0e6).to_u64(), 1)
+    std.num.max((many + most - 1)/most, 1)
+}
+
+/// A row of cells, each off or on, 0 or 1 in `p.v`. `now` is the one that sounds: it is ringed at once, whether on or off.
+pub fn Page.cells(mut p: Page, a: orng.hands.Area, all: [Cell], now: Option<u64>) {
+    if all.len() == 0 { return }
+    let l = p.look
+    let gap = BETWEEN
+    let row = in_row(all.len(), a.w)
+    let rows = (all.len() + row - 1)/row
+    let apart = (a.h/rows.to_f64()*0.3).min(gap)
+    let high = (a.h - apart*(rows.to_f64() - 1.0))/rows.to_f64()
+    // One or two alone do not become as wide as the window.
+    let wide = ((a.w - gap*(row.to_f64() - 1.0))/row.to_f64()).min((high*2.4).max(120.0))
+    let round = (high.min(wide)*0.22).min(9.0)*l.depth
+    for i in 0..all.len() {
+        let c = all[i].clone()
+        let at = orng.hands.area(a.x + (i%row).to_f64()*(wide + gap), a.y + (i/row).to_f64()*(high + apart), wide, high)
+        let on = p.number(c.id) >= 0.5
+        let lit = now is .Some(n) && n == i
+        p.trace(at.inset(-5.0), yes(yes(text(1, c.label), on), lit))
+        p.enter(orng.hands.control(c.id, .Toggle, c.name, if on { "On" } else { "Off" }, at, p.number(c.id)))
+        if p.job != .Paint { continue }
+        let hot = orng.hands.hovered(p.s.hands, c.id, -1)
+        let bed = if on { accent(l) } else if lit { orng.draw.mix(cap(l, 0.07), l.ink, 0.15) } else { cap(l, 0.07) }
+        p.key(at, round, if hot { orng.draw.mix(bed, l.ink, 0.12) } else { bed }, orng.hands.held(p.s.hands, c.id, -1))
+        if !on && l.depth <= 0.0 { p.q.border(at, round, 1.0, orng.draw.mix(l.panel, l.ink, 0.22), 1.0) }
+        if lit {
+            p.q.border(at.inset(-3.0), round + 3.0, 2.0, l.ink, 1.0)
+        }
+        let size = (high*0.36).max(l.text).min(18.0)
+        if high < size*1.3 || orng.draw.width(c.label, size*0.7, .Bold) > wide - 4.0 { p.spill(c.label) }
+        else { p.q.text(c.label, at.inset(2.0), size, .Bold, .Center, if on { on_top(l, accent(l)) } else if lit { l.ink } else { orng.draw.mix(l.quiet, l.ink, 0.35) }) }
+        if orng.hands.focused(p.s.hands, c.id, -1) { p.ring(at) }
+    }
+}

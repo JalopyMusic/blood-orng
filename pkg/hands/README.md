@@ -14,7 +14,7 @@ Create one `hands()` per editor. Call `handle(mut h, mut items, event)` on
 the UI thread, dispatch the returned actions in order and return unused events
 to the host when `h.used` is false. The list already reflects an edit. Apply the
 host's answer to it, including restoring the accepted value if refused.
-Use `focused`, `held`, `hovered` with ID and option. Invalidate the union of
+Use `focused`, `held`, `hovered` with the ID, and the option of a choice. Invalidate the union of
 old and new footprints for changing values, focus, holds and hover.
 
 - Event coordinates and optional minimum target size are logical points.

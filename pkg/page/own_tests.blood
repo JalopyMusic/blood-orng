@@ -1,0 +1,77 @@
+namespace orng.page
+
+// A head whose words get longer and shorter, and a ball of one's own whose height is the number 1.
+fn talk(mut p: Page, words: str, place: str, name: str) {
+    p.head(Head { name: "Squeeze", figures: [figure("Bar", place, "of $place").room("256", "of 256")], tools: [dial(0, "Level", words), slider(1, "Ratio", words), button(2, name, true).room("Stop it"), dial(3, "Time", words).room("1/16 dotted")] })
+    let _ = p.menu_on(4, "Choose", ["One", "Two"], p.cut(40.0))
+}
+fn places(w: f64, words: str, place: str, name: str) -> Vec<(u32, orng.hands.Area)> {
+    let v = [0.5f64, 0.5, 0.0, 0.5, 0.0]
+    let ui = Vec.filled(MEMORY, 0.0f64)
+    let live: [f64; 0] = []
+    [(c.id, c.area) for c in controls(w, 400.0, v, live, ui[..], { (mut p: Page) -> () => talk(mut p, words, place, name) })]
+}
+test "a head stands still, whatever its words say, at every width" {
+    for k in 0..50u64 {
+        let w = 320.0 + k.to_f64()*24.0
+        let one = places(w, "0 dB", "1", "Go")
+        assert one.len() >= 5
+        for words in ["-12 dB", "-120.0 dB", "1/16 dotted", "a value of far too many words"] {
+            for place in ["", "1", "88", "256"] { for name in ["Go", "Stop it"] {
+                let two = places(w, words, place, name)
+                assert two.len() == one.len()
+                for i in 0..one.len() { assert one[i].0 == two[i].0 && one[i].1.x == two[i].1.x && one[i].1.y == two[i].1.y && one[i].1.w == two[i].1.w }
+            } }
+        }
+    }
+}
+
+struct Ball { v: Vec<f64>, ui: Vec<f64> }
+fn a_ball() -> Ball { Ball { v: [0.0, 0.5, 0.0], ui: Vec.filled(MEMORY, 0.0f64) } }
+fn ball(mut p: Page) {
+    let at = orng.hands.area(100.0, 300.0 - p.v[1]*200.0, 20.0, 20.0)
+    if p.drag(1, "Height", "so high", at) is .Some(d) { p.v[1] = ((310.0 - d.y)/200.0).max(0.0).min(1.0) }
+    let _ = p.drag(70, "Paper", "", orng.hands.area(200.0, 0.0, 100.0, 100.0))
+    if p.notches() != 0.0 { p.v[2] = p.v[2] + p.notches(); p.used = true }
+}
+fn Ball.send(mut b: Ball, e: orng.hands.Event) -> bool { let live: [f64; 0] = []; input(mut b.ui[..], mut b.v[..], live, 400.0, 400.0, e, { (mut p: Page) -> () => ball(mut p) }) }
+fn Ball.set(mut b: Ball, id: u32, to: f64) -> bool { let live: [f64; 0] = []; adjust(mut b.ui[..], mut b.v[..], live, 400.0, 400.0, id, to, { (mut p: Page) -> () => ball(mut p) }) }
+fn Ball.held(b: Ball) -> Vec<u32> { let live: [f64; 0] = []; holding(400.0, 400.0, b.v[..], live, b.ui[..], { (mut p: Page) -> () => ball(mut p) }) }
+
+test "own: what you drag and is one of your numbers is known by it, and can be set without a hand" {
+    let b = a_ball()
+    let live: [f64; 0] = []
+    let all = controls(400.0, 400.0, b.v[..], live, b.ui[..], { (mut p: Page) -> () => ball(mut p) })
+    assert all.len() == 2 && all[0].id == 1 && all[0].role == .Across && all[0].value == 0.5
+    assert all[1].id == 70 && all[1].role == .Custom
+    assert loose(400.0, 400.0, b.v[..], live, b.ui[..], { (mut p: Page) -> () => ball(mut p) }) == [70]
+    // A box on a board is no slider, also when its number is a small one.
+    let r = a_room()
+    let boxes = 0u64
+    while r.v.len() < 400 { r.v.push(0.0) }
+    for c in r.list() { if c.role == .Custom && c.id.to_u64() < r.v.len() { boxes += 1 } }
+    assert boxes > 0
+    assert b.set(1, 0.75) && b.v[1] == 0.75
+    assert !b.set(70, 0.5) && !b.set(1, 1.5) && b.v[1] == 0.75
+    // A hand has it: nobody else moves it, and a plug-in's host hears of it.
+    b.send(ev(.Press, 1, 110.0, 160.0))
+    b.send(ev(.Move, 1, 110.0, 210.0))
+    assert b.held() == [1] && b.v[1] == 0.5 && !b.set(1, 0.1)
+    b.send(ev(.Release, 1, 110.0, 210.0))
+    assert b.held().len() == 0
+    b.send(ev(.Press, 1, 250.0, 50.0))
+    assert b.held().len() == 0
+}
+
+test "own: a step of the wheel is one, from a mouse that sends three lines and from a trackpad that sends crumbs" {
+    let b = a_ball()
+    let wheel = orng.hands.Event { phase: .Wheel, x: 350.0, y: 350.0 }
+    assert b.send(orng.hands.Event { dy: -120.0, ..wheel }) && b.v[2] == 1.0
+    assert b.send(orng.hands.Event { dy: -40.0, ..wheel }) && b.v[2] == 2.0
+    assert b.send(orng.hands.Event { dy: 100.0, ..wheel }) && b.v[2] == 1.0
+    assert b.send(orng.hands.Event { steps: -1.0, ..wheel }) && b.v[2] == 0.0
+    for _ in 0..7u64 { assert !b.send(orng.hands.Event { dy: -5.0, flags: orng.hands.PRECISE, ..wheel }) }
+    assert b.v[2] == 0.0 && b.send(orng.hands.Event { dy: -5.0, flags: orng.hands.PRECISE, ..wheel }) && b.v[2] == 1.0
+    b.send(ev(.Move, 0, 10.0, 10.0))
+    assert b.v[2] == 1.0
+}

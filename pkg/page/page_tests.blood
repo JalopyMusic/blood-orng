@@ -14,7 +14,7 @@ fn window(mut p: Page) {
         blocks.push(Block { id: i.to_u32(), row: p.v[at].to_u32(), start: p.v[at + 1], long: p.v[at + 2], level: p.v[at + 3], name: "Block $i", words: "at ${p.v[at + 1]}", control: .Some(at.to_u32()), lever: .Some((at + 3).to_u32()) })
     }
     let chosen: Option<u32> = if p.v[3] >= 0.0 { .Some(p.v[3].to_u32()) } else { .None }
-    p.head(Head { name: "Test", place: "12", tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", chosen is .Some(_))] })
+    p.head(Head { name: "Test", figures: [figure("Bar", "12", "of 64")], chosen: true, tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", chosen is .Some(_))] })
     if p.clicked(40) { p.v[41] = p.v[41] + 1.0 }
     let rows: Vec<Row> = []
     for i in 0..30u64 { rows.push(Row { name: "Row $i", group: i/8 }) }
@@ -326,7 +326,7 @@ test "the scroll handle does not jump when it is taken near its end" {
 fn plan_of(d: Desk) -> Plan {
     let none: [u32; 0] = []
     let p = page(mut none[..], 0, 0, 1.0, d.w, d.h, d.v[..], [0.0f64], d.ui[..], .List, NO_EVENT)
-    p.head(Head { name: "Test", place: "12", tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", true)] })
+    p.head(Head { name: "Test", figures: [figure("Bar", "12", "of 64")], chosen: true, tools: [choice(4, "New", ["1", "2", "4"]), slider(2, "Zoom", "8 bars"), dial(5, "Gain", "0 dB"), switch(6, "Loop"), button(40, "Remove", true)] })
     let rows: Vec<Row> = []
     for i in 0..30u64 { rows.push(Row { name: "Row $i", group: i/8 }) }
     let blocks: [Block; 0] = []
@@ -456,9 +456,9 @@ test "controls painted by somebody else work with mouse, wheel, keys and a menu,
     assert list.len() == 6
     let (kx, ky) = amid(list[..], 0)
     assert input(mut ui[..], mut v[..], live, 500.0, 100.0, orng.hands.Event { phase: .Wheel, x: kx, y: ky, dy: -80.0 }, { (mut p: Page) -> () => painted(mut p) })
-    assert near(v[0], 0.52)
+    assert near(v[0], 0.51)
     for key in [orng.hands.Key.Tab, orng.hands.Key.Right] { let _ = input(mut ui[..], mut v[..], live, 500.0, 100.0, orng.hands.Event { phase: .KeyDown, key }, { (mut p: Page) -> () => painted(mut p) }) }
-    assert near(v[0], 0.53)
+    assert near(v[0], 0.52)
     let (rx, ry) = amid(list[..], 3)
     for (i, slot) in [(1u64, 1u64), (3, 2)] {
         let (x, y) = amid(list[..], i)

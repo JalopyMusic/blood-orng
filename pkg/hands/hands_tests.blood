@@ -122,3 +122,14 @@ test "sliders saturate, choices share an ID and wheel steps reach the item under
     assert items[1].value == 1.0 && items[2].value == 1.0
     assert handle(mut h, mut items, Event { phase: .Wheel, x: 1.0, y: 1.0, steps: -2.0 })[0].value == -2.0
 }
+
+test "a pad is held without an option or with 0, a choice only with its own" {
+    let h = hands()
+    let items = [pad(60, "Kick", area(0.0, 0.0, 40.0, 40.0), 0.0), choice(2, 0, "Wave", "Sine", area(50.0, 0.0, 40.0, 40.0), 1.0), choice(2, 1, "Wave", "Saw", area(100.0, 0.0, 40.0, 40.0), 1.0)]
+    handle(mut h, mut items[..], hit(.Press, 1, 20.0, 20.0))
+    assert held(h, 60) && held(h, 60, 0) && held(h, 60, -1) && !held(h, 60, 1) && !held(h, 2)
+    handle(mut h, mut items[..], hit(.Release, 1, 20.0, 20.0))
+    assert !held(h, 60) && !held(h, 60, 0)
+    handle(mut h, mut items[..], hit(.Press, 1, 120.0, 20.0))
+    assert held(h, 2, 1) && !held(h, 2, 0) && !held(h, 2)
+}

@@ -28,7 +28,7 @@ fn Bands.held(d: Bands) -> Vec<u32> { let live: [f64; 0] = []; holding(900.0, 76
 fn Bands.on(d: Bands) -> u32 { let live: [f64; 0] = []; (focused(900.0, 760.0, d.v[..], live, d.ui[..], { (mut p: Page) -> () => bands(mut p) }) ?? (9999, 0)).0 }
 fn Bands.pull(mut d: Bands, y: f64, w: f64, from: f64, by: f64) { d.send(ev(.Press, 0, from, y)); d.send(ev(.Move, 0, from + by*w, y + 30.0)); let _ = d.send(ev(.Release, 0, from + by*w, y + 30.0)) }
 // The plots' places: 900 wide, less 16 at each side and room for "0 dB" in the first.
-fn wide() -> f64 { 900.0 - 32.0 - orng.draw.width("0 dB", orng.song.NIGHT.small, .Regular) - 8.0 }
+fn wide() -> f64 { 900.0 - 32.0 - orng.draw.width("0 dB", orng.song.NIGHT.small, .Regular) - 14.0 }
 fn high() -> f64 { 300.0 - 24.0 - orng.song.NIGHT.small - 8.0 }
 fn same(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
 
@@ -77,8 +77,8 @@ test "plot: arrows go both ways, Shift goes finer, the wheel turns the third num
     let d = a_plot()
     let live: [f64; 0] = []
     let (x, y) = d.at(1)
-    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: -80.0 }) && same(d.v[2], 0.52) && d.v[0] == 0.25
-    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: 40.0, modifiers: orng.hands.SHIFT }) && same(d.v[2], 0.519)
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: -80.0 }) && same(d.v[2], 0.51) && d.v[0] == 0.25
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, dy: 40.0, modifiers: orng.hands.SHIFT }) && same(d.v[2], 0.509)
     // Over the second one, which has nothing to turn, nothing changes.
     let was = d.v.clone()
     let (z, u) = d.at(4)
@@ -308,11 +308,11 @@ test "plot: while a hand has a number, wheel, arrows and a screen reader leave i
     d.send(orng.hands.Event { phase: .KeyDown, key: .Right })
     assert d.v[3] == 0.75 && d.v[4] == 0.5
     d.send(ev(.Release, 1, x, y))
-    assert d.send(orng.hands.Event { phase: .Wheel, x: dial.0, y: dial.1, steps: 5.0 }) && same(d.v[3], 0.8)
+    assert d.send(orng.hands.Event { phase: .Wheel, x: dial.0, y: dial.1, steps: 5.0 }) && same(d.v[3], 0.76)
     // The width of a handle is its own number: the wheel turns it while the handle is held.
     let (x, y) = d.at(1)
     d.send(ev(.Press, 1, x, y))
-    assert d.send(orng.hands.Event { phase: .Wheel, x, y, steps: 5.0 }) && same(d.v[2], 0.55)
+    assert d.send(orng.hands.Event { phase: .Wheel, x, y, steps: 5.0 }) && same(d.v[2], 0.51)
 }
 
 test "strict span: Escape brings an edge back, but not past the other one that has moved and stayed" {

@@ -45,7 +45,8 @@ above 0 while it is down. An entry with an ID beyond the parameters stays inside
 the window. The meter gets what `orng_meters` writes, as `live[0]`.
 
 **Every mark says something true.** `knob(…, marks)` puts numbers on its scale, in a small place it leaves them out, the
-same for all knobs of one size (`print` leaves out only those that would touch); `scope` draws a sound over its time.
+same for all knobs of one size (`print` leaves out only those that would touch),
+and `sh look.sh` names the knobs. `scope` draws a sound over its time.
 A display that says Ready, ticks without numbers and one wave on every pad are the first things people take for a
 machine's filling. Leave them out.
 

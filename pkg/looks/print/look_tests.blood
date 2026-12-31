@@ -75,3 +75,26 @@ test "the loudest wave leaves the line of its name alone" {
         assert named > 5 && changed > 20
     }
 }
+
+test "a window opened too small names the knobs whose numbers are left out, and one with room says nothing" {
+    assert orng.referee.hint(print.compressor.window()) == ""
+    let told = orng.referee.hint(orng.window.Window { width: 456.0, height: 240.0, ..print.compressor.window() })
+    // Its places differ in width: the two wide ones keep every number.
+    assert told.contains("Attack, Release, Makeup") && !told.contains("Threshold") && !told.contains("Ratio")
+}
+
+test "in a low place the number stands beside the name and never on it" {
+    // The same knob twice, with another value the second time: the name's own pixels stay as they are.
+    let pictures: Vec<Vec<u32>> = []
+    for words in ["10.0 ms", "88.8 ms"] {
+        let rgb = Vec.filled(77*62, 0u32)
+        let c = orng.draw.canvas(mut rgb[..], 77, 62, 1.0, 0, 0, 77, 62)
+        print.case(mut c, print.THEME)
+        print.knob(mut c, orng.hands.dial(1, "Attack", words, orng.hands.area(0.0, 0.0, 77.0, 62.0), 0.5), orng.hands.hands(), print.THEME, ["0.1", "3.2", "100"])
+        assert c.spilled == ""
+        pictures.push(rgb)
+    }
+    let first = 77u64
+    for y in 0..62u64 { for x in 0..77u64 { if pictures[0][y*77 + x] != pictures[1][y*77 + x] { first = std.num.min(first, x) } } }
+    assert first < 77 && first.to_f64() > orng.draw.width("Attack", print.THEME.small*0.72, .Bold)
+}

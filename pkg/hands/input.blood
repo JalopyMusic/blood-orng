@@ -90,19 +90,21 @@ pub fn hands() -> Hands { Hands {} }
 
 fn mark(c: Control) -> Mark { Mark { id: c.id, option: c.option } }
 
-fn same(m: Mark, id: u32, option: i32) -> bool { m.id == id && m.option == option }
+// A control without options has -1. It answers to 0 as well: it has no option that 0 could mean.
+fn same(m: Mark, id: u32, option: i32) -> bool { m.id == id && (m.option == option || m.option == -1 && option == 0) }
 
-pub fn focused(h: Hands, id: u32, option: i32) -> bool {
+/// Leave out `option` for everything but a choice, here and in the next two.
+pub fn focused(h: Hands, id: u32, option: i32 = -1) -> bool {
     let m = h.focus ?? return false
     h.ring && same(m, id, option)
 }
 
-pub fn hovered(h: Hands, id: u32, option: i32) -> bool {
+pub fn hovered(h: Hands, id: u32, option: i32 = -1) -> bool {
     let m = h.hover ?? return false
     same(m, id, option)
 }
 
-pub fn held(h: Hands, id: u32, option: i32) -> bool {
+pub fn held(h: Hands, id: u32, option: i32 = -1) -> bool {
     for slot in h.slots {
         if slot is .Some(s) && same(s.mark, id, option) { return true }
     }

@@ -47,6 +47,38 @@ p.spans(a, [orng.page.span("Loop", orng.page.way(2, "Start", "1 s"), orng.page.w
 
 A handle moves both ways and writes its two numbers into `p.v` by itself, 0 to 1, as a dial does. `turn` gives the wheel a third one. A span has two edges and a middle. Fingers, arrows, Shift, Escape and screen readers work without a line of yours. `a` is an ordinary area: draw a wave into it first. [`checks/plot/window.blood`](../../checks/plot/window.blood) has both in one window.
 
+## Values, meters, cells and one strong button
+
+Each of these takes an area and stays inside it. Cut the window into places first, then put one part into each.
+
+```blood
+let all = p.rest.inset(16.0)
+let (foot, all) = all.bottom(48.0, 14.0)      // 48 points at the bottom, 14 of air above them
+let (notes, all) = all.bottom(64.0, 14.0)
+let (values, all) = all.bottom(100.0, 14.0)
+p.scale(all, orng.page.pointer(.Some(p.live[0]), -50.0, 50.0).good(-5.0, 5.0))
+p.figures(values, [orng.page.figure("Tempo", "120", "BPM").room("280", "").moves(0, 250, 4.0).ends("30", "280")])
+p.choices(notes, orng.page.choice(1, "Way", ["Up", "Down", "Both", "Random", "As played"]))
+p.tool_in(foot, orng.page.button(40, "Strum", true).main().space())
+```
+
+| | |
+|---|---|
+| `p.figures` | values in large figures of one size. `moves(id, steps, points)` lets a hand change them, up or to the right, with a line that shows where they stand; `room` keeps the longest value's place |
+| `p.scale` | a scale with a pointer and a good stretch: a tuner, a balance, a gain reduction |
+| `p.surface` | one marker that goes both ways and comes to where it is pressed; `p.ruled` paints the ground under it |
+| `p.meters` | level bars in decibels, 0 is full, with scale and peak |
+| `p.choices` | all options of a choice in sight, in even rows |
+| `p.cells` | a row of switches, for steps or beats, with the one that sounds |
+| `p.play` | start and stop. Space does it from everywhere |
+| `p.tool_in` | any tool in a place of its own |
+
+A choice and a menu count 0, 1, 2 in `p.v`. When a value of yours runs from 0 to 1 over its options, say what one of them is worth: `.by(1.0/11.0)` for twelve. A button takes Space only after Tab has gone to it, with `.space()` from everywhere. One value has one control: with two of them neither works.
+
+## The look
+
+Colors, sizes and light are in `p.look`. Set it first in `window`: `p.look = orng.song.CREAM`. There are `NIGHT`, `PAPER`, `POSTER`, `PRINT`, `ENAMEL` and `CREAM`, and with `orng.song.Look { panel: 0x3a2416, head: 0xf0a040, ..orng.song.ENAMEL }` your own. `panel` is the case, `lane` the field where the picture is, `ink` and `quiet` the words on the case, `head` the strong color. `depth` is the light: 1 for raised keys and sunken fields, 0 for flat ink. What you draw on the field yourself reads best in `orng.draw.readable(p.look.lane, p.look.ink, p.look.bright)`.
+
 ## Wheel and menu
 
 One notch over a slider or dial is a hundredth, with Shift a thousandth; a choice, a switch or a closed menu goes one on. `orng.page.menu(id, name, options)` is a tool, `p.menu_on(id, name, options, area)` the same with a closed form that you paint.

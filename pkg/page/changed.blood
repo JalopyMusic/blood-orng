@@ -15,8 +15,12 @@ pub fn changed(w: f64, h: f64, v: [f64], was: [f64], now: [f64], ui: [f64], wind
     let none: [u32; 0] = []
     let a = page(mut none[..], 0, 0, 1.0, w, h, v, was, ui, .List, NO_EVENT)
     window(mut a)
-    let b = page(mut none[..], 0, 0, 1.0, w, h, v, now, ui, .List, NO_EVENT)
+    let nothing: [u32; 0] = []
+    let b = page(mut nothing[..], 0, 0, 1.0, w, h, v, now, ui, .List, NO_EVENT)
     window(mut b)
+    // An open list lies over everything and belongs to no part.
+    if a.opened() is .Some(o) { a.trace(o.reach(), o.mark()) }
+    if b.opened() is .Some(o) { b.trace(o.reach(), o.mark()) }
     let whole = orng.hands.area(0.0, 0.0, w, h)
     if a.traces.len() != b.traces.len() || colors(a.look) != colors(b.look) { return [whole] }
     let out: Vec<orng.hands.Area> = []
@@ -56,8 +60,9 @@ pub fn paint_part(mut rgb: [u32], width: u32, height: u32, scale: f64, a: orng.h
 /// The same for a rectangle in pixels: left, top, right, bottom. No pixel outside it is touched.
 pub fn paint_pixels(mut rgb: [u32], width: u32, height: u32, scale: f64, part: (u32, u32, u32, u32), v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) {
     if !(scale > 0.0) { return }
+    let ground = ground_of(width.to_f64()/scale, height.to_f64()/scale, v, live, ui, window)
     let p = page_part(mut rgb, width, height, scale, part, width.to_f64()/scale, height.to_f64()/scale, v, live, ui, .Paint, NO_EVENT)
-    p.q.fill(p.rest, 0.0, p.look.panel, 1.0)
+    p.ground_in(ground)
     window(mut p)
     if p.opened() is .Some(o) { let q = orng.draw.canvas(mut rgb, width, height, scale, part.0, part.1, part.2, part.3); o.paint(mut q) }
 }

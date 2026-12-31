@@ -169,11 +169,13 @@ fn draw(before: [f32], after: [f32], rate: u32) -> Picture {
     p
 }
 
-// Every knob at both ends: it must stay sane, and it should do something.
+// Every knob at both ends: it must stay sane, and it should do something. Those that do nothing share one line, since a
+// window can have many knobs that only say where something stands.
 fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], normal: [f32])
     needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let fx = if synth { orng.vst3host.instrument(path, cid, RATE, 480)? } else { orng.vst3host.load(path, cid, RATE, 480)? }
     defer orng.vst3host.Instance.close(move fx)
+    let still = ""
     say("Knobs, as a person reads them:")?
     for p in fx.parameters()? {
         if p.read_only || p.bypass || p.steps != 0 { continue }
@@ -193,7 +195,7 @@ fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], no
         let up = against(most, normal)
         say("    all the way down: $down, all the way up: $up")?
         if farthest(least, most) < 0.0003 {
-            say("  LOOK: $name does nothing to this piece, from one end to the other. With the other knobs where they start, a person will think it is broken.")?
+            still = if still == "" { name.clone() } else { "$still, $name" }
         }
         let top = db(peak(least).max(peak(most)))
         if top > 30.0 {
@@ -203,6 +205,9 @@ fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], no
         if db(peak(least)) < -80.0 && db(peak(most)) < -80.0 && db(peak(normal)) > -60.0 {
             say("  LOOK: $name makes silence at both ends.")?
         }
+    }
+    if still != "" {
+        say("LOOK: turned alone, from one end to the other, nothing changes here with: $still. A person will take that for broken. Repair it, or leave what only moves something in the window.")?
     }
 }
 

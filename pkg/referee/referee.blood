@@ -334,7 +334,20 @@ pub fn filled(win: orng.window.Window) -> str {
     ""
 }
 
-/// Every word has room at its place: small, normal and large, with each value at both ends.
+/// What is no fault and still worth a look at the opening size, in a sentence: knobs whose numbers had no room. "" if there is nothing.
+pub fn hint(win: orng.window.Window) -> str {
+    let u = sits(win, win.width, win.height)
+    let (w, h) = (u.w.to_u32(), u.h.to_u32())
+    let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
+    let c = orng.draw.canvas(mut rgb[..], w, h, 1.0, 0, 0, w, h)
+    let live = Vec.filled(64, 0.0f64)
+    let list = u.sees(win)
+    (win.paint)(mut c, list[..], u.hands, live[..])
+    if c.thinned == "" { "" } else { "the numbers of these knobs have no room, some or all are left out: ${c.thinned}. Give the knobs a larger place, or fewer numbers." }
+}
+
+/// Every word has room at its place, stands on no other, lies whole in the window and under nothing: small, normal and large, with
+/// each value at both ends.
 pub fn worded(win: orng.window.Window) -> str {
     for k in [1.0f64, 0.7, 1.8] {
         let u = sits(win, (win.width*k).floor(), (win.height*k).floor())
@@ -343,10 +356,16 @@ pub fn worded(win: orng.window.Window) -> str {
             let (w, h) = (u.w.to_u32(), u.h.to_u32())
             let rgb = Vec.filled(w.to_u64()*h.to_u64(), 0u32)
             let c = orng.draw.canvas(mut rgb[..], w, h, 1.0, 0, 0, w, h)
+            c.listed = true
             let live = Vec.filled(64, 3.0f64)
             let list = u.sees(win)
             (win.paint)(mut c, list[..], u.hands, live[..])
             if c.spilled != "" { return "at ${w} x ${h} the word ${c.spilled} runs out of its place" }
+            let both = c.crossed()
+            if both != "" { return "at ${w} x ${h} the words $both" }
+            if c.cut != "" { return "at ${w} x ${h} the words ${c.cut} leave the window. Give their control a larger place, or move it in" }
+            let under = c.covered()
+            if under != "" { return "at ${w} x ${h} something is painted over a part of the words $under. Give their control a larger place, or move the two apart" }
         }
     }
     ""

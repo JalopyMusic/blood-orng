@@ -23,7 +23,7 @@ at %WIN%\pkg\vst3\edge\controller.blood:17 on tester-laptop 192.0.2.11 2001:db8:
 %USER%/hear/main.blood:99999999 starter/main.blood:7someone@example.invalid
 The class IDs differ between the starter and check/main.blood.
 The class IDs differ between the starter and check/main.blood. s3cr3t
-  LOOK: my_private_name does nothing to this piece, from one end to the other. With the other knobs
+LOOK: turned alone, from one end to the other, nothing changes here with: my_private_name, s3cr3t. A person
   my_private_name: s3cr3t (from REAPER to Bitwig)
 Offline save failed (exit s3cr3t).
 What is here now:

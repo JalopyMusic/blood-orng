@@ -12,7 +12,9 @@ pub struct Line { pub at: f64, pub words: str }
 pub fn line(at: f64, words: str) -> Line { Line { at, words: words.clone() } }
 
 /// One number that a hand moves: its place in `p.v`, what it is called and how you would say its value.
-pub struct Way { pub id: u32, pub name: str, pub words: str }
+/// `step` is how far one step of the wheel and one arrow go: `way(1, "Level", "-12 dB").by(1.0/60.0)`.
+pub struct Way { pub id: u32, pub name: str, pub words: str, pub step: f64 = 0.01 }
+pub fn Way.by(w: Way, step: f64) -> Way { Way { step, ..w.clone() } }
 pub fn way(id: u32, name: str, words: str) -> Way { Way { id, name: name.clone(), words: words.clone() } }
 
 /// A round handle. It moves across, and up and down when `up` is there. The wheel over it turns `turn`.
@@ -38,32 +40,40 @@ pub struct Span {
 pub fn span(name: str, from: Way, to: Way) -> Span { Span { name: name.clone(), from: from.clone(), to: to.clone() } }
 
 @derive(Copy, Eq)
-priv enum Moves { Point, From, To, Both }
+priv enum Moves { Point, From, To, Both, Count }
 // What a hand can take in a plot. `a` and `b` are places in `v`.
-priv struct Grab { id: u32, moves: Moves, a: u32, b: Option<u32>, turn: Option<u32>, box: orng.hands.Area, least: f64, step: f64 }
+priv struct Grab { id: u32, moves: Moves, a: u32, b: Option<u32>, turn: Option<u32>, box: orng.hands.Area, least: f64, step: f64
+    x_by: f64 = 0.01, y_by: f64 = 0.01, turn_by: f64 = 0.01 // one step of the arrows and of the wheel
+    jumps: bool = false } // it comes to where the area is pressed
 
-const GRABS: u32 = 0x90000000 // the IDs of what the hands hold: this + 4 times the first place + which
+const GRABS: u32 = 0x90000000 // the IDs of what the hands hold: this + 8 times the first place + which
 const DOT: f64 = 8.0
 
 fn Grab.edge(g: Grab, m: Moves) -> Grab { Grab { id: grab_id(g.a, m), moves: m, a: g.a, b: g.b, turn: .None, box: g.box, least: g.least, step: g.step } }
-fn grab_id(a: u32, m: Moves) -> u32 { GRABS + (a & 0xffffff)*4 + match m { .Point => 0, .From => 1, .To => 2, .Both => 3 } }
+fn grab_id(a: u32, m: Moves) -> u32 { GRABS + (a & 0xffffff)*8 + match m { .Point => 0, .From => 1, .To => 2, .Both => 3, .Count => 4 } }
 
 /// Take `height` points for a plot, 0 for all that is left. Paints its ground and its lines, and gives you the place where
 /// 0 to 1 lie. Draw your curve there, then the handles.
 pub fn Page.plot(mut p: Page, height: f64, across: [Line], up: [Line]) -> orng.hands.Area {
     let all = p.cut(if height > 0.0 { height } else { p.rest.h })
+    if p.job == .Paint { p.bare(all) }
+    p.ruled(orng.hands.area(all.x + 16.0, all.y + 12.0, all.w - 32.0, all.h - 24.0), across, up)
+}
+
+/// The same ground in an area of yours, up to its edges. The words of the lines stand outside the frame, to the left and below.
+pub fn Page.ruled(mut p: Page, all: orng.hands.Area, across: [Line], up: [Line]) -> orng.hands.Area {
     let l = p.look
     let words = false
     for k in across { if k.words != "" { words = true } }
     let side = 0.0f64
     for k in up { side = side.max(orng.draw.width(k.words, l.small, .Regular)) }
-    if side > 0.0 { side = side + 8.0 }
+    // As far away that a marker at the edge does not cover them.
+    if side > 0.0 { side = side + 14.0 }
     let under = if words { l.small + 8.0 } else { 0.0 }
-    let a = orng.hands.area(all.x + 16.0 + side, all.y + 12.0, (all.w - 32.0 - side).max(1.0), (all.h - 24.0 - under).max(1.0))
+    let a = orng.hands.area(all.x + side, all.y, (all.w - side).max(1.0), (all.h - under).max(1.0))
     if p.job != .Paint { return a }
     let ground = orng.hands.area(a.x - 1.0, a.y - 1.0, a.w + 2.0, a.h + 2.0)
-    p.q.fill(all, 0.0, l.panel, 1.0)
-    p.q.fill(ground, 3.0, l.lane, 1.0)
+    p.well(ground, 3.0, l.lane)
     let hair = p.q.hair()
     let past = -100.0f64
     for k in across {
@@ -82,7 +92,7 @@ pub fn Page.plot(mut p: Page, height: f64, across: [Line], up: [Line]) -> orng.h
         if !(k.at >= 0.0 && k.at <= 1.0) { continue }
         let y = p.q.snap(a.y + (1.0 - k.at)*(a.h - hair))
         p.q.fill(orng.hands.area(a.x, y, a.w, hair), 0.0, if k.words == "" { l.line } else { l.strong }, 1.0)
-        if k.words != "" { let _ = p.q.words(k.words, orng.hands.area(all.x + 8.0, y - 8.0, side, 16.0), l.small, .Regular, .Right, l.quiet) }
+        if k.words != "" { let _ = p.q.words(k.words, orng.hands.area(all.x, (y - 8.0).max(all.y - 3.0).min(a.y + a.h - 12.0), side - 14.0, 16.0), l.small, .Regular, .Right, l.quiet) }
     }
     p.q.border(ground, 3.0, hair, l.strong, 1.0)
     a
@@ -132,35 +142,48 @@ fn Page.enter_grab(mut p: Page, g: Grab, name: str, at: orng.hands.Area, round: 
 fn Page.say_way(mut p: Page, name: str, w: Way, role: orng.hands.Role, at: orng.hands.Area) {
     if p.job != .List { return }
     let c = orng.hands.control(w.id, role, if name == "" { w.name.clone() } else { "$name, ${w.name}" }, w.words, at, p.number(w.id).max(0.0).min(1.0))
-    c.step = 0.01
+    c.step = w.step
     p.ways.push(c)
 }
 
 /// Handles on a plot, or on any place of yours. They follow mouse, fingers, arrows and wheel, and Escape puts them back.
-pub fn Page.handles(mut p: Page, a: orng.hands.Area, all: [Handle]) {
+pub fn Page.handles(mut p: Page, a: orng.hands.Area, all: [Handle]) { p.handles_on(a, all, false) }
+
+/// A surface with one marker: press anywhere and the marker comes there. It is painted with a cross through the marker.
+/// The wheel over all of it turns `turn`, or `up` when there is none. Paint the ground first, with `Page.ruled`, and say the
+/// values with `Page.figures`: the marker itself says none.
+pub fn Page.surface(mut p: Page, a: orng.hands.Area, h: Handle) {
+    let one = h.clone()
+    if h.turn is .None && h.up is .Some(u) { one.turn = .Some(u.clone()) }
+    p.handles_on(a, [one], true)
+}
+
+fn Page.handles_on(mut p: Page, a: orng.hands.Area, all: [Handle], jumps: bool) {
     if p.asked_grab(all, []) { return }
     let l = p.look
     for i in 0..all.len() {
         let h = all[i].clone()
-        let x = a.x + p.number(h.across.id).max(0.0).min(1.0)*a.w
-        let y = a.y + (1.0 - (match h.up { .Some(u) => p.number(u.id), .None => 0.5 }).max(0.0).min(1.0))*a.h
-        let g = Grab { id: grab_id(h.across.id, .Point), moves: .Point, a: h.across.id, b: match h.up { .Some(u) => .Some(u.id), .None => .None }
-            turn: match h.turn { .Some(t) => .Some(t.id), .None => .None }, box: a, least: 0.0, step: 0.0 }
+        let (x, y) = p.marker(a, h)
+        let two = h.up is .Some(_)
+        let g = a_grab(a, h, jumps)
         let at = orng.hands.area(x - DOT - 3.0, y - DOT - 3.0, DOT*2.0 + 6.0, DOT*2.0 + 6.0)
-        p.enter_grab(g, h.name, at, true)
-        p.say_way(h.name, h.across, .Across, at)
-        if h.up is .Some(u) { p.say_way(h.name, u, .Upright, at) }
+        p.enter_grab(g, h.name, if jumps { a.inset(-DOT - 3.0) } else { at }, !jumps)
+        p.say_way(h.name, h.across, .Across, if jumps { at.inset(-3.0) } else { at })
+        // The wheel and a press work on the whole surface, so its height is listed as all of it.
+        let tall = if jumps { a } else { at }
+        if h.up is .Some(u) { p.say_way(h.name, u, .Upright, tall) }
         if h.turn is .Some(t) { p.say_way(h.name, t, .Dial, at) }
         if p.job == .List { p.trace(a.inset(-DOT*2.0), number(number(letter(yes(text(1, h.name), h.on), h.color ?? 0), x), y)) }
         if p.job != .Paint { continue }
         let c = h.color ?? l.head
+        if jumps { p.cross(a, x, y, two, c) }
         if p.lit(g.id) { p.q.circle(x, y, DOT + 5.0, c, 0.30) }
         p.q.circle(x, y, DOT + 1.5, l.dark, 1.0)
         p.q.circle(x, y, DOT, c, 1.0)
         if !h.on { p.q.circle(x, y, DOT - 2.5, l.lane, 1.0) }
         if orng.hands.focused(p.s.hands, g.id, -1) { p.q.arc(x, y, DOT + 5.0, 2.0, 0.0, 1.0, l.ink, 1.0) }
     }
-    if p.job != .Paint { return }
+    if p.job != .Paint || jumps { return }
     // What is in the hand says its values, on top of everything else.
     for i in 0..all.len() {
         let h = all[i].clone()
@@ -168,10 +191,26 @@ pub fn Page.handles(mut p: Page, a: orng.hands.Area, all: [Handle]) {
         let words = "${h.name}  ${h.across.words}"
         if h.up is .Some(u) { words = "$words  ${u.words}" }
         if h.turn is .Some(t) { words = "$words  ${t.words}" }
-        let x = a.x + p.number(h.across.id).max(0.0).min(1.0)*a.w
-        let y = a.y + (1.0 - (match h.up { .Some(u) => p.number(u.id), .None => 0.5 }).max(0.0).min(1.0))*a.h
+        let (x, y) = p.marker(a, h)
         p.bubble(a, x, y, DOT + 8.0, words)
     }
+}
+fn a_grab(a: orng.hands.Area, h: Handle, jumps: bool) -> Grab {
+    let b: Option<u32> = match h.up { .Some(u) => .Some(u.id), .None => .None }
+    let turn: Option<u32> = match h.turn { .Some(t) => .Some(t.id), .None => .None }
+    Grab { id: grab_id(h.across.id, .Point), moves: .Point, a: h.across.id, b, turn, box: a, least: 0.0, step: 0.0, x_by: h.across.step, y_by: step_of(h.up), turn_by: step_of(h.turn), jumps }
+}
+fn step_of(w: Option<Way>) -> f64 { match w { .Some(u) => u.step, .None => 0.01 } }
+fn Page.cross(mut p: Page, a: orng.hands.Area, x: f64, y: f64, up: bool, c: u32) {
+    let q = p.q.only(a)
+    let thin = q.hair()
+    q.glow(orng.hands.area(x - 4.0, y - 4.0, 8.0, 8.0), 4.0, (a.w.min(a.h)*0.45).max(20.0), c, 0.16)
+    q.fill(orng.hands.area(q.snap(x - thin*0.5), a.y, thin, a.h), 0.0, c, 0.55)
+    if up { q.fill(orng.hands.area(a.x, q.snap(y - thin*0.5), a.w, thin), 0.0, c, 0.55) }
+}
+fn Page.marker(p: Page, a: orng.hands.Area, h: Handle) -> (f64, f64) {
+    let up = match h.up { .Some(u) => p.number(u.id), .None => 0.5 }
+    (a.x + p.number(h.across.id).max(0.0).min(1.0)*a.w, a.y + (1.0 - up.max(0.0).min(1.0))*a.h)
 }
 
 fn Page.bubble(mut p: Page, a: orng.hands.Area, x: f64, y: f64, air: f64, words: str) {
@@ -260,7 +299,7 @@ fn Grab.home(g: Grab, old: (f64, f64), other: f64) -> f64 {
 fn Grab.back(g: Grab, mut v: [f64], old: (f64, f64), fits: bool) {
     let b = g.b ?? g.a
     match g.moves {
-        .Point | .Both => { put(mut v, g.a, old.0); if g.b is .Some(b) { put(mut v, b, old.1) } }
+        .Point | .Both | .Count => { put(mut v, g.a, old.0); if g.b is .Some(b) { put(mut v, b, old.1) } }
         .From => { let to = if fits { g.home(old, value(v, b)) } else { old.0 }; put(mut v, g.a, to) }
         .To => { let to = if fits { g.home(old, value(v, g.a)) } else { old.1 }; put(mut v, b, to) }
     }
@@ -291,6 +330,7 @@ fn along(x: f64, to: f64, was: f64) -> f64 { if (x - was).abs() < 0.000000001 ||
 fn Grab.put(g: Grab, mut v: [f64], x: f64, y: f64, old: (f64, f64)) {
     match g.moves {
         .Point => { put(mut v, g.a, x); if g.b is .Some(b) { put(mut v, b, y) } }
+        .Count => { put(mut v, g.a, g.over(x, 0.0)) }
         .From => if g.b is .Some(b) {
             let most = (value(v, b) - g.least).max(value(v, g.a))
             let most = if value(v, b) == old.1 { most.max(old.0) } else { most }
@@ -354,15 +394,17 @@ fn grabbed_keys(mut s: State, mut v: [f64], grabs: [Grab], stops: [orng.hands.Co
         for fits in [false, true] { for g in grabs { if orng.hands.gripped(s.hands, g.id) is .Some(k) { g.back(mut v, (k.2, k.3), fits) } } }
         return false
     }
-    let small = if (e.modifiers & orng.hands.SHIFT) != 0 { 0.001 } else { 0.01 }
+    let fine = if (e.modifiers & orng.hands.SHIFT) != 0 { 0.1 } else { 1.0 }
     if e.phase == .Wheel {
-        let steps = if e.dy != 0.0 { -e.dy/40.0 } else { e.steps }
         let i = orng.hands.hit_test(stops, e.x, e.y, 0.0) ?? return false
         for g in grabs {
             if g.id != stops[i].id { continue }
+            if e.zoom != 1.0 || !turns(e).is_finite() { return false }
+            if g.moves == .Count { let n = whole(mut s, e, g.id); if n != 0.0 { g.put(mut v, value(v, g.a) + n*g.step, 0.5, (0.0, 1.0)) }; return true }
             let t = g.turn ?? return false
-            if e.zoom != 1.0 || !steps.is_finite() { return false }
-            put(mut v, t, value(v, t) + steps*small)
+            // A step of its own is a whole step. A hundredth is smooth on a trackpad.
+            let n = if g.turn_by == 0.01 { turns(e) } else { whole(mut s, e, g.id) }
+            put(mut v, t, value(v, t) + n*g.turn_by*fine)
             return true
         }
         return false
@@ -374,14 +416,14 @@ fn grabbed_keys(mut s: State, mut v: [f64], grabs: [Grab], stops: [orng.hands.Co
         for g in grabs {
             if g.id != f.0 { continue }
             if orng.hands.held(s.hands, g.id, -1) { return true }
-            let by = if g.step > 0.0 { g.step } else { small }
+            let by = if g.step > 0.0 { g.step } else { g.x_by*fine }
             let (x, y) = g.at(v)
             let old = (value(v, g.a), value(v, g.b ?? g.a))
             match e.key {
                 .Left => { x = x - by }
                 .Right => { x = x + by }
-                .Up => { if g.moves == .Point { y = y + small } else { x = x + by } }
-                .Down => { if g.moves == .Point { y = y - small } else { x = x - by } }
+                .Up => { if g.moves == .Point { y = y + g.y_by*fine } else { x = x + by } }
+                .Down => { if g.moves == .Point { y = y - g.y_by*fine } else { x = x - by } }
                 .Home => { x = 0.0 }
                 _ => { x = 1.0 }
             }
@@ -393,12 +435,43 @@ fn grabbed_keys(mut s: State, mut v: [f64], grabs: [Grab], stops: [orng.hands.Co
     false
 }
 
+// Which way a hand drags a figure, kept with its grip.
+const NO_WAY: f64 = 0.0
+const UPWARDS: f64 = 1.0
+const SIDEWAYS: f64 = 2.0
+
+// Whether the press is on the marker itself, which then keeps its place under the hand.
+fn close(g: Grab, v: [f64], x: f64, y: f64) -> bool {
+    let (px, py) = g.at(v)
+    std.f64.hypot(x - g.box.x - px*g.box.w, y - g.box.y - (1.0 - py)*g.box.h) <= DOT + 3.0
+}
+
 // After the hands had the event: what they hold follows the pointer that holds it.
 fn grabbed(mut s: State, mut v: [f64], grabs: [Grab], done: [orng.hands.Action]) {
     for a in done {
         for g in grabs {
             if g.id != a.id || !(g.box.w > 0.0) || !(g.box.h > 0.0) { continue }
-            if a.kind == .Begin {
+            if g.moves == .Count {
+                if a.kind == .Begin { orng.hands.grip(mut s.hands, g.id, a.x, a.y, value(v, g.a), NO_WAY) }
+                else if a.kind == .Perform && a.phase == .Move && orng.hands.gripped(s.hands, g.id) is .Some(k) {
+                    // Up or to the right, whichever the hand began with. The other way does not count until it lets go, so
+                    // that a slanted drag is no longer than a straight one.
+                    let (side, up) = (a.x - k.0, k.1 - a.y)
+                    let way = k.3
+                    if way == NO_WAY && side.abs().max(up.abs()) >= g.least.min(3.0) {
+                        way = if side.abs() > up.abs() { SIDEWAYS } else { UPWARDS }
+                        orng.hands.grip(mut s.hands, g.id, k.0, k.1, k.2, way)
+                    }
+                    // Whole steps only: `least` points for each.
+                    let far = (if way == SIDEWAYS { side } else if way == UPWARDS { up } else { 0.0 })/g.least
+                    let n = if far >= 0.0 { (far + 0.000001).floor() } else { (far - 0.000001).ceil() }
+                    // Not one step yet: it is exactly what it was, also when that is between two steps.
+                    if n == 0.0 { put(mut v, g.a, k.2) } else { g.put(mut v, (k.2/g.step).round()*g.step + n*g.step, 0.5, (0.0, 1.0)) }
+                }
+            } else if a.kind == .Begin && g.jumps && !close(g, v, a.x, a.y) {
+                orng.hands.grip(mut s.hands, g.id, 0.0, 0.0, value(v, g.a), value(v, g.b ?? g.a))
+                g.put(mut v, (a.x - g.box.x)/g.box.w, 1.0 - (a.y - g.box.y)/g.box.h, (0.0, 1.0))
+            } else if a.kind == .Begin {
                 let (x, y) = g.at(v)
                 orng.hands.grip(mut s.hands, g.id, a.x - (g.box.x + x*g.box.w), a.y - (g.box.y + (1.0 - y)*g.box.h), value(v, g.a), value(v, g.b ?? g.a))
                 settle(mut s.hands, grabs, g)
@@ -423,9 +496,10 @@ pub struct Drag {
 pub enum Dragged { Began, Moved, Ended, Back } // Back: Escape was pressed, or the pointer is lost. Put it back yourself
 
 /// Something of your own that can be dragged in any direction, in points of the window. You paint it, and you change your
-/// numbers when it answers. Give it an ID that is no other control's, below 0x40000000. It need not be a place in `p.v`.
+/// numbers when it answers. **If it is one of your values, give it the ID of that value**: then hosts and screen readers know it
+/// too. A thing that is no value, or whose value has a dial already, takes a free ID below 0x40000000 that nobody else has.
 pub fn Page.drag(mut p: Page, id: u32, name: str, words: str, a: orng.hands.Area) -> Option<Drag> {
-    let c = orng.hands.control(id, .Custom, name, words, a, 0.0)
+    let c = orng.hands.control(id, .Custom, name, words, a, p.number(id).max(0.0).min(1.0))
     p.trace(a, number(number(text(text(1, name), words), a.x), a.y))
     p.enter(c)
     for d in p.drags { if d.0 == id { return .Some(d.1) } }
@@ -433,8 +507,20 @@ pub fn Page.drag(mut p: Page, id: u32, name: str, words: str, a: orng.hands.Area
 }
 
 /// The event itself, when none of the parts does what you need: where the pointer is, the wheel, the keys. None while the
-/// window is painted or listed. Set `p.used = true` if you did something with it.
+/// window is painted or listed. Set `p.used = true` if you did something with it. For the wheel see `p.notches()`.
 pub fn Page.event(p: Page) -> Option<orng.hands.Event> { if p.job == .Act && p.ask is .Nothing && p.e.phase != .KeyUp { .Some(p.e) } else { .None } }
+
+/// The wheel in whole steps: 1 away from you, -1 towards you, else 0. One step of a mouse is one, whatever number the system
+/// sends for it, and the small pieces of a trackpad are collected. Without Shift or a unit: what a step is worth is yours.
+pub fn Page.notches(p: Page) -> f64 { p.step }
+
+/// The IDs of what `Page.drag` moves and that are no numbers of yours, so that a test can ask whether they should be.
+pub fn loose(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Page) -> ()) -> Vec<u32> {
+    let none: [u32; 0] = []
+    let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
+    window(mut p)
+    [c.id for c in p.stops if c.role == .Custom && c.id < 0x40000000 && c.id.to_u64() >= v.len()]
+}
 
 fn inside(grabs: [Grab], id: u32) -> bool { for g in grabs { if g.id == id { return true } }; false }
 
@@ -459,7 +545,7 @@ pub fn holding(w: f64, h: f64, v: [f64], live: [f64], ui: [f64], window: (mut Pa
     let p = page(mut none[..], 0, 0, 1.0, w, h, v, live, ui, .List, NO_EVENT)
     window(mut p)
     let out: Vec<u32> = []
-    for c in p.stops { if c.role is .Dial | .Across | .Upright && orng.hands.held(p.s.hands, c.id, c.option) { out.push(c.id) } }
+    for c in p.stops { if c.role is .Dial | .Across | .Upright | .Custom && c.id.to_u64() < v.len() && orng.hands.held(p.s.hands, c.id, c.option) { out.push(c.id) } }
     for g in p.grabs {
         if !orng.hands.held(p.s.hands, g.id, -1) { continue }
         if g.moves != .To { out.push(g.a) }

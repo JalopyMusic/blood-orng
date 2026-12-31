@@ -27,7 +27,7 @@ fn page(mut p: orng.page.Page) {
     for i in 0..7u64 { if p.v[CABLES + i] >= 0.5 { cables.push(route(100, ROUTES[i])) } }
     let chosen: Option<u32> = if p.v[CHOSEN] > 0.0 { .Some(p.v[CHOSEN].to_u32() + 99) } else { .None }
 
-    p.head(orng.page.Head { name: "Patchbay" })
+    p.head(orng.page.Head { name: "Patchbay", chosen: true })
     p.tools([
         orng.page.dial(DIRT.to_u32(), "Dirt", "${(p.v[DIRT]*100.0).round().to_i64()} %")
         orng.page.dial(TIME.to_u32(), "Time", "${orng.vst3.real(CONTROLS[TIME], p.v[TIME]).round().to_i64()} ms")

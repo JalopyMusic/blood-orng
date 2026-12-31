@@ -53,7 +53,7 @@ pub fn slider(mut p: orng.draw.Canvas, l: Look, a: orng.hands.Area, label: str, 
     let mid = p.snap(a.y + a.h*0.5)
     let v = value.max(0.0).min(1.0)
     p.words(label, orng.hands.area(a.x - 92.0, mid - 18.0, 80.0, 17.0), l.text, .Regular, .Right, l.quiet)
-    p.words(words, orng.hands.area(a.x - 92.0, mid, 80.0, 17.0), l.text, .Bold, .Right, l.ink)
+    p.text(words, orng.hands.area(a.x - 92.0, mid, 80.0, 17.0), l.text, .Bold, .Right, l.ink)
     let k = a.x + KNOB + (a.w - KNOB*2.0)*v
     let r = if hot { KNOB + 1.0 } else { KNOB }
     p.fill(orng.hands.area(a.x, mid - 2.0, a.w, 4.0), 2.0*l.depth, orng.draw.mix(l.panel, l.ink, 0.25), 1.0)

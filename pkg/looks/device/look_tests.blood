@@ -94,3 +94,9 @@ test "a knob in a small place keeps its size and lets its numbers go" {
         assert differ == numbers
     }
 }
+
+test "a window opened too small names the knobs whose numbers are left out, and one with room says nothing" {
+    assert orng.referee.hint(device.compressor.window()) == ""
+    let told = orng.referee.hint(orng.window.Window { width: 456.0, height: 240.0, ..device.compressor.window() })
+    assert told.contains("Threshold") && told.contains("Release")
+}

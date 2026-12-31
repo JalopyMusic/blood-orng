@@ -16,6 +16,8 @@ fn face(mut q: orng.draw.Canvas, l: orng.song.Look, t: Thing, a: orng.hands.Area
 fn cable(mut q: orng.draw.Canvas, l: orng.song.Look, a: (f64, f64), z: (f64, f64), color: u32, strong: bool) {
     for turn in 0..2u64 {
         let wide = if turn == 0 { if strong { 8.0 } else { 6.0 } } else { if strong { 4.5 } else { 3.0 } }
+        // A straight one in one piece: the soft edges of many pieces lie over each other and show as dots.
+        if a.1 == z.1 && z.0 - a.0 >= 30.0 { q.line(a.0, a.1, z.0, z.1, wide, if turn == 0 { l.back } else { color }, 1.0); continue }
         for k in 0..BEND {
             let (ax, ay) = curve(a, z, k)
             let (bx, by) = curve(a, z, k + 1)
@@ -28,10 +30,10 @@ fn cable(mut q: orng.draw.Canvas, l: orng.song.Look, a: (f64, f64), z: (f64, f64
 fn Page.say(mut p: Page, title: str, more: str, tint: Option<u32>) {
     let l = p.look
     let r = p.reading
-    if r.w < 60.0 { return }
+    if !p.read_room() { return }
     let q = p.q.only(r)
     let x = if tint is .Some(c) { q.fill(orng.hands.area(r.x, r.y + 3.0, 4.0, 30.0), 2.0*l.depth, c, 1.0); 13.0 } else { 0.0 }
-    q.words(title, orng.hands.area(r.x + x, r.y, r.w - x, 17.0), 14.0, .Bold, .Left, l.ink)
+    q.words(title, orng.hands.area(r.x + x, first_line(r, more), r.w - x, 17.0), 14.0, .Bold, .Left, l.ink)
     let _ = q.words(more, orng.hands.area(r.x + x, r.y + 18.0, r.w - x, 17.0), l.text, .Regular, .Left, l.quiet)
 }
 

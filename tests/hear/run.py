@@ -12,12 +12,14 @@ def sound(left, right):
 # name: (the sound, words that have to appear, words that must not, does listening go well)
 EQUAL = "The two sounds have the same ear-weighted average"
 CASES = {
-    "starter": (LINE, [EQUAL, "changes nothing here"], ["swapped", "silence comes out", "off flat", "above full level"], True),
+    "starter": (LINE, [EQUAL, "changes nothing here"], ["nothing changes here with", "swapped", "silence comes out", "off flat", "above full level"], True),
     "silence": (sound("f.left*0.0*p[0]", "f.right*0.0*p[1]"), ["music goes in and silence comes out"], [EQUAL], False),
     "quiet": (sound("f.left*0.0018*p[0]", "f.right*0.0018*p[1]"), ["more than 60 dB quieter"], [EQUAL], True),
     "swapped": (sound("f.right*p[0]", "f.left*p[1]"), ["Are the two sides swapped?"], [], True),
     "clipped": (sound("(f.left*12.0*p[0]).clamp(-0.9, 0.9)", "(f.right*12.0*p[1]).clamp(-0.9, 0.9)"), ["off flat"], [], True),
     "backwards": (sound("f.left*2.0*(1.0-p[0])", "f.right*2.0*p[1]"), ["louder, all the way up: "], [], True),
+    "one still": (sound("f.left*2.0*p[0]", "f.right*2.0*p[0]"), ["nothing changes here with: Right. A person will take that for broken. Repair it"], [], True),
+    "both still": (sound("f.left*0.5", "f.right*0.5"), ["nothing changes here with: Left, Right. A person will take that for broken. Repair it"], [], True),
     "loud": (sound("f.left*12.0*p[0]", "f.right*12.0*p[1]"), ["above full level at its starting knobs"], ["off flat"], True),
 }
 

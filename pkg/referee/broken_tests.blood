@@ -145,6 +145,42 @@ fn spread(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
     out
 }
 
+// Two words in the middle, `far` points apart; `lid` paints a full box over the first before the second is written.
+fn pair(mut c: orng.draw.Canvas, first: str, second: str, far: f64, lid: bool) {
+    let a = orng.hands.area(100.0, 90.0, 60.0, 16.0)
+    c.text(first, a, 11.0, .Regular, .Left, 0xffffff)
+    if lid { c.fill(a, 0.0, 0x202020, 1.0) }
+    c.text(second, orng.hands.area(a.x + far, a.y, a.w, a.h), 11.0, .Regular, .Left, 0xffffff)
+}
+fn heap(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { pair(mut c, "18", "24", 6.0, false) }
+fn beside(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { pair(mut c, "18", "24", 16.0, false) }
+fn carved(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { pair(mut c, "18", "18", 1.0, false) }
+fn lidded(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { pair(mut c, "18", "24", 6.0, true) }
+
+// The unlit figures of a display stand dim behind the lit ones.
+fn unlit(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) {
+    let a = orng.hands.area(100.0, 90.0, 60.0, 16.0)
+    c.fill(c.area(), 0.0, 0x101410, 1.0)
+    c.text("88.8", a, 12.0, .Mono, .Right, 0x1a1f1a)
+    c.text("12.5", a, 12.0, .Mono, .Right, 0x30ff60)
+}
+// A part that paints its own pixels lies over the first word, as those of orng.panel do.
+fn moulded(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) {
+    c.text("Low", orng.hands.area(100.0, 90.0, 60.0, 16.0), 11.0, .Regular, .Left, 0xffffff)
+    for y in 80..116u64 { for x in 90..170u64 { let i = y*c.w + x; if i < c.px.len() { c.px[i] = 0x304050 } } }
+    c.text("High", orng.hands.area(100.0, 90.0, 60.0, 16.0), 11.0, .Regular, .Left, 0xffffff)
+}
+fn sheet_of() -> orng.window.Window { orng.window.Window { width: 300.0, height: 220.0, values: [0.5f64, 0.5, 0.0], items: waves, paint: heap } }
+
+test "words on other words are named; beside each other, cut in twice or under a lid they are not" {
+    assert worded(sheet_of()) == "at 300 x 220 the words 24 stand on 18"
+    assert worded(orng.window.Window { paint: beside, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: carved, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: lidded, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: unlit, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: moulded, ..sheet_of() }) == ""
+}
+
 // Good: a meter and the light of a pad that run from 0 to 1, so both are full at 3 already.
 fn drum(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
     let (up, down) = orng.hands.area(0.0, 0.0, w, h).inset(12.0).top(h*0.5, 12.0)
@@ -160,9 +196,9 @@ fn lamp(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, 
 fn below(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) { lamps(mut c, at, h, ((live[0] + 60.0)/60.0).clamp(0.0, 1.0)) }
 fn lamps(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, lit: f64) {
     quiet(mut c, at[..2], h, [])
-    let on = if orng.hands.held(h, 1060, -1) { 1.0 } else { lit }
+    let on = if orng.hands.held(h, 1060) { 1.0 } else { lit }
     c.fill(at[2].area, 6.0, orng.draw.mix(0x304050, 0xffd080, on), 1.0)
-    if orng.hands.focused(h, 1060, -1) { c.border(at[2].area, 6.0, 3.0, 0xffffff, 1.0) }
+    if orng.hands.focused(h, 1060) { c.border(at[2].area, 6.0, 3.0, 0xffffff, 1.0) }
     c.text("Kick", at[2].area, 14.0, .Bold, .Center, 0x101010)
     let m = at[3].area
     c.fill(m, 0.0, 0x101010, 1.0)
@@ -188,4 +224,43 @@ test "a light that nobody paints again is named, though a meter beside it moves"
     let words = verdict(win)
     assert words.contains("live[1]") && words.contains("local")
     assert verdict(orng.window.Window { items: lit, ..win }) == ""
+}
+
+// A value and something that is painted over it afterwards, from `down` points below its middle on.
+fn topped(mut c: orng.draw.Canvas, down: f64, color: u32, alpha: f64) {
+    let a = orng.hands.area(100.0, 90.0, 80.0, 16.0)
+    c.text("500 ms", a, 14.0, .Bold, .Left, 0xffffff)
+    c.fill(orng.hands.area(90.0, 98.0 + down, 100.0, 40.0), 6.0, color, alpha)
+}
+fn half(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { topped(mut c, 0.0, 0x707070, 1.0) }
+fn edge(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { topped(mut c, 3.0, 0x707070, 1.0) }
+fn under_it(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { topped(mut c, 7.0, 0x707070, 1.0) }
+fn all_of_it(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { topped(mut c, -20.0, 0x707070, 1.0) }
+// Words nobody can see lie on the same place: they change nothing.
+fn ghost(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) {
+    topped(mut c, 0.0, 0x707070, 1.0)
+    c.write("500 ms", 100.0, 103.0, 14.0, .Bold, 0xffffff, 0.0)
+}
+fn glare(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { topped(mut c, 0.0, 0xffffff, 0.1) }
+
+test "a value half under something is named; under all of it, beside it or behind a glare it is not" {
+    assert worded(orng.window.Window { paint: half, ..sheet_of() }) == "at 300 x 220 something is painted over a part of the words 500 ms. Give their control a larger place, or move the two apart"
+    assert worded(orng.window.Window { paint: edge, ..sheet_of() }) == "at 300 x 220 something is painted over a part of the words 500 ms. Give their control a larger place, or move the two apart"
+    assert worded(orng.window.Window { paint: ghost, ..sheet_of() }).contains("a part of the words 500 ms")
+    assert worded(orng.window.Window { paint: under_it, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: all_of_it, ..sheet_of() }) == ""
+    assert worded(orng.window.Window { paint: glare, ..sheet_of() }) == ""
+}
+
+// A value at the lower edge of the window: in a small window there is no room for it. And a list that is cut on purpose.
+fn sunk(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) { c.write("400 ms", 40.0, 190.0, 14.0, .Bold, 0xffffff) }
+fn rolled(mut c: orng.draw.Canvas, _at: [orng.hands.Control], _h: orng.hands.Hands, _live: [f64]) {
+    let was = c.narrow(orng.hands.area(20.0, 20.0, 100.0, 60.0))
+    for i in 0..20u64 { c.write("row ${i}", 24.0, 30.0 + 18.0*i.to_f64(), 11.0, .Regular, 0xffffff) }
+    c.widen(was)
+}
+
+test "a value that has left the window is named, a list that is cut in its own area is not" {
+    assert worded(orng.window.Window { paint: sunk, ..sheet_of() }) == "at 210 x 154 the words 400 ms leave the window. Give their control a larger place, or move it in"
+    assert worded(orng.window.Window { paint: rolled, ..sheet_of() }) == ""
 }

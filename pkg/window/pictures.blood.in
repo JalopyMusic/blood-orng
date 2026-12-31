@@ -11,5 +11,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
     std.sys.Fs.write("${args[0]}/pads.txt", std.bytes.of_str(orng.referee.players(win)))? // these have to be heard
     let fault = orng.referee.verdict(win)
     std.sys.Stdio.write_out(if fault == "" { "The hands find no fault. Now look at the pictures.\n" } else { "$fault\n" })?
+    let hint = orng.referee.hint(win)
+    if hint != "" { std.sys.Stdio.write_out("LOOK: $hint\n")? }
     if fault == "" { 0 } else { 1 }
 }

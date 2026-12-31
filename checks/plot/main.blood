@@ -26,7 +26,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } 
 
     let voice = place(ui[..], v[..], 3)
     let (x, y) = (voice.x + voice.w*0.5, voice.y + voice.h*0.5)
-    let _ = orng.page.input(mut ui[..], mut v[..], [], W, H, orng.hands.Event { phase: .Wheel, x, y, steps: 10.0 }, { (mut p: orng.page.Page) -> () => window(mut p) })
+    // Ten notches of a mouse, whatever number the system sends for one.
+    for i in 0..10u64 {
+        let _ = orng.page.input(mut ui[..], mut v[..], [], W, H, orng.hands.Event { phase: .Wheel, x, y, steps: 1.0 + i.to_f64() }, { (mut p: orng.page.Page) -> () => window(mut p) })
+    }
     if (v[5] - 0.4).abs() > 0.000001 { return 2 }
     hand(mut ui[..], mut v[..], .Press, x, y)
     hand(mut ui[..], mut v[..], .Move, x + 60.0, y + 50.0)

@@ -246,7 +246,7 @@ test "a wheel notch turns a dial and a slider by a hundredth, with Shift by a te
     d.v[5] = 0.5
     let (x, y) = d.mid(5)
     assert d.wheel(x, y, 0.0, -40.0, 0) && near(d.v[5], 0.51)
-    assert d.wheel(x, y, 0.0, 80.0, orng.hands.SHIFT) && near(d.v[5], 0.508)
+    assert d.wheel(x, y, 0.0, 80.0, orng.hands.SHIFT) && near(d.v[5], 0.509)
     for _k in 0..70u64 { d.wheel(x, y, 0.0, -40.0, 0) }
     assert d.v[5] == 1.0 && d.v[1] == 0.0
     let (sx, sy) = d.mid(2)
@@ -514,9 +514,18 @@ test "board: the wheel over a thing turns it, beside it the board scrolls" {
     let d = a_sized(2.0)
     let (x, y) = d.mid(100)
     let scroll = d.v[1]
-    assert d.wheel(x, y, 0.0, -80.0, 0) && d.v[62] == 1.0 && d.v[63] == 2.0 && d.v[1] == scroll
-    assert d.wheel(x, y, 0.0, 40.0, orng.hands.SHIFT) && near_to(d.v[63], 1.9)
-    assert d.wheel(x, y + 150.0, 0.0, 80.0, 0) && near_to(d.v[63], 1.9) && d.v[1] > scroll
+    assert d.wheel(x, y, 0.0, -80.0, 0) && d.v[62] == 1.0 && d.v[63] == 1.0 && d.v[1] == scroll
+    assert d.wheel(x, y, 0.0, 40.0, orng.hands.SHIFT) && near_to(d.v[63], 0.9)
+    assert d.wheel(x, y + 150.0, 0.0, 80.0, 0) && near_to(d.v[63], 0.9) && d.v[1] > scroll
     let d = a_room()
     assert d.wheel(x, y, 0.0, 80.0, 0) && d.v[63] == 0.0 && d.v[1] > scroll
+}
+
+test "board: a straight cable is the same from end to end, without dots at the joints" {
+    let (w, h) = (300u64, 40u64)
+    let rgb: Vec<u32> = [0x101418u32 for _i in 0..w*h]
+    let q = orng.draw.canvas(mut rgb[..], 300, 40, 1.0, 0, 0, 300, 40)
+    cable(mut q, orng.song.NIGHT, (20.0, 20.0), (280.0, 20.0), 0xe0a060, false)
+    for y in 10..30u64 { for x in 30..270u64 { assert rgb[y*w + x] == rgb[y*w + 150] } }
+    assert rgb[20*w + 150] != 0x101418
 }
