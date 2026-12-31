@@ -311,3 +311,60 @@ test "knobs of one row all have their numbers or none has, whatever the numbers 
     } }
     assert with > 50 && without > 50
 }
+test "a canvas that lists its words names two that touch, and none without the list" {
+    for listed in [true, false] {
+        let px = Vec.filled(200*60, 0x181818u32)
+        let c = canvas(mut px[..], 200, 60, 1.0, 0, 0, 200, 60)
+        c.listed = listed
+        c.write("157", 20.0, 40.0, 16.0, .Regular, 0xffffff)
+        c.write("Tone", 100.0, 40.0, 16.0, .Regular, 0xffffff)
+        assert c.crossed() == ""
+        c.write("310", 26.0, 40.0, 16.0, .Regular, 0xffffff)
+        assert c.crossed() == (if listed { "310 stand on 157" } else { "" })
+    }
+}
+test "words inside a smaller area are noted too, as far as they are painted there" {
+    let px = Vec.filled(200*60, 0x181818u32)
+    let c = canvas(mut px[..], 200, 60, 1.0, 0, 0, 200, 60)
+    c.listed = true
+    c.write("Rows", 20.0, 20.0, 16.0, .Regular, 0xffffff)
+    // A row that has moved up behind the edge of its field: the part that would touch is not painted.
+    let all = c.narrow(orng.hands.area(0.0, 24.0, 200.0, 36.0))
+    c.write("One", 20.0, 28.0, 16.0, .Regular, 0xffffff)
+    c.widen(all)
+    assert c.crossed() == "" && c.lines.len() == 2
+    let whole = c.narrow(orng.hands.area(0.0, 0.0, 200.0, 60.0))
+    c.write("Two", 24.0, 21.0, 16.0, .Regular, 0xffffff)
+    c.widen(whole)
+    assert c.crossed() == "Two stand on Rows"
+}
+test "narrow paints what only paints, and widen gives the rest back" {
+    let one = Vec.filled(60*40, 0u32)
+    let two = Vec.filled(60*40, 0u32)
+    let a = canvas(mut one[..], 60, 40, 1.0, 5, 0, 60, 40)
+    let b = canvas(mut two[..], 60, 40, 1.0, 5, 0, 60, 40)
+    { let q = a.only(orng.hands.area(0.0, 10.0, 30.0, 12.0)); q.fill(q.area(), 0.0, 0xff0000, 1.0) }
+    let was = b.narrow(orng.hands.area(0.0, 10.0, 30.0, 12.0))
+    b.fill(b.area(), 0.0, 0xff0000, 1.0)
+    b.widen(was)
+    a.fill(orng.hands.area(0.0, 30.0, 60.0, 4.0), 0.0, 0x00ff00, 1.0)
+    b.fill(orng.hands.area(0.0, 30.0, 60.0, 4.0), 0.0, 0x00ff00, 1.0)
+    assert one == two && two[10*60 + 5] == 0xff0000 && two[10*60 + 4] == 0 && two[22*60 + 5] == 0 && two[30*60 + 59] == 0x00ff00
+}
+test "the same words are a shadow close by, and stand on each other farther off" {
+    for (dx, dy, size, far) in [(1.0f64, 1.0f64, 12.0f64, false), (0.0, 2.0, 24.0, false), (4.0, 0.0, 24.0, false), (4.0, 0.0, 12.0, true), (35.0, 0.0, 24.0, true), (0.0, 9.0, 24.0, true)] {
+        let px = Vec.filled(200*60, 0x181818u32)
+        let c = canvas(mut px[..], 200, 60, 1.0, 0, 0, 200, 60)
+        c.listed = true
+        c.write("Level", 15.0, 40.0, size, .Bold, 0xffffff)
+        c.write("Level", 15.0 + dx, 40.0 + dy, size, .Bold, 0xffffff)
+        assert c.crossed() == (if far { "Level stand on Level" } else { "" })
+    }
+}
+
+test "dials of one row are alike whether their numbers end at 100 or at 1500" {
+    for w in 60..160u64 {
+        let a = orng.hands.area(0.0, 0.0, w.to_f64(), 80.0)
+        assert reach(["0", "25", "50", "75", "100"], a, 10.0) == reach(["100", "400", "800", "1100", "1500"], a, 10.0)
+    }
+}

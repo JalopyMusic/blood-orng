@@ -44,14 +44,14 @@ pub fn Canvas.best(mut c: Canvas, tries: [str], a: orng.hands.Area, size: f64, w
 }
 
 /// The largest circle in the area that leaves room for these numbers all round, for `Canvas.scale`. It always keeps room for
-/// three characters at the sides, so knobs of one row come out alike whatever their numbers are.
+/// four characters at the sides, so knobs of one row come out alike whether their numbers end at 100 or at 1500.
 pub fn reach(marks: [str], a: orng.hands.Area, size: f64) -> f64 {
     let r = a.h*0.5 - size*1.16
     for i in 0..marks.len() {
         let turn = (-0.375 + 0.75*i.to_f64()/(marks.len().to_f64() - 1.0).max(1.0))*std.f64.TAU
         let out = turn.sin().abs()
         if out < 0.1 { continue }
-        let wide = width(marks[i], size, .Mono).max(width("000", size, .Mono))
+        let wide = width(marks[i], size, .Mono).max(width("0000", size, .Mono))
         r = r.min((a.w*0.5 - wide*0.5)/out - size*0.45 - wide*0.5)
     }
     r.max(1.0)

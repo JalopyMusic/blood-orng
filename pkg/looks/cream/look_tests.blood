@@ -56,3 +56,74 @@ test "a window opened too small names the knobs whose numbers are left out, and 
     let told = orng.referee.hint(orng.window.Window { width: 456.0, height: 240.0, ..cream.compressor.window() })
     assert told.contains("Threshold") && told.contains("Release")
 }
+
+// How a pad with this number looks, alone on a dark ground.
+fn alone(id: u32) -> Vec<u32> {
+    let rgb = Vec.filled(6400, 0x101010u32)
+    let c = orng.draw.canvas(mut rgb[..], 80, 80, 1.0, 0, 0, 80, 80)
+    cream.pad(mut c, orng.hands.pad(id, "", orng.hands.area(0.0, 0.0, 80.0, 80.0), 0.0), orng.hands.hands(), cream.THEME)
+    rgb
+}
+
+test "pads side by side have colours of their own, without being asked" {
+    let middle = [alone(60)[3240], alone(61)[3240], alone(62)[3240], alone(63)[3240]]
+    for i in 0..4u64 { for j in 0..i { assert middle[i] != middle[j] } }
+}
+
+// A meter in the middle of an empty ground, and what it has drawn.
+fn meter(w: f64, h: f64, now: f64, marks: [str]) -> Vec<u32> {
+    let rgb = Vec.filled(48000, 0x808080u32)
+    let c = orng.draw.canvas(mut rgb[..], 240, 200, 1.0, 0, 0, 240, 200)
+    cream.level(mut c, orng.hands.area(20.0, 20.0, w, h), now, marks, cream.THEME)
+    rgb
+}
+
+// How many places of a line through the lamps differ from the one before it: with nothing to see there are nearly none.
+fn edges(rgb: [u32], from: u64, by: u64, many: u64) -> u64 {
+    let n = 0u64
+    for i in 1..many { if rgb[from + i*by] != rgb[from + (i - 1)*by] { n += 1 } }
+    n
+}
+
+test "a meter at rest shows its dark lamps, wide and tall" {
+    assert edges(meter(200.0, 60.0, 0.0, [])[..], 50*240 + 36, 1, 160) >= 16
+    assert edges(meter(60.0, 170.0, 0.0, [])[..], 36*240 + 50, 240, 130) >= 16
+}
+
+test "a meter lights from the left and from below, and takes any number" {
+    let (dark, half, full) = (meter(200.0, 60.0, 0.0, []), meter(200.0, 60.0, 0.5, []), meter(200.0, 60.0, 1.0, []))
+    let (left, right) = (0u64, 0u64)
+    for x in 24..216u64 { if dark[50*240 + x] != half[50*240 + x] { if x < 120 { left += 1 } else { right += 1 } } }
+    assert left > 30 && right < 12
+    let (tall, lit) = (meter(60.0, 170.0, 0.0, []), meter(60.0, 170.0, 0.5, []))
+    let (above, below) = (0u64, 0u64)
+    for y in 24..186u64 { if tall[y*240 + 50] != lit[y*240 + 50] { if y < 105 { above += 1 } else { below += 1 } } }
+    assert below > 30 && above < 12
+    assert meter(200.0, 60.0, 7.0, []) == full && meter(200.0, 60.0, -7.0, []) == dark && meter(200.0, 60.0, 0.0/0.0, []) == dark
+}
+
+// The words a meter of this size writes. Each one has to be inside it, and none on another.
+fn scale(w: f64, h: f64, marks: [str]) -> u64 {
+    let rgb = Vec.filled(48000, 0u32)
+    let c = orng.draw.canvas(mut rgb[..], 240, 200, 1.0, 0, 0, 240, 200)
+    c.listed = true
+    cream.level(mut c, orng.hands.area(5.0, 5.0, w, h), 0.0, marks, cream.THEME)
+    for i in 0..c.lines.len() {
+        let a = c.lines[i].at
+        assert a.x >= 4.0 && a.y >= 4.0 && a.x + a.w <= 6.0 + w && a.y + a.h <= 6.0 + h
+        for j in 0..i {
+            let b = c.lines[j].at
+            assert a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h
+        }
+    }
+    c.lines.len()
+}
+
+test "the words of a scale stay inside and never touch, in a small meter some are left out" {
+    let five = ["0", "5", "10", "15", "20"]
+    assert scale(230.0, 70.0, five) == 5 && scale(70.0, 190.0, five) == 5
+    let tight = scale(62.0, 60.0, five)
+    assert tight >= 1 && tight < 5
+    assert scale(60.0, 40.0, ["0", "100 percent full scale"]) == 0
+    for w in [40.0f64, 60.0, 80.0, 100.0, 140.0, 200.0] { for h in [30.0f64, 70.0, 150.0] { let _ = scale(w, h, ["0", "25", "50", "75", "100 %"]) } }
+}

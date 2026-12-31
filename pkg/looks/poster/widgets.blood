@@ -22,14 +22,14 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let y = s.y + s.h*0.5
     let figures = (small*0.85).min(14.0).max(8.5)
     let many = marks.len()
-    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures, s.w*0.5)
+    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures, s.w*0.5)
     if marks.len() < many { c.thin(k.name) }
-    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures)) } else { s.w*0.5 }
     c.scale(marks, a, x, y, r, figures, t.ink)
     let wide = r*0.2
     c.arc(x, y, r - wide*0.5, wide, -0.375, 0.375, t.pale, 1.0)
     if value > 0.002 { c.arc(x, y, r - wide*0.5, wide, -0.375, -0.375 + 0.75*value, t.accent, 1.0) }
-    c.circle(x, y, r*0.68, if l.held { t.second } else if l.hover { orng.draw.mix(t.ink, t.back, 0.2) } else { t.ink }, 1.0)
+    c.circle(x, y, r*0.72, if l.held { t.second } else if l.hover { orng.draw.mix(t.ink, t.back, 0.2) } else { t.ink }, 1.0)
     let (dx, dy) = aim(value)
     c.line(x + dx*r*0.2, y + dy*r*0.2, x + dx*r*0.52, y + dy*r*0.52, r*0.13, t.back, 1.0)
     c.text(k.words, foot, big, .Bold, .Center, t.ink)
@@ -110,14 +110,10 @@ pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.han
     ring(mut c, a.inset(4.0), l, t)
 }
 
-pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
-    let a = k.area
-    let l = look(h, k)
-    let level = if l.held { 1.0 } else { k.value }
-    c.fill(a, 0.0, orng.draw.mix(t.pale, t.accent, level.max(if l.held { 1.0 } else { 0.0 })), 1.0)
-    c.text(k.name, a.inset(10.0).top(t.normal*1.4, 0.0).0, t.normal, .Bold, .Left, t.ink)
-    if l.held { c.border(a, 0.0, 4.0, t.ink, 1.0) }
-    ring(mut c, a, l, t)
+/// A pad in one of the look's own pad colours, the next one for the next number. `note` is a small word in
+/// its corner, in an ink that can be read there. `drum` takes the colour from you.
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, note: str = "") {
+    drum(mut c, k, t.pads[k.id.to_u64()%t.pads.len()], h, t, note)
 }
 
 /// A pad in a colour of its own. `value` is how bright it is lit.
@@ -150,6 +146,18 @@ pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64
         let words = fixed(db, 1)
         c.text(words, a.inset(6.0).bottom(a.w*0.5, 0.0).0, fitted(words, a.inset(6.0), a.w*0.5, t.small), .Bold, .Center, t.ink)
     }
+}
+
+/// How loud it is: `now` from 0 to 1 of the way, and `marks` for the scale, evenly from the least to the most, like
+/// ["-60", "-40", "-20", "0 dB"]. At rest its lamps are dark but there to see. Wide or tall, as the area is.
+pub fn level(mut c: orng.draw.Canvas, a: orng.hands.Area, now: f64, marks: [str], t: Theme) {
+    plate(mut c, a, t)
+    let m = orng.draw.meter(a.inset(12.0), marks, t.small)
+    for i in 0..m.lamps {
+        let (p, on) = (m.lamp(i), m.lit(i, now))
+        c.fill(p, 0.0, if on { t.accent } else { orng.draw.mix(t.pale, t.ink, 0.22) }, 1.0)
+    }
+    c.along(m, marks, t.small, t.ink)
 }
 
 /// A wave, `peaks` 0 to 1, with the place that sounds now.

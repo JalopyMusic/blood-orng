@@ -38,9 +38,9 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let y = s.y + s.h*0.5
     let figures = (small*0.82).min(13.0).max(8.5)
     let many = marks.len()
-    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures, s.w*0.5)
+    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures, s.w*0.5)
     if marks.len() < many { c.thin(k.name) }
-    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures)) } else { s.w*0.5 }
     c.scale(marks, a, x, y, r, figures, t.quiet)
     for i in 0..21u64 {
         let part = i.to_f64()/20.0
@@ -135,13 +135,10 @@ pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.han
     ring(mut c, a.inset(3.0), l, t)
 }
 
-pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
-    let a = k.area
-    let l = look(h, k)
-    let level = if l.held { 1.0 } else { k.value }
-    keycap(mut c, a, orng.draw.mix(0xf3ecdf, t.accent, level), l)
-    c.text(k.name, a.inset(12.0).top(t.normal*1.4, 0.0).0, t.normal, .Bold, .Left, if level > 0.5 { 0xffffff } else { t.ink })
-    ring(mut c, a, l, t)
+/// A pad in one of the look's own pad colours, the next one for the next number. `note` is a small word in
+/// its corner, in an ink that can be read there. `drum` takes the colour from you.
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, note: str = "") {
+    drum(mut c, k, t.pads[k.id.to_u64()%t.pads.len()], h, t, note)
 }
 
 /// A pad in a colour of its own. `value` is how bright it is lit.
@@ -178,6 +175,18 @@ pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64
             c.write(word, (g.x + g.w*part - w*0.5).max(g.x).min(g.x + g.w - w), g.y + g.h - 1.0, t.small, .Bold, t.chalk)
         } else { c.text(word, orng.hands.area(g.x, (g.y + g.h*part - 8.0).max(g.y - 1.0).min(g.y + g.h - 15.0), g.w, 16.0), t.small, .Bold, .Right, t.chalk) }
     }
+}
+
+/// How loud it is: `now` from 0 to 1 of the way, and `marks` for the scale, evenly from the least to the most, like
+/// ["-60", "-40", "-20", "0 dB"]. At rest its lamps are dark but there to see. Wide or tall, as the area is.
+pub fn level(mut c: orng.draw.Canvas, a: orng.hands.Area, now: f64, marks: [str], t: Theme) {
+    plate(mut c, a, t)
+    let m = orng.draw.meter(a.inset(12.0), marks, t.small)
+    for i in 0..m.lamps {
+        let (p, on) = (m.lamp(i), m.lit(i, now))
+        c.fill(p, 2.5, if on { t.accent } else { t.off }, 1.0)
+    }
+    c.along(m, marks, t.small, t.chalk)
 }
 
 pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {

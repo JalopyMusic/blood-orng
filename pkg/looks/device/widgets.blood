@@ -92,9 +92,9 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
     let y = s.y + s.h*0.5
     let figures = (small*0.85).min(14.0).max(8.5)
     let many = marks.len()
-    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures, s.w*0.5)
+    let marks = orng.draw.beside(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures, s.w*0.5)
     if marks.len() < many { c.thin(k.name) }
-    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y - 4.0, a.w, s.h + 8.0), figures)) } else { s.w*0.5 }
+    let r = if marks.len() > 0 { (s.w*0.42).min(orng.draw.reach(marks, orng.hands.area(a.x, s.y, a.w, s.h), figures)) } else { s.w*0.5 }
     let print = ink_on(t)
     let (steps, each) = if marks.len() > 0 { (12u64, 3u64) } else { (10u64, 5u64) }
     c.scale(marks, a, x, y, r, figures, print)
@@ -103,7 +103,7 @@ pub fn knob(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands,
         let from = if i % each == 0 { 0.80 } else { 0.87 }
         c.line(x + dx*r*from, y + dy*r*from, x + dx*r*0.98, y + dy*r*0.98, (r*0.035).max(1.2), print, if i % each == 0 { 1.0 } else { 0.75 })
     }
-    let body = r*0.66
+    let body = r*0.72
     let v = view(c)
     let clip = orng.panel.Rect.of(c)
     let part = orng.panel.Knob { x: x/MM, y: y/MM, r: body/MM, top: 0.64, height: (body/MM*0.8).min(8.0), body: orng.panel.plastic(lit(t.knob, l)), cap: orng.draw.ink(t.cap), bar: orng.draw.ink(t.mark), ribs: 36, pointer: true, turn: value }
@@ -230,14 +230,10 @@ pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.han
     rubber_pad(mut c, g, tint, if on { if now { orng.draw.mix(color, 0xffffff, 0.45) } else { color } } else { 0xffffff }, if on { 0.8 } else if now { 0.45 } else { 0.0 }, l, t)
 }
 
-/// A drum pad of soft rubber, lit round its edge as hard as it was hit. Its name is printed on it.
-pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
-    let a = k.area
-    let l = look(h, k)
-    let level = if l.held { 1.0 } else { k.value }
-    let g = a.inset((a.w.min(a.h)*0.08).max(3.0))
-    rubber_pad(mut c, g, t.rubber, t.accent, level, l, t)
-    c.text(caps(k.name), g.inset(g.h*0.1).bottom(t.small*1.4, 0.0).0, t.small, .Bold, .Left, 0x17191b)
+/// A pad in one of the look's own pad colours, the next one for the next number. `note` is a small word in
+/// its corner, in an ink that can be read there. `drum` takes the colour from you.
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, note: str = "") {
+    drum(mut c, k, t.pads[k.id.to_u64()%t.pads.len()], h, t, note)
 }
 
 /// A pad in a colour of its own. `value` is how bright it is lit.
@@ -314,6 +310,21 @@ pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64
     solid(mut c, orng.hands.area(x - high*0.22, floor - high*0.12, high*0.44, high*0.12), 3.0, 1.2, orng.panel.satin(0x18191b))
     // Glass over it: one soft band of the room's light.
     c.line(p.x + p.w*0.18, p.y + p.h*0.62, p.x + p.w*0.42, p.y + p.h*0.2, p.h*0.16, 0xffffff, 0.07)
+}
+
+/// How loud it is: `now` from 0 to 1 of the way, and `marks` for the scale, evenly from the least to the most, like
+/// ["-60", "-40", "-20", "0 dB"]. At rest its lamps are dark but there to see. Wide or tall, as the area is.
+pub fn level(mut c: orng.draw.Canvas, a: orng.hands.Area, now: f64, marks: [str], t: Theme) {
+    solid(mut c, a, 8.0, 1.2, orng.panel.satin(0x18191b))
+    solid(mut c, a.inset(5.0), 4.0, -0.8, orng.panel.glass(0x08090a))
+    let v = view(c)
+    let clip = orng.panel.Rect.of(c)
+    let m = orng.draw.meter(a.inset(13.0), marks, t.small)
+    for i in 0..m.lamps {
+        let (p, on) = (m.lamp(i), m.lit(i, now))
+        orng.panel.Lamp { x: p.x/MM, y: p.y/MM, w: p.w/MM, h: p.h/MM, glow: orng.draw.ink(t.accent), level: if on { 1.0 } else { 0.0 } }.paint(mut c.px, v, clip)
+    }
+    c.along(m, marks, t.small, t.chalk)
 }
 
 /// A wave on a small display with its own pixels: bright where it has played, a white line where it plays, none at rest.

@@ -127,13 +127,10 @@ pub fn step(mut c: orng.draw.Canvas, k: orng.hands.Control, b: Beat, h: orng.han
     ring(mut c, a.inset(5.0), l, t)
 }
 
-pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme) {
-    let a = k.area
-    let l = look(h, k)
-    let level = if l.held { 1.0 } else { k.value }
-    c.border(a, 0.0, 1.0 + level*5.0, if l.held { t.accent } else { t.ink }, 1.0)
-    c.text(k.name, a.inset(8.0), fitted(k.name, a.inset(8.0), sized(a, 0.4, t.normal, 48.0), t.small), .Bold, .Center, if l.held { t.accent } else { t.ink })
-    ring(mut c, a, l, t)
+/// A pad in one of the look's own pad colours, the next one for the next number. `note` is a small word in
+/// its corner, in an ink that can be read there. `drum` takes the colour from you.
+pub fn pad(mut c: orng.draw.Canvas, k: orng.hands.Control, h: orng.hands.Hands, t: Theme, note: str = "") {
+    drum(mut c, k, t.pads[k.id.to_u64()%t.pads.len()], h, t, note)
 }
 
 /// A pad in a colour of its own. `value` is how bright it is lit.
@@ -173,6 +170,17 @@ pub fn reduction(mut c: orng.draw.Canvas, a: orng.hands.Area, db: f64, most: f64
             if main { c.text("${i}", orng.hands.area(a.x + a.w - 24.0, (a.y + (a.h - 3.0)*part - 8.0).max(a.y - 2.0).min(a.y + a.h - 15.0), 24.0, 16.0), t.small, .Bold, .Right, t.ink) }
         }
     }
+}
+
+/// How loud it is: `now` from 0 to 1 of the way, and `marks` for the scale, evenly from the least to the most, like
+/// ["-60", "-40", "-20", "0 dB"]. At rest its lamps are dark but there to see. Wide or tall, as the area is.
+pub fn level(mut c: orng.draw.Canvas, a: orng.hands.Area, now: f64, marks: [str], t: Theme) {
+    let m = orng.draw.meter(a, marks, t.small)
+    for i in 0..m.lamps {
+        let (p, on) = (m.lamp(i), m.lit(i, now))
+        c.fill(if on { p } else if m.body.w > m.body.h { orng.hands.area(p.x, p.y, 1.0, p.h) } else { orng.hands.area(p.x, p.y, p.w, 1.0) }, 0.0, if on { t.accent } else { t.ink }, 1.0)
+    }
+    c.along(m, marks, t.small, t.ink)
 }
 
 pub fn wave(mut c: orng.draw.Canvas, a: orng.hands.Area, peaks: [f64], now: f64, t: Theme) {

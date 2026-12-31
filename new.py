@@ -205,7 +205,7 @@ FACE- `orng_meters` writes what the window gets as `live`. The entries with the 
 - `blood test starter` compares sound, window and parameters. The first tests belong to the sound: change them with it. `sh build.sh --test` belongs to another starter and does not fit here.
 """
 
-PARTS = "`look/everything.blood` has every part there is. Call `case plate knob slider fader button switch step pad drum wave scope`, do not draw your own knobs. `knob` takes the numbers for its scale, `scope` a sound to draw."
+PARTS = "`look/everything.blood` has every part there is. Call `case plate knob slider fader button switch step pad drum level wave scope`, do not draw your own knobs or meters. `knob` takes the numbers for its scale, `level` how loud it is from 0 to 1 and the words of its scale, `scope` a sound to draw."
 ENTRIES = """- **The ID of an entry in the list is its place in `CONTROLS`** in `starter/main.blood`. Entry 0 is the host's first parameter. A new knob needs both, and Bypass stays last. An entry with an ID beyond the parameters stays inside the window.
 """
 WINDOW_NOTES = WINDOW_NOTES.replace("FACE", {

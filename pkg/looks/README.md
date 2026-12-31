@@ -61,7 +61,7 @@ controls.
 ## The parts
 
 All looks have the same names: `case plate knob slider fader button switch step
-pad reduction wave`, `fixed` for numbers, and `THEME`.
+pad reduction level wave`, `fixed` for numbers, and `THEME`.
 
     enamel.knob(mut c, item, hands, t)      item is the entry of your list
 

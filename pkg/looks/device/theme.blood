@@ -18,7 +18,7 @@ pub struct Theme {
     pub cap: u32 // the middle of a knob
     pub mark: u32 // its pointer
     pub key: u32 // plastic of buttons
-    pub rubber: u32 // pads at rest
+    pub rubber: u32 // steps at rest. A pad has a colour of `pads`
     pub paper: u32 // the dial of the meter
     pub focus: u32 // keyboard focus
     pub screen: u32 // the glass of a display

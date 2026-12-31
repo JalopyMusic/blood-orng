@@ -28,9 +28,10 @@ pub fn aim(value: f64) -> (f64, f64) {
 
 /// Name, body and value, one under the other and together in the middle: (name, body, value). The body fills what the words leave.
 pub fn stack(a: orng.hands.Area, name: f64, value: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area) {
-    let side = a.w.min(a.h - name*1.5 - value*1.5 - 10.0).max(16.0)
-    let y = a.y + ((a.h - side - name*1.5 - value*1.5 - 10.0)*0.5).max(0.0)
-    (orng.hands.area(a.x, y, a.w, name*1.5), orng.hands.area(a.x + (a.w - side)*0.5, y + name*1.5 + 5.0, side, side), orng.hands.area(a.x, y + name*1.5 + side + 10.0, a.w, value*1.5))
+    let (head, foot, gap) = (name*1.25, value*1.3, 3.0f64)
+    let side = a.w.min(a.h - head - foot - gap*2.0).max(16.0)
+    let y = a.y + ((a.h - side - head - foot - gap*2.0)*0.5).max(0.0)
+    (orng.hands.area(a.x, y, a.w, head), orng.hands.area(a.x + (a.w - side)*0.5, y + head + gap, side, side), orng.hands.area(a.x, y + head + side + gap*2.0, a.w, foot))
 }
 
 /// A number for the scale of a knob: a decimal only where a small one needs it.

@@ -1,0 +1,72 @@
+namespace orng.draw
+
+// What a meter of lamps and its scale need, whatever they look like.
+
+/// The places in a meter: the lamps in `body`, from the left where it is wide and from below where it is tall, and the words
+/// under it or to its right.
+@derive(Copy)
+pub struct Meter { pub scale: orng.hands.Area, pub body: orng.hands.Area, pub lamps: u64 }
+
+/// A meter in the area with these words along it, `size` points high. Without words, or where they would leave the lamps too
+/// little, the lamps have it all.
+pub fn meter(a: orng.hands.Area, marks: [str], size: f64) -> Meter {
+    let wide = 0.0f64
+    for m in marks { wide = wide.max(width(m, size, .Bold)) }
+    let (scale, body) = if a.w > a.h { a.bottom(size*1.2, 5.0) } else { a.right(wide + 1.0, 6.0) }
+    let bare = marks.len() == 0 || body.w.min(body.h) < size
+    let body = if bare { a } else { body }
+    let scale = if bare { orng.hands.area(a.x, a.y, 0.0, 0.0) } else { scale }
+    Meter { scale, body, lamps: std.num.min(std.num.max((body.w.max(body.h)/8.0).to_u64(), 8), 48) }
+}
+
+/// The place of lamp `i`, the first for the least.
+pub fn Meter.lamp(m: Meter, i: u64) -> orng.hands.Area {
+    let g = m.body
+    let one = (if g.w > g.h { g.w } else { g.h })/m.lamps.to_f64()
+    let from = one*i.to_f64()
+    if g.w > g.h { orng.hands.area(g.x + from + one*0.14, g.y, one*0.72, g.h) } else { orng.hands.area(g.x, g.y + g.h - from - one*0.86, g.w, one*0.72) }
+}
+
+/// Whether lamp `i` is on at a level from 0 to 1.
+pub fn Meter.lit(m: Meter, i: u64, now: f64) -> bool { now*m.lamps.to_f64() > i.to_f64() + 0.5 }
+
+/// Whether every `step`th of these words has air to the next one along `long`.
+fn has_air(marks: [str], step: u64, long: f64, wide: bool, size: f64) -> bool {
+    let each = long*step.to_f64()/(marks.len().to_f64() - 1.0).max(1.0)
+    let last = marks.len() - 1
+    let i = 0u64
+    while i < last {
+        // The outer words stand inside the body, so they come half their width closer.
+        let one = if wide { width(marks[i], size, .Bold) } else { size }
+        let next = if wide { width(marks[i + step], size, .Bold) } else { size }
+        let need = (if i == 0 { one } else { one*0.5 }) + (if i + step == last { next } else { next*0.5 })
+        if each < need + size*0.5 { return false }
+        i += step
+    }
+    true
+}
+
+/// The words along a meter, evenly: the first at its left or lower end, the last at the other. Where they do not all
+/// fit, some between the ends are left out, evenly; where not even the ends fit, only the last is there,
+/// and none that is wider than the meter.
+pub fn Canvas.along(mut c: Canvas, m: Meter, marks: [str], size: f64, color: u32) {
+    let (scale, body) = (m.scale, m.body)
+    if marks.len() == 0 || scale.w <= 0.0 { return }
+    let wide = body.w > body.h
+    let last = marks.len() - 1
+    let step = 1u64
+    while step < last && (last % step != 0 || !has_air(marks, step, if wide { body.w } else { body.h }, wide, size)) { step += 1 }
+    let alone = last > 0 && !has_air(marks, step, if wide { body.w } else { body.h }, wide, size)
+    for i in 0..marks.len() {
+        if i % std.num.max(step, 1) != 0 || alone && i < last { continue }
+        let part = i.to_f64()/last.to_f64().max(1.0)
+        if wide {
+            let w = width(marks[i], size, .Bold)
+            if w > body.w { continue }
+            c.write(marks[i], (body.x + body.w*part - w*0.5).max(body.x).min(body.x + body.w - w), scale.y + size, size, .Bold, color)
+        } else {
+            let y = (body.y + body.h*(1.0 - part) + size*0.36).max(body.y + size*0.72).min(body.y + body.h)
+            c.write(marks[i], scale.x, y, size, .Bold, color)
+        }
+    }
+}
