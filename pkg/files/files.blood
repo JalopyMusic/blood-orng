@@ -1,0 +1,45 @@
+namespace orng.files
+
+// The system's own dialog for one file, for the window of a plug-in.
+//
+// Nothing here ever calls you. Your window asks for the answer at its next
+// frame, so an answer cannot reach a window that is gone, and no event loop of
+// the dialog runs inside your call. All three calls belong to the window's thread.
+
+pub extern service Chooser {
+    priv fn open(title: [u8], kinds: [u8]) -> u64 = "ofl_ask"
+    priv fn told(ticket: u64, mut path: [u8]) -> i64 = "ofl_answer"
+    priv fn close(ticket: u64) = "ofl_forget"
+}
+
+pub enum Answer { Waiting, Cancelled, Picked(str) }
+
+/// Opens the dialog and returns with a ticket. On the Mac that can take a second
+/// or more the first time, so call it from a click. `kinds` are file endings
+/// with a space between them, "wav aif flac"; "" takes every file. 0 when the
+/// dialog cannot open, this plug-in still has a ticket, or on Linux.
+/// Ask for a WINDOW_FRAME while you wait.
+pub fn ask(title: str, kinds: str) -> u64 needs { Chooser } {
+    let list = std.bytes.of_str(kinds)
+    for b in list { if !(b == 32 || b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122) { return 0 } }
+    Chooser.open(std.bytes.of_str(title)[..], list[..])
+}
+
+/// What the person did. A path or Cancelled comes once and uses the ticket up.
+/// The path is whole and local. Copy what you need from the file soon: a host in
+/// a sandbox may lose the right to read it when it quits.
+pub fn answer(ticket: u64) -> Answer needs { Chooser } {
+    if ticket == 0 { return .Cancelled }
+    let room: Vec<u8> = Vec.filled(ROOM, 0u8)
+    let n = Chooser.told(ticket, mut room[..])
+    if n == 0 { return .Waiting }
+    if n < 0 || n.to_u64() > ROOM { return .Cancelled }
+    try { .Picked(str.from_utf8(room[..n.to_u64()].to_vec())?) } catch { std.Malformed { .. } => .Cancelled }
+}
+const ROOM: u64 = 131072 // the longest path Windows knows, in UTF-8
+
+/// Closes the dialog and throws its answer away. Your window has to call it when
+/// it closes, whatever closed it: a ticket that nobody forgets keeps its dialog
+/// open and lets no other one open. On Windows the dialog goes a moment later.
+/// With 0 or a used ticket it does nothing.
+pub fn forget(ticket: u64) needs { Chooser } { if ticket != 0 { Chooser.close(ticket) } }

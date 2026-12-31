@@ -1,0 +1,11 @@
+Package {
+    name: "orng.files"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["ofl_*"]
+        macos: Link { c_sources: ["mac.m"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["none.c"] }
+        windows: Link { c_sources: ["windows.c"], libs: ["ole32", "uuid", "user32"] }
+    }
+}

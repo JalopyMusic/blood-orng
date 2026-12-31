@@ -312,6 +312,7 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.field`](pkg/field) | What is where in something larger than its window, and the hand on it: scroll, zoom, drag |
 | [`orng.song`](pkg/song) | Painters for songs, notes, waves and steps, for `orng.field` |
 | [`orng.window`](pkg/window) | A whole window of a plug-in from one list of controls: mouse, keys, wheel, VoiceOver, automation, and only what changed is painted |
+| [`orng.files`](pkg/files) | One file from the person with the system's own dialog, Mac and Windows. An answer cannot reach a window that is gone |
 | [`orng.pane`](pkg/pane) | An `orng.page` as the window of a plug-in, saved with the song, with undo and automation |
 | [`orng.referee`](pkg/referee) | Uses your window like a hand and says in sentences what does not work |
 | [`orng.panel`](pkg/panel) | Moulded plastic, rubber, metal and glass under one lamp: pads, knobs, faders and displays like a hardware box |

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/state", "pkg/sound", "pkg/draw", "pkg/hands", "pkg/field", "pkg/song", "pkg/page", "pkg/referee", "pkg/window", "pkg/pane", "pkg/panel", "pkg/looks/*", "pkg/midi", "pkg/fm", "pkg/judge", "pkg/hosting", "pkg/native", "pkg/nativetests", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/vst3/edge", "pkg/au", "pkg/au/edge", "starter", "check", "hear", "examples/*", "checks/*"]
+    members: ["pkg/state", "pkg/sound", "pkg/draw", "pkg/hands", "pkg/field", "pkg/song", "pkg/page", "pkg/referee", "pkg/window", "pkg/pane", "pkg/panel", "pkg/looks/*", "pkg/midi", "pkg/fm", "pkg/judge", "pkg/hosting", "pkg/files", "pkg/native", "pkg/nativetests", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/vst3/edge", "pkg/au", "pkg/au/edge", "starter", "check", "hear", "examples/*", "checks/*"]
     toolchain: "0.0.28"
 }
