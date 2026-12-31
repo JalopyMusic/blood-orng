@@ -294,7 +294,7 @@ What was tried and did not work:
 
 What nobody has checked yet: a real music program, other systems.
 """
-target.mkdir()
+target.mkdir(parents=True)
 for path, content in data.items():
     dest = target / path
     dest.parent.mkdir(exist_ok=True, parents=True)

@@ -21,6 +21,11 @@ def named(project, name, version="2.31.4"):
         if (told["CFBundleShortVersionString"], told["CFBundleVersion"]) != (version, version): return False
     return b"Example Audio" in program and b"Jalopy Music" not in program and version.encode() in program
 
+# A person may name a place whose folders are not there yet.
+deep = folder / "My Projects" / "not there yet" / "deep"
+subprocess.run([sys.executable, "-I", root / "new.py", deep, "My Deep", "Example Audio", "com.example.deep"], check=True)
+if not (deep / "starter/main.blood").is_file(): sys.exit("new.py makes no project in a folder that is not there yet.")
+
 # The sound test in a new project belongs to the starter. The echo brings other sound.
 for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("patch", ["--from", "patchbay"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
     project = folder / name
@@ -144,7 +149,7 @@ if sys.platform != "win32":
     main.write_text(text[:body.end()] + "    let deep = [f.left; 120000]\n    if deep[(f.right.abs()*1000.0).to_u64()%120000] > 1000000.0 { return orng.vst3.Stereo { left: 0.0, right: 0.0 } }\n" + text[body.end():], encoding="utf-8")
     done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if not done.returncode or "crashed with a 512 kB stack" not in done.stdout + done.stderr:
-        sys.exit(f"A sound too large for the stack of a music program got through, exit {done.returncode}:\n{(done.stdout + done.stderr)[-1500:]}")
+        sys.exit(f"Expected a failed build and a successful retry with the stack diagnostic, exit {done.returncode}:\n{(done.stdout + done.stderr)[-1500:]}")
     # hear.sh plays longer, so it can meet such a sound where the build did not. It has to say the reason too.
     if subprocess.run([*build, "--build-only"], cwd=project, capture_output=True).returncode: sys.exit("The deep sound does not build with --build-only.")
     shutil.copytree(project / "build/preview/deep.vst3", project / "build/deep.vst3")

@@ -1,12 +1,12 @@
 namespace keywords
 
 // new.py made a project called match, which cannot build: match is a word of the Blood language.
-// The folder for the project does not exist. So new.py stops with 2 at a name it refuses, and cannot make the folder for one it takes. Nothing is written.
+// The identifier given here is a wrong one, and new.py looks at the name first. So it stops with 2 either way and writes nothing: at the name if it refuses that, else at the identifier.
 const WORDS: str = "namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur continue while return break region self true false"
 
 fn asked(python: str, more: str, name: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     std.sys.Process.run_status(std.sys.Command {
-        args: [more.clone(), "new.py", "../no-such-folder-for-orng/$name", "My Name", "Example Audio", "com.example.name"],
+        args: [more.clone(), "new.py", "../no-such-folder-for-orng/$name", "My Name", "Example Audio", "wrong"],
         ..std.sys.command(python)
     })?
 }
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoE
         if out.status != .Code(2) || !out.stderr.contains("$word is a keyword") { taken += 1 }
     }
     // A name that only begins with a keyword is a good one.
-    let good = tried("matches")?.stderr.contains("FileNotFoundError")
+    let good = tried("matches")?.stderr.contains("reverse-domain identifier")
     std.sys.Stdio.write_out("number: $taken names that are Blood keywords and that new.py takes\n")?
     if taken == 0 && good { 0 } else { 1 }
 }
