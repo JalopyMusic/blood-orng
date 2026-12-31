@@ -1,6 +1,6 @@
 Package {
     name: "orng.native"
-    version: "0.4.4"
+    version: "0.4.5"
     caps: []
     ffi: Ffi {
         symbols: [
