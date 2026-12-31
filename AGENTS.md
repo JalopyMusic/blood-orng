@@ -26,6 +26,7 @@ It is `stereo` in `starter/main.blood`, called once for each sample.
 - `own` is 256 numbers that stay from sample to sample and begin at 0. It is written `_own` as long as nothing uses it. For more, or to keep blocks from `orng.sound`, see `show.py memory`.
 - A hand's turn can arrive in steps. Where a sound multiplies by a knob write `orng.vst3.eased(mut own, 0, p[0], f.rate)`, or it can crackle. Each one keeps two numbers of `own`: 0 for the first, then 2, then 4.
 - An instrument says `.Instrument` in place of `.Effect` and reads `notes`, see `show.py notes`.
+- Long data, such as a recording, stands outside the sound: `const PCM: [u8; 3] = b"..."`, with the length matched to the bytes. Written straight into the sound it can land on the stack and crash the host.
 - No memory requests, no locks, no files in here. Start with knobs that do something good at once.
 - Never change the two class IDs, the control IDs or the bundle identifier: saved songs find the plug-in by them.
 

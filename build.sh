@@ -52,10 +52,24 @@ if test "${1:-}" = --build-only; then
     exit
 fi
 quiet "$built" blood build recall.main --offline --frozen --db "$out/host-db" -o "$stage/recall"
+# The thread that makes the sound in a music program has a small stack, 512 kB on a Mac. The check has no more.
+usual=$(ulimit -S -s)
 verify() {
-    "$stage/recall" "$1" "$bundle" "$stage/settings.bin" || {
+    (ulimit -S -s 512 2>/dev/null || echo "LOOK: the stack cannot be limited to 512 kB here, so this check can miss a sound that needs more." >&2; exec "$stage/recall" "$1" "$bundle" "$stage/settings.bin") || {
         rc=$?
         case "$1/$rc" in
+            */139|*/138|*/135)
+                # A crash: 139 on both, 138 on a Mac and 135 on Linux for a bus error. Once more without the limit.
+                again=1
+                case "$rc/$(uname -s)" in
+                    139/*|138/Darwin|135/Linux) again=0; "$stage/recall" "$1" "$bundle" "$stage/settings.bin" >/dev/null 2>&1 || again=$? ;;
+                esac
+                if test "$again" = 0; then
+                    if (ulimit -S -s 512) 2>/dev/null && { test "$usual" = unlimited || test "$usual" -gt 512; }; then
+                        echo 'The plug-in crashed with a 512 kB stack, which is all a music program may give it, and ran with a larger one. Building again will not cure that.' >&2
+                    else echo 'The check failed on its first run and passed on retry.' >&2; fi
+                    echo 'Check for large local arrays. Long data, such as a recording, belongs in a const outside the sound, const PCM: [u8; 3] = b"...", with the length matched to the bytes.' >&2
+                else echo "Offline $1 failed (exit $rc)." >&2; fi ;;
             save/3) echo "The class IDs differ between the starter and check/main.blood." >&2 ;;
             save/4) echo "No editable continuous control was found. Add a knob in starter/main.blood." >&2 ;;
             save/8) echo "The control edits did not reach the controller before saving." >&2 ;;

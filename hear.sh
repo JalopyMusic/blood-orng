@@ -24,6 +24,16 @@ case "$recording" in
         else echo "Only WAV files can be read here. Export the recording as WAV first." >&2; exit 2; fi
         recording="$stage/own.wav" ;;
 esac
-"$stage/play" "$bundle" "$stage/hear" ${recording:+"$recording"} || { rc=$?; echo "Listening to the plug-in failed (exit $rc)." >&2; exit "$rc"; }
+# As in build.sh: no more stack than a music program gives.
+(ulimit -S -s 512 2>/dev/null || echo "LOOK: the stack cannot be limited to 512 kB here, so this run can miss a sound that needs more." >&2; exec "$stage/play" "$bundle" "$stage/hear" ${recording:+"$recording"}) || {
+    rc=$?
+    echo "Listening to the plug-in failed (exit $rc)." >&2
+    case "$rc/$(uname -s)" in
+        139/*|138/Darwin|135/Linux)
+            if (ulimit -S -s 512) 2>/dev/null; then echo 'It crashed with a 512 kB stack, which is all a music program may give it.' >&2; fi
+            echo 'Check for large local arrays. Long data, such as a recording, belongs in a const outside the sound, const PCM: [u8; 3] = b"...", with the length matched to the bytes.' >&2 ;;
+    esac
+    exit "$rc"
+}
 if test -e "$out/hear"; then mv "$out/hear" "$stage/previous"; fi
 mv "$stage/hear" "$out/hear"

@@ -133,6 +133,26 @@ if not done.returncode or "Flip did not come back." not in done.stdout + done.st
     sys.exit(f"A plug-in that forgets its switches got through, exit {done.returncode}.")
 print("A forgotten switch stops the build.")
 
+# A sound that puts 960 kB on the stack. It runs on the main thread of a program and crashes a music program.
+if sys.platform != "win32":
+    project = folder / "deep"
+    subprocess.run([sys.executable, "-I", root / "new.py", project, "My Deep", "Example Audio", "com.example.deep"], check=True)
+    main = project / "starter/main.blood"
+    text = main.read_text(encoding="utf-8")
+    body = re.search(r"\nfn stereo\(.*?\{\n", text, re.S)
+    if not body: sys.exit("The starter has another shape now, update this test: fn stereo")
+    main.write_text(text[:body.end()] + "    let deep = [f.left; 120000]\n    if deep[(f.right.abs()*1000.0).to_u64()%120000] > 1000000.0 { return orng.vst3.Stereo { left: 0.0, right: 0.0 } }\n" + text[body.end():], encoding="utf-8")
+    done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if not done.returncode or "crashed with a 512 kB stack" not in done.stdout + done.stderr:
+        sys.exit(f"A sound too large for the stack of a music program got through, exit {done.returncode}:\n{(done.stdout + done.stderr)[-1500:]}")
+    # hear.sh plays longer, so it can meet such a sound where the build did not. It has to say the reason too.
+    if subprocess.run([*build, "--build-only"], cwd=project, capture_output=True).returncode: sys.exit("The deep sound does not build with --build-only.")
+    shutil.copytree(project / "build/preview/deep.vst3", project / "build/deep.vst3")
+    done = subprocess.run(["sh", "hear.sh"], cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if not done.returncode or "crashed with a 512 kB stack" not in done.stderr:
+        sys.exit(f"hear.sh does not say why a sound too large for the stack fails, exit {done.returncode}:\n{(done.stdout + done.stderr)[-1500:]}")
+    print("A sound too large for the stack stops the build and hear.sh.")
+
 # The recorder of tests/doc with a switch that learns: while it is on, every block changes the data
 # the song keeps, and the first one makes it far larger. That is healthy, so the check has to let it through.
 project = folder / "learn"
