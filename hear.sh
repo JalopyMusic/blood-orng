@@ -1,6 +1,6 @@
 #!/bin/sh
 # sh hear.sh   Play a short piece through the plug-in in build/ and write what a person can hear and you can see:
-#   build/hear/1-before.wav and 2-after.wav, brought to the same average level, and picture.png. An instrument gets sound.wav.
+#   build/hear/1-before.wav and 2-after.wav, matched by their ear-weighted average over the whole file, pauses included, and picture.png. An instrument gets sound.wav.
 # sh hear.sh my-guitar.wav   The same with a recording of your own, its first twenty seconds. MP3 and others need ffmpeg or a Mac.
 # Lines that begin with LOOK are worth a repair or a good reason. No window, no noise.
 set -eu

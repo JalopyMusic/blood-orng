@@ -48,16 +48,16 @@ fn flat(sound: [f32]) -> f64 {
 
 // "3 dB louder", in words a person can use.
 fn against(sound: [f32], normal: [f32]) -> str {
-    let now = db(rms(sound, 0, sound.len()))
-    if now < -80.0 { return "silence" }
-    let change = now - db(rms(normal, 0, normal.len()))
+    if db(rms(sound, 0, sound.len())) < -80.0 { return "silence" }
+    let change = db(rms(heard(sound, RATE), 0, sound.len())) - db(rms(heard(normal, RATE), 0, normal.len()))
     if change.abs() < 0.05 { return "as loud as now" }
     let size = tenth(change.abs())
     if change < 0.0 { "$size dB quieter" } else { "$size dB louder" }
 }
 
-// Average level of the soft half and of the loud half.
-fn halves(sound: [f32]) -> (f64, f64) {
+// The ear-weighted average of the soft half and of the loud half.
+fn halves(plain: [f32]) -> (f64, f64) {
+    let sound = heard(plain, RATE)
     let m = sound.len()/2
     (db(rms(sound, 0, m)), db(rms(sound, m, sound.len())))
 }
@@ -150,18 +150,19 @@ fn row(mut p: Picture, sound: [f32], top: u64, tall: u64, shade: u8) {
     }
 }
 
-fn draw(before: [f32], after: [f32]) -> Picture {
+fn draw(before: [f32], after: [f32], rate: u32) -> Picture {
     let p = picture(1200, 560)
     row(mut p, before, 0, 180, 2)
     row(mut p, after, 190, 180, 3)
-    // Change in level: the middle line is none, each line further is 6 dB.
+    // Change in loudness: the middle line is none, each line further is 6 dB.
+    let (old_ear, new_ear) = (heard(before, rate), heard(after, rate))
     for k in 0..7u64 { for x in 0..p.width { p.dots[(390+25*k)*p.width+x] = 1 } }
     let spans = before.len()/2/SPAN
     for x in 0..p.width {
         let s = x*spans/p.width*SPAN*2
-        let old = db(rms(before, s, s+2*SPAN))
+        let old = db(rms(old_ear, s, s+2*SPAN))
         if old < -70.0 { continue }
-        let change = (db(rms(after, s, s+2*SPAN)) - old).clamp(-18.0, 18.0)
+        let change = (db(rms(new_ear, s, s+2*SPAN)) - old).clamp(-18.0, 18.0)
         let y = (465.0 - change*25.0/6.0).round().to_u64()
         p.column(x, std.num.min(y, 465u64), std.num.max(y, 465u64), 4)
     }
@@ -205,19 +206,19 @@ fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], no
     }
 }
 
-// The louder of two sounds always seems better, so bring them to one average level first.
+// The louder of two sounds always seems better, so give them one ear-weighted average first.
 fn pair(folder: str, before: [f32], after: [f32], rate: u32) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let even = rms(before, 0, before.len()) / rms(after, 0, after.len()).max(0.0000001)
+    let even = rms(heard(before, rate), 0, before.len()) / rms(heard(after, rate), 0, after.len()).max(0.0000001)
     let head = (0.98 / peak(before).max(peak(after)*even).max(0.0000001)).min(1.0)
     std.sys.Fs.write("$folder/1-before.wav", wav(before, rate, head))?
     std.sys.Fs.write("$folder/2-after.wav", wav(after, rate, head*even.min(1000.0)))?
-    std.sys.Fs.write("$folder/picture.png", draw(before, after).png())?
+    std.sys.Fs.write("$folder/picture.png", draw(before, after, rate).png())?
     if db(rms(after, 0, after.len())) < -80.0 && db(rms(before, 0, before.len())) > -60.0 {
         say("LOOK: music goes in and silence comes out.")?
     } else if even > 1000.0 {
-        say("LOOK: what comes out is more than 60 dB quieter than the music. The two sounds do not have the same level.")?
+        say("LOOK: what comes out is more than 60 dB quieter than the music. The two sounds are not matched in level.")?
     } else {
-        say("The two sounds have the same average level. Compare the sound, not the loudness.")?
+        say("The two sounds have the same ear-weighted average over the whole file, pauses included. Compare the sound, not the loudness.")?
     }
 }
 
@@ -249,9 +250,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             let after = through(path, cid, own.rate, own.sound, 480, [])?
             pair(folder, own.sound, after, own.rate)?
             let long = tenth(own.sound.len().to_f64()/2.0/own.rate.to_f64())
-            let moved = db(rms(after, 0, after.len())) - db(rms(own.sound, 0, own.sound.len()))
-            let far = tenth(moved.abs())
-            let way = if moved < 0.0 { "quieter" } else { "louder" }
+            let change = db(rms(heard(after, own.rate), 0, after.len())) - db(rms(heard(own.sound, own.rate), 0, own.sound.len()))
+            let far = tenth(change.abs())
+            let way = if change < 0.0 { "quieter" } else { "louder" }
             say("The person's own recording, the first $long seconds. It comes out $far dB $way on average.")?
             if farthest(own.sound, after) < 0.0003 { say("LOOK: the plug-in changes nothing in this recording at its starting knobs.")? }
             let top = db(peak(after))

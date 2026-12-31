@@ -1,0 +1,41 @@
+namespace hear
+
+// A sound weighted roughly as an ear does it: low bass counts for less, the
+// upper half for a little more. The two filters are the ones of ITU-R BS.1770,
+// from its table for 48000 Hz. A loudness meter also leaves quiet passages out
+// (its gates). That is not done here, so with long pauses the numbers differ.
+struct Bend { over: [f64; 3], under: [f64; 3], near: f64 }
+
+const SHELF: Bend = Bend { over: [1.53512485958697, -2.69169618940638, 1.19839281085285], under: [1.0, -1.69065929318241, 0.73248077421585], near: 1682.0 }
+const FLOOR: Bend = Bend { over: [1.0, -2.0, 1.0], under: [1.0, -1.99004745483398, 0.99007225036621], near: 38.0 }
+
+fn slope(hz: f64, rate: f64) -> f64 { let x = 3.141592653589793*hz/rate; std.f64.sin(x)/std.f64.cos(x) }
+
+// The same curve at another rate: exact at `near`, where the filter bends.
+fn moved(x: [f64; 3], c: f64) -> [f64; 3] {
+    let still = x[0] + x[1] + x[2]
+    let once = 2.0*(x[0] - x[2])*c
+    let twice = (x[0] - x[1] + x[2])*c*c
+    [still + once + twice, 2.0*(still - twice), still - once + twice]
+}
+
+fn bent(sound: [f32], rate: u32, f: Bend) -> Vec<f32> {
+    let c = slope(f.near, 48000.0)/slope(f.near, rate.to_f64())
+    let (b, a) = (moved(f.over, c), moved(f.under, c))
+    let out: Vec<f32> = Vec.filled(sound.len(), 0.0f32)
+    for side in 0..2u64 {
+        let one = 0.0
+        let two = 0.0
+        for i in 0..sound.len()/2 {
+            let x = sound[2*i+side].to_f64()
+            let y = (b[0]*x + one)/a[0]
+            one = b[1]*x - a[1]*y + two
+            two = b[2]*x - a[2]*y
+            out[2*i+side] = y.to_f32()
+        }
+    }
+    out
+}
+
+/// The sound with the filters of BS.1770, left and right in turn. Average it for an ear-weighted level, pauses included.
+fn heard(sound: [f32], rate: u32) -> Vec<f32> { bent(bent(sound, rate, SHELF), rate, FLOOR) }

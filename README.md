@@ -19,7 +19,7 @@ python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh
 ```
 
-[`get.sh`](get.sh) puts Blood, and on Debian or Ubuntu also clang, into your home folder. [`build.sh`](build.sh) builds the plug-in, checks that its settings come back, then plays eight seconds of music through it. You get `build/hear/1-before.wav` and `2-after.wav`, brought to the same average level, a [picture](hear.sh) of what changed, and the [next step](next.sh) for the music program on your computer. Nothing is sent anywhere and nothing opens by itself.
+[`get.sh`](get.sh) puts Blood, and on Debian or Ubuntu also clang, into your home folder. [`build.sh`](build.sh) builds the plug-in, checks that its settings come back, then plays eight seconds of music through it. You get `build/hear/1-before.wav` and `2-after.wav`, matched by their ear-weighted average over the whole file, pauses included, a [picture](hear.sh) of what changed, and the [next step](next.sh) for the music program on your computer. Nothing is sent anywhere and nothing opens by itself.
 
 Knobs can speak their own units. `orng.vst3.knob(100, "Threshold", -60.0, 0.0, -18.0, "dB", 1)` shows −18 dB, and `orng.vst3.real(CONTROLS[0], p[0])` gives your sound code that same number. `knob_log` does times and frequencies.
 

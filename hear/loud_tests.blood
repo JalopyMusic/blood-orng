@@ -1,0 +1,23 @@
+namespace hear
+
+// How many dB louder a loudness meter finds this tone than its energy says.
+fn tone(hz: f64, rate: u32) -> f64 {
+    let sound: Vec<f32> = []
+    for i in 0..rate.to_u64() {
+        let x = 0.5*std.f64.sin(6.283185307179586*hz*i.to_f64()/rate.to_f64())
+        sound.push(x.to_f32())
+        sound.push(x.to_f32())
+    }
+    let from = sound.len()/2
+    db(rms(heard(sound, rate), from, sound.len())) - db(rms(sound, from, sound.len()))
+}
+
+test "loudness: a tone of 997 Hz counts as the standard says, at every rate" {
+    for rate in [44100u32, 48000, 88200, 96000, 192000] { assert (tone(997.0, rate) - 0.691).abs() < 0.03 }
+}
+
+test "loudness: low bass counts for less, the top for more" {
+    for rate in [44100u32, 48000, 96000] {
+        assert tone(30.0, rate) < -6.0 && tone(60.0, rate) < -2.0 && tone(8000.0, rate) > 3.5 && tone(8000.0, rate) < 4.5
+    }
+}

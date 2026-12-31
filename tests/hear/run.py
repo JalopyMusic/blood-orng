@@ -10,7 +10,7 @@ LINE = "    orng.vst3.Stereo { left: f.left * (2.0 * p[0]), right: f.right * (2.
 def sound(left, right):
     return "    orng.vst3.Stereo { left: " + left + ", right: " + right + " }"
 # name: (the sound, words that have to appear, words that must not, does listening go well)
-EQUAL = "The two sounds have the same average level"
+EQUAL = "The two sounds have the same ear-weighted average"
 CASES = {
     "starter": (LINE, [EQUAL, "changes nothing here"], ["swapped", "silence comes out", "off flat", "above full level"], True),
     "silence": (sound("f.left*0.0*p[0]", "f.right*0.0*p[1]"), ["music goes in and silence comes out"], [EQUAL], False),
