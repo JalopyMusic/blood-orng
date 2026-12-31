@@ -1,0 +1,200 @@
+namespace orng.sound
+
+priv fn grain(mut seed: u64) -> f64 {
+    seed = (seed * 1664525 + 1013904223) % 4294967296
+    seed.to_f64() / 2147483648.0 - 1.0
+}
+priv fn grains(n: u64, seed: u64) -> Vec<f64> {
+    let s = seed
+    let x = Vec.filled(n, 0.0f64)
+    for i in 0..n { x[i] = grain(mut s) }
+    x
+}
+
+// The definition: every sample of the impulse times the input as long ago.
+priv fn slow(h: [f64], x: [f64], i: u64) -> f64 {
+    let sum = 0.0
+    for j in 0..std.num.min(h.len(), i + 1) { sum += h[j] * x[i - j] }
+    sum
+}
+
+test "convolver: equals the plain sum for every length beside a border" {
+    for n in [1u64, 2, 127, 128, 129, 191, 192, 193, 1023, 1024, 1025, 1535, 1536, 1537, 8191, 8192, 8193, 12289, 20000] {
+        let h = grains(n, n)
+        let x = grains(2 * n + 9000, 99)
+        let c = Convolver.new(h)
+        assert c.len() == n
+        let skip = if n < 200 { 1u64 } else { 37 }
+        for i in 0..x.len() {
+            let y = c.step(x[i])
+            if i % skip == 0 { assert (y - slow(h, x, i)).abs() < 1.0e-12 * n.to_f64().sqrt() + 1.0e-13 }
+        }
+    }
+}
+
+test "convolver: one sample gives the impulse itself, from the first sample on" {
+    let h = grains(30000, 5)
+    let c = Convolver.new(h)
+    for start in [0u64, 1, 63, 64, 777, 4095] {
+        c.clear()
+        for _ in 0..start { let y = c.step(0.0); assert y == 0.0 }
+        for i in 0..34000 {
+            let y = c.step(if i == 0 { 1.0 } else { 0.0 })
+            assert (y - if i < h.len() { h[i] } else { 0.0 }).abs() < 1.0e-14
+        }
+    }
+}
+
+test "convolver: an empty impulse is silence, and what is no number counts as 0" {
+    let none: Vec<f64> = Vec.new()
+    let c = Convolver.new(none)
+    assert c.len() == 0
+    for _ in 0..500 { let y = c.step(1.0); assert y == 0.0 }
+    let broken = grains(9000, 3)
+    let clean = broken.clone()
+    for i in [0u64, 5, 127, 128, 700, 1024, 5000, 8192, 8999] {
+        broken[i] = if i % 2 == 0 { std.f64.NAN } else { std.f64.INFINITY }
+        clean[i] = 0.0
+    }
+    let a = Convolver.new(broken)
+    let b = Convolver.new(clean)
+    let x = grains(20000, 4)
+    for v in x {
+        let one = a.step(v)
+        let two = b.step(v)
+        assert one == two && one.is_finite()
+    }
+}
+
+test "convolver: a broken input sample counts as silence and does not ring" {
+    let h = grains(10000, 3)
+    let a = Convolver.new(h)
+    let b = Convolver.new(h)
+    for i in 0..30000 {
+        let v = (i.to_f64() * 0.01).sin()
+        let bad = i == 700 || i == 9001 || i == 9002
+        let one = a.step(if !bad { v } else if i == 700 { std.f64.NAN } else { -std.f64.INFINITY })
+        let two = b.step(if bad { 0.0 } else { v })
+        assert one == two && one.is_finite()
+    }
+}
+
+test "convolver: clear forgets everything and starts anew" {
+    let h = grains(10000, 3)
+    let x = grains(15000, 8)
+    let used = Convolver.new(h)
+    let new = Convolver.new(h)
+    for i in 0..12345 { let _y = used.step(x[i]) }
+    used.clear()
+    for v in x {
+        let a = used.step(v)
+        let b = new.step(v)
+        assert a == b
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn play(mut c: Convolver, x: [f64]) -> f64 {
+    let sum = 0.0
+    for v in x { sum += c.step(v).abs() }
+    c.clear()
+    sum
+}
+
+test "convolver: asks for no memory after new" {
+    let c = Convolver.new(grains(20000, 1))
+    let sum = play(mut c, grains(30000, 2))
+    assert sum > 1.0
+}
+
+// How loud an impulse makes a tone, in dB.
+priv fn loudness(h: [f64], hz: f64, rate: u32) -> f64 {
+    let re = 0.0
+    let im = 0.0
+    for i in 0..h.len() {
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * hz * i.to_f64() / rate.to_f64())
+        re += h[i] * c
+        im -= h[i] * s
+    }
+    10.0 * std.f64.log10(re * re + im * im + 1.0e-30)
+}
+
+// A cabinet: two resonances that die away, from sample `start` on.
+priv fn cabinet(rate: u32, start: u64) -> Vec<f64> {
+    let h = Vec.filled(rate.to_u64() / 25, 0.0f64)
+    for i in start..h.len() {
+        let t = (i - start).to_f64() / rate.to_f64()
+        h[i] = (-t * 300.0).exp() * std.f64.sin(std.f64.TAU * 110.0 * t) + 2.0 * (-t * 2500.0).exp() * std.f64.cos(std.f64.TAU * 2400.0 * t)
+    }
+    h
+}
+
+test "resampled: a recording keeps its loudness and its colour at every rate" {
+    let h = cabinet(48000, 40)
+    for to in [32000u32, 44100, 47999, 88200, 96000, 192000] {
+        let r = resampled(h, 48000, to)
+        let longer = r.len().to_f64() / to.to_f64() - h.len().to_f64() / 48000.0
+        assert longer > 0.0 && longer < 33.0 / std.f64.min(48000.0, to.to_f64())
+        let worst = 0.0
+        for hz in [0.0f64, 50.0, 110.0, 400.0, 1000.0, 2400.0, 5000.0, 10000.0, 13000.0] {
+            worst = std.f64.max(worst, (loudness(r, hz, to) - loudness(h, hz, 48000)).abs())
+        }
+        assert worst < 0.01
+    }
+}
+
+test "resampled: a cabinet that begins at its first sample keeps its low notes" {
+    let h = cabinet(48000, 0)
+    for to in [44100u32, 88200, 96000] {
+        let r = resampled(h, 48000, to)
+        for (hz, off) in [(0.0f64, 0.001f64), (50.0, 0.001), (110.0, 0.001), (400.0, 0.01), (1000.0, 0.05), (2400.0, 0.05), (5000.0, 0.25), (10000.0, 1.0)] {
+            assert (loudness(r, hz, to) - loudness(h, hz, 48000)).abs() < off
+        }
+    }
+}
+
+test "resampled: one sample in the middle is as loud at every tone up to 0.9 of half the lower rate" {
+    for (from, to) in [(48000u32, 32000u32), (48000, 44100), (44100, 48000), (48000, 96000), (192000, 44100), (48000, 8000)] {
+        let low = std.num.min(from, to)
+        let lead = 40 * from.to_u64() / low.to_u64()
+        for k in lead..lead + 3 {
+            let h = Vec.filled(2 * lead + 3, 0.0f64)
+            h[k] = 1.0
+            let r = resampled(h, from, to)
+            for part in [0.0f64, 0.3, 0.6, 0.8, 0.85, 0.9] { assert loudness(r, part * 0.5 * low.to_f64(), to).abs() < 0.01 }
+        }
+    }
+}
+
+test "resampled: what the lower rate cannot carry is left out" {
+    let h = Vec.filled(4000, 0.0f64)
+    for i in 0..4000 { h[i] = std.f64.sin(std.f64.TAU * 30000.0 * i.to_f64() / 96000.0) * std.f64.sin(std.f64.PI * i.to_f64() / 4000.0) }
+    let r = resampled(h, 96000, 48000)
+    assert loudness(h, 30000.0, 96000) > 50.0
+    assert loudness(r, 18000.0, 48000) < -40.0        // where it would fold to
+}
+
+test "resampled: the same rate, no sample, and rates that are none" {
+    let h = cabinet(48000, 0)
+    let same = resampled(h, 48000, 48000)
+    assert same == h
+    let none: Vec<f64> = Vec.new()
+    assert resampled(none, 48000, 96000).len() == 0
+    assert resampled(h, 0, 48000).len() == 0
+    assert resampled(h, 48000, 400000).len() == 0
+    let one = resampled([1.0, std.f64.NAN], 48000, 96000)
+    assert one.len() == 66
+    for x in one { assert x.is_finite() }
+}
+
+test "resampled: a single sample keeps its loudness wherever it stands, the last one too" {
+    for (from, to) in [(48000u32, 96000u32), (44100, 48000), (48000, 44100), (96000, 48000), (192000, 44100)] {
+        for k in [0u64, 1, 31, 64, 127, 128] {
+            let h = Vec.filled(129, 0.0f64)
+            h[k] = 1.0
+            let sum = 0.0
+            for y in resampled(h, from, to) { sum += y }
+            assert (sum - 1.0).abs() < 1.0e-4
+        }
+    }
+}

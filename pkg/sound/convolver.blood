@@ -1,0 +1,324 @@
+namespace orng.sound
+
+// The answer to an impulse is cut into a head and up to three runs of parts:
+//   samples 0 to 127         summed directly, so the answer to a sample holds that sample itself
+//   128 to 1023              parts of 64
+//   1024 to 8191             parts of 512
+//   from 8192 on             parts of 4096
+// A run whose parts have B samples begins at sample 2B. So when B new samples are in, their share of the sound is
+// not due for another B, and the work for it is done bit by bit until then (Gardner, "Efficient convolution
+// without input-output delay", 1995). It all happens on the sound thread, with no second thread to wait for.
+priv const HEAD: u64 = 128
+priv const SHARE: u64 = 16      // samples between two portions of the work
+priv const CHUNK: u64 = 512     // bins multiplied in one piece
+
+priv struct Run {
+    size: u64           // samples of one part, B
+    parts: u64
+    plan: Transform     // 2B samples
+    room: Pair          // the parts as spectra, one after another, B bins each
+    past: Pair          // the newest stretches of the input as spectra, a ring of as many
+    sum: Pair
+    newest: u64         // place of the newest in that ring
+    from: u64           // where in the input ring the stretch at work begins
+    ready: Vec<f64>     // sounds now
+    next: Vec<f64>      // is being made
+    done: u64
+}
+
+priv fn prepared(size: u64, impulse: [f64], first: u64, last: u64) -> Run {
+    let parts = (last - first + size - 1) / size
+    let r = Run {
+        size, parts, plan: planned(2 * size), room: pair(parts * size), past: pair(parts * size), sum: pair(size),
+        newest: 0, from: 0, ready: Vec.filled(size, 0.0), next: Vec.filled(size, 0.0), done: 0
+    }
+    for j in 0..parts {
+        for n in 0..size {
+            // The second half of each part is silence: 2B samples, of which B are the part.
+            let at = first + j * size + 2 * n
+            let inside = 2 * n < size
+            r.plan.here.re[n] = if inside && at < last { audible(impulse[at]) } else { 0.0 }
+            r.plan.here.im[n] = if inside && at + 1 < last { audible(impulse[at + 1]) } else { 0.0 }
+        }
+        for i in 0..r.plan.pieces() { r.plan.piece(i) }
+        r.plan.split(0, size / 2 + 1, mut r.room.re, mut r.room.im, j * size)
+    }
+    // The way there and back makes everything `size` times as large.
+    let scale = 1.0 / size.to_f64()
+    for i in 0..r.room.re.len() {
+        r.room.re[i] *= scale
+        r.room.im[i] *= scale
+    }
+    r
+}
+
+priv fn audible(x: f64) -> f64 { bounded(x, -1.0e6, 1.0e6, 0.0) }
+
+priv fn Run.cuts(r: Run) -> u64 { std.num.max(r.size / CHUNK, 1) }
+priv fn Run.pieces(r: Run) -> u64 { (4 + r.parts) * r.cuts() + 2 * r.plan.pieces() }
+
+// Everything between two stretches of input, in order: fetch, transform, multiply by every part and add up,
+// transform back, hand over.
+priv fn Run.piece(mut r: Run, number: u64, input: [f64]) {
+    let cuts = r.cuts()
+    let passes = r.plan.pieces()
+    let part = r.size / cuts
+    let mask = input.len() - 1
+    let i = number
+    if i < cuts {
+        for n in i * part..(i + 1) * part {
+            r.plan.here.re[n] = input[(r.from + 2 * n) & mask]
+            r.plan.here.im[n] = input[(r.from + 2 * n + 1) & mask]
+        }
+        return
+    }
+    i -= cuts
+    if i < passes { r.plan.piece(i); return }
+    i -= passes
+    if i < cuts {
+        r.plan.split(i * part / 2, (i + 1) * part / 2 + (if i + 1 == cuts { 1 } else { 0 }), mut r.past.re, mut r.past.im, r.newest * r.size)
+        return
+    }
+    i -= cuts
+    if i < r.parts * cuts {
+        let j = i / cuts
+        let k = i % cuts
+        multiply(r.room, r.past, mut r.sum, j * r.size, around(r.newest + r.parts - j, r.parts) * r.size, k * part, part, j == 0)
+        return
+    }
+    i -= r.parts * cuts
+    if i < cuts {
+        if i == 0 { r.plan.ends(r.sum.re[0], r.sum.im[0]) }
+        r.plan.merge(std.num.max(i * part / 2, 1), (i + 1) * part / 2 + (if i + 1 == cuts { 1 } else { 0 }), r.sum.re, r.sum.im)
+        return
+    }
+    i -= cuts
+    if i < passes { r.plan.piece(i); return }
+    i -= passes
+    // Only the second half is free of the wrap-around.
+    let half = r.size / 2
+    for n in i * part / 2..(i + 1) * part / 2 {
+        r.next[2 * n] = r.plan.here.im[half + n]
+        r.next[2 * n + 1] = r.plan.here.re[half + n]
+    }
+}
+
+// sum += room * past, for `count` bins from `at`. Bin 0 holds two real numbers.
+priv fn multiply(room: Pair, past: Pair, mut sum: Pair, a: u64, b: u64, at: u64, count: u64, fresh: bool) {
+    let low = if fresh { 0.0 } else { sum.re[at] }
+    let high = if fresh { 0.0 } else { sum.im[at] }
+    let k = at
+    while k < at + count {
+        let xr = std.simd.f64x4.load_slice(room.re, a + k)
+        let xi = std.simd.f64x4.load_slice(room.im, a + k)
+        let yr = std.simd.f64x4.load_slice(past.re, b + k)
+        let yi = std.simd.f64x4.load_slice(past.im, b + k)
+        let re = xr * yr - xi * yi
+        let im = xr * yi + xi * yr
+        std.simd.f64x4.store_slice(if fresh { re } else { re + std.simd.f64x4.load_slice(sum.re, k) }, mut sum.re, k)
+        std.simd.f64x4.store_slice(if fresh { im } else { im + std.simd.f64x4.load_slice(sum.im, k) }, mut sum.im, k)
+        k += 4
+    }
+    if at == 0 {
+        sum.re[0] = low + room.re[a] * past.re[b]
+        sum.im[0] = high + room.im[a] * past.im[b]
+    }
+}
+
+/// Plays a sound through an impulse response: the recorded answer of a church, a guitar cabinet, a spring. One channel;
+/// stereo takes two, with the left and the right side of the recording. Also any long filter of your own.
+///
+/// The answer to a sample already holds that sample. So there is no latency and nothing to report to the host.
+/// It asks for all its memory in `new`, 32 bytes for each sample of the impulse and up to 0.7 MB more.
+pub struct Convolver {
+    priv head: Vec<f64>     // the first samples of the impulse, always HEAD of them
+    priv last: Vec<f64>     // the newest input twice, so that HEAD of it always lie in a row, newest first
+    priv at: u64
+    priv runs: Vec<Run>
+    priv input: Vec<f64>
+    priv count: u64
+    priv length: u64
+}
+
+/// Control thread: `orng_open`, or wherever you may wait. It takes a few thousandths of a second for a long hall.
+/// An empty impulse is a room that answers nothing: silence. A sample in it that is no number counts as 0.
+/// A recording made at another sample rate has to go through `resampled` first.
+pub fn Convolver.new(impulse: [f64]) -> Convolver {
+    let c = Convolver {
+        head: Vec.filled(HEAD, 0.0), last: Vec.filled(2 * HEAD, 0.0), at: 0,
+        runs: Vec.new(), input: Vec.filled(4 * 64, 0.0), count: 0, length: impulse.len()
+    }
+    for i in 0..std.num.min(HEAD, impulse.len()) { c.head[i] = audible(impulse[i]) }
+    for size in [64u64, 512, 4096] {
+        let first = 2 * size
+        if impulse.len() <= first { break }
+        c.input = Vec.filled(4 * size, 0.0)
+        c.runs.push(prepared(size, impulse, first, if size == 4096 { impulse.len() } else { std.num.min(impulse.len(), 16 * size) }))
+    }
+    c.rewind()
+    c
+}
+
+// Before the first sample. The runs work on the silence that lies before it.
+priv fn Convolver.rewind(mut c: Convolver) {
+    c.at = 0
+    c.count = 0
+    for j in 0..c.runs.len() {
+        c.runs[j].newest = 0
+        c.runs[j].from = c.input.len() - 2 * c.runs[j].size
+        c.runs[j].done = 0
+    }
+}
+
+/// Samples of the impulse. The sound rings on for so long after the input ends: that is what `orng_tail` wants to know.
+pub fn Convolver.len(c: Convolver) -> u64 { c.length }
+
+/// Sound thread. One sample in, the room's answer out, without the dry sound. A number that is none counts as silence.
+pub fn Convolver.step(mut c: Convolver, x: f64) -> f64 {
+    let v = audible(x)
+    c.at = if c.at == 0 { HEAD - 1 } else { c.at - 1 }
+    c.last[c.at] = v
+    c.last[c.at + HEAD] = v
+    let out = direct(c.head, c.last, c.at)
+    let mask = c.input.len() - 1
+    c.input[c.count & mask] = v
+    for j in 0..c.runs.len() { out += c.runs[j].ready[c.count & (c.runs[j].size - 1)] }
+    c.count += 1
+    if c.count % SHARE == 0 {
+        for j in 0..c.runs.len() { portion(mut c.runs[j], c.input, c.count) }
+    }
+    out
+}
+
+priv fn direct(h: [f64], x: [f64], at: u64) -> f64 {
+    let a = std.simd.f64x4.splat(0.0)
+    let b = a
+    let c = a
+    let d = a
+    let i = 0u64
+    while i < HEAD {
+        a = std.simd.f64x4.fma(std.simd.f64x4.load_slice(h, i), std.simd.f64x4.load_slice(x, at + i), a)
+        b = std.simd.f64x4.fma(std.simd.f64x4.load_slice(h, i + 4), std.simd.f64x4.load_slice(x, at + i + 4), b)
+        c = std.simd.f64x4.fma(std.simd.f64x4.load_slice(h, i + 8), std.simd.f64x4.load_slice(x, at + i + 8), c)
+        d = std.simd.f64x4.fma(std.simd.f64x4.load_slice(h, i + 12), std.simd.f64x4.load_slice(x, at + i + 12), d)
+        i += 16
+    }
+    std.simd.f64x4.reduce_add((a + b) + (c + d))
+}
+
+priv fn portion(mut r: Run, input: [f64], count: u64) {
+    let into = count & (r.size - 1)
+    let due = r.pieces() * (if into == 0 { r.size } else { into }) / r.size
+    while r.done < due {
+        r.piece(r.done, input)
+        r.done += 1
+    }
+    if into == 0 {
+        std.mem.swap(mut r.ready, mut r.next)
+        r.newest = if r.newest + 1 == r.parts { 0 } else { r.newest + 1 }
+        r.from = count + input.len() - 2 * r.size
+        r.done = 0
+    }
+}
+
+/// Silence, as after `new`. Asks for no memory.
+pub fn Convolver.clear(mut c: Convolver) {
+    zero(mut c.last)
+    zero(mut c.input)
+    for j in 0..c.runs.len() {
+        zero(mut c.runs[j].past.re)
+        zero(mut c.runs[j].past.im)
+        zero(mut c.runs[j].ready)
+    }
+    c.rewind()
+}
+priv fn zero(mut x: [f64]) { for i in 0..x.len() { x[i] = 0.0 } }
+
+/// An impulse response recorded at `from` Hz, for a sound at `to` Hz: the room keeps its place in time and its loudness.
+/// Control thread. Both rates in 8000 to 384000, else it answers with nothing, which Convolver plays as silence.
+/// The first sample stays the first, so no delay comes in. The result is up to 32 samples of the lower rate longer.
+/// Measured with single samples, the loudness stays within 0.01 dB up to 0.9 of half the lower rate and falls above it.
+/// The first 32 samples at the lower rate can change more, after a jump by 0.8 dB at 10 kHz. Leave 32 samples at the
+/// lower rate silent before it if you can.
+pub fn resampled(impulse: [f64], from: u32, to: u32) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    if from < 8000 || from > 384000 || to < 8000 || to > 384000 { return out }
+    if from == to {
+        for x in impulse { out.push(audible(x)) }
+        return out
+    }
+    let a = from.to_u64()
+    let b = to.to_u64()
+    // Between two samples a windowed sine reads the curve. When the rate falls it is stretched, which filters.
+    let narrow = std.f64.min(1.0, b.to_f64() / a.to_f64())
+    let reach = std.f64.ceil(REACH / narrow).to_u64()
+    // Places between samples repeat after `rows` samples of the result: 160 for 44.1 to 48 kHz.
+    let rows = b / shared(a, b)
+    let taps = 2 * reach
+    // The curve swings on a little behind the last sample. That belongs to it.
+    let count = if impulse.len() == 0 { 0 } else { ((impulse.len() - 1 + reach) * b + a - 1) / a }
+    let shape = Vec.filled(std.num.min(rows, count) * taps, 0.0f64)
+    for r in 0..std.num.min(rows, count) {
+        let part = (r * a % b).to_f64() / b.to_f64()
+        let sum = 0.0
+        for j in 0..taps {
+            let t = (j.to_f64() + 1.0 - reach.to_f64() - part) * narrow
+            let v = bell(t / REACH) * sinc(t)
+            shape[r * taps + j] = v
+            sum += v
+        }
+        // Every row adds up to the same, so a steady level stays without a ripple.
+        for j in 0..taps { shape[r * taps + j] *= a.to_f64() / (b.to_f64() * sum) }
+    }
+    for i in 0..count {
+        let base = i * a / b
+        let row = (i % rows) * taps
+        let sum = 0.0
+        for j in 0..taps {
+            let k = base + j + 1
+            if k >= reach && k - reach < impulse.len() { sum += shape[row + j] * audible(impulse[k - reach]) }
+        }
+        out.push(sum)
+    }
+    // The curve through the samples also swings a little before the first one. That would need a delay. Its sum goes
+    // into the first sample instead, so the low notes of a cabinet that begins at once keep their level.
+    if count > 0 {
+        let early = 0.0
+        let i = 1u64
+        while i * a < reach * b {
+            // This place lies i*a/b before the first sample.
+            let before = (i * a).to_f64() / b.to_f64()
+            for k in 0..std.num.min(reach, impulse.len()) {
+                let t = (k.to_f64() + before) * narrow
+                early += bell(t / REACH) * sinc(t) * audible(impulse[k])
+            }
+            i += 1
+        }
+        out[0] += early * narrow * a.to_f64() / b.to_f64()
+    }
+    out
+}
+
+priv const REACH: f64 = 32.0        // zeros of the sine on either side
+
+priv fn shared(a: u64, b: u64) -> u64 { if b == 0 { a } else { shared(b, a % b) } }
+
+priv fn sinc(t: f64) -> f64 {
+    let x = std.f64.PI * t
+    if x.abs() < 1.0e-9 { 1.0 } else { std.f64.sin(x) / x }
+}
+
+// Kaiser's window from -1 to 1, 90 dB of quiet beside the band.
+priv fn bell(x: f64) -> f64 {
+    if x.abs() >= 1.0 { return 0.0 }
+    bessel(9.0 * (1.0 - x * x).sqrt()) / bessel(9.0)
+}
+priv fn bessel(x: f64) -> f64 {
+    let term = 1.0
+    let sum = 1.0
+    for k in 1..40 {
+        term *= x * x / (4.0 * (k * k).to_f64())
+        sum += term
+    }
+    sum
+}

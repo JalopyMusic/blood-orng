@@ -258,7 +258,17 @@ The first process turns the knobs, saves them and plays in blocks of 480 samples
 
 ## Use the sound library
 
-[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage, a fast Fourier transform (FFT) and a spectrum analyser. `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
+[`orng.sound`](pkg/sound) has filters, oscillators, echoes, rooms, a phaser, a drive stage, a fast Fourier transform (FFT), a spectrum analyser and a convolver. `python3 show.py` lists them, and `python3 show.py Split` shows one with its functions and a short example that runs. Projects made with `new.py` have both, and `starter/package.blood` there already names the library.
+
+**A real room or a guitar cabinet.** `orng.sound.Convolver` plays your sound through an impulse response, the recorded answer of a church, a speaker or a spring. The answer to a sample already holds that sample, so nothing is late and there is nothing to report. Use one for each side, built in `orng_open`, and send the recording through `orng.sound.resampled` when it was made at another sample rate. The kit does not read WAV files for you.
+
+| One side at 48 kHz, on an M2 Ultra | Blocks of 16 | 64 | 128 | Memory |
+|---|---|---|---|---|
+| Cabinet, 2,048 samples | 1.8 µs | 5.3 µs | 10 µs | 0.14 MB |
+| Room, 3 seconds | 3.2 µs | 11.5 µs | 21 µs | 5 MB |
+| Church, 10 seconds | 5.5 µs | 18.5 µs | 36 µs | 16 MB |
+
+For each block position in the 4,096-sample cycle we took the median of 31 runs. The table shows the largest of those medians. The mean is close to it, because the work for long rooms is shared out in portions of 16 samples. A block of 64 lasts 1,333 µs. A laptop with an Intel i7-9750H needs up to twice as long. At 96 kHz a church needs twice the memory. All of it is asked for in `orng_open`.
 
 **An analyser in your window.** Keep an `orng.sound.Spectrum` with your sound, give it each sample, and let `orng_meters` return `seen.read(mut out)`. The window of an effect gets up to 32 readings, which is room for the 31 third octaves. Each shows the strongest tone in it, so noise reads lower than on a level meter. If all 31 entries of `live` are zero, draw the curve at rest. Otherwise draw each band at `1.0 + live[i]/120.0`, with 0 dB at full height. Measured at ten sample rates from 8 to 192 kHz, a new tone of 1 kHz is within 6 dB after 0.08 s at most, and one of 25 Hz after 0.4 s: below 300 Hz it takes a longer look to tell 25 Hz from 31.5. A tone just under half the sample rate can take longer and read low. On an M-series Mac it takes about 0.3 % of the time there is at 48 kHz.
 

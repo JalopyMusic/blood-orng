@@ -179,3 +179,15 @@ test "show Spectrum" {
     // Page.plot draws lines, Page.curve the curve: 1.0 + live[i]/120.0 high, or at rest if all of live is 0.0
     assert n == 31 && (live[17] + 6.0).abs() < 0.5 && (across - 17.0/30.0).abs() < 0.001
 }
+
+// Convolver | plays the sound through a recorded room or a guitar cabinet, without latency | convolution reverb impulse response ir cabinet cab room hall speaker fir filter
+test "show Convolver" {
+    let church = [0.0f64; 4800]                           // the impulse response, one side, as recorded at 44.1 kHz
+    church[40] = 1.0
+    church[4000] = 0.5
+    let rate = orng.sound.Rate.new(48000)?
+    let room = orng.sound.Convolver.new(orng.sound.resampled(church, 44100, rate.hz()))   // one for each side. In orng_open
+    let wet = room.step(0.5)                              // the room only, add the dry sound yourself. Holds this very sample
+    let rings = room.len()                                // samples until it is silent again, for orng_tail
+    assert wet.is_finite() && rings == 5259
+}

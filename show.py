@@ -106,7 +106,7 @@ def main(asked):
     name = hits[0]
     what, _, body = known[name]
     print(f"{name}, {what}\n")
-    listed = {"knob": ["knob", "knob_log", "control", "toggle", "real"]}.get(name, [name])
+    listed = {"knob": ["knob", "knob_log", "control", "toggle", "real"], "Convolver": ["Convolver", "resampled"]}.get(name, [name])
     lines = [line for one in listed for line in functions(one)]
     if lines: print("\n".join(lines) + "\n")
     print((fitted(body) if name == "memory" else body).rstrip())
