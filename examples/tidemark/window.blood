@@ -1,0 +1,130 @@
+namespace tidemark
+
+// The window: a keyboard that plays under a hand and lights up for whoever plays, eleven knobs and the MPE switch,
+// a display that draws one note as it will sound, and a level. Every mark in it says something.
+
+const COUNT: u64 = 12     // the knobs and the switch: all of KNOBS
+const NOTES: u32 = 1000   // the key with the ID 1060 plays note 60
+const LIGHT: u32 = 2000   // readings: the level, the display, then one for each voice. IDs that no value has
+const LOWEST: u32 = 36    // the keyboard goes from C2 over three octaves
+const KEYS: u32 = 37
+const LETTERS: [str; 12] = ["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"]
+const SHOWN: f64 = 0.6    // seconds in the display: a key held for 350 ms, then let go
+
+/// (head, display, level, knobs, keyboard). The list and the painter both use it.
+fn split(w: f64, h: f64) -> (orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area, orng.hands.Area) {
+    let (head, body) = orng.hands.area(0.0, 0.0, w, h).inset(24.0).top((h*0.08).max(30.0).min(56.0), 12.0)
+    let (keyboard, upper) = body.bottom(body.h*0.27, 16.0)
+    let (left, knobs) = upper.left(upper.w*0.32, 18.0)
+    let (level, display) = left.right(78.0, 10.0)
+    (head, display, level, knobs, keyboard)
+}
+
+fn black(key: u32) -> bool { let k = key%12; k == 1 || k == 3 || k == 6 || k == 8 || k == 10 }
+fn named(key: u32) -> str { "${LETTERS[(key%12).to_u64()]} ${key/12 - 1}" }
+/// Where a key lies: the white ones side by side below, a black one above the line between two of them.
+/// Every key is as wide as a finger and none lies on another, so a hand on glass plays it too.
+fn place(keyboard: orng.hands.Area, key: u32) -> orng.hands.Area {
+    let whites = 0u32
+    for k in LOWEST..LOWEST + KEYS { if !black(k) { whites += 1 } }
+    let before = 0u32
+    for k in LOWEST..key { if !black(k) { before += 1 } }
+    let wide = keyboard.w/whites.to_f64()
+    let x = keyboard.x + wide*before.to_f64()
+    let (above, below) = keyboard.top(keyboard.h*0.44, 3.0)
+    if black(key) { return orng.hands.area(x - wide*0.5, above.y, wide, above.h) }
+    orng.hands.area(x, below.y, wide, below.h)
+}
+
+/// Every value the way a person reads it.
+fn words(i: u64, v: f64) -> str {
+    if KNOBS[i].switched { return if v > 0.5 { "on" } else { "off" } }
+    "${enamel.fixed(orng.vst3.real(KNOBS[i], v), KNOBS[i].decimals.to_u64())} ${KNOBS[i].unit}"
+}
+/// The echo's two times, as the song has them now.
+fn echoes(tempo: f64) -> str {
+    let beat = quarter(if tempo >= 1.0 { .Some(tempo) } else { .None })
+    "Echo ${enamel.fixed(0.75*beat, 0)} + ${enamel.fixed(beat, 0)} ms"
+}
+
+fn listed(w: f64, h: f64, values: [f64]) -> Vec<orng.hands.Control> {
+    let (head, display, level, knobs, keyboard) = split(w, h)
+    let all = [orng.hands.dial(i.to_u32(), KNOBS[i].name, words(i, values[i]), knobs.cell(6, 2, 6.0, i%6, i/6), values[i]) for i in 0..COUNT - 1]
+    all.push(orng.hands.toggle(MPE.to_u32(), 0, KNOBS[MPE].name, head.right(120.0, 0.0).0, values[MPE]))
+    for k in LOWEST..LOWEST + KEYS { all.push(orng.hands.pad(NOTES + k, named(k), place(keyboard, k), 0.0)) }
+    all.push(orng.hands.control(LIGHT, .Meter, "Loudness now", "-48 to 0 dB", level, 0.0))
+    let said = ""
+    for i in 0..COUNT - 1 { said = "${said}${if i == 0 { "" } else { ", " }}${KNOBS[i].name} ${words(i, values[i])}" }
+    all.push(orng.hands.control(LIGHT + 1, .Meter, "One note as it will sound", said, display, 0.0))
+    for v in 0..VOICES { all.push(orng.hands.control(LIGHT + 2 + v.to_u32(), .Meter, "Voice ${v + 1}", "the key it plays", keyboard, 0.0)) }
+    all
+}
+
+/// Five numbers for the scale of a knob.
+/// The numbers around a dial: its lowest, middle and highest value. Three leave the dial larger than five do.
+fn marks(i: u64) -> Vec<str> { [brief(orng.vst3.real(KNOBS[i], j.to_f64()*0.5)) for j in 0..3u64] }
+fn brief(x: f64) -> str { if x.abs() >= 10000.0 { "${enamel.fixed(x/1000.0, 0)}k" } else { enamel.fixed(x, 0) } } // 16k, so that every dial keeps its size
+
+/// One note with these knobs, A below middle C, held for 350 ms: the lowest and the highest sample of every column.
+/// It runs the real `voice`, at a quarter of the rate and with sixteen harmonics, which is enough for a picture.
+fn shape(values: [f64], columns: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(columns*2, 0.0f64)
+    let rate = 16000.0
+    let s = sound(rate, 24) ?? return move out
+    let k = [orng.vst3.real(KNOBS[i], values[i]) for i in 0..COUNT - 1]
+    let samples = (SHOWN*rate).to_u64()
+    let held = (0.35*rate).to_u64()
+    let gain = 10.0f64.pow(k[LEVEL]/20.0)
+    let x = 0.0f64
+    let column = columns
+    for i in 0..samples {
+        let at = i*columns/samples
+        if at != column { column = at; out[at*2] = x; out[at*2 + 1] = x } // begins where the last one ended
+        let note = orng.synth.Note { begun: i == 0, let_go: i == held, down: i < held, key: 57.0, hz: 220.0, hard: 0.8, press: 0.0, slide: 0.5, wheel: 0.0 }
+        x = round(gain*voice(mut s, 0, note, k[..]).left)
+        out[at*2] = out[at*2].min(x)
+        out[at*2 + 1] = out[at*2 + 1].max(x)
+    }
+    move out
+}
+
+/// A key of the keyboard: ivory or black in any look, lit in the look's colour while a voice plays it.
+fn key(mut c: orng.draw.Canvas, k: orng.hands.Control, lit: bool, h: orng.hands.Hands, t: enamel.Theme) {
+    let l = enamel.look(h, k)
+    let dark = black(k.id - NOTES)
+    let plain = if dark { 0x26231f } else { 0xf2ede0 }
+    let face = if lit || l.held { orng.draw.mix(plain, t.accent, 0.7) } else if l.hover { orng.draw.mix(plain, t.accent, 0.18) } else { plain }
+    let a = orng.hands.area(k.area.x + 1.5, k.area.y, k.area.w - 3.0, k.area.h - (if l.held { 0.0 } else { 3.0 }))
+    c.fade(a, 5.0, orng.draw.mix(face, 0xffffff, 0.08), orng.draw.mix(face, 0x000000, if dark { 0.3 } else { 0.1 }), 1.0)
+    c.border(a, 5.0, 1.0, 0x000000, 0.35)
+    if (k.id - NOTES)%12 == 0 { c.text("C${(k.id - NOTES)/12 - 1}", a.bottom(t.small*1.6, 0.0).0, t.small*0.9, .Mono, .Center, 0x6b655c) }
+    if l.focus { c.border(a.inset(1.0), 5.0, 2.0, t.focus, 1.0) }
+}
+
+fn painted(mut c: orng.draw.Canvas, at: [orng.hands.Control], h: orng.hands.Hands, live: [f64]) {
+    let t = enamel.THEME
+    enamel.case(mut c, t)
+    let all = c.area()
+    let (head, display, level, _knobs, _keyboard) = split(all.w, all.h)
+    c.text("Tidemark", head, head.h*0.72, .Black, .Left, t.ink)
+    for i in 0..at.len() {
+        if at[i].role == .Dial { enamel.knob(mut c, at[i], h, t, marks(i)[..]) }
+        if at[i].role == .Toggle { enamel.switch(mut c, at[i], h, t) }
+        if at[i].role == .Pad {
+            // It lights up for whoever plays it: a hand here, a keyboard, the song. A bent note lights the key it is nearest to.
+            let lit = false
+            for v in 0..VOICES { if live[2 + v] > 0.0 && live[2 + v].round() == (at[i].id - NOTES).to_f64() { lit = true } }
+            key(mut c, at[i], lit, h, t)
+        }
+    }
+    // Full level is the top: 48 dB below it the lowest lamp.
+    enamel.level(mut c, level, if live[0] > 0.0 { (1.0 + 20.0*live[0].log10()/48.0).max(0.0).min(1.0) } else { 0.0 }, ["-48", "-36", "-24", "-12", "0 dB"], t)
+    if !c.touches(display.inset(-8.0)) { return } // the note is only worked out when its picture is painted
+    let values = [k.value for k in at[..COUNT]]
+    let wave = shape(values[..], (display.w*0.8).max(16.0).to_u64())
+    enamel.scope(mut c, display, wave[..], 1.0, ["0", "150", "300", "450", "600 ms"], echoes(live[1]), t)
+}
+
+pub fn window() -> orng.window.Window {
+    orng.window.Window { width: 1000.0, height: 640.0, values: [k.initial for k in KNOBS[..COUNT]], items: listed, paint: painted, local: true, notes: NOTES }
+}

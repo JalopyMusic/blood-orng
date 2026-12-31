@@ -169,6 +169,22 @@ fn draw(before: [f32], after: [f32], rate: u32) -> Picture {
     p
 }
 
+// A control that the host shows to nobody (flag 16) is tried like the others if it is in the song: turned
+// alone, the saved bytes change. The bend wheel of a synth is not, and is left out. check/main.blood has the same rule.
+fn in_song(mut fx: orng.vst3host.Instance, id: u32, initial: f64, synth: bool) -> bool
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let out = [0.0f32; 4]
+    let a = Vec.filled(1048576, 0u8)
+    let n = fx.save(mut a)?
+    fx.edit(id, if initial == 0.0 { 1.0 } else { 0.0 })?
+    if synth { fx.play([], mut out)? } else { fx.process([0.75, -0.25, -0.5, 0.125], mut out)? }
+    let b = Vec.filled(1048576, 0u8)
+    let m = fx.save(mut b)?
+    fx.edit(id, initial)?
+    if synth { fx.play([], mut out)? } else { fx.process([0.75, -0.25, -0.5, 0.125], mut out)? }
+    n != m || std.bytes.cmp(a[..n], b[..m]) != .Equal
+}
+
 // Every knob at both ends: it must stay sane, and it should do something. Those that do nothing share one line, since a
 // window can have many knobs that only say where something stands.
 fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], normal: [f32])
@@ -179,6 +195,7 @@ fn turn(path: str, cid: [u8; 16], synth: bool, pitches: [i16; 8], dry: [f32], no
     say("Knobs, as a person reads them:")?
     for p in fx.parameters()? {
         if p.read_only || p.bypass || p.steps != 0 { continue }
+        if (p.flags & 16) != 0 && !in_song(mut fx, p.id, p.initial, synth)? { continue }
         let low = fx.display(p.id, 0.0)?
         let high = fx.display(p.id, 1.0)?
         let now = fx.display(p.id, p.initial)?

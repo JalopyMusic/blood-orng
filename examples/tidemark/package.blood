@@ -1,0 +1,7 @@
+Package {
+    name: "tidemark"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "enamel" }, Dep { name: "orng.draw" }, Dep { name: "orng.hands" }, Dep { name: "orng.window" }, Dep { name: "orng.vst3", allow_ffi: true }, Dep { name: "orng.sound" }, Dep { name: "orng.midi" }, Dep { name: "orng.synth" }, Dep { name: "orng.referee" }]
+    ffi: Ffi { symbols: ["orng_*"] }
+}

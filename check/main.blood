@@ -4,22 +4,27 @@ const PROCESSOR: [u8; 16] = b"\x01\xaf\xfe\x10\xba\x10\x43\x55\x9b\xf4\x7f\x55\x
 const CONTROLLER: [u8; 16] = b"\x85\x54\x74\x2a\x58\xd1\x43\x0a\x99\xe3\x68\x98\xb8\xd7\x93\x14"
 
 // The smooth controls, wherever the effect places them. Switches have their own part below.
-fn knobs(fx: orng.vst3host.Instance) -> Vec<u32>
+// `outside` are the controls that are in no song, see below.
+fn knobs(fx: orng.vst3host.Instance, outside: [u32]) -> Vec<u32>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
     let ids: Vec<u32> = []
     for p in fx.parameters()? {
-        if p.steps == 0 && !p.read_only && !p.bypass { ids.push(p.id) }
+        if p.steps == 0 && !p.read_only && !p.bypass && !among(outside, p.id) { ids.push(p.id) }
     }
     ids
+}
+fn among(list: [u32], id: u32) -> bool {
+    for x in list { if x == id { return true } }
+    false
 }
 
 // Switches and stepped controls, the Bypass among them. They get a saved state of their own,
 // so that the sounds in check/sound.blood keep the plain one.
-fn switches(fx: orng.vst3host.Instance) -> Vec<orng.vst3host.Parameter>
+fn switches(fx: orng.vst3host.Instance, outside: [u32]) -> Vec<orng.vst3host.Parameter>
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
     let list: Vec<orng.vst3host.Parameter> = []
     for p in fx.parameters()? {
-        if !p.read_only && (p.steps != 0 || p.bypass) { list.push(p.clone()) }
+        if !p.read_only && (p.steps != 0 || p.bypass) && !among(outside, p.id) { list.push(p.clone()) }
     }
     list
 }
@@ -28,9 +33,9 @@ fn switches(fx: orng.vst3host.Instance) -> Vec<orng.vst3host.Parameter>
 fn turned(p: orng.vst3host.Parameter) -> f64 { if p.initial == 0.0 { 1.0 } else { 0.0 } }
 
 // True if each one stands where the check put it. Names the first that does not.
-fn stand(fx: orng.vst3host.Instance, trouble: str) -> bool
+fn stand(fx: orng.vst3host.Instance, outside: [u32], trouble: str) -> bool
     needs { std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
-    for p in switches(fx)? {
+    for p in switches(fx, outside)? {
         if fx.controller_value(p.id)? != turned(p) {
             let name = p.title()
             std.sys.Stdio.write_out("$name $trouble\n")?
@@ -47,9 +52,9 @@ fn target(index: u64) -> f64 {
     (2*index+1).to_f64() / 64.0
 }
 
-fn settings(fx: orng.vst3host.Instance) -> bool
+fn settings(fx: orng.vst3host.Instance, outside: [u32]) -> bool
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
-    let ids = knobs(fx)?
+    let ids = knobs(fx, outside)?
     for i in 0..ids.len() {
         if fx.controller_value(ids[i])? != target(i) { return false }
     }
@@ -77,9 +82,9 @@ fn figure(text: str) -> Option<(f64, f64)> {
 }
 
 // A host may show the text of a knob or its plain number. Both have to say the same.
-fn agrees(fx: orng.vst3host.Instance) -> bool
+fn agrees(fx: orng.vst3host.Instance, outside: [u32]) -> bool
     needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
-    for id in knobs(fx)? {
+    for id in knobs(fx, outside)? {
         for x in [0.0f64, 0.25, 0.5, 0.75, 1.0] {
             let plain = fx.plain(id, x)?
             if (fx.normalized(id, plain)? - x).abs() > 0.000001 { return false }
@@ -109,6 +114,33 @@ fn saved(mut fx: orng.vst3host.Instance) -> Vec<u8>
     packet
 }
 
+// A host shows some controls to nobody (flag 16). Is such a one in the song? Turned alone, do the
+// saved bytes change? If they do, it is checked like every other control. If not, as with the bend
+// wheel of a synth, it is left out, and the check says how many those are.
+fn outsiders(mut fx: orng.vst3host.Instance, synth: bool) -> Vec<u32>
+    needs { orng.vst3host.Bridge } fails { orng.vst3host.Error } {
+    let out: Vec<u32> = []
+    for p in fx.parameters()? {
+        if p.read_only || (p.flags & 16) == 0 { continue }
+        let plain = saved(mut fx)?
+        fx.edit(p.id, turned(p))?
+        run(mut fx, synth)?
+        if std.bytes.cmp(saved(mut fx)?, plain) == .Equal { out.push(p.id) }
+        fx.edit(p.id, p.initial)?
+        run(mut fx, synth)?
+    }
+    out
+}
+// The same list for the run that opens the song again: it must not turn anything before it looks.
+fn listed(file: str) -> Vec<u32> needs { std.sys.Fs } {
+    let ids: Vec<u32> = []
+    match (try std.sys.Fs.read(file)) {
+        .Ok(data) => { for i in 0..data.len()/4 { ids.push(std.bytes.load_u32_le(data, 4*i)) } }
+        .Err(_) => {}
+    }
+    ids
+}
+
 fn save(path: str, file: str) -> u8
     needs { std.sys.Fs, std.sys.Stdio, orng.vst3host.Bridge } fails { std.sys.IoError, orng.vst3host.Error } {
     let classes = orng.vst3host.scan(path)?
@@ -116,18 +148,22 @@ fn save(path: str, file: str) -> u8
     let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
     let fx = if synth { orng.vst3host.instrument(path, PROCESSOR, 48000, 32)? } else { orng.vst3host.load(path, PROCESSOR, 48000, 32)? }
     defer orng.vst3host.Instance.close(move fx)
-    let ids = knobs(fx)?
+    let outside = outsiders(mut fx, synth)?
+    let bytes: Vec<u8> = []
+    for id in outside { for i in 0..4u32 { bytes.push(((id >> (8*i)) & 255).to_u8()) } }
+    std.sys.Fs.write("$file.outside", bytes)?
+    let ids = knobs(fx, outside[..])?
     if ids.len() == 0 { return 4 }
-    if !agrees(fx)? { return 14 }
+    if !agrees(fx, outside[..])? { return 14 }
     for i in 0..ids.len() {
         fx.edit(ids[i], target(i))?
         run(mut fx, synth)?
     }
-    if !settings(fx)? { return 8 }
+    if !settings(fx, outside[..])? { return 8 }
     std.sys.Fs.write(file, saved(mut fx)?)?
-    for p in switches(fx)? { fx.edit(p.id, turned(p))? }
+    for p in switches(fx, outside[..])? { fx.edit(p.id, turned(p))? }
     run(mut fx, synth)?
-    if !stand(fx, "did not take its other position.")? { return 15 }
+    if !stand(fx, outside[..], "did not take its other position.")? { return 15 }
     std.sys.Fs.write("$file.switches", saved(mut fx)?)?
     let count = ids.len()
     if count == 1 {
@@ -136,6 +172,12 @@ fn save(path: str, file: str) -> u8
         std.sys.Stdio.write_out("Saved the first two controls at 25% and 75% at 48 kHz.\n")?
     } else {
         std.sys.Stdio.write_out("Saved $count continuous controls at 48 kHz.\n")?
+    }
+    let left = outside.len()
+    if left == 1 {
+        std.sys.Stdio.write_out("Turning one hidden control did not change the saved song, so it is not compared.\n")?
+    } else if left > 1 {
+        std.sys.Stdio.write_out("Turning each of $left hidden controls did not change the saved song, so they are not compared.\n")?
     }
     0
 }
@@ -147,11 +189,12 @@ fn reopen_switches(path: str, file: str) -> u8
     let synth = orng.vst3host.profile(path, PROCESSOR)?.is_instrument()
     let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
     defer orng.vst3host.Instance.close(move fx)
-    if !stand(fx, "did not come back.")? { return 16 }
+    let outside = listed("$file.outside")
+    if !stand(fx, outside[..], "did not come back.")? { return 16 }
     // Before any sound: with a switch such as Learn on, a plug-in may add to its own data in every block.
     if std.bytes.cmp(saved(mut fx)?, data) != .Equal { return 12 }
     run(mut fx, synth)?
-    if !stand(fx, "changed during the first audio block.")? { return 17 }
+    if !stand(fx, outside[..], "changed during the first audio block.")? { return 17 }
     0
 }
 
@@ -162,9 +205,10 @@ fn reopen(path: str, file: str) -> u8
     let fx = if synth { orng.vst3host.resume_instrument(path, PROCESSOR, 96000, 64, data)? } else { orng.vst3host.resume(path, PROCESSOR, 96000, 64, data)? }
     defer orng.vst3host.Instance.close(move fx)
     // Read the controller before processing can refresh it.
-    if !settings(fx)? { return 9 }
+    let outside = listed("$file.outside")
+    if !settings(fx, outside[..])? { return 9 }
     run(mut fx, synth)?
-    if !settings(fx)? { return 11 }
+    if !settings(fx, outside[..])? { return 11 }
     if std.bytes.cmp(saved(mut fx)?, data) != .Equal { return 12 }
     reopen_switches(path, file)?
 }

@@ -1,0 +1,164 @@
+namespace tidemark
+
+// A synth to play with keys: eight voices of two oscillators through a low-pass that opens with every
+// key, and an echo in time with the song. This file is the sound. orng.synth keeps the voices: it
+// knows which keys are down, the pedal, the wheel, each finger's own bend and pressure, the tempo.
+// Today this makes a VST3. The Audio Unit and CLAP of the kit do not take this way of an instrument yet.
+
+// Permanent class identities. Give each new product its own pair.
+const PROCESSOR: [u8; 16] = b"\x00\x61\x0b\x10\x5b\x8b\xc3\x33\x1b\x65\x3a\xf2\x40\xd3\x32\x01"
+const CONTROLLER: [u8; 16] = b"\x00\x61\x0b\x10\x5b\x8b\xc3\x33\x1b\x65\x3a\xf2\x40\xd3\x32\x02"
+
+// What a player turns, in this order everywhere: `k[CUTOFF]` below is the third of them, in its own unit. IDs stay for ever.
+const KNOBS: [orng.vst3.Control; 12] = [
+    orng.vst3.knob(100, "Wave", 0.0, 100.0, 35.0, "%", 0),               // from the saw oscillator to the square one
+    orng.vst3.knob(101, "Detune", 0.0, 50.0, 9.0, "ct", 0),              // the square against the saw
+    orng.vst3.knob_log(102, "Cutoff", 40.0, 16000.0, 500.0, "Hz", 0),
+    orng.vst3.knob(103, "Resonance", 0.0, 100.0, 45.0, "%", 0),
+    orng.vst3.knob(104, "Envelope", 0.0, 100.0, 60.0, "%", 0),           // how far a key opens the filter
+    orng.vst3.knob_log(105, "Attack", 1.0, 2000.0, 3.0, "ms", 0),
+    orng.vst3.knob_log(106, "Decay", 10.0, 5000.0, 600.0, "ms", 0),
+    orng.vst3.knob(107, "Sustain", 0.0, 100.0, 60.0, "%", 0),
+    orng.vst3.knob_log(108, "Release", 5.0, 5000.0, 350.0, "ms", 0),
+    orng.vst3.knob(109, "Echo", 0.0, 100.0, 30.0, "%", 0),
+    orng.vst3.knob(110, "Level", -24.0, 6.0, -6.0, "dB", 1),
+    orng.vst3.toggle(111, "MPE", false)                                  // on: each finger bends its own note
+]
+const WAVE: u64 = 0
+const DETUNE: u64 = 1
+const CUTOFF: u64 = 2
+const RESONANCE: u64 = 3
+const ENVELOPE: u64 = 4
+const ATTACK: u64 = 5
+const DECAY: u64 = 6
+const SUSTAIN: u64 = 7
+const RELEASE: u64 = 8
+const ECHO: u64 = 9
+const LEVEL: u64 = 10
+const MPE: u64 = 11
+const VOICES: u64 = 8
+const SET: orng.synth.Set = orng.synth.Set { voices: VOICES, wheel: 2, finger: 48, mpe: .Some(MPE) }
+
+// What one voice remembers, and what all share. Yours to change: orng.synth only hands it to the two functions below.
+struct Voice { a: orng.sound.PartialOsc, b: orng.sound.PartialOsc, filter: orng.sound.Split, loud: orng.sound.Envelope, sweep: orng.sound.Envelope }
+struct Sound {
+    rate: orng.sound.Rate
+    saw: orng.sound.Bank
+    square: orng.sound.Bank
+    voices: Vec<Voice>
+    left: orng.sound.Echo
+    right: orng.sound.Echo
+    beat: f64 = 0.0   // a quarter note in milliseconds, as the echo has it
+    soft: [f64; 2] = [0.0; 2]
+    level: f64 = 0.0  // the Level knob the gain was worked out for
+    gain: f64 = 1.0
+}
+
+/// `partials` is how many harmonics the two waves have: 256 for the ear, fewer for a picture.
+fn sound(hz: f64, partials: u64) -> Option<Sound> {
+    let rate = orng.sound.Rate.new(hz.to_u32()) ?? return .None
+    // A saw has every harmonic at 1/n, a square the odd ones. The bank leaves out what the pitch has no room for.
+    let saw = [0.0f64; 256]
+    let square = [0.0f64; 256]
+    for n in 1..std.num.min(partials, 256) + 1 {
+        saw[n - 1] = 0.6/n.to_f64()
+        if n%2 == 1 { square[n - 1] = 0.75/n.to_f64() }
+    }
+    let none = [0.0f64; 256]
+    let voices: Vec<Voice> = []
+    for i in 0..VOICES {
+        voices.push(Voice { a: orng.sound.PartialOsc.new(0.0), b: orng.sound.PartialOsc.new(0.37 + 0.07*i.to_f64()), filter: orng.sound.Split.new(),
+            loud: orng.sound.Envelope.new(rate), sweep: orng.sound.Envelope.new(rate) })
+    }
+    .Some(Sound { rate, saw: orng.sound.Bank.new(saw, none) ?? return .None, square: orng.sound.Bank.new(square, none) ?? return .None, voices,
+        left: orng.sound.Echo.new(rate, 1200.0, 375.0), right: orng.sound.Echo.new(rate, 1600.0, 500.0) })
+}
+
+/// One sample of voice `i`. `n` says what its note does now, `k` are the knobs.
+fn voice(mut s: Sound, i: u64, n: orng.synth.Note, k: [f64]) -> orng.vst3.Stereo {
+    if n.begun {
+        s.voices[i].loud.on(orng.sound.Contour { attack_ms: k[ATTACK], hold_ms: 0.0, decay_ms: k[DECAY], sustain: k[SUSTAIN]/100.0, release_ms: k[RELEASE], curve: .EaseOut }, .Restart)
+        s.voices[i].sweep.on(orng.sound.Contour { attack_ms: k[ATTACK], hold_ms: 0.0, decay_ms: k[DECAY], sustain: 0.25, release_ms: k[RELEASE], curve: .EaseOut }, .Restart)
+        s.voices[i].filter.clear()
+    }
+    if n.let_go { s.voices[i].loud.off(); s.voices[i].sweep.off() }
+    let loud = s.voices[i].loud.step()
+    let sweep = s.voices[i].sweep.step()
+    let wave = k[WAVE]/100.0
+    let apart = 1.0 + 0.00057779*k[DETUNE]   // cents as a ratio, near enough below a quarter tone
+    let raw = (1.0 - wave)*s.voices[i].a.table(s.rate, n.hz, s.saw) + wave*s.voices[i].b.table(s.rate, n.hz*apart, s.square)
+    // The filter opens with the envelope, a hard hit, pressure, the finger's slide and the wheel, and half follows the key.
+    let octaves = 5.0*k[ENVELOPE]/100.0*sweep + (n.key - 60.0)/24.0 + 2.0*(n.hard - 0.6) + 2.0*n.press + 4.0*(n.slide - 0.5) + 2.0*n.wheel
+    let cutoff = (k[CUTOFF]*octaves.exp2()).min(18000.0)
+    let ring = k[RESONANCE]/100.0
+    let out = s.voices[i].filter.step(s.rate, raw, cutoff, 0.7 + 9.0*ring*ring).low*loud*(0.3 + 0.7*n.hard)/(1.0 + ring)
+    orng.vst3.Stereo { left: out, right: out }
+}
+
+/// What goes out, from the sum of all voices: the level, and an echo that follows the song.
+fn mix(mut s: Sound, dry: orng.vst3.Stereo, k: [f64], song: orng.synth.Song) -> orng.vst3.Stereo {
+    // A dotted eighth on the left, a quarter on the right. Without a host's tempo it is 120. Below 40 the echo goes twice as fast.
+    let beat = quarter(song.tempo)
+    if beat != s.beat { s.beat = beat; s.left.time(0.75*beat, 80.0); s.right.time(beat, 80.0) }
+    if k[LEVEL] != s.level { s.level = k[LEVEL]; s.gain = 10.0f64.pow(k[LEVEL]/20.0) }
+    let wet = k[ECHO]/100.0
+    let back = [s.left.step(dry.left, 0.45), s.right.step(dry.right, 0.35)]
+    for side in 0..2u64 { s.soft[side] += 0.3*(back[side] - s.soft[side]) }   // the echo is a little darker than the key
+    orng.vst3.Stereo { left: round(s.gain*(dry.left + wet*s.soft[0])), right: round(s.gain*(dry.right + wet*s.soft[1])) }
+}
+/// A quarter note in milliseconds, as the echo takes it.
+fn quarter(tempo: Option<f64>) -> f64 {
+    let beat = 60000.0/(tempo ?? 120.0)
+    while beat > 1500.0 { beat = beat/2.0 }
+    beat
+}
+/// A round top for what is too loud: nearly nothing below a third, never above 1.
+fn round(x: f64) -> f64 { let y = x.max(-3.0).min(3.0); y*(27.0 + y*y)/(27.0 + 9.0*y*y) }
+
+/// How long it rings after the last key, in samples: the release, and nine echoes at the slowest tempo.
+fn rings(values: [f64], rate: f64) -> u32 {
+    let release = orng.vst3.real(KNOBS[RELEASE], values[RELEASE])/1000.0
+    (rate*(release + if values[ECHO] > 0.0 { 10.5 } else { 0.05 })).to_u32()
+}
+fn clear(mut s: Sound) {
+    s.left.clear()
+    s.right.clear()
+    s.soft = [0.0; 2]
+    for i in 0..VOICES { s.voices[i].loud.clear(); s.voices[i].sweep.clear(); s.voices[i].filter.clear() }
+}
+
+// What the host calls. Leave these as they are: each hands its question to orng.synth.
+@export("orng_inst_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Instrument, b"Tidemark", b"Wave", PROCESSOR, CONTROLLER) }
+@export("orng_inst_wants")
+pub fn wants() -> u32 { orng.synth.WANTS }
+@export("orng_inst_params")
+pub fn params(mut out: [u8]) -> i32 { orng.synth.params(KNOBS, mut out) }
+@export("orng_inst_text")
+pub fn text(control: i32, value: f64, mut out: [u8]) -> i32 { orng.synth.text(KNOBS, control, value, mut out) }
+@export("orng_inst_parse")
+pub fn parse(control: i32, text: [u8], mut value: [f64]) -> i32 { orng.synth.parse(KNOBS, control, text, mut value) }
+@export("orng_inst_plain")
+pub fn plain(control: i32, value: f64) -> f64 { orng.synth.plain(KNOBS, control, value) }
+@export("orng_inst_norm")
+pub fn norm(control: i32, value: f64) -> f64 { orng.synth.norm(KNOBS, control, value) }
+@export("orng_inst_midi")
+pub fn midi(channel: i32, number: i32) -> i32 { orng.synth.midi(KNOBS, channel, number) }
+@export("orng_inst_tail")
+pub fn tail(values: [f64], rate: f64) -> u32 { rings(values, rate) }
+@export("orng_inst_save")
+pub fn save(values: [f64], mut data: [u8]) -> i32 { orng.synth.save(PROCESSOR, KNOBS, values, mut data) }
+@export("orng_inst_load")
+pub fn load(mut values: [f64], data: [u8]) -> i32 { orng.synth.load(PROCESSOR, KNOBS, mut values, data) }
+@export("orng_inst_open")
+pub fn open(rate: f64) -> u64 { if sound(rate, 256) is .Some(s) { orng.synth.open<Sound>(KNOBS, SET, rate, move s) } else { 0 } }
+@export("orng_inst_close")
+pub fn close(memory: u64) -> i32 { orng.synth.close<Sound>(memory) }
+@export("orng_inst_reset")
+pub fn reset(memory: u64) -> i32 { orng.synth.reset<Sound>(memory, clear) }
+@export("orng_inst_process")
+pub fn process(memory: u64, mut io: [f64], messages: [f64]) -> i32 { orng.synth.process<Sound>(memory, mut io, messages, voice, mix) }
+@export("orng_inst_actions")
+pub fn actions(memory: u64, rows: [u64]) -> i32 { orng.synth.actions(memory, rows) }
+@export("orng_meters")
+pub fn meters(memory: u64, _state: [f64], mut out: [f64]) -> i32 { orng.synth.meters(memory, mut out) }

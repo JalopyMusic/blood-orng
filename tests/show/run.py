@@ -32,6 +32,8 @@ for name in known:
     # Without -I, so that Python listens to the wrong alphabet and show.py has to put it right.
     if said.returncode or "\ufffd" in said.stdout or not said.stdout.startswith(name + ", ") or len(said.stdout) > 2600:
         sys.exit(f"show.py {name}: exit {said.returncode}, {len(said.stdout)} characters.")
+    types = re.findall(r"^pub (?:struct|enum) (\w+)", said.stdout, re.M)
+    if len(types) != len(set(types)): sys.exit(f"show.py {name} shows two types with one name: {', '.join(types)}")
     if name in blocks and f"pub fn {name}." not in said.stdout: sys.exit(f"show.py {name} shows none of its functions.")
 if subprocess.run([sys.executable, "-I", root / "show.py", "nosuchblock"], capture_output=True).returncode != 1:
     sys.exit("show.py found a block that does not exist.")

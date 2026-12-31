@@ -12,7 +12,7 @@ python3 new.py ../mycomp "My Comp" "Their Name" com.theirname.mycomp
 cd ../mycomp && sh build.sh
 ```
 
-Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor or with `--from pads`. [pkg/looks](pkg/looks/README.md) has the steps.
+Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from keys` for a synth to play with keys (a VST3 only for now), `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor, or with `--from pads` or `--from keys`. [pkg/looks](pkg/looks/README.md) has the steps.
 
 `get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that Blood takes about 250 MB in their home folder, that Linux may also download compiler packages, and that deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
 

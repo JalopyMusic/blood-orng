@@ -13,17 +13,19 @@ parser.add_argument("vendor", help="your company or author name")
 parser.add_argument("identifier", help="your reverse-domain bundle identifier")
 parser.add_argument("--maker", help="four letters or digits with a capital: your Audio Unit maker code. "
                     "Made from the vendor name if left out")
-parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell", "patchbay", "pads", "web-pads"), default="starter",
-                    help="gain (default), one Mix knob, echo, patchbay, or eight drums with a native window (pads) or a local web page (web-pads, Mac VST3)")
+parser.add_argument("--from", dest="base", choices=("starter", "one-knob", "stairwell", "patchbay", "pads", "web-pads", "keys"), default="starter",
+                    help="gain (default), one Mix knob, echo, patchbay, eight drums with a native window (pads) or a local web page (web-pads, Mac VST3), "
+                         "or a synth to play with keys, with MPE and an echo in time (keys: a VST3 only, the Audio Unit and CLAP do not take it yet)")
 parser.add_argument("--body", metavar="NAME", help="the colors of a window with --look device, else one that your identifier picks")
 parser.add_argument("--look", choices=("cream", "device", "enamel", "poster", "print"),
-                    help="a finished window in this look: a compressor, or with --from pads the drum instrument. pkg/looks/README.md shows them")
+                    help="a finished window in this look: a compressor, with --from pads the drum instrument, with --from keys the synth. pkg/looks/README.md shows them")
 args = parser.parse_args()
-if args.look and args.base not in ("starter", "pads"):
-    parser.error("--look goes alone or with --from pads.")
-if args.base == "pads" and not args.look:
+if args.look and args.base not in ("starter", "pads", "keys"):
+    parser.error("--look goes alone, with --from pads or with --from keys.")
+if args.base in ("pads", "keys") and not args.look:
     args.look = "device"
-face = "pads" if args.base == "pads" else "compressor" # the window in the look
+played = args.base in ("pads", "keys") # an instrument with a window of its own
+face = args.base if played else "compressor" # the window in the look
 source = Path(__file__).resolve().parent
 target = args.directory.resolve()
 name = target.name
@@ -31,7 +33,7 @@ if source in target.parents or target == source:
     parser.error("Choose a directory outside this workspace.")
 if target.exists() or args.directory.is_symlink():
     parser.error("Choose a new directory. Existing projects are never overwritten.")
-if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "patchbay", "offcut", "pictures", "cream", "device", "enamel", "poster", "print"):
+if not re.fullmatch("[a-z][a-z0-9]{1,30}", name) or name in ("dualgain", "recall", "orng", "std", "holdfast", "potlid", "tidemark", "patchbay", "offcut", "pictures", "cream", "device", "enamel", "poster", "print"):
     parser.error("Use a new Blood package name of 2–31 lowercase letters and digits starting with a letter.")
 # The words of the enum Keyword in Blood 0.0.28, compiler/syntax/parse/token/kinds.blood. checks/keywords has the same list.
 if name in ("namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur "
@@ -65,8 +67,8 @@ for folder in ("hear", "pkg/sound", "pkg/native", "pkg/web", "pkg/vst3/edge", "p
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh", ".js") and p.name[0] != ".")
 
 web = args.base == "web-pads"
-base = f"examples/{args.base}" if args.base in ("stairwell", "patchbay") else "examples/potlid" if args.base == "pads" or web else "examples/holdfast" if args.look else "starter"
-old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast"), "examples/potlid": ("potlid", "Potlid"), "examples/patchbay": ("patchbay", "Patchbay")}.get(base, ("dualgain", "Dual Gain"))
+base = f"examples/{args.base}" if args.base in ("stairwell", "patchbay") else "examples/tidemark" if args.base == "keys" else "examples/potlid" if args.base == "pads" or web else "examples/holdfast" if args.look else "starter"
+old_name, old_title = {"examples/stairwell": ("stairwell", "Stairwell"), "examples/holdfast": ("holdfast", "Holdfast"), "examples/potlid": ("potlid", "Potlid"), "examples/tidemark": ("tidemark", "Tidemark"), "examples/patchbay": ("patchbay", "Patchbay")}.get(base, ("dualgain", "Dual Gain"))
 # Where a file of the project comes from, when that is not its own place in the kit.
 # case, field, print, small print, lit, glass, knob, its cap, its pointer, four pads. Two makers should not get the same box.
 BODIES = {name: colors.split() for name, colors in {
@@ -98,6 +100,7 @@ if web:
 if args.look:
     look = f"pkg/looks/{args.look}"
     parts = ["pkg/draw", "pkg/hands", "pkg/window", "pkg/referee"] + (["pkg/panel"] if args.look == "device" else [])
+    if args.base == "keys": parts += ["pkg/midi", "pkg/synth"] # the ledger of keys and fingers, and the part that keeps the voices
     for folder in parts:
         files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                         if p.suffix == ".blood" and p.name[0] != "." and not p.name.endswith("_tests.blood"))
@@ -152,8 +155,8 @@ def transform(path, text):
     if path == "pictures/main.blood" and args.base == "patchbay":
         return text.replace("patchbay", name)
     if path == "pictures/main.blood":
-        return once(text, "LOOK.compressor", name if args.base == "pads" else f"{args.look}.compressor")
-    if path == ("starter/window.blood" if args.base == "pads" else "look/compressor.blood"):
+        return once(text, "LOOK.compressor", name if played else f"{args.look}.compressor")
+    if path == ("starter/window.blood" if played else "look/compressor.blood"):
         text = once(text, f'"{old_title}"', f'"{args.title}"')
     if path == "look/theme.blood" and args.look == "device":
         for key, color in zip(("top", "ground", "well", "ink", "quiet", "accent", "screen", "knob", "cap", "mark"), [BODIES[body][0], *BODIES[body][:9]]):
@@ -206,6 +209,17 @@ SOUND = {
     "pads": [("name", "It is `drums` in", "It is `stereo` in"),
         ("own", "- `s` is 256 numbers that stay from sample to sample and begin at 0. The first `WORDS` of them belong to the drums. For more, or to keep blocks from `orng.sound`, see `show.py memory`.", OWN),
         ("eased", "write `orng.vst3.eased(mut s, WORDS, p[0], f.rate)`, or it can crackle. Each one keeps two numbers of `s`: `WORDS` for the first, then `WORDS + 2`.", EASED)],
+    "keys": [("name", "It is `voice` and `mix` in", "It is `stereo` in"),
+        ("knobs", "- `voice` gives one sample of one voice: `n` is its note (`n.hz`, `n.hard`, `n.begun`, `n.let_go`, pressure, the finger's slide, the wheel), `i` its number, `k` the knobs. `mix` gets the sum of all voices and the song's tempo. `k[CUTOFF]` is that knob as the person reads it, in the order of `KNOBS`. Up to 31 knobs and switches. It has no Bypass: a music program switches an instrument off by itself.",
+         "- `f.left`, `f.right` and `f.rate`. `p[0]` is the first of `CONTROLS`, from 0 to 1, and `orng.vst3.real(CONTROLS[0], p[0])` is what the person reads. Up to 31 knobs and switches, then Bypass, always last."),
+        ("own", "- Its memory is `struct Sound`, made in `sound` before anything plays: what each voice remembers in `voices`, blocks from `orng.sound`, numbers of your own. `python3 show.py synth` shows the whole way.", OWN),
+        ("eased", "you need nothing: the knobs in `k` already move without steps, and so do bend and pressure.", EASED),
+        ("notes", "- Which keys are down, the pedal, the wheel, each finger's own bend (MPE) and the tempo are kept by `orng.synth` in `pkg/synth`: leave the lines below `// What the host calls` as they are. This way of an instrument builds as a VST3 only.",
+         "- An instrument says `.Instrument` in place of `.Effect` and reads `notes`, see `show.py notes`."),
+        ("test", "- `blood test starter` runs `starter/starter_tests.blood`: the first key, what the filter and the echo do, the window. Add a test for what you change, with numbers worked out apart from the code. `sh build.sh --test` is for effects.",
+         "- `sh build.sh --test` compares with `check/sound.blood`: write the samples your design should give, worked out apart from the code."),
+        ("formats", "a build in WSL makes a Linux plug-in. There is no Audio Unit and no CLAP of this synth yet: `sh au.sh` and `sh clap.sh` refuse it with a sentence.",
+         "a build in WSL makes a Linux plug-in. `sh au.sh` makes an Audio Unit on a Mac, outside your sandbox. `sh clap.sh` makes a CLAP plug-in on a Mac or Linux, `.\\build.cmd --clap` on Windows.")],
     "stairwell": HELD, "patchbay": HELD}
 
 def notes_for_agents():
@@ -246,6 +260,12 @@ WINDOW_NOTES = WINDOW_NOTES.replace("FACE", {
 - For fewer pads or knobs, shorten these lists with `COUNT`, and `DRUMS` and `CONTROLS` in `starter/main.blood`, and give the rest more room in `split` and `place`.
 - **A pad in the window plays a note.** Its ID is `NOTES` + the note, and the sound hears it in `notes` like a keyboard or a drum pad. The music program does not record it.
 """ + ENTRIES,
+    "keys": """- `starter/window.blood`: the keyboard is `LOWEST` and `KEYS`, `place` says where a key lies, `key` draws one. `split` says what is where, `listed` lists it, `painted` draws from that list, `words` says what a value means, `shape` runs the real `voice` for the display. """ + PARTS + """
+- **A key in the window plays a note.** Its ID is `NOTES` + the note. It reaches the sound through `orng_inst_actions`, as a press of its own, and the keyboard lights up for whoever plays: a hand here, a keyboard, the song. The music program does not record it.
+- `live` is what `orng_meters` writes: the level, the tempo (0 until a host says one), then the key of each voice. The entries with the role `.Meter` are in that order.
+- **The ID of an entry in the list is its place in `KNOBS`** in `starter/main.blood`, and `COUNT` says how many of them the window shows. A new knob needs both, and a place in `split`.
+- The whole test of the hand takes a minute or two with this many keys, so it runs in `sh look.sh` and `sh build.sh`. `blood test starter` asks only its quick points.
+""",
 }[face])
 
 PAGE_NOTES = """# The window
@@ -264,7 +284,7 @@ data = {"pictures/package.blood": f"""Package {{
     name: "pictures"
     entry: "pictures.main"
     caps: [.Fs, .Env, .Stdio]
-    deps: [Dep {{ name: "orng.referee" }}, Dep {{ name: "orng.window" }}, Dep {{ name: "{name if args.base == "pads" else args.look}" }}]
+    deps: [Dep {{ name: "orng.referee" }}, Dep {{ name: "orng.window" }}, Dep {{ name: "{name if played else args.look}" }}]
 }}
 """} if args.look else {}
 if args.base == "patchbay":
@@ -305,5 +325,8 @@ if web:
           "Play the drums with notes from your music program on all three. See AGENTS.md for setup.")
 else:
     sound = "starter/main.blood" + (", the window in WINDOW.md" if "WINDOW.md" in data else "")
-    print(f"Created {target}\nThe sound is in {sound}. AGENTS.md there says what the kit's own page says.\nNext:")
+    print(f"Created {target}\nThe sound is in {sound}. AGENTS.md there says what the kit's own page says.")
+    if args.base == "keys":
+        print("This synth is a VST3 today. The kit's Audio Unit and CLAP do not take an instrument of this kind yet, so it is not for Logic or GarageBand.")
+    print("Next:")
     print(f'cd "{target}"\n.\\build.cmd' if sys.platform == "win32" else f"cd {shlex.quote(str(target))} && sh build.sh")

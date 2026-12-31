@@ -46,6 +46,28 @@ pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut valu
 // If blocks have latency(), as Drive has, tell the host how late the whole sound is, one after the other add up:\n//   @export("orng_latency") pub fn latency(_rate: f64) -> u32 { orng.sound.Drive.new().latency().to_u32() }
 """
 
+SYNTH = """\
+// synth | a synth played with keys: voices, the wheel, each finger's own bend (MPE), the song's tempo | keys voice voices mpe bend pedal tempo polyphonic instrument
+// Begin with:  python3 new.py ../mysynth "My Synth" "Your Name" com.yourname.mysynth --from keys
+// Then starter/main.blood has two functions to change, and orng.synth (pkg/synth) keeps the voices:
+fn voice(mut s: Sound, i: u64, n: orng.synth.Note, k: [f64]) -> orng.vst3.Stereo {
+    // One sample of voice i. Keep what it remembers in s.voices[i].
+    if n.begun { s.voices[i].loud.on(CONTOUR, .Restart) }     // the key went down: start the envelopes
+    if n.let_go { s.voices[i].loud.off() }                    // it came up, or the pedal let it go
+    let out = s.voices[i].a.table(s.rate, n.hz, s.saw)*s.voices[i].loud.step()*n.hard
+    orng.vst3.Stereo { left: out, right: out }                // n.hz has the tuning, the wheel and the finger's bend in it
+}
+fn mix(mut s: Sound, dry: orng.vst3.Stereo, k: [f64], song: orng.synth.Song) -> orng.vst3.Stereo {
+    // The sum of all voices comes in, what goes out is yours: an echo in time, a chorus, the level.
+    let beat = 60000.0/(song.tempo ?? 120.0)                  // .None until a host has named a tempo
+    dry
+}
+// k are the knobs in their own units, in the order of KNOBS, already moving without steps.
+// n.press is the pressure, n.slide the finger's third way (0.5 at rest), n.wheel the modulation wheel.
+// More or fewer voices: VOICES. A switch named in SET.mpe turns MPE on: then channel 1 leads and every
+// other channel is one finger. Today this builds as a VST3; the Audio Unit and CLAP do not take it yet.
+"""
+
 def fitted(body):
     """`memory` for the sound of this very project, which may have another name or this shape already."""
     text = (root / "starter/main.blood").read_text(encoding="utf-8")
@@ -69,12 +91,15 @@ def examples():
             head, body = MEMORY.split("\n", 1)
             name, what, words = head[3:].split(" | ")
             found[name] = what, words, body
+            head, body = SYNTH.split("\n", 1)
+            name, what, words = head[3:].split(" | ")
+            found[name] = what, words, body
     return found
 
-def functions(name):
+def functions(name, folders):
     """The type and its functions as the source says them, each with its words above it."""
     out = []
-    for folder in FOLDERS:
+    for folder in folders:
         for path in sorted((root / folder).glob("*.blood")):
             if path.name.endswith("_tests.blood"): continue
             lines, words = path.read_text(encoding="utf-8").split("\n"), []
@@ -106,8 +131,9 @@ def main(asked):
     name = hits[0]
     what, _, body = known[name]
     print(f"{name}, {what}\n")
-    listed = {"knob": ["knob", "knob_log", "control", "toggle", "real"], "Convolver": ["Convolver", "resampled"]}.get(name, [name])
-    lines = [line for one in listed for line in functions(one)]
+    listed = {"knob": ["knob", "knob_log", "control", "toggle", "real"], "Convolver": ["Convolver", "resampled"], "synth": ["Note", "Song", "Set"]}.get(name, [name])
+    where = ["pkg/synth"] if name == "synth" else FOLDERS # only a project made with --from keys has that folder
+    lines = [line for one in listed for line in functions(one, where)]
     if lines: print("\n".join(lines) + "\n")
     print((fitted(body) if name == "memory" else body).rstrip())
     return 0

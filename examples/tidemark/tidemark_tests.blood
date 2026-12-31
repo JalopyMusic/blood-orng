@@ -1,0 +1,162 @@
+namespace tidemark
+
+// The sound is played here as a host plays it: rows of eight numbers, see orng.synth and the edge.
+const RATE: f64 = 48000.0
+fn made() -> u64 { if sound(RATE, 256) is .Some(s) { orng.synth.open<Sound>(KNOBS, SET, RATE, move s) } else { 0 } }
+fn on(at: f64, key: f64, hard: f64) -> [f64; 8] { [at, 0.0, 0.0, key, hard, -1.0, 0.0, 0.0] }
+fn off(at: f64, key: f64) -> [f64; 8] { [at, 1.0, 0.0, key, 0.5, -1.0, 0.0, 0.0] }
+/// Knob `place` to a value in its own unit, at once.
+fn turn(place: u64, to: f64) -> [f64; 8] { [0.0, 4.0, place.to_f64(), orng.synth.norm(KNOBS, place.to_i32(), to), 1.0, 0.0, 0.0, 0.0] }
+fn tempo(bpm: f64) -> [f64; 8] { [0.0, 5.0, 8.0, 0.0, bpm, 0.0, 0.0, 0.0] }
+
+/// Plays the rows into `frames` and gives the sound back, left and right in turn.
+fn block(memory: u64, frames: u64, rows: [[f64; 8]]) -> Vec<f64> {
+    let sound = [0.0f64; 192000]
+    let m = [0.0f64; 128]
+    for r in 0..rows.len() { for x in 0..8u64 { m[8*r + x] = rows[r][x] } }
+    assert orng.synth.process<Sound>(memory, mut sound[..2*frames], m[..8*rows.len()], voice, mix) == 1
+    let io: Vec<f64> = Vec.new()
+    for i in 0..2*frames { io.push(sound[i]) }
+    io
+}
+/// The loudest sample of one side between two frames.
+fn peak(io: Vec<f64>, side: u64, from: u64, to: u64) -> f64 {
+    let most = 0.0f64
+    for i in from..to { most = most.max(io[2*i + side].abs()) }
+    most
+}
+/// How rough the left side is: the sum of the steps from sample to sample. A brighter sound has more of it.
+fn edges(io: Vec<f64>, from: u64, to: u64) -> f64 {
+    let sum = 0.0f64
+    for i in from + 1..to { sum += (io[2*i] - io[2*i - 2]).abs() }
+    sum
+}
+
+test "the first key sounds good at once: there within 5 ms, between -12 and -3 dB, and silent before" {
+    let m = made()
+    let a = block(m, 48000, [on(480.0, 57.0, 0.8)])
+    assert peak(a, 0, 0, 480) == 0.0 && peak(a, 1, 0, 480) == 0.0
+    assert peak(a, 0, 480, 720) > 0.05
+    let most = peak(a, 0, 0, 48000).max(peak(a, 1, 0, 48000))
+    assert most > 0.25 && most < 0.71
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "a harder hit is louder and brighter, and a soft one is still there" {
+    let (hard, soft) = (made(), made())
+    let a = block(hard, 24000, [turn(ECHO, 0.0), on(0.0, 57.0, 1.0)])
+    let b = block(soft, 24000, [turn(ECHO, 0.0), on(0.0, 57.0, 0.2)])
+    assert peak(a, 0, 0, 24000) > 1.5*peak(b, 0, 0, 24000) && peak(b, 0, 0, 24000) > 0.02
+    assert edges(a, 0, 24000)/peak(a, 0, 0, 24000) > 1.2*edges(b, 0, 24000)/peak(b, 0, 0, 24000)
+    let _ = orng.synth.close<Sound>(hard)
+    let _ = orng.synth.close<Sound>(soft)
+}
+
+test "the filter opens with a key and closes again: the note begins brighter than it stays" {
+    let m = made()
+    let a = block(m, 96000, [turn(ECHO, 0.0), on(0.0, 45.0, 0.8)])
+    assert edges(a, 2400, 12000) > 1.5*edges(a, 86400, 96000)
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "Cutoff, Resonance and Wave are heard" {
+    let (plain, dark, ringing, square) = (made(), made(), made(), made())
+    let a = block(plain, 24000, [turn(ECHO, 0.0), on(0.0, 45.0, 0.8)])
+    let b = block(dark, 24000, [turn(ECHO, 0.0), turn(CUTOFF, 60.0), on(0.0, 45.0, 0.8)])
+    let c = block(ringing, 24000, [turn(ECHO, 0.0), turn(RESONANCE, 100.0), on(0.0, 45.0, 0.8)])
+    let d = block(square, 24000, [turn(ECHO, 0.0), turn(WAVE, 100.0), on(0.0, 45.0, 0.8)])
+    assert edges(b, 0, 24000) < 0.6*edges(a, 0, 24000)
+    let (differs, other) = (0.0f64, 0.0f64)
+    for i in 0..24000u64 { differs = differs.max((a[2*i] - c[2*i]).abs()); other = other.max((a[2*i] - d[2*i]).abs()) }
+    assert differs > 0.02 && other > 0.02
+    for m in [plain, dark, ringing, square] { let _ = orng.synth.close<Sound>(m) }
+}
+
+test "let go, it fades in its Release and is silent after the time it names, echo and all" {
+    let m = made()
+    let _ = block(m, 24000, [on(0.0, 57.0, 0.8)])
+    let a = block(m, 48000, [off(0.0, 57.0)])
+    assert peak(a, 0, 0, 2400) > 0.05          // a release of 350 ms is still there after 50
+    let values = [k.initial for k in KNOBS]
+    let ring = rings(values[..], RATE).to_u64()
+    let after = 48000u64
+    while after < ring { let _ = block(m, 48000, []); after += 48000 }
+    let z = block(m, 4800, [])
+    assert peak(z, 0, 0, 4800) < 0.00003 && peak(z, 1, 0, 4800) < 0.00003
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "the echo follows the song: a dotted eighth on the left and a quarter on the right, at the host's tempo" {
+    // A short dry note, the echo alone after it. At 120 the left comes after 375 ms, the right after 500.
+    for (bpm, left, right) in [(0.0f64, 18000u64, 24000u64), (120.0, 18000, 24000), (90.0, 24000, 32000), (150.0, 14400, 19200)] {
+        let m = made()
+        let first = [turn(ECHO, 100.0), turn(RELEASE, 5.0), turn(ATTACK, 1.0), on(0.0, 69.0, 1.0), off(480.0, 69.0)]
+        let a = if bpm == 0.0 { block(m, 36000, first) } else { block(m, 36000, [tempo(bpm), first[0], first[1], first[2], first[3], first[4]]) }
+        assert peak(a, 0, 0, 960) > 0.1
+        assert peak(a, 0, 2400, left - 48) < 0.0005 && peak(a, 0, left, left + 960) > 0.02
+        assert peak(a, 1, 2400, right - 48) < 0.0005 && peak(a, 1, right, right + 960) > 0.02
+        let _ = orng.synth.close<Sound>(m)
+    }
+}
+
+test "a new tempo while it plays does not click" {
+    let m = made()
+    let _ = block(m, 48000, [tempo(120.0), turn(ECHO, 100.0), turn(CUTOFF, 200.0), turn(ENVELOPE, 0.0), on(0.0, 45.0, 0.8)])
+    let calm = block(m, 24000, [tempo(120.0)])
+    let moved = block(m, 24000, [tempo(97.0)])
+    let (still, rough) = (0.0f64, 0.0f64)
+    for i in 1..24000u64 { still = still.max((calm[2*i] - calm[2*i - 2]).abs()); rough = rough.max((moved[2*i] - moved[2*i - 2]).abs()) }
+    assert rough < 3.0*still // a jump of the echo's time would be a step as high as the echo itself, thirty times this
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "eight keys at once and a ninth: nothing goes above full level" {
+    let m = made()
+    let a = block(m, 48000, [on(0.0, 36.0, 1.0), on(0.0, 43.0, 1.0), on(0.0, 48.0, 1.0), on(0.0, 52.0, 1.0), on(0.0, 55.0, 1.0), on(0.0, 60.0, 1.0), on(0.0, 64.0, 1.0), on(0.0, 67.0, 1.0), on(9600.0, 72.0, 1.0)])
+    assert peak(a, 0, 0, 48000) <= 1.0 && peak(a, 1, 0, 48000) <= 1.0 && peak(a, 0, 0, 48000) > 0.5
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "the display draws the note that is heard" {
+    let values = [k.initial for k in KNOBS]
+    let wave = shape(values[..COUNT], 200)
+    let m = made()
+    let a = block(m, 28800, [turn(ECHO, 0.0), on(0.0, 57.0, 0.8), off(16800.0, 57.0)])
+    let drawn = 0.0f64
+    for x in wave { drawn = drawn.max(x.abs()) }
+    assert (drawn - peak(a, 0, 0, 28800)).abs() < 0.08
+    // After the key is let go, at 350 of 600 ms, the picture falls as the sound does.
+    let (early, late) = (0.0f64, 0.0f64)
+    for i in 20..100u64 { early = early.max(wave[2*i + 1]) }
+    for i in 180..200u64 { late = late.max(wave[2*i + 1]) }
+    assert late < 0.3*early
+    let _ = orng.synth.close<Sound>(m)
+}
+
+test "the window and the host mean the same by every position" {
+    let win = window()
+    let list = (win.items)(win.width, win.height, win.values[..])
+    for i in 0..win.values.len() {
+        assert list[i].id == i.to_u32() && list[i].name == KNOBS[i].name
+        assert (win.values[i] - KNOBS[i].initial).abs() < 0.001
+    }
+}
+
+test "a hand on the keyboard finds every key, the black ones above the white" {
+    let win = window()
+    let list = (win.items)(win.width, win.height, win.values[..])
+    let (_head, _display, _level, _knobs, keyboard) = split(win.width, win.height)
+    for k in LOWEST..LOWEST + KEYS {
+        let a = place(keyboard, k)
+        let at = orng.hands.hit_test(list[..], a.x + a.w/2.0, a.y + a.h/2.0, 0.0) ?? list.len()
+        assert at < list.len() && list[at].id == NOTES + k
+        assert black(k) == (a.y < keyboard.y + 1.0)
+    }
+}
+
+test "every control of the window reaches the host" { assert orng.window.hostable(window()) == "" }
+
+// The quick points of the hand's test. All fourteen take a minute or two with this many keys: sh look.sh runs them.
+test "the window fits, every control has a name and is large enough for a finger" {
+    assert orng.referee.fits(window()) == "" && orng.referee.named(window()) == "" && orng.referee.reachable(window()) == ""
+}

@@ -26,8 +26,9 @@ deep = folder / "My Projects" / "not there yet" / "deep"
 subprocess.run([sys.executable, "-I", root / "new.py", deep, "My Deep", "Example Audio", "com.example.deep"], check=True)
 if not (deep / "starter/main.blood").is_file(): sys.exit("new.py makes no project in a folder that is not there yet.")
 
+build_said = {}
 # The sound test in a new project belongs to the starter. The echo brings other sound.
-for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("patch", ["--from", "patchbay"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], [])):
+for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-knob"], ["--test"]), ("echo", ["--from", "stairwell"], []), ("patch", ["--from", "patchbay"], []), ("box", ["--look", "device"], []), ("hit", ["--from", "pads"], []), ("face", ["--look", "cream"], []), ("keys", ["--from", "keys"], [])):
     project = folder / name
     subprocess.run([sys.executable, "-I", root / "new.py", project, "My " + name.title(), "Example Audio",
                     "com.example." + name, *more], check=True)
@@ -36,6 +37,7 @@ for name, more, test in (("plain", [], ["--test"]), ("fold", ["--from", "one-kno
     done = subprocess.run([*build, *test], cwd=project, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     print(done.stdout, end="", flush=True)
     if done.returncode: sys.exit(f"A new project does not build: new.py {' '.join(more)}")
+    build_said[name] = done.stdout
     if sys.platform != "win32" and (project / "look.sh").is_file():
         picture = re.search("Open (.+[.]png) and look", done.stdout)
         if not picture or not (project / picture[1]).is_file(): sys.exit(f"{name}: the build names no picture of the window, or one that is not there.")
@@ -89,6 +91,12 @@ if sys.platform != "win32":
     said = done.stdout + done.stderr
     if done.returncode or "The hands find no fault" not in said: sys.exit(f"look.sh failed in a new drum instrument:\n{said[-1500:]}")
     if sys.platform == "darwin" and said.count("a press plays it") != 8: sys.exit(f"A pad of the new drum instrument is silent:\n{said[-1500:]}")
+    # The synth: three octaves in its window, and a press on each key is heard.
+    done = subprocess.run(["sh", "look.sh"], cwd=folder / "keys", capture_output=True, text=True, encoding="utf-8", errors="replace")
+    said = done.stdout + done.stderr
+    if done.returncode or "The hands find no fault" not in said: sys.exit(f"look.sh failed in a new synth:\n{said[-1500:]}")
+    if sys.platform == "darwin" and said.count("a press plays it") != 37: sys.exit(f"A key of the new synth is silent:\n{said[-1500:]}")
+    if "Turning each of 80 hidden controls did not change the saved song, so they are not compared." not in build_said["keys"]: sys.exit("The build of the new synth does not say how many controls it left out.")
     # A pad without a sound has to be named, not only listed.
     if sys.platform == "darwin":
         main = folder / "hit/starter/main.blood"
@@ -114,7 +122,7 @@ if sys.platform != "win32":
         if subprocess.run([*build, "--build-only"], cwd=project, capture_output=True).returncode: sys.exit("The deaf window does not build.")
         done = subprocess.run([project / "build/pictures/try", project / "build/preview/face.vst3", project / "build/deaf.png"], capture_output=True, text=True)
         if not done.returncode or "a drag told the host" not in done.stderr: sys.exit("A window that does not listen was not noticed.")
-    for name in ("face", "hit", "patch"):
+    for name in ("face", "hit", "patch", "keys"):
         if len(list((folder / name / f"build/{name}.vst3/Contents/Resources/Licenses").glob("OFL-*.txt"))) != 3: sys.exit(f"The licenses of the letters are missing in the plug-in: {name}")
     print("A new project with a finished window works in a hand.")
 
@@ -157,6 +165,28 @@ if sys.platform != "win32":
     if not done.returncode or "crashed with a 512 kB stack" not in done.stderr:
         sys.exit(f"hear.sh does not say why a sound too large for the stack fails, exit {done.returncode}:\n{(done.stdout + done.stderr)[-1500:]}")
     print("A sound too large for the stack stops the build and hear.sh.")
+
+# Controls that a host shows to nobody. The flag says nothing about the song: the check finds out by itself
+# whether a song keeps one. Both knobs of the starter, hidden, are still saved, so they are compared as before.
+project = folder / "hid"
+subprocess.run([sys.executable, "-I", root / "new.py", project, "My Hid", "Example Audio", "com.example.hid"], check=True)
+main, bank = project / "starter/main.blood", project / "pkg/vst3/exporter/bank.blood"
+change(bank, ("data[at+788] = 1", "data[at+788] = if c.switched && c.id != 103 { 1 } else { 16 }"))
+done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+said = done.stdout + done.stderr
+if done.returncode or "Saved the first two controls" not in said or "did not change the saved song" in said:
+    sys.exit(f"A plug-in whose only knobs are hidden and saved does not build, exit {done.returncode}:\n{said[-1500:]}")
+print("Hidden knobs that a song keeps are compared like the others.")
+# A hidden switch that a song keeps and that comes back wrong.
+change(main, ("orng.vst3.Control; 3]", "orng.vst3.Control; 4]"),
+       ('orng.vst3.toggle(102, "Bypass", true)', 'orng.vst3.toggle(103, "Flip", false),\n    orng.vst3.toggle(102, "Bypass", true)'))
+if subprocess.run(build, cwd=project, capture_output=True).returncode: sys.exit("A new project with a hidden switch of its own does not build.")
+change(bank, ("let v = std.f64.from_bits(std.bytes.load_u64_le(data, 28+12*i))",
+              "let v = if controls[i].id == 103 { controls[i].initial } else { std.f64.from_bits(std.bytes.load_u64_le(data, 28+12*i)) }"))
+done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+if not done.returncode or "Flip did not come back." not in done.stdout + done.stderr:
+    sys.exit(f"A hidden switch that comes back wrong got through, exit {done.returncode}.")
+print("A hidden switch that comes back wrong stops the build.")
 
 # The recorder of tests/doc with a switch that learns: while it is on, every block changes the data
 # the song keeps, and the first one makes it far larger. That is healthy, so the check has to let it through.

@@ -200,7 +200,7 @@ sh build.sh
 
 You now have an independent workspace and `build/mylevel.vst3`. The [copy tool](new.py) gives each new effect two fresh class IDs. Keep both IDs and the parameter IDs stable across updates so hosts can find saved projects. Rebuild the same workspace to update it.
 
-Add `--from one-knob` to start with a single Mix knob, `--from stairwell` to start from the echo below, or `--from patchbay` for an effect with a [patch page](#a-patch-page-with-cables) as its window. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window.
+Add `--from one-knob` to start with a single Mix knob, `--from stairwell` to start from the echo below, or `--from patchbay` for an effect with a [patch page](#a-patch-page-with-cables) as its window. Add `--look enamel`, `cream`, `print`, `poster` or `device` to start from a compressor with a [finished window](pkg/looks). `--from pads`, with or without `--look`, starts from a drum instrument with eight pads you can play in its window. `--from keys` starts from a synth with eight voices, a keyboard in its window, MPE and an echo in time with the song; it builds as a VST3, the Audio Unit and CLAP do not take this kind of instrument yet.
 
 For the same drums with a [local web editor](pkg/web) in a Mac VST3, use `--from web-pads`. Run `sh build.sh` in the generated project. Its `AGENTS.md` explains how the pads, four knobs and display work.
 
@@ -360,7 +360,7 @@ The way above gives an instrument its notes. When it needs more, the tuning, pre
 - `orng_inst_save` and `orng_inst_load` turn the controls into bytes and back, so a sound you have published keeps opening its old songs. Refuse what is damaged and nothing changes. `orng_doc_` data goes beside it.
 - `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A short tap brings its press and its release together, in front of one block: let it sound all the same. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, or rows were lost because there were more than 256.
 
-Such an instrument opens its window with the `orng_window` functions, and `orng_meters` may bring up to 672 readings to it. [`tests/inst/witness`](tests/inst/witness/main.blood) is one with 200 controls that writes down all it hears, and `sh tests/inst/run.sh NEW_FOLDER` reads it back. Not there yet: `new.py` makes no project of this kind, and the Audio Unit does not know it.
+Such an instrument opens its window with the `orng_window` functions, and `orng_meters` may bring up to 672 readings to it. [`tests/inst/witness`](tests/inst/witness/main.blood) is one with 200 controls that writes down all it hears, and `sh tests/inst/run.sh NEW_FOLDER` reads it back. `new.py` with `--from keys` makes a project of this kind. Not there yet: the CLAP plug-in and the Audio Unit do not carry it.
 
 ## Drawing, MIDI, FM and tests for sound
 
@@ -378,6 +378,7 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.panel`](pkg/panel) | Moulded plastic, rubber, metal and glass under one lamp: pads, knobs, faders and displays like a hardware box |
 | [Five looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
 | [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
+| [`orng.synth`](pkg/synth) | The voices of a synth that is played with keys: pedal, wheel, each finger's own bend, the song's tempo. You write one sample of one voice |
 | [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
 | [`orng.hosting`](pkg/hosting) | Block lengths, event offsets and latency for a program that hosts plug-ins |
