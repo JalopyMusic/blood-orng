@@ -44,6 +44,7 @@ const EXPRESSION_TABLE: u64 = FACTORY_TABLE + 736
 const HAS_EDIT: u64 = FACTORY_TABLE + 696 // its window edits that data and steps back, see steps.blood
 const HAS_JOIN: u64 = FACTORY_TABLE + 700 // its sound and its window get the number of orng_made
 const WANTS: u64 = FACTORY_TABLE + 792    // and what it asks for beside notes
+const HAS_BLOCK: u64 = FACTORY_TABLE + 796 // its sound function hears more than its own input, see pkg/native/parts.blood
 const CARD_BYTES: u64 = FACTORY_TABLE + 800
 
 // Unit   one processor or one controller. It starts with a face for each
@@ -111,7 +112,12 @@ const DESK_ASKS: u64 = DESK + 32  // how often its clock may still ask for a des
 const DESK_TURN: u64 = DESK + 36  // counts the desks it has got: a new one may lie where the old one was
 const LATE: u64 = DESK + 40       // how many samples late the sound is, for any thread
 const DRY: u64 = DESK + 48        // the untouched sound, just as late, see pkg/native/late.blood. 0 for one that is in time
-const UNIT_BYTES: u64 = DESK + 56
+const PARTS: u64 = DESK + 56      // the list of pkg/native/parts.blood
+const PARTS_N: u64 = DESK + 64    // and how many numbers it has
+const SIDE_LAYOUT: u64 = DESK + 72 // the second input: one channel or two
+const SIDE_ON: u64 = DESK + 80    // the host has turned it on
+const WAS_REFUSED: u64 = DESK + 84    // the last block was refused: forget the sound before the next one
+const UNIT_BYTES: u64 = DESK + 88
 /// So often after a handler or a connection: two seconds of the clock.
 const DESK_ASK_TIMES: u32 = 8
 
@@ -186,6 +192,7 @@ fn unit_new(c: u64, controller: bool) -> u64 needs { std.Unsafe, orng.native.Nat
     if !controller && (get<u32>(c + HAS_METERS) != 0 || plays(c) || get<u8>(c + KIND) == INSTRUMENT) { new_meters(u) }
     if !controller && (get<u32>(c + HAS_DOC) != 0 || get<u32>(c + HAS_JOIN) != 0) { new_desk(u) }
     put<u64>(u + LAYOUT, STEREO)
+    put<u64>(u + SIDE_LAYOUT, STEREO)
     put<u64>(u + KEY_LAYOUT, STEREO)
     put<f64>(u + RATE, 44100.0)
     orng.native.mailbox_start(u + SNAPSHOT, orng.native.MAILBOX_SLOT)
@@ -341,6 +348,17 @@ fn rest(u: u64) needs { std.Unsafe, orng.native.Native } {
     let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
     if get<u64>(u + DRY) != 0 { orng.native.late_rest(get<u64>(u + DRY)) }
     put<f64>(fade, step(get<f64>(u + STATE + 8*bypass(u))))
+}
+
+/// All that a stop forgets: the sound, what the window holds, and the plug-in's own memory.
+/// Also before the first good block after a refused one, see `process`.
+fn forget(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    rest(u)
+    rest_meters(u)
+    if plays(card(u)) { return } // its notes end in inst_quiet, which also takes the mark of a refused block away
+    put<u32>(u + WAS_REFUSED, 0)
+    let memory = get<u64>(u + MEMORY)
+    if memory != 0 { orng.native.Plugin.clear(memory) }
 }
 
 /// Read or write the preset bytes through the host's stream. Main thread.

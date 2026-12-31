@@ -53,12 +53,15 @@ has() { grep -q " $1(" "$stage/native.h"; }
 all() { # package needs every one of these, or none
     for name in "$@"; do has "$name" || { echo "$pkg also has to export $name." >&2; exit 2; }; done
 }
-memory=false tail=false life=false touch=false meters=false doc=false edits=false join=false
+block=false memory=false tail=false life=false touch=false meters=false doc=false edits=false join=false
 editor=false many=false part=false meter_paint=false tick=false own_window=false items=false inst=false
 if has orng_inst_open || has orng_inst_process; then
     # An instrument that hears everything, see instrument.blood.
     all orng_inst_describe orng_inst_params orng_inst_text orng_inst_parse orng_inst_plain orng_inst_norm orng_inst_midi orng_inst_tail orng_inst_save orng_inst_load orng_inst_open orng_inst_close orng_inst_reset orng_inst_process
     inst=true memory=true
+elif has orng_block || has orng_wants; then
+    # It hears more than its own input: these stand in place of orng_process_held.
+    all orng_wants orng_block orng_open orng_clear orng_close; memory=true block=true
 elif has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
 if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
@@ -134,7 +137,7 @@ namespace orng_wrap
     provide { std.Unsafe } { provide { orng.native.Native, orng.native.Plugin, orng.vst3edge.Table } {
         orng.vst3edge.factory(orng.native.Features {
             memory: $memory, tail: $tail, life: $life, touch: $touch, meters: $meters, editor: $editor, many: $many
-            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, edits: $edits, join: $join, own_window: $own_window, items: $items, inst: $inst, window: c"OrngEditor_${pkg}_$build"
+            part: $part, meter_paint: $meter_paint, tick: $tick, doc: $doc, edits: $edits, join: $join, own_window: $own_window, items: $items, inst: $inst, block: $block, window: c"OrngEditor_${pkg}_$build"
         })
     } }
 }
@@ -169,6 +172,8 @@ stub orng_clear '_memory: u64' '{ }'
 stub orng_close '_memory: u64' '{ }'
 stub orng_tail '_rate: f64' '-> u32 { 0 }'
 stub orng_latency '_rate: f64' '-> u32 { 0 }'
+stub orng_wants '' '-> u32 { 0 }'
+stub orng_block "_memory: u64, $sound, _parts: u64, _parts_n: u64" '-> i32 { 0 }'
 stub orng_made '_host: u64, _n: u64' '-> u64 { 0 }'
 stub orng_gone '_made: u64' '{ }'
 stub orng_join_sound '_made: u64, _memory: u64' '{ }'

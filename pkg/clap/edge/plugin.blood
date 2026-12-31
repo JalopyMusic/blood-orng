@@ -54,6 +54,7 @@ fn picture(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
 fn rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let c = card(u)
     p32(u + RENDERED, 0)
+    p32(u + WAS_REFUSED, 0)
     forget_notes(u)
     let fade = u + STATE + 8*count(c)
     if FAULT != 6 { // planted: a reset leaves the sound's memory as it was
@@ -96,6 +97,7 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
     orng.native.Native.free(g64(u + IO))
     p64(u + IO, 0)
     p64(u + DRY, 0)
+    p64(u + PARTS, 0)
     p32(u + MAX, 0)
 }
 
@@ -132,7 +134,9 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         let late = orng.native.Plugin.latency(rate)
         if !orng.native.late_fits(late, rate) { return false }
         let hold = late != 0 && !instrument(c)
-        let io = orng.native.Native.calloc(words + if hold { orng.native.late_bytes(late, frames)/8 } else { 0 }, 8)
+        let held_back = if hold { orng.native.late_bytes(late, frames)/8 } else { 0 }
+        let more = if g32(c + C_HAS) & 32 != 0 { orng.native.parts_words(g32(c + C_WANTS), frames) } else { 0 }
+        let io = orng.native.Native.calloc(words + held_back + more, 8)
         if io == 0 { return false }
         let memory = 0u64
         if g32(c + C_HAS) & 1 != 0 {
@@ -150,6 +154,9 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
         p64(u + DRY, if hold { io + 8*words } else { 0 })
         // Planted 42: the untouched sound is not held back.
         if hold { orng.native.late_open(io + 8*words, if FAULT == 42 { 0 } else { late }) }
+        p64(u + PARTS, if more != 0 { io + 8*(words + held_back) } else { 0 })
+        p64(u + PARTS_N, more)
+        if more != 0 { orng.native.parts_open(g64(u + PARTS), g32(c + C_WANTS), frames) }
         // Planted 40: it says it is in time. Planted 41: one sample too many.
         orng.native.Native.store_4(u + DELAY, if FAULT == 40 { 0 } else if FAULT == 41 { late + 1 } else { late }, ORDER)
         pf(u + RATE, rate)
@@ -203,21 +210,23 @@ fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } 
     }
 }
 
-// Ports: one stereo output, and for an effect one stereo input that may be the same memory.
+// Ports: one stereo output, for an effect one stereo input that may be the same memory, and the
+// second input of a plug-in that asks for one.
 @c_fn("orng_clap_ports") pub fn ports(u: u64, input: bool) -> u32 {
-    provide { std.Unsafe } { if u == 0 || (input && instrument(card(u))) { 0 } else { 1 } }
+    provide { std.Unsafe } { if u == 0 { 0 } else if input { inputs(card(u)) } else { 1 } }
 }
 @c_fn("orng_clap_port") pub fn port(u: u64, index: u32, input: bool, to: u64) -> bool {
     provide { std.Unsafe, orng.native.Native } {
-        if u == 0 || to == 0 || index != 0 || (input && instrument(card(u))) { return false }
+        if u == 0 || to == 0 || index >= if input { inputs(card(u)) } else { 1 } { return false }
+        let side = input && listens(card(u)) && index + 1 == inputs(card(u))
         let _ = orng.native.Native.fill(to, 0, 288)
-        p32(to, if input { 0 } else { 1 })
-        if input { write_text(to + 4, 256, b"Input") } else { write_text(to + 4, 256, b"Output") }
-        p32(to + 260, 1) // the main port
+        p32(to, if side { 2 } else if input { 0 } else { 1 })
+        if side { write_text(to + 4, 256, b"Sidechain") } else if input { write_text(to + 4, 256, b"Input") } else { write_text(to + 4, 256, b"Output") }
+        p32(to + 260, one(!side)) // the main port
         p32(to + 264, 2)
         p64(to + 272, c"stereo".as_ptr())
         // The id of the port on the other side that may share its memory with this one, or none.
-        p32(to + 280, if instrument(card(u)) { 4294967295 } else if input { 1 } else { 0 })
+        p32(to + 280, if side || instrument(card(u)) { 4294967295 } else if input { 1 } else { 0 })
         true
     }
 }

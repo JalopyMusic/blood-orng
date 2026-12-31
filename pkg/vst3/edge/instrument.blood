@@ -46,6 +46,7 @@ fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, o
     put<u64>(u + POINTS, io + sound)
     put<u64>(u + NOTES, io + sound + room) // the other half of sorting them
     put<u64>(u + MEMORY, memory)
+    put<u32>(u + WAS_REFUSED, 0) // a new sound holds no key
     orng.native.Native.store_4(u + LATE, late, 5)
     put<u32>(u + ANEW, 1)
     look(u)
@@ -60,13 +61,19 @@ fn inst_setup(u: u64, s: Setup) -> i32 needs { std.Unsafe, orng.native.Native, o
 fn inst_rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
     let memory = get<u64>(u + MEMORY)
     if memory == 0 { return }
+    inst_quiet(u, memory)
+    seal_docs(u, memory) // what the reset has finished, a take cut off for one
+}
+/// The part of it that a block may do: no memory, no waiting. Data that the
+/// reset has finished is fetched after the block, like any other.
+priv fn inst_quiet(u: u64, memory: u64) needs { std.Unsafe, orng.native.Plugin } {
+    put<u32>(u + WAS_REFUSED, 0)
     let _ = orng.native.Plugin.inst_reset(memory)
     let c = card(u)
     for j in 0..count(c) {
         if hidden(c, j) { put<f64>(u + STATE + 8*j, get<f64>(c + CONTROLS + PARAM_BYTES*j + PARAM_VALUE)) }
     }
     put<u32>(u + ANEW, 1)
-    seal_docs(u, memory) // what the reset has finished, a take cut off for one
 }
 /// Switched on again. The sound has lived on since its setup, but an edit or
 /// a step from the window went past it while it was off.
@@ -137,6 +144,7 @@ fn inst_run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     if (get<u32>(c + WANTS) & WANTS_PLACE) != 0 && d.context != 0 { inst_place(mut m, get<Song>(d.context)) }
     // A song the host loaded since the last block, and everything once after
     // a start. Both jump to their values.
+    if get<u32>(u + WAS_REFUSED) != 0 { forget(u); inst_quiet(u, memory) } // the end of a note may have been in that block
     let waiting = fetch_steps(u)
     apply_pending(u)
     take_steps(u, waiting)
@@ -147,9 +155,7 @@ fn inst_run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
         put<u32>(u + ANEW, 0)
     }
     if !inst_gather(u, c, d, mut m, if frames != 0 { (frames - 1).to_f64() } else { 0.0 }) {
-        // The sound hears nothing of this block, so next time it has to hear everything.
-        put<u32>(u + ANEW, 1)
-        return invalid()
+        return invalid() // the sound hears nothing of this block, and all of it anew after the reset before the next one
     }
     if anew { new_tail(u) }
     let messages = in_order(m.to, get<u64>(u + NOTES), m.n)

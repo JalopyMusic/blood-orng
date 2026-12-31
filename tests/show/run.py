@@ -1,5 +1,5 @@
 """python3 tests/show/run.py   Does the one page for agents hold, and does show.py show every building block?
-The page has to stay short, its Blood has to compile, and the shape `memory` has to build as a plug-in.
+The page has to stay short, its Blood has to compile, and the shapes `memory` and `side` have to build as a plug-in.
 The examples of show.py are tests of their packages, so `blood test` runs them."""
 import os, pathlib, re, subprocess, sys, tempfile
 
@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix="orng-show-", **late) as room:
         checked = subprocess.run(["blood", "check", "--offline", "--frozen", "--db", other / "check-db"], cwd=other, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if checked.returncode: sys.exit(f"What AGENTS.md of {name} says does not compile there:\n{(checked.stdout + checked.stderr)[-1500:]}")
     main = project / "starter/main.blood"
-    text = main.read_text(encoding="utf-8")
+    first = text = main.read_text(encoding="utf-8")
     start = text.index("fn stereo(")
     text = text[:start] + known["memory"][2] + text[text.index("\n}\n", start) + 3:]
     start = text.index('@export("orng_process_many")')
@@ -104,6 +104,13 @@ with tempfile.TemporaryDirectory(prefix="orng-show-", **late) as room:
     build = ["cmd.exe", "/c", ".\\build.cmd"] if sys.platform == "win32" else ["sh", "build.sh"]
     done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode: sys.exit("The shape of show.py memory, with the Blood of AGENTS.md, does not build:\n" + (done.stdout + done.stderr)[-3000:])
+    # The same project again, now with a second input.
+    start = first.index("fn stereo(")
+    other = first[:start] + known["side"][2] + first[first.index("\n}\n", start) + 3:]
+    start = other.index('@export("orng_process_many")')
+    main.write_text(other[:start] + other[other.index("\n}\n", start) + 3:], encoding="utf-8")
+    side = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if side.returncode: sys.exit("The shape of show.py side does not build:\n" + (side.stdout + side.stderr)[-3000:])
     if sys.platform != "win32":
         if len(done.stdout + done.stderr) > 1500: sys.exit(f"A build without a fault says {len(done.stdout + done.stderr)} characters:\n{done.stdout}{done.stderr}")
         # Quiet must not mean that a fault is hidden: the compiler's own words and the place have to come through.
@@ -111,4 +118,4 @@ with tempfile.TemporaryDirectory(prefix="orng-show-", **late) as room:
         done = subprocess.run(build, cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace")
         said = done.stdout + done.stderr
         if not done.returncode or "eesed" not in said or "starter/main.blood:" not in said: sys.exit(f"A build with a wrong name, exit {done.returncode}, does not say where:\n{said[-1500:]}")
-print(f"The page has {len(page)} characters. {len(known)} blocks have an example. The shape of a sound with memory builds.")
+print(f"The page has {len(page)} characters. {len(known)} blocks have an example. The shapes of a sound with memory and of one with a second input build.")

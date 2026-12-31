@@ -1,0 +1,59 @@
+namespace ducker
+
+// An effect that listens to another track: while that one is loud, this one is
+// quiet. A kick drum makes room for itself in the bass. In the music program the
+// other track is connected to the input called Sidechain. Without it nothing changes.
+const PROCESSOR: [u8; 16] = b"\x3f\x8a\x51\xc6\x0e\x7d\x4b\x92\xa7\x14\xd9\x60\x2b\xf5\x88\x31"
+const CONTROLLER: [u8; 16] = b"\x91\x2c\xe4\x07\x5b\xaf\x43\x1e\xb8\x76\x0d\xf3\x6a\xc9\x25\xd4"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const AMOUNT: u64 = 0
+const CONTROLS: [orng.vst3.Control; 3] = [
+    orng.vst3.control(100, "Amount", 0.8),
+    orng.vst3.knob(101, "Release", 20.0, 800.0, 150.0, "ms", 0),
+    orng.vst3.toggle(110, "Bypass", true)
+]
+
+struct Sound { level: f64, down: f64, rate: f64, release: f64, up: f64 }
+
+// How much of the way in one sample, for a way of so many milliseconds. exp()
+// is dear, so it is worked out when a number changes and not for every sample.
+fn share(ms: f64, rate: f64) -> f64 { 1.0 - (-1000.0/(ms*rate)).exp() }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.SIDE }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    if p[1] != s.release {
+        s.release = p[1]
+        s.up = share(orng.vst3.real(CONTROLS[1], p[1]), s.rate)
+    }
+    let loud = b.side.left.abs().max(b.side.right.abs())
+    s.level += (loud - s.level)*if loud > s.level { s.down } else { s.up }
+    let gain = 1.0 - p[AMOUNT]*(4.0*s.level).min(1.0)
+    orng.vst3.Stereo { left: f.left*gain, right: f.right*gain }
+}
+
+@export("orng_open")
+pub fn open(rate: f64) -> u64 {
+    orng.vst3.hold<Sound>(Sound { level: 0.0, down: share(2.0, rate), rate, release: -1.0, up: 0.0 })
+}
+@export("orng_clear")
+pub fn clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.level = 0.0 }) }
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_block")
+pub fn block(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+             ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+}
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Ducker", b"Amount", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

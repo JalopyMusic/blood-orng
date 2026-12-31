@@ -1,0 +1,10 @@
+Package {
+    name: "listener"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }]
+    ffi: Ffi { symbols: [
+        "orng_describe", "orng_controls", "orng_text", "orng_packet",
+        "orng_open", "orng_clear", "orng_close", "orng_wants", "orng_block"
+    ] }
+}

@@ -1,0 +1,53 @@
+namespace orng.native
+
+// What a block brings beside its sound, controls and notes, for a plug-in that
+// exports orng_block and says with orng_wants what it is after. One list of
+// numbers for VST3, Audio Unit and CLAP, laid out only here. The other side,
+// pkg/vst3/exporter/block.blood, reads it.
+//
+//   [0]            how many pairs follow
+//   [1 + 2*k]      where part k begins, counted in numbers of this same list
+//   [2 + 2*k]      how many numbers it has, 0 when it is not there
+//
+//   part 0  the second input: left and right in turn, two for each frame
+//   part 1  the song: one row of 8, the instrument's row for it
+//   part 2  notes going out: how many rows are written, then the rows of 8
+//
+// Whatever comes later is a further pair: more outputs, and more than two
+// channels too, for `io` stays left and right. An older plug-in does not look
+// at a pair that it does not know, and one that is missing counts as not there.
+pub const WANTS_SIDE: u32 = 1
+pub const WANTS_SONG: u32 = 2
+pub const WANTS_NOTES: u32 = 4
+priv const PAIRS: u64 = 3
+priv const HEAD: u64 = 1 + 2*PAIRS
+
+// How many numbers part k can have at most. What is not wanted takes none.
+priv fn most_of(k: u64, wants: u32, most: u64) -> u64 { if k == 0 && wants & WANTS_SIDE != 0 { 2*most } else { 0 } }
+
+/// How many numbers the list needs for blocks of `most` frames.
+pub fn parts_words(wants: u32, most: u64) -> u64 {
+    let n = HEAD
+    for k in 0..PAIRS { n += most_of(k, wants, most) }
+    n
+}
+/// Main thread, when the largest block is known. `at` is zeroed memory. Each
+/// part gets its place for good, and none is there yet: a block only says how much of it is.
+pub fn parts_open(at: u64, wants: u32, most: u64) needs { std.Unsafe } {
+    put<f64>(at, PAIRS.to_f64())
+    let place = HEAD
+    for k in 0..PAIRS {
+        put<f64>(at + 8*(1 + 2*k), place.to_f64())
+        place += most_of(k, wants, most)
+    }
+}
+// Part k has so many numbers in this block. The answer is where they go.
+priv fn part(at: u64, k: u64, n: u64) -> u64 needs { std.Unsafe } {
+    put<f64>(at + 8*(2 + 2*k), n.to_f64())
+    at + 8*get<f64>(at + 8*(1 + 2*k)).to_u64()
+}
+/// Something is connected to the second input: where its 2n numbers go.
+/// Silence that is connected is there too, as zeros.
+pub fn parts_side(at: u64, n: u64) -> u64 needs { std.Unsafe } { part(at, 0, 2*n) }
+/// Nothing is connected, or the plug-in did not ask.
+pub fn parts_no_side(at: u64) needs { std.Unsafe } { let _ = part(at, 0, 0) }

@@ -75,7 +75,11 @@ sentence() { # fault number, check
         41/*) echo "are not the input 153 samples late" ;;
         42/*) echo "switched off, .* are not the input 152 samples late" ;;
         43/*) echo "after a reset .* samples of old sound" ;;
+        44/*) echo "something old is heard" ;;
+        45/*) echo "it does not hear the second input" ;;
+        46/*) echo "or no possible level, gets in" ;;
         52/latency) echo "after a stop alone .* samples of old sound" ;;
+        54/*) echo "after a refused block, in block .*, it does not sound like a fresh one" ;;
         *) echo "no sentence for fault $1" ;;
     esac
 }
@@ -182,6 +186,7 @@ for pkg in dualgain glint stairwell; do
 6|reset|stairwell|a reset leaves the sound's memory as it was
 7|blocks|any|a change that found no room in a block is forgotten
 8|notes|glint|the release of a note is lost
+54|refused|glint|a refused block leaves what the plug-in holds
 12|note-numbers|glint|a release carries the host's words, not the numbers the note began with
 13|note-room|glint|a release for every key takes a place in the block for each key there is
 9|parameters|any|a stopped plug-in hears no change
@@ -198,8 +203,8 @@ mkdir "$out/kit"
 { tr '\n' ' ' <workspace.blood; echo; } | sed 's/.*members: *\[\([^]]*\)\].*/\1/' | tr ',' '\n' | sed -n 's/[^"]*"\([^"*/]*\).*/\1/p' | sort -u >"$out/kit-folders"
 while read -r folder; do cp -R "$folder" "$out/kit/"; done <"$out/kit-folders"
 cp LICENSE STEINBERG-LICENSE.txt "$out/kit/"
-cp -R tests/life/teller "$tests/drone" tests/doc/tape tests/late/latecomer "$out/kit/"
-sed 's/members: \[/members: ["teller", "drone", "tape", "latecomer", /' workspace.blood >"$out/kit/workspace.blood"
+cp -R tests/life/teller "$tests/drone" tests/doc/tape tests/late/latecomer tests/side/listener "$out/kit/"
+sed 's/members: \[/members: ["teller", "drone", "tape", "latecomer", "listener", /' workspace.blood >"$out/kit/workspace.blood"
 (cd "$out/kit" && blood pkg lock --offline >/dev/null)
 export ORNG_CLAP_WORKSPACE="$out/kit-workspace"
 teller() { # fault number, new folder
@@ -260,6 +265,21 @@ late 52 "$out/late-fault52"
 planted 52 latency "a stop without a reset leaves old sound waiting" "$out/late-fault52.log" "$out/host" "$(clap_of "$out/late-fault52" latecomer)" "$vst3" org.example.latecomer latency
 late 43 "$out/late-fault43"
 planted 43 latency "a reset leaves old sound waiting" "$out/late-fault43.log" "$out/host" "$(clap_of "$out/late-fault43" latecomer)" "$vst3" org.example.latecomer latency
+
+say "== a second input: the plug-in of tests/side"
+side() { # fault number, new folder
+    (cd "$out/kit" && ORNG_FAULT="$1" sh pkg/clap/edge/plugin.sh listener org.example.listener "$2") >"$2.log" 2>&1 || { cat "$2.log"; exit 1; }
+}
+side 0 "$out/side-clap"
+(cd "$out/kit" && sh pkg/vst3/edge/bundle.sh listener org.example.listener "$out/side-vst3") >"$out/side-vst3.log" 2>&1 || { cat "$out/side-vst3.log"; exit 1; }
+vst3=$(vst3_of "$out/side-vst3" listener)
+"$out/host" "$(clap_of "$out/side-clap" listener)" "$vst3" org.example.listener >"$out/side-plain.log" 2>&1 || status=1
+grep -v '^PASS' "$out/side-plain.log"
+for line in "44:what was heard last stays when nothing is sent" "45:both channels land on the left" "46:what is no number gets in"; do
+    fault=${line%%:*}
+    side "$fault" "$out/side-fault$fault"
+    planted "$fault" side "${line#*:}" "$out/side-fault$fault.log" "$out/host" "$(clap_of "$out/side-fault$fault" listener)" "$vst3" org.example.listener side
+done
 
 say "== data of its own: the tape recorder of tests/doc, in the song of a CLAP plug-in and of a VST3"
 tape() { # fault number, sanitizer, new folder

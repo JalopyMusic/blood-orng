@@ -81,7 +81,8 @@ fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Uns
     }
     p32(c + C_REFS, 1)
     p32(c + C_KIND, orng.native.get<u8>(d + 160).to_u32())
-    p32(c + C_HAS, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join))
+    p32(c + C_HAS, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join) + 32*one(features.block))
+    if features.block { p32(c + C_WANTS, orng.native.Plugin.wants()) }
     let blank = c + C_NAME + 255
     let desc = c + C_DESC
     p32(desc, 1) // the CLAP version these places were read from

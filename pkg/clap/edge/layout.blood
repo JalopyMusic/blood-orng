@@ -30,7 +30,8 @@ const C_COUNT: u64 = 32        // controls
 const C_BYPASS: u64 = 36       // the place of the bypass control
 const C_KIND: u64 = 40         // 0 effect, 1 instrument
 const C_HAS: u64 = 44          // 1: memory of its own, 2: it names its tail, 4: data of its own in the song,
-                               // 8: it wants to know when a plug-in begins and ends, 16: and its sound which one it belongs to
+                               // 8: it wants to know when a plug-in begins and ends, 16: and its sound which one it belongs to,
+                               // 32: orng_block makes its sound
 const C_DESC: u64 = 48         // clap_plugin_descriptor: the version, then nine addresses
 const C_FEATURES: u64 = 136    // four addresses, the last one 0
 const C_NAME: u64 = 168        // 256 bytes; the last one stays 0 and is every empty text
@@ -43,7 +44,8 @@ const C_PLUGIN: u64 = 528      // the ten functions of clap_plugin, copied into 
 const C_DESCRIPTION: u64 = 608 // what orng_describe wrote: two class ids, two names, the kind
 const C_CONTROLS: u64 = 776    // 32 times the VST3's ParameterInfo, as orng_controls writes it
 const C_LATENCY: u64 = 26120   // clap_plugin_latency: one
-const CARD_BYTES: u64 = 26128
+const C_WANTS: u64 = 26128     // what its sound function hears beside its input: pkg/native/parts.blood
+const CARD_BYTES: u64 = 26136
 
 // A plug-in begins with clap_plugin: the descriptor, a word of ours, ten functions.
 const CARD: u64 = 96
@@ -74,9 +76,12 @@ const HELD: u64 = 6584         // eight bytes for each
 const DOCS: u64 = 8632         // a plug-in's own data: pkg/native/docs.blood keeps it here, 216 bytes
 const MADE: u64 = 8848        // the plug-in's own number for this one, from create to destroy
 const IS_MADE: u64 = 8856
+const WAS_REFUSED: u64 = 8860      // the last block was refused: forget the sound before the next one. Audio thread
 const DELAY: u64 = 8864        // how many samples late the sound is, for any thread
 const DRY: u64 = 8872          // the untouched sound, just as late: pkg/native/late.blood. 0 for one that is in time
-const UNIT_BYTES: u64 = 8880
+const PARTS: u64 = 8880        // the list for orng_block
+const PARTS_N: u64 = 8888      // and how many numbers it has
+const UNIT_BYTES: u64 = 8896
 
 // Who owns the controls. While a plug-in is not active the main thread does:
 // it reads and writes STATE. While it is active the audio thread does. The main
@@ -97,6 +102,9 @@ fn card(u: u64) -> u64 needs { std.Unsafe } { g64(u + CARD) }
 fn count(c: u64) -> u64 needs { std.Unsafe } { g32(c + C_COUNT).to_u64() }
 fn bypass(c: u64) -> u64 needs { std.Unsafe } { g32(c + C_BYPASS).to_u64() }
 fn instrument(c: u64) -> bool needs { std.Unsafe } { g32(c + C_KIND) == 1 }
+fn listens(c: u64) -> bool needs { std.Unsafe } { g32(c + C_WANTS) & orng.native.WANTS_SIDE != 0 }
+/// How many inputs for sound: its own, and the second one, which is always the last.
+fn inputs(c: u64) -> u32 needs { std.Unsafe } { one(!instrument(c)) + one(listens(c)) }
 fn control(c: u64, j: u64) -> u64 { c + C_CONTROLS + CONTROL_BYTES*j }
 fn switched(c: u64, j: u64) -> bool needs { std.Unsafe } { orng.native.get<i32>(control(c, j) + 772) != 0 }
 fn first_value(c: u64, j: u64) -> f64 needs { std.Unsafe } { gf(control(c, j) + 776) }

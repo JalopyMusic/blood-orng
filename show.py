@@ -68,11 +68,47 @@ fn mix(mut s: Sound, dry: orng.vst3.Stereo, k: [f64], song: orng.synth.Song) -> 
 // other channel is one finger. Today this builds as a VST3; the Audio Unit and CLAP do not take it yet.
 """
 
+SIDE = """\
+// side | another track that the sound listens to: a second input, for ducking and the like | sidechain duck key input track block listen
+// Put this in starter/main.blood in place of `stereo` and of `process` with its @export line. The rest stays.
+// The person connects the other track to the input called Sidechain. Until then b.side.on is false and both sides are 0.
+struct Sound { level: f64, down: f64, up: f64 }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.SIDE }
+
+fn stereo(mut s: Sound, f: orng.vst3.Frame, p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    let loud = b.side.left.abs().max(b.side.right.abs())
+    s.level += (loud - s.level)*if loud > s.level { s.down } else { s.up }
+    let gain = 1.0 - p[0]*(4.0*s.level).min(1.0)
+    orng.vst3.Stereo { left: f.left*gain, right: f.right*gain }
+}
+
+// Before playback, never during it: what is dear to work out, such as exp(), and memory.
+@export("orng_open")
+pub fn sound_open(rate: f64) -> u64 {
+    orng.vst3.hold<Sound>(Sound { level: 0.0, down: 1.0 - (-500.0/rate).exp(), up: 1.0 - (-7.0/rate).exp() })
+}
+@export("orng_clear")
+pub fn sound_clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.level = 0.0 }) }
+@export("orng_close")
+pub fn sound_close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+
+@export("orng_block")
+pub fn process(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+}
+// Notes that come in: while b.next_note() is .Some(note) { note.on, note.key, note.velocity }
+"""
+
 def fitted(body):
-    """`memory` for the sound of this very project, which may have another name or this shape already."""
+    """`memory` or `side` for the sound of this very project, which may have another name or this shape already."""
     text = (root / "starter/main.blood").read_text(encoding="utf-8")
     now = re.search(r"^fn (\w+)\(mut _?(\w+): (\[f64\]|Sound), f: orng\.vst3\.Frame", text, re.M)
     if now is None: return body
+    if now[3] == "Sound" and "orng_wants" in body:
+        return body + "\n// This project has `struct Sound` and its functions already. So take from the above only: orng_wants, the last argument\n// of the sound function, `mut b: orng.vst3.Block` in place of the notes, and orng_block in place of orng_process_held."
     if now[3] == "Sound":
         return "This project has this shape already: `struct Sound`, `build`, `stereo` and the functions with orng_open, orng_clear and\norng_close in starter/main.blood. Put a new block into `Sound`, make it in `build` and silence it in `clear`."
     if now[1] != "stereo":
@@ -88,12 +124,10 @@ def examples():
         for name, what, words, body in re.findall(r'^// (\w+) \| ([^\n|]*) \| ([^\n]*)\ntest "show \w+" \{\n(.*?)^\}', text, re.M | re.S):
             found[name] = what, words, re.sub(r"^    (assert .*\n)?", "", body, flags=re.M)
         if folder == FOLDERS[0]:
-            head, body = MEMORY.split("\n", 1)
-            name, what, words = head[3:].split(" | ")
-            found[name] = what, words, body
-            head, body = SYNTH.split("\n", 1)
-            name, what, words = head[3:].split(" | ")
-            found[name] = what, words, body
+            for shape in (MEMORY, SIDE, SYNTH):
+                head, body = shape.split("\n", 1)
+                name, what, words = head[3:].split(" | ")
+                found[name] = what, words, body
     return found
 
 def functions(name, folders):
@@ -135,7 +169,7 @@ def main(asked):
     where = ["pkg/synth"] if name == "synth" else FOLDERS # only a project made with --from keys has that folder
     lines = [line for one in listed for line in functions(one, where)]
     if lines: print("\n".join(lines) + "\n")
-    print((fitted(body) if name == "memory" else body).rstrip())
+    print((fitted(body) if name in ("memory", "side") else body).rstrip())
     return 0
 
 if __name__ == "__main__":

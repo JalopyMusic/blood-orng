@@ -269,8 +269,9 @@ priv fn prepare(mut h: Host, rate: u32, frames: u32, synth: bool, wide: bool, la
     let main = layout.main
     let key = layout.key
     if main < 1 || main > 2 || key > 2 || (synth && key != 0) { return false }
-    let inputs = h.buses(0, 0)
-    if h.planes != 0 || (if synth { inputs != 0 } else { inputs != 1 && inputs != 2 }) ||
+    // An instrument may have one input, a second sound to listen to. It stays off here.
+    let inputs = if synth { 0i32 } else { h.buses(0, 0) }
+    if h.planes != 0 || (if synth { h.buses(0, 0) > 1 } else { inputs != 1 && inputs != 2 }) ||
        (key != 0 && inputs != 2) || h.buses(0, 1) != 1 || !h.supports(wide) { return false }
     let info = [0u8; 276]
     let speakers = [0u8; 8]

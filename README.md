@@ -252,6 +252,7 @@ To hear them play something of yours, add a MIDI file: `sh examples/listen.sh YO
 
 - [Glint](examples/glint) is a small synthesizer with one Brightness knob. On Mac and Windows it draws its own window. [Duet](examples/duet) has two knobs in one.
 - [Stairwell](examples/stairwell) is an echo that crosses from side to side in a reverberant room. It has Time, Repeats, Stairs and Mix.
+- [Ducker](examples/ducker) listens to another track through a second input and makes room for it.
 - [listen](examples/listen) is the program that hosts them. Change the notes in `tune` or the knob values in `main` and run it again.
 
 The first process turns the knobs, saves them and plays in blocks of 480 samples. The second has only the saved files and plays in blocks of 64. The script fails unless both WAVs hold the same bytes.
@@ -276,7 +277,7 @@ A plug-in gets 256 numbers of memory, set to zero whenever the host stops it. Th
 
 1. Put your sound objects in one struct.
 2. Export `orng_open`, which builds the struct and returns `orng.vst3.hold(...)`. The host calls it before playback, never during a block, so it may allocate.
-3. Export `orng_clear` to silence the struct when playback stops and `orng_close` to free it.
+3. Export `orng_clear` to silence the struct when playback stops and `orng_close` to free it. An instrument is also cleared after a block that was refused, because the end of a note may have been in it: forget the held keys there too.
 4. Export `orng_process_held` in place of `orng_process_many`. It calls `orng.vst3.render_held` with your function, which receives the struct.
 
 Export `orng_tail` as well if the sound rings on after the input ends.
@@ -289,6 +290,12 @@ pub fn latency(_rate: f64) -> u32 { orng.sound.Drive.new().latency().to_u32() }
 ```
 
 An echo that dies away ends in numbers far too small to hear, and Intel and AMD processors are slow with them. While your sound runs they count as zero, on every system, as a VST3, as an Audio Unit and as a CLAP plug-in. You need no code of your own for that.
+
+### Listen to another track
+
+A kick drum that makes room for itself in the bass needs an effect with a second input. Export `orng_wants` and return `orng.vst3.SIDE`, and export `orng_block` in place of `orng_process_held`. It calls `orng.vst3.render_block`, and your function gets a `Block` as its last argument: `b.side.left`, `b.side.right` and `b.side.on`. `python3 show.py side` prints all of it, and [Ducker](examples/ducker) is such an effect.
+
+The music program shows the input as Sidechain. While nothing is connected `on` is false and both sides are 0. CLAP has no word for that: there a music program may send silence, and then `on` is true. A track with one channel is given on both sides.
 
 ### Save data of your own in the song
 
@@ -357,8 +364,9 @@ The way above gives an instrument its notes. When it needs more, the tuning, pre
 - `orng_inst_open` returns `orng.vst3.hold(...)`, as above. A host opens on one thread and plays on another, and a box that only its own thread can open stays silent there.
 - `orng_inst_wants` says whether sound comes in and whether you want the song's place. Without it you get neither.
 - `orng_inst_tail` may be asked on the sound thread: no memory, no waiting.
+- `orng_inst_reset` ends every note and forgets the held keys. It comes when the instrument is switched off, and on the sound thread before the next block when one was refused, because the end of a note may have been in it: no memory, no waiting.
 - `orng_inst_save` and `orng_inst_load` turn the controls into bytes and back, so a sound you have published keeps opening its old songs. Refuse what is damaged and nothing changes. `orng_doc_` data goes beside it.
-- `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A short tap brings its press and its release together, in front of one block: let it sound all the same. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, or rows were lost because there were more than 256.
+- `orng_inst_actions` hears your own window: what `WindowReply.act` was given arrives before the next block, for a pad you press or a cut you drag. It is not a control, so the host does not record it. A short tap brings its press and its release together, in front of one block: let it sound all the same. A row that begins with 9 comes from the edge and means let go of everything: the window has closed, the sound was stopped, a block was refused, or rows were lost because there were more than 256.
 
 Such an instrument opens its window with the `orng_window` functions, and `orng_meters` may bring up to 672 readings to it. [`tests/inst/witness`](tests/inst/witness/main.blood) is one with 200 controls that writes down all it hears, and `sh tests/inst/run.sh NEW_FOLDER` reads it back. `new.py` with `--from keys` makes a project of this kind. Not there yet: the CLAP plug-in and the Audio Unit do not carry it.
 

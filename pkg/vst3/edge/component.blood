@@ -71,8 +71,17 @@ pub fn mode(_this: u64, mode: i32) -> i32 { if mode >= 0 && mode <= 2 { OK } els
 fn buses(c: u64, media: i32, direction: i32) -> i32 needs { std.Unsafe } {
     let instrument = get<u8>(c + KIND) == INSTRUMENT
     if media == AUDIO && direction == OUTPUT { return 1 }
-    if media == AUDIO && direction == INPUT { return if !instrument || takes_sound(c) { 1 } else { 0 } }
+    if media == AUDIO && direction == INPUT {
+        return if !instrument || takes_sound(c) { 1i32 } else { 0i32 } + if listens(c) { 1i32 } else { 0i32 }
+    }
     if media == EVENTS && direction == INPUT && instrument { 1 } else { 0 }
+}
+/// Does it want a second input? That one is always the last.
+fn listens(c: u64) -> bool needs { std.Unsafe } {
+    get<u32>(c + HAS_BLOCK) != 0 && get<u32>(c + WANTS) & orng.native.WANTS_SIDE != 0
+}
+fn is_side(c: u64, media: i32, direction: i32, i: i32) -> bool needs { std.Unsafe } {
+    media == AUDIO && direction == INPUT && listens(c) && i == buses(c, AUDIO, INPUT) - 1
 }
 fn has_bus(c: u64, media: i32, direction: i32, i: i32) -> bool needs { std.Unsafe } {
     i >= 0 && i < buses(c, media, direction)
@@ -89,12 +98,13 @@ pub fn bus(this: u64, media: i32, direction: i32, i: i32, to: u64) -> i32 {
         let _ = orng.native.Native.fill(to, 0, BUS_BYTES)
         put<i32>(to, media)
         put<i32>(to + 4, direction)
-        put<i32>(to + 8, if media == EVENTS { 16 } else if get<u64>(u + LAYOUT) == MONO { 1 } else { 2 })
-        // An instrument's input is a side chain, off until the host turns it on.
-        let beside = media == AUDIO && direction == INPUT && plays(card(u))
+        let side = is_side(card(u), media, direction, i)
+        put<i32>(to + 8, if media == EVENTS { 16 } else if get<u64>(u + if side { SIDE_LAYOUT } else { LAYOUT }) == MONO { 1 } else { 2 })
+        // A second input, and the only one of an instrument, is off until the host turns it on.
+        let beside = side || (media == AUDIO && direction == INPUT && plays(card(u)))
         put<i32>(to + BUS_TYPE, if beside { 1 } else { 0 })
         put<u32>(to + BUS_FLAGS, if beside { 0 } else { 1 })
-        let name: [u8] = if media == EVENTS { b"Notes" } else if direction == OUTPUT { b"Out" } else { b"In" }
+        let name: [u8] = if media == EVENTS { b"Notes" } else if direction == OUTPUT { b"Out" } else if side { b"Sidechain" } else { b"In" }
         orng.native.write_wide(to + BUS_NAME, name, 128)
         OK
     }
@@ -106,7 +116,8 @@ pub fn activate(this: u64, media: i32, direction: i32, i: i32, on: u8) -> i32 {
     provide { std.Unsafe } {
         let u = unit(this)
         if !has_bus(card(u), media, direction, i) { return invalid() }
-        put<u32>(u + ENABLED + (8*media + 4*direction).to_u64(), on.to_u32())
+        let to = if is_side(card(u), media, direction, i) { SIDE_ON } else { ENABLED + (8*media + 4*direction).to_u64() }
+        put<u32>(u + to, on.to_u32())
         OK
     }
 }
@@ -149,10 +160,18 @@ pub fn layout(this: u64, from: u64, inputs: i32, to: u64, outputs: i32) -> i32 {
             if outputs != 1 || to == 0 || get<u64>(to) != STEREO { return NO }
             return if inputs == 0 || (inputs == 1 && takes_sound(card(u)) && from != 0 && get<u64>(from) == STEREO) { OK } else { NO }
         }
-        if inputs != buses(card(u), AUDIO, INPUT) || outputs != 1 || to == 0 { return NO }
+        // A host may name the first input only and leave the second as it is.
+        let all = buses(card(u), AUDIO, INPUT)
+        let own = if listens(card(u)) { all - 1 } else { all }
+        if (inputs != all && inputs != own) || outputs != 1 || to == 0 || (inputs != 0 && from == 0) { return NO }
         let speakers = get<u64>(to)
-        if inputs != 0 && (from == 0 || get<u64>(from) != speakers) { return NO }
+        if own != 0 && get<u64>(from) != speakers { return NO }
         if speakers != MONO && speakers != STEREO { return NO }
+        if inputs > own {
+            let side = get<u64>(from + 8*own.to_u64())
+            if side != MONO && side != STEREO { return NO }
+            put<u64>(u + SIDE_LAYOUT, side)
+        }
         put<u64>(u + LAYOUT, speakers)
         OK
     }
@@ -162,7 +181,7 @@ pub fn arrangement(this: u64, direction: i32, i: i32, to: u64) -> i32 {
     provide { std.Unsafe } {
         let u = unit(this)
         if to == 0 || !has_bus(card(u), AUDIO, direction, i) { return invalid() }
-        put<u64>(to, get<u64>(u + LAYOUT))
+        put<u64>(to, get<u64>(u + if is_side(card(u), AUDIO, direction, i) { SIDE_LAYOUT } else { LAYOUT }))
         OK
     }
 }
@@ -201,7 +220,9 @@ pub fn setup(this: u64, from: u64) -> i32 {
         let words = sound + slots.to_u64() + 6*(notes.to_u64() + if notes == 0 { 0 } else { 2*TAP_ROOM })
         // An instrument has no untouched sound to go back to.
         let hold = late != 0 && get<u8>(c + KIND) != INSTRUMENT
-        let io = orng.native.Native.calloc(words + if !hold { 0 } else { orng.native.late_bytes(late, s.max.to_u64())/8 }, 8)
+        let held_back = if !hold { 0 } else { orng.native.late_bytes(late, s.max.to_u64())/8 }
+        let more = if get<u32>(c + HAS_BLOCK) == 0 { 0 } else { orng.native.parts_words(get<u32>(c + WANTS), s.max.to_u64()) }
+        let io = orng.native.Native.calloc(words + held_back + more, 8)
         if io == 0 { return broken() }
         orng.native.Native.free(get<u64>(u + IO))
         put<Setup>(u + SETUP, s)
@@ -214,6 +235,9 @@ pub fn setup(this: u64, from: u64) -> i32 {
         put<u64>(u + DRY, if hold { io + 8*words } else { 0 })
         if hold { orng.native.late_open(io + 8*words, late) }
         orng.native.Native.store_4(u + LATE, late, 5)
+        put<u64>(u + PARTS, if more == 0 { 0 } else { io + 8*(words + held_back) })
+        put<u64>(u + PARTS_N, more)
+        if more != 0 { orng.native.parts_open(get<u64>(u + PARTS), get<u32>(c + WANTS), s.max.to_u64()) }
         OK
     }
 }
@@ -223,11 +247,7 @@ pub fn start(this: u64, on: u8) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         let u = unit(this)
         if on != 0 { return OK }
-        rest(u)
-        rest_meters(u)
-        if plays(card(u)) { return OK } // its notes end when it is switched off
-        let memory = get<u64>(u + MEMORY)
-        if memory != 0 { orng.native.Plugin.clear(memory) }
+        forget(u)
         OK
     }
 }

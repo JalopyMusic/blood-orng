@@ -1,0 +1,102 @@
+namespace orng.vst3
+
+struct Heard { on: bool, left: f64, right: f64, notes: u64 }
+priv fn heard(mut s: Heard, f: Frame, _p: [f64], mut b: Block) -> Stereo {
+    s.on = b.side.on
+    s.left += b.side.left
+    s.right += b.side.right
+    while b.next_note() is .Some(note) { if note.on { s.notes += 1 } }
+    Stereo { left: f.left, right: f.right }
+}
+// Two frames with this list beside them: refused, or what was heard.
+priv fn with(parts: [f64], notes: [f64]) -> Option<(bool, f64, f64, u64)> {
+    let memory = hold<Heard>(Heard { on: false, left: 0.0, right: 0.0, notes: 0 })
+    let state = [0.0f64; 4]
+    let io = [0.25f64, 0.5, -0.25, -0.5]
+    let values = [0.5f64, 0.0]
+    let list = parts.to_vec()
+    let done = render_block<Heard>(memory, mut state, mut io, 48000.0, mut values, [0u32, 0, 0, 0, 0, 2], [], notes, mut list, heard)
+    let found: (bool, f64, f64, u64) = (false, 0.0, 0.0, 0)
+    change<Heard>(memory, |mut s| { found = (s.on, s.left, s.right, s.notes) })
+    let_go<Heard>(memory)
+    if done == 1 { .Some(found) } else { .None }
+}
+
+test "the second input lies where the list says" {
+    assert with([1.0, 3.0, 4.0, 1.0, 10.0, 2.0, 20.0], []) == .Some((true, 3.0, 30.0, 0))
+    // Not connected, no pair at all, no list at all: nothing is heard.
+    assert with([1.0, 0.0, 0.0], []) == .Some((false, 0.0, 0.0, 0))
+    assert with([0.0], []) == .Some((false, 0.0, 0.0, 0))
+    assert with([], []) == .Some((false, 0.0, 0.0, 0))
+}
+
+test "what is no number in the second input is silence" {
+    assert with([1.0, 3.0, 4.0, 1.0, 10.0, std.f64.NAN, std.f64.INFINITY], []) == .Some((true, 1.0, 10.0, 0))
+}
+
+test "a pair that this kit does not know is left alone" {
+    assert with([2.0, 5.0, 4.0, 9.0, 1.0, 1.0, 10.0, 2.0, 20.0, 99.0], []) == .Some((true, 3.0, 30.0, 0))
+}
+
+test "a list that breaks a rule refuses the block" {
+    let nan = std.f64.NAN
+    // How many pairs: more than there is room for, below none, no whole number, none at all.
+    for pairs in [4.0f64, -1.0, 0.5, nan, std.f64.INFINITY] { assert with([pairs, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0], []) == .None }
+    // Where: in the head, below none, half a place, past the end, no number.
+    for place in [0.0f64, 2.0, -1.0, 3.5, 4.0, 1e300, nan] { assert with([1.0, place, 4.0, 0.0, 0.0, 0.0, 0.0], []) == .None }
+    // How many: not two for each frame, past the end, below none, half a number, no number.
+    for n in [2.0f64, 3.0, 5.0, -4.0, 3.5, 1e300, nan] { assert with([1.0, 3.0, n, 0.0, 0.0, 0.0, 0.0], []) == .None }
+    // Two parts over each other, also one that nobody here knows.
+    assert with([2.0, 5.0, 4.0, 8.0, 1.0, 0.0, 0.0, 0.0, 0.0], []) == .None
+}
+
+test "notes come one after the other at their own sample" {
+    let notes = [0.0f64, 0.5, 60.0, 0.0, -1.0, 0.0, 0.0, 0.5, 64.0, 0.0, -1.0, 0.0, 1.0, -1.0, 60.0, 0.0, -1.0, 0.0, 1.0, 1.0, 67.0, 0.0, -1.0, 0.0]
+    assert with([], notes) == .Some((false, 0.0, 0.0, 3))
+}
+
+test "too many notes at once lose beginnings and no end" {
+    let b = Block {}
+    let rows = Vec.with_capacity<f64>(1800)
+    for i in 0..300u64 {
+        rows.push(0.0); rows.push(if i >= 290 { -1.0 } else { 0.5 }); rows.push((i % 128).to_f64()); rows.push(0.0); rows.push(-1.0); rows.push(0.0)
+    }
+    b.take(rows)
+    let ends = 0u64
+    let all = 0u64
+    while b.next_note() is .Some(note) { all += 1; if !note.on { ends += 1 } }
+    assert all == 256 && ends == 10
+}
+
+// `ends` ends and `begins` beginnings in turn at one sample, each with a number of its own. The first two ends are the same key.
+priv fn crowd(ends: u64, begins: u64) -> Vec<f64> {
+    let rows = Vec.with_capacity<f64>(6*(ends + begins))
+    for i in 0..std.num.max(ends, begins) {
+        let key = if i < 2 { 60.0f64 } else { (i % 128).to_f64() }
+        if i < ends { for x in [1.0f64, -1.0, key, (i/128).to_f64(), i.to_f64(), 0.0] { rows.push(x) } }
+        if i < begins { for x in [1.0f64, 0.5, key, (i/128).to_f64(), (1000 + i).to_f64(), 0.0] { rows.push(x) } }
+    }
+    rows
+}
+test "every end arrives with the number of its note, or the block is refused" {
+    for many in [2u64, 200, 256] {
+        let b = Block {}
+        b.take(crowd(many, 100))
+        let ends = 0u64
+        let begun = Vec.with_capacity<i32>(100)
+        while b.next_note() is .Some(n) {
+            if n.on { begun.push(n.id); continue }
+            assert n.id == ends.to_i32()
+            ends += 1
+        }
+        assert ends == many
+        // The last beginnings, as many as there is room for.
+        let room = std.num.min(100u64, 256 - many)
+        assert begun.len() == room
+        for i in 0..room { assert begun[i] == (1100 - room + i).to_i32() }
+        assert with([], crowd(many, 100)) != .None
+        b.take([])
+        assert b.next_note().is_none()
+    }
+    for many in [257u64, 258, 1000, 2048] { assert with([], crowd(many, 0)) == .None && with([], crowd(many, 100)) == .None }
+}

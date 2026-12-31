@@ -222,6 +222,26 @@ static int place_and_input(void){
     b=(Block){0,1,N+1,0,1,NULL,&io,NULL,NULL,NULL,NULL,NULL};EXPECT(P->process(g.p,&b)!=OK); // longer than promised
     return 0;
 }
+// The end of a held key is in a block that is refused. The next good block is then a new beginning, once: the sound
+// is told to rest, a window's keys are let go, the wheel is back, and every control comes again.
+static int refused(void){
+    Event on=note(3,0,60,1,7,0),off=note(3,1,60,0,7,0);Notes begins={&notes,1,&on},ends={&notes,1,&off};
+    Curve w={&curve,FIRST+MANY-1,1,{0},{0.125}};Moves m={&moves,1,&w};
+    EXPECT(run(N,NULL,NULL,NULL,0)==OK && run(N,&begins,&m,NULL,0)==OK && records==3);
+    double rests=g.out[0][1];
+    EXPECT(run(N+1,&ends,NULL,NULL,0)!=OK && run(N+1,NULL,NULL,NULL,0)!=OK && run(N,NULL,NULL,NULL,0)==OK);
+    if(g.out[0][1]!=rests+1){printf("FAIL after a refused block the sound was told to rest %g times, not once\n",g.out[0][1]-rests);return 1;}
+    EXPECT(rows()==1 && said[0][1]==9 && records==MANY+2 && is(MANY+1,0,4,MANY-1,start_of(MANY-1),1,0,0));
+    EXPECT(run(N,NULL,NULL,NULL,0)==OK && records==1 && g.out[0][1]==rests+1);
+    // Only paused after a refused block, not switched off: the mark stays until the sound has been told.
+    EXPECT(run(N+1,&ends,NULL,NULL,0)!=OK && P->start(g.p,0)==OK && P->start(g.p,1)==OK && run(N,NULL,NULL,NULL,0)==OK);
+    if(g.out[0][1]!=rests+2){printf("FAIL a refused block and then a pause: the sound was told to rest %g times, not once\n",g.out[0][1]-rests-1);return 1;}
+    EXPECT(rows()==1 && run(N,NULL,NULL,NULL,0)==OK && records==1 && g.out[0][1]==rests+2);
+    // Switched off after a refused block: that is one rest too, and not a second in the next block.
+    EXPECT(run(N+1,NULL,NULL,NULL,0)!=OK && !plug_off() && C->active(g.c,1)==OK && P->start(g.p,1)==OK);
+    EXPECT(run(N,NULL,NULL,NULL,0)==OK && g.out[0][1]==rests+3 && run(N,&begins,&m,NULL,0)==OK && records==3 && g.out[0][1]==rests+3);
+    return 0;
+}
 static uint32_t crc(const Byte *p,I n){uint32_t c=~0u;while(n--){c^=*p++;for(int k=0;k<8;k++)c=c>>1^(0x82F63B78u&(0u-(c&1)));}return ~c;}
 static double in_song(Tape *t,int j){double v;memcpy(&v,t->data+28+12*j,8);return v;}
 static void seal(Tape *t){uint32_t c=crc(t->data,t->size-4);memcpy(t->data+t->size-4,&c,4);}
@@ -240,7 +260,8 @@ static int song(void){
     Tape other=b;double x=0.625;memcpy(other.data+28+12*150,&x,8);seal(&other);other.at=0;
     Event nothing;Notes bad={&refusing,1,&nothing};Curve c={&curve,FIRST+8,1,{0},{0.25}};Moves m={&moves,1,&c};
     EXPECT(C->restore(g.c,&other)==OK && run(N,&bad,&m,NULL,0)!=OK && run(N,NULL,NULL,NULL,0)==OK);
-    EXPECT(records==MANY+1 && is(151,0,4,150,0.625,1,0,0) && is(9,0,4,8,0.25,1,0,0));
+    EXPECT(rows()==1 && records==MANY+2 && is(152,0,4,150,0.625,1,0,0) && is(10,0,4,8,0.25,1,0,0));
+    Curve w={&curve,FIRST+MANY-1,1,{0},{0.125}};m.all=&w;EXPECT(run(N,NULL,&m,NULL,0)==OK); // the wheel, where it was
     b.at=0;EXPECT(C->restore(g.c,&b)==OK && run(N,NULL,NULL,NULL,0)==OK && run(N,NULL,NULL,NULL,0)==OK && records==1);
     // Damaged, cut short, with a tail or impossible: refused, and all stays as it was.
     Tape was=b;
@@ -523,7 +544,7 @@ static int all(void){
         EXPECT(P->process(g.p,&b)==OK && C->save(g.c,&t)==OK && (memcpy(&v,t.data+28+12*5,8),v)==(i?start_of(5):0.9));
     }
     if(plug_on(1,0))return 1;
-    STEP(everything_at_first);STEP(each_message);STEP(place_and_input);STEP(song);STEP(off_and_on);STEP(joins);
+    STEP(everything_at_first);STEP(each_message);STEP(place_and_input);STEP(refused);STEP(song);STEP(off_and_on);STEP(joins);
 #ifdef __APPLE__
     STEP(window_joined);STEP(window); // in this order: once joined, a window's side keeps its way to a processor that lives
 #endif

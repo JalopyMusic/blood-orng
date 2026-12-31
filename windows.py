@@ -88,11 +88,15 @@ def wrap(work, name, header, project=ROOT, clap=None):
     # An instrument that hears everything, see pkg/vst3/edge/instrument.blood.
     inst = "orng_inst_open" in symbols or "orng_inst_process" in symbols
     required = {"orng_describe", "orng_packet", "orng_controls", "orng_text"}
-    memory = inst or "orng_open" in symbols
+    block = not inst and bool({"orng_wants", "orng_block"} & symbols)
+    memory = inst or block or "orng_open" in symbols
     editor = "orng_gesture" in symbols
     tail = "orng_tail" in symbols
     if inst:
         required = {"orng_inst_" + part for part in "describe params text parse plain norm midi tail save load open close reset process".split()}
+    elif block:
+        # It hears more than its own input: these stand in place of orng_process_held.
+        required.update(("orng_wants", "orng_block", "orng_open", "orng_clear", "orng_close"))
     elif memory:
         required.update(("orng_clear", "orng_close", "orng_process_held"))
     else:
@@ -177,7 +181,7 @@ def wrap(work, name, header, project=ROOT, clap=None):
             sys.exit(f"{name} hears everything through orng_inst_, and the CLAP plug-in does not carry that yet. Build the VST3.")
         if editor or own_window:
             print(f"The window of {name} is not in the CLAP plug-in yet. The host shows its own controls.")
-        source = clap_wrap(folder, name, caps, memory, tail, life, doc, join, version[1], *clap)
+        source = clap_wrap(folder, name, caps, memory, tail, life, doc, join, block, version[1], *clap)
     else:
         (folder / "package.blood").write_text(f"""Package {{
     name: "orng_wrap"
@@ -197,7 +201,7 @@ def wrap(work, name, header, project=ROOT, clap=None):
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, editor: {str(editor).lower()}
             life: {str(life).lower()}, touch: {str(touch).lower()}, meters: {str(meters).lower()}
             many: {str(many).lower()}, part: {str(part).lower()}, tick: {str(tick).lower()}
-            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, edits: {str(edits).lower()}, join: {str(join).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, window: c""
+            meter_paint: {str(meter_paint).lower()}, doc: {str(doc).lower()}, edits: {str(edits).lower()}, join: {str(join).lower()}, own_window: {str(own_window).lower()}, items: {str(items).lower()}, inst: {str(inst).lower()}, block: {str(block).lower()}, window: c""
         }})
     }} }}
 }}
@@ -233,6 +237,8 @@ def wrap(work, name, header, project=ROOT, clap=None):
         "orng_close": "(_memory: u64) { }",
         "orng_tail": "(_rate: f64) -> u32 { 0 }",
         "orng_latency": "(_rate: f64) -> u32 { 0 }",
+        "orng_wants": "() -> u32 { 0 }",
+        "orng_block": f"(_memory: u64, {audio}, _parts: u64, _parts_n: u64) -> i32 {{ 0 }}",
         "orng_gesture": "(_dial: u64, _event: i32, _x: i32, _y: i32, _now: f64) -> u32 { 0 }",
         "orng_editor_size": "(_size: u64, _n: u64) -> i32 { 0 }",
         "orng_made": "(_host: u64, _n: u64) -> u64 { 0 }",
@@ -278,7 +284,7 @@ def wrap(work, name, header, project=ROOT, clap=None):
 
 
 
-def clap_wrap(folder, name, caps, memory, tail, life, doc, join, version, identifier, vendor):
+def clap_wrap(folder, name, caps, memory, tail, life, doc, join, block, version, identifier, vendor):
     # entry.c holds the record a CLAP host looks up by name. Blood compiles it
     # into its own library, so the plug-in is one file. Gives the text of wrap.blood.
     def quoted(text):
@@ -299,7 +305,7 @@ def clap_wrap(folder, name, caps, memory, tail, life, doc, join, version, identi
         orng.clap.edge.enter(ground, orng.native.Features {{
             memory: {str(memory).lower()}, tail: {str(tail).lower()}, life: {str(life).lower()}, touch: false, meters: false, editor: false
             many: false, part: false, meter_paint: false, tick: false, doc: {str(doc).lower()}
-            edits: false, join: {str(join).lower()}, own_window: false, items: false, inst: false, window: c""
+            edits: false, join: {str(join).lower()}, own_window: false, items: false, inst: false, block: {str(block).lower()}, window: c""
         }}, orng.clap.edge.Words {{ id: c"{identifier}", vendor: c"{quoted(vendor)}", version: c"{version}" }})
     }}
 }}

@@ -471,7 +471,9 @@ static void test_entry(void) {
         CHECK(!r->p->extension(r->p, "clap.nothing-like-this"), "an extension nobody knows");
         const Ports *ports = r->p->extension(r->p, "clap.audio-ports");
         PortInfo info;
-        CHECK(ports && ports->count(r->p, false) == 1 && ports->count(r->p, true) == (instrument ? 0u : 1u), "ports");
+        uint32_t own = instrument ? 0 : 1, inputs = ports ? ports->count(r->p, true) : 9;
+        CHECK(ports && ports->count(r->p, false) == 1 && (inputs == own || inputs == own + 1), "ports");
+        CHECK(ports && !ports->get(r->p, inputs, true, &info), "no input after the last");
         CHECK(ports && ports->get(r->p, 0, false, &info) && info.channels == 2 && (info.flags & 1) && !strcmp(info.type, "stereo"), "a stereo main output");
         CHECK(ports && !ports->get(r->p, 1, false, &info), "no second output");
         if (!instrument) {
@@ -974,6 +976,83 @@ static void test_latency(void) {
         free(input);
         rig_free(r);
     }
+}
+// A second input, as hosts really send it. Only for the plug-in of tests/side, which gives back
+// what it hears there and nothing else, and 7 and -7 while nothing is there.
+enum { SIDE_MOST = 512 };
+static int32_t beside(Rig *r, uint32_t frames, uint32_t ins, uint32_t channels, bool no_list, float *side[2], float *out[2]) {
+    static float quiet[SIDE_MOST];
+    float *in[2] = {quiet, quiet};
+    Buffer ib[2] = {{in, NULL, 2, 0, 0}, {no_list ? NULL : side, NULL, channels, 0, 0}}, ob = {out, NULL, 2, 0, 0};
+    List list = {NULL, 0};
+    Events ev = {&list, list_size, list_get};
+    Process pr = {0, frames, NULL, ib, &ob, ins, 1, &ev, &nowhere};
+    return r->p->process(r->p, &pr);
+}
+static bool level(float *out[2], uint32_t n, float l, float r) {
+    for (uint32_t i = 0; i < n; i++) if (out[0][i] != l || out[1][i] != r) return false;
+    return true;
+}
+// A key is down, and its release comes in a block that has to be refused. The plug-in never hears of it, so it
+// has to begin anew, or it would hold that key for ever. In both formats: from the next good block on it is a fresh one.
+static void test_refused(void) {
+    if (!instrument) { printf("  not run: a plug-in that hears no notes loses none\n"); return; }
+    enum { MOST = 512, OVER = MOST + 1 };
+    static float zero[OVER], a[2][OVER], b[2][OVER];
+    float *in[2] = {zero, zero}, *one[2] = {a[0], a[1]}, *two[2] = {b[0], b[1]};
+    Rig *r = rig_new(48000, MOST), *fresh = rig_new(48000, MOST);
+    V3 *v = v3_open(vst3_path, 48000, MOST, 2), *new = v3_open(vst3_path, 48000, MOST, 2);
+    CHECK(r && fresh && v && new, "it does not open");
+    if (!r || !fresh || !v || !new) return;
+    Any on = note_event(0, true, key_a, 0, 0.8), off = note_event(0, false, key_a, 0, 0);
+    V3Note down = {0, 0.8f, key_a, 0}, up = {0, 0, key_a, 0};
+    for (int i = 0; i < 4; i++) {
+        CHECK(rig_block(r, zero, zero, a[0], a[1], MOST, i ? NULL : &on, i ? 0 : 1), "refused");
+        CHECK(v3_process(v, in, two, MOST, NULL, 0, i ? NULL : &down, i ? 0 : 1), "the VST3 refuses a good block");
+    }
+    for (int i = 0; i < 3; i++) { // the first brings the release, more follow
+        CHECK(!rig_block(r, zero, zero, a[0], a[1], OVER, i ? NULL : &off, i ? 0 : 1), "%d frames were taken", OVER);
+        CHECK(!v3_process(v, in, two, OVER, NULL, 0, i ? NULL : &up, i ? 0 : 1), "the VST3 took %d frames", OVER);
+    }
+    for (int i = 0; i < 24; i++) { // a release that comes after all, and later a new note
+        Any *e = i == 2 ? &off : i == 12 ? &on : NULL;
+        V3Note *n = i == 2 ? &up : i == 12 ? &down : NULL;
+        CHECK(rig_block(r, zero, zero, a[0], a[1], MOST, e, e ? 1 : 0) && rig_block(fresh, zero, zero, b[0], b[1], MOST, i == 12 ? e : NULL, i == 12 ? 1 : 0), "refused");
+        CHECK(!memcmp(a, b, sizeof a), "after a refused block, in block %d, it does not sound like a fresh one", i);
+        CHECK(v3_process(v, in, one, MOST, NULL, 0, n, n ? 1 : 0) && v3_process(new, in, two, MOST, NULL, 0, i == 12 ? n : NULL, i == 12 ? 1 : 0), "the VST3 refuses a good block");
+        CHECK(!memcmp(a, b, sizeof a), "after a refused block, in block %d, the VST3 does not sound like a fresh one", i);
+    }
+    printf("  a release lost in a refused block: from the next one on it sounds like a fresh plug-in, in both formats\n");
+    v3_close(v); v3_close(new);
+    rig_free(r); rig_free(fresh);
+}
+static void test_side(void) {
+    Rig *r = rig_new(48000, SIDE_MOST);
+    const Ports *ports = r ? r->p->extension(r->p, "clap.audio-ports") : NULL;
+    if (!ports || ports->count(r->p, true) != 2 || strcmp(plugin_id, "org.example.listener")) {
+        printf("  not run: only the plug-in of tests/side gives back what it hears beside its input\n");
+        rig_free(r);
+        return;
+    }
+    PortInfo info;
+    CHECK(ports->get(r->p, 1, true, &info) && !strcmp(info.name, "Sidechain") && info.id == 2 && !(info.flags & 1) &&
+          info.channels == 2 && !strcmp(info.type, "stereo") && info.pair == UINT32_MAX, "the second input is not a stereo one called Sidechain");
+    float *noisy = noise(SIDE_MOST), s[2][SIDE_MOST], o[2][SIDE_MOST], *side[2] = {s[0], s[1]}, *out[2] = {o[0], o[1]};
+    split(noisy, SIDE_MOST, s[0], s[1]);
+    const uint32_t sizes[] = {64, 1, 512, 17, 333};
+    for (int k = 0; k < 5; k++) {
+        uint32_t n = sizes[k];
+        size_t bytes = n * sizeof(float);
+        CHECK(beside(r, n, 2, 2, false, side, out) && !memcmp(o[0], s[0], bytes) && !memcmp(o[1], s[1], bytes), "it does not hear the second input");
+        CHECK(beside(r, n, 1, 0, false, side, out) && level(out, n, 7, -7), "a host that sends one input only: something old is heard");
+        CHECK(beside(r, n, 2, 0, false, side, out) && level(out, n, 7, -7), "no channels: something old is heard");
+        CHECK(beside(r, n, 2, 2, true, side, out) && level(out, n, 7, -7), "no buffers: something old is heard");
+        CHECK(beside(r, n, 2, 1, false, side, out) && !memcmp(o[0], s[0], bytes) && !memcmp(o[1], s[0], bytes), "one channel is not given on both sides");
+    }
+    s[0][3] = NAN; s[1][5] = INFINITY; s[0][7] = 1e9f;
+    CHECK(beside(r, 64, 2, 2, false, side, out) && o[0][3] == 0 && o[1][5] == 0 && o[0][7] == 0 && o[0][4] == s[0][4], "what is no number, or no possible level, gets in");
+    free(noisy);
+    rig_free(r);
 }
 static void test_two_copies(void) {
     Rig *a = rig_new(48000, 512), *b = rig_new(48000, 512);
@@ -1735,6 +1814,8 @@ int main(int argc, char **argv) {
     run("tiny-numbers", test_tiny_numbers, only);
     run("reset", test_reset, only);
     run("latency", test_latency, only);
+    run("refused", test_refused, only);
+    run("side", test_side, only);
     run("two-copies", test_two_copies, only);
     run("life", test_life, only);
     run("notes", test_notes, only);

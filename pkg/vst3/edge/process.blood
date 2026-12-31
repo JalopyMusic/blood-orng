@@ -6,8 +6,11 @@ pub fn process(this: u64, block: u64) -> i32 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.native.Mac, orng.native.Win, Loop } {
         if block == 0 { return invalid() }
         let counting = orng.native.tiny_is_zero()
-        let done = run(unit(this), get<Block>(block))
+        let u = unit(this)
+        let done = run(u, get<Block>(block))
         counting.back()
+        // The end of a note may have been in it, and the plug-in would hold that key for ever.
+        if done != OK && get<u8>(card(u) + KIND) == INSTRUMENT { put<u32>(u + WAS_REFUSED, 1) }
         done
     }
 }
@@ -53,6 +56,7 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
         else { Loop.take_32(io, 2*n, l, n, r, n) }
     }
 
+    if get<u32>(u + WAS_REFUSED) != 0 { forget(u) }
     let waiting = fetch_steps(u)
     apply_pending(u)
     take_steps(u, waiting)
@@ -65,7 +69,11 @@ priv fn run(u: u64, d: Block) -> i32 needs { std.Unsafe, orng.native.Native, orn
     let dry = get<u64>(u + DRY)
     let off = bypass(u)
     if dry != 0 && !orng.native.late_before(dry, io, n, state, u + STATE + 8*off, u + LANES + 12*off, get<u64>(u + POINTS)) { return NO }
-    let done = if get<u32>(c + HAS_MEMORY) != 0 {
+    let done = if get<u32>(c + HAS_BLOCK) != 0 {
+        hear_side(u, c, d, n)
+        orng.native.Plugin.block(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
+            u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes, get<u64>(u + PARTS), get<u64>(u + PARTS_N))
+    } else if get<u32>(c + HAS_MEMORY) != 0 {
         orng.native.Plugin.process_held(get<u64>(u + MEMORY), state, PRIVATE_WORDS + 1, io, 2*n, rate, u + STATE, controls,
             u + LANES, 3*controls, get<u64>(u + POINTS), used, get<u64>(u + NOTES), notes)
     } else {
@@ -161,6 +169,27 @@ priv fn gather_notes(u: u64, events: u64) -> Option<u64> needs { std.Unsafe, orn
         words = words + 6
     }
     .Some(words)
+}
+
+/// The second input into the plug-in's list. It counts as connected when the host
+/// has turned it on and sends it. Hosts leave the last inputs out, name a buffer
+/// without channels or give one channel where we named two: all of that is taken.
+priv fn hear_side(u: u64, c: u64, d: Block, n: u64) needs { std.Unsafe, orng.native.Native, Loop } {
+    let parts = get<u64>(u + PARTS)
+    if parts == 0 { return } // a stopped host sends values before it has said a rate
+    let i = buses(c, AUDIO, INPUT) - 1
+    let here = n != 0 && listens(c) && get<u32>(u + SIDE_ON) != 0 && d.from != 0 && d.inputs > i
+    let b = if here { get<Buffers>(d.from + 24*i.to_u64()) } else { Buffers { channels: 0, pad: 0, silent: 0, data: 0 } }
+    if b.channels < 1 || b.data == 0 { orng.native.parts_no_side(parts); return }
+    let right = if b.channels == 1 { 0u64 } else { 1u64 }
+    let l = if silent(b, 0) { 0u64 } else { get<u64>(b.data) }
+    let r = if silent(b, right) { 0u64 } else { get<u64>(b.data + 8*right) }
+    let to = orng.native.parts_side(parts, n)
+    if l == 0 || r == 0 { take_silent(to, l, r, n, d.bits) }
+    else if d.bits != 0 { Loop.take_64(to, 2*n, l, n, r, n) }
+    else { Loop.take_32(to, 2*n, l, n, r, n) }
+    // One number that is none would stay for good in whatever follows this sound.
+    Loop.tame(to, 2*n)
 }
 
 fn silent(b: Buffers, k: u64) -> bool { (b.silent >> k) & 1 != 0 }

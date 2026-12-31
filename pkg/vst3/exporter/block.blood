@@ -1,0 +1,126 @@
+namespace orng.vst3
+
+// A sound function that hears more than its own input. orng_wants says what it
+// is after, added up: `SIDE`. orng_block stands in place of orng_process_held
+// and hands everything on to render_block.
+/// A second input: another track that this one listens to.
+pub const SIDE: u32 = 1
+
+/// One sample of the second input. While nothing is connected `on` is false and
+/// both are 0. One channel is given on both sides.
+@derive(Copy)
+pub struct Side { pub on: bool = false, pub left: f64 = 0.0, pub right: f64 = 0.0 }
+
+/// A key that goes down or comes up at this sample.
+@derive(Copy)
+pub struct Note { pub on: bool = false, pub channel: u8 = 0, pub key: u8 = 0, pub id: i32 = -1, pub velocity: f64 = 0.0, pub tuning: f64 = 0.0 }
+
+// So many notes can come in at one and the same sample.
+priv const AT_ONCE: u64 = 256
+
+/// The last argument of the sound function. What a later kit adds becomes a
+/// further field, so no sound function has to change.
+pub struct Block {
+    pub side: Side = Side {}
+    // Made only in a block that brings notes: clearing it takes longer than a small sound.
+    priv notes: Option<[Note; 256]> = .None
+    priv count: u64 = 0
+    priv next: u64 = 0
+}
+
+/// The notes that come in at this sample, one after the other, then nothing.
+pub fn Block.next_note(mut b: Block) -> Option<Note> {
+    if b.next >= b.count { return .None }
+    let .Some(rows) = b.notes else { return .None }
+    b.next += 1
+    .Some(rows[b.next - 1])
+}
+// Six numbers for each note, see `valid`, in their order. When there are more than find room, the
+// first beginnings are left out and no end is: a missing note is better than one that hangs.
+fn Block.take(mut b: Block, rows: [f64]) {
+    b.next = 0
+    b.count = 0
+    if rows.len() == 0 { return }
+    let all = rows.len()/6
+    let out = if all > AT_ONCE { all - AT_ONCE } else { 0 }
+    let kept = [Note {}; 256]
+    let count = 0u64
+    for i in 0..all {
+        let on = rows[6*i + 1] >= 0.0
+        if on && out > 0 { out -= 1; continue }
+        if count == AT_ONCE { break } // too_many has refused such a block
+        kept[count] = Note { on, channel: rows[6*i + 3].to_u8(), key: rows[6*i + 2].to_u8(), id: rows[6*i + 4].to_i32(),
+                             velocity: rows[6*i + 1].max(0.0), tuning: rows[6*i + 5] }
+        count += 1
+    }
+    b.count = count
+    b.notes = .Some(kept)
+}
+// More ends at one sample than find room. Each has the host's number of its note, so none may
+// stand for another: the block is refused, and then the edge ends everything.
+fn too_many(notes: [f64]) -> bool {
+    if notes.len() <= 6*AT_ONCE { return false }
+    let ends = 0u64
+    for i in 0..notes.len()/6 {
+        if i != 0 && notes[6*i] != notes[6*i - 6] { ends = 0 }
+        if notes[6*i + 1] < 0.0 { ends += 1 }
+        if ends > AT_ONCE { return true }
+    }
+    false
+}
+
+// Where a part lies in the list, or nothing when it is not there. False when
+// the list breaks a rule: only whole places, inside the list, behind its head.
+priv struct Part { good: bool, from: u64, n: u64 }
+priv fn part_of(parts: [f64], pairs: u64, k: u64) -> Part {
+    let none = Part { good: true, from: 0, n: 0 }
+    if k >= pairs { return none }
+    let from = parts[1 + 2*k]
+    let n = parts[2 + 2*k]
+    let all = parts.len().to_f64()
+    if n == 0.0 { return none }
+    if !(integer(from, 0.0, all) && integer(n, 0.0, all)) || from + n > all || from < (1 + 2*pairs).to_f64() {
+        return Part { good: false, from: 0, n: 0 }
+    }
+    Part { good: true, from: from.to_u64(), n: n.to_u64() }
+}
+// The whole list, before a sample is made: also the pairs that nobody here
+// knows may lie over no other one.
+priv fn sound_parts(parts: [f64], pairs: u64) -> bool {
+    for k in 0..pairs {
+        let a = part_of(parts, pairs, k)
+        if !a.good { return false }
+        if a.n == 0 { continue }
+        for j in 0..k {
+            let b = part_of(parts, pairs, j)
+            if b.n != 0 && a.from < b.from + b.n && b.from < a.from + a.n { return false }
+        }
+    }
+    true
+}
+
+// What is no number is silence, as at the first input.
+priv fn finite(x: f64) -> f64 { if x.is_finite() { x } else { 0.0 } }
+
+/// render_held for a plug-in that exports orng_block.
+pub fn render_block<T: std.Storable>(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+                    ranges: [u32], points: [f64], notes: [f64], mut parts: [f64],
+                    tick: |mut T, Frame, [f64], mut Block| -> Stereo) -> i32 {
+    let room = if parts.len() == 0 { 0u64 } else { (parts.len() - 1)/2 }
+    let said = if parts.len() == 0 { 0.0 } else { parts[0] }
+    if !integer(said, 0.0, room.to_f64()) || said > 64.0 { return 0 }
+    let pairs = said.to_u64()
+    if !sound_parts(parts, pairs) || too_many(notes) { return 0 }
+    let side = part_of(parts, pairs, 0)
+    if side.n != 0 && side.n != io.len() { return 0 }
+    let b = Block {}
+    b.side.on = side.n != 0
+    render_held<T>(memory, mut state, mut io, rate, mut values, ranges, points, notes, |mut sound, f, p, events| {
+        if side.n != 0 {
+            b.side.left = finite(parts[side.from + 2*f.offset])
+            b.side.right = finite(parts[side.from + 2*f.offset + 1])
+        }
+        if events.len() != 0 || b.count != 0 { b.take(events) }
+        tick(mut sound, f, p, mut b)
+    })
+}

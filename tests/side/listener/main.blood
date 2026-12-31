@@ -1,0 +1,38 @@
+namespace listener
+
+// Gives back its second input and nothing else, sample for sample, and 7 and -7
+// while nothing is connected. So a host can see exactly what arrives.
+const PROCESSOR: [u8; 16] = b"\x1d\x64\xb0\x9e\x83\x2f\x4a\x57\xb9\x0c\x71\xe8\x35\xda\x46\xf3"
+const CONTROLLER: [u8; 16] = b"\xc8\x05\x7a\xe1\x4e\x93\x42\xb6\x8d\x2a\xf7\x10\x69\xbc\x53\x0e"
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 0 }
+const CONTROLS: [orng.vst3.Control; 2] = [orng.vst3.control(100, "Amount", 1.0), orng.vst3.toggle(102, "Bypass", true)]
+
+struct Sound { seen: u64 }
+
+@export("orng_wants")
+pub fn wants() -> u32 { orng.vst3.SIDE }
+
+fn stereo(mut s: Sound, _f: orng.vst3.Frame, _p: [f64], mut b: orng.vst3.Block) -> orng.vst3.Stereo {
+    s.seen += 1
+    if b.side.on { orng.vst3.Stereo { left: b.side.left, right: b.side.right } } else { orng.vst3.Stereo { left: 7.0, right: -7.0 } }
+}
+
+@export("orng_open")
+pub fn open(_rate: f64) -> u64 { orng.vst3.hold<Sound>(Sound { seen: 0 }) }
+@export("orng_clear")
+pub fn clear(memory: u64) { orng.vst3.change<Sound>(memory, |mut s| { s.seen = 0 }) }
+@export("orng_close")
+pub fn close(memory: u64) { orng.vst3.let_go<Sound>(memory) }
+@export("orng_block")
+pub fn block(memory: u64, mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+             ranges: [u32], points: [f64], notes: [f64], mut parts: [f64]) -> i32 {
+    orng.vst3.render_block<Sound>(memory, mut state, mut io, rate, mut values, ranges, points, notes, mut parts, stereo)
+}
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 { orng.vst3.describe(mut out, .Effect, b"Listener", b"Amount", PROCESSOR, CONTROLLER) }
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 { orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse) }
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 { orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save) }

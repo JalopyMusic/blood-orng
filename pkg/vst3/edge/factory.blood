@@ -72,6 +72,7 @@ pub fn factory(has: orng.native.Features) -> u64
     if c == 0 { return 0 }
     put<u32>(c + PLAYS, if has.inst { 1 } else { 0 })
     if has.inst { put<u32>(c + WANTS, orng.native.Plugin.inst_wants()) }
+    if has.block { put<u32>(c + WANTS, orng.native.Plugin.wants()); put<u32>(c + HAS_BLOCK, 1) }
     if !describe(c) { orng.native.Native.free(c); return 0 }
     put<u32>(c + HAS_MEMORY, if has.memory { 1 } else { 0 })
     put<u32>(c + HAS_TAIL, if has.tail { 1 } else { 0 })
