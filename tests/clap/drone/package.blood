@@ -1,0 +1,7 @@
+Package {
+    name: "drone"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.vst3", allow_ffi: true }]
+    ffi: Ffi { symbols: ["orng_describe", "orng_controls", "orng_text", "orng_process_many", "orng_packet", "orng_tail"] }
+}

@@ -81,8 +81,8 @@ fn take_recall(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.nati
     }
     let before = orng.native.Native.load_8(u + RECALL_TAIL, ORDER)
     if orng.native.Native.load_8(u + RECALL, ORDER) != r { return false }
-    let loaded = if has_doc(u) { doc_look(u) } else { 0 }
-    if loaded != 0 && doc_ahead(loaded, r) { return false }
+    let loaded = if has_doc(u) { orng.native.docs_look(u + DOCS) } else { 0 }
+    if loaded != 0 && orng.native.docs_ahead(loaded, r) { return false }
     if before > g64(u + DROP_EDITS) { p64(u + DROP_EDITS, before) }
     // As in the VST3: the same preset again must not cut a running bypass fade short.
     let settle = g32(u + RENDERED) == 0
@@ -94,7 +94,7 @@ fn take_recall(u: u64) -> bool needs { std.Unsafe, orng.native.Native, orng.nati
     if settle { pf(u + STATE + 8*n, gf(u + STATE + 8*bypass(u))) }
     p64(u + EVENT_WORDS, 0) // edits scheduled before the preset no longer apply
     p64(u + RECALLED, r)
-    if loaded != 0 { take_doc(u, loaded, r) }
+    if loaded != 0 { orng.native.docs_take(u + DOCS, loaded, g64(u + MEMORY), r) }
     true
 }
 // The sound has left and right in turn, the host one list for each channel.
@@ -276,7 +276,10 @@ fn process(u: u64, time: u64, frames: u32, io: u64) -> i32 needs { std.Unsafe, o
     for i in now..words { pf(notes + 8*(i - now), gf(notes + 8*i) - (if (i - now) % 6 == 0 { n.to_f64() } else { 0.0 })) }
     p64(u + NOTE_WORDS, words - now)
     if ok == 0 { return CANNOT }
-    if has_doc(u) { give_doc(u) }
+    if has_doc(u) {
+        orng.native.docs_give(u + DOCS, g64(u + MEMORY))
+        told_wrongly(u) // nothing, but for planted 36: the main loop tells, told.blood
+    }
     p32(u + RENDERED, 1)
     for i in 0..count {
         orng.native.Native.store_8(u + SHOWN + 8*i, gf(u + STATE + 8*i).to_bits(), ORDER)

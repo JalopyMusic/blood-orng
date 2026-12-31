@@ -201,12 +201,17 @@ teller 0 "$out/teller-au"
 vst3="$out/teller-vst3/teller.vst3/Contents/MacOS/teller"
 "$out/dualgain-host" "$out/teller-au/teller.component/Contents/MacOS/teller" "$vst3" >"$out/teller-plain.log" 2>&1 || status=1
 grep -v '^PASS' "$out/teller-plain.log"
+# It also asks when a unit begins and ends. Asked for by name, the check fails if it was never told.
+"$out/dualgain-host" "$out/teller-au/teller.component/Contents/MacOS/teller" "$vst3" life >"$out/teller-life.log" 2>&1 || status=1
+grep -v '^PASS' "$out/teller-life.log"
 while IFS='|' read -r fault check what; do
     teller "$fault" "$out/teller-fault$fault"
     planted "$fault" "$check" "$what" "$out/teller-fault$fault.log" "$out/dualgain-host" "$out/teller-fault$fault/teller.component/Contents/MacOS/teller" "$vst3" "$check"
 done <<FAULTS
 10|units|every knob is asked about as if it were the first in the list
 11|parameters|every knob is shown as 0 to 100 percent, whatever its unit
+23|life|a unit that closes never tells the plug-in
+24|life|the plug-in is told of a new unit with every rate, and of no end between
 FAULTS
 
 say "== a plug-in whose sound comes out late: tests/late/latecomer, the kit's drive and one millisecond more"
@@ -294,6 +299,9 @@ vst3="$out/tape-vst3/tape.vst3/Contents/MacOS/tape"
 grep -v '^PASS' "$out/tape-plain.log"
 "$out/dualgain-host" "$out/tape-au/tape.component/Contents/MacOS/tape" "$vst3" saved-data >"$out/tape-data.log" 2>&1 || status=1
 grep -v '^PASS' "$out/tape-data.log"
+# A take reaches the host: the listeners of the unit's state and of its name, on the main thread.
+"$out/dualgain-host" "$out/tape-au/tape.component/Contents/MacOS/tape" "$vst3" told >"$out/tape-told.log" 2>&1 || status=1
+grep -v '^PASS' "$out/tape-told.log"
 tape 0 asan "$out/tape-asan-unit"
 clang $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLINKED -I"$tests" \
     "$tests/host.c" "$out/dualgain-vst3.o" -Wl,-force_load,"$out/tape-asan-unit/unit.a" $linked -o "$out/tape-asan"
@@ -302,6 +310,11 @@ if ASAN_OPTIONS=$asan "$out/tape-asan" linked "$vst3" saved-data >"$out/tape-asa
 else
     say "FAIL under the address sanitizer, see $out/tape-asan.log"; tail -n 5 "$out/tape-asan.log"; status=1
 fi
+if ASAN_OPTIONS=$asan "$out/tape-asan" linked "$vst3" told >"$out/tape-asan-told.log" 2>&1; then
+    say "address sanitizer clean, a take told: $(tail -n 1 "$out/tape-asan-told.log")"
+else
+    say "FAIL under the address sanitizer, see $out/tape-asan-told.log"; tail -n 5 "$out/tape-asan-told.log"; status=1
+fi
 tape 0 tsan "$out/tape-tsan-unit"
 clang $flags -O1 -fsanitize=thread -DLINKED -I"$tests" "$tests/host.c" "$tests/atomics.c" "$out/dualgain-vst3-tsan.o" \
     -Wl,-force_load,"$out/tape-tsan-unit/unit.a" $linked -o "$out/tape-tsan"
@@ -309,6 +322,11 @@ if "$out/tape-tsan" linked "$vst3" saved-data >"$out/tape-tsan.log" 2>&1 && ! gr
     say "thread sanitizer clean: $(tail -n 1 "$out/tape-tsan.log")"
 else
     say "FAIL under the thread sanitizer, see $out/tape-tsan.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/tape-tsan.log" || tail -n 5 "$out/tape-tsan.log"; status=1
+fi
+if "$out/tape-tsan" linked "$vst3" told >"$out/tape-tsan-told.log" 2>&1 && ! grep -q 'ThreadSanitizer' "$out/tape-tsan-told.log"; then
+    say "thread sanitizer clean, a take told: $(tail -n 1 "$out/tape-tsan-told.log")"
+else
+    say "FAIL under the thread sanitizer, see $out/tape-tsan-told.log"; grep -m3 -A6 'WARNING: ThreadSanitizer' "$out/tape-tsan-told.log" || tail -n 5 "$out/tape-tsan-told.log"; status=1
 fi
 while IFS='|' read -r fault check what; do
     tape "$fault" "" "$out/tape-fault$fault"
@@ -320,6 +338,16 @@ done <<FAULTS
 28|saved-data|the check sum of the data is not compared
 29|saved-data|a block looks a second time for a loaded song's data, and finds the next song's
 31|saved-data|single edits are read while a load writes its controls, and arrive before the song's data
+38|saved-data|a sound never hears which unit it belongs to
+39|saved-data|a sound hears which unit it belongs to only after its document
+32|told|a unit with data of its own gets no clock, and its listeners never hear of a take
+33|told|a unit closes while a call of the clock is still in it
+34|told|the clock comes and tells the listeners nothing
+35|told|the listeners are told with no take made
+36|told|the render thread tells the listeners itself
+37|told|the listeners of the state's name are not told
+40|told|the listeners of the state are not told
+42|told|a loaded song leaves the news of a take in the song before
 FAULTS
 # 30 is no fault: only the pause of 29, in which a load can send the next song.
 # The block has looked once and keeps to what it saw.
@@ -336,6 +364,7 @@ sed 's/name: "tape"/name: "fulltape"/' tests/doc/tape/package.blood >"$out/kit/f
 sed -e 's/^namespace tape$/namespace fulltape/' \
     -e 's/ doc: 0, at: 0, take: shell(), filled: 0, recording: false, changed: false,/ doc: full(), at: 0, take: shell(), filled: 0, recording: false, changed: true,/' \
     tests/doc/tape/main.blood >"$out/kit/fulltape/main.blood"
+sed 's/^namespace tape$/namespace fulltape/' tests/doc/tape/joins.blood >"$out/kit/fulltape/joins.blood" # or no sound of it hears where it belongs
 echo 'priv fn full() -> u64 needs { std.Unsafe, Raw } { let d = shell(); put<u64>(d + BYTES, 8 + 8*TAKE); d }' >>"$out/kit/fulltape/main.blood"
 grep -q 'doc: full()' "$out/kit/fulltape/main.blood" && grep -q '^namespace fulltape$' "$out/kit/fulltape/main.blood" || { say "FAIL could not give the tape recorder a full tape"; status=1; }
 sed 's/members: \[/members: ["fulltape", /' "$out/kit/workspace.blood" >"$out/kit/workspace.next" && mv "$out/kit/workspace.next" "$out/kit/workspace.blood"

@@ -47,7 +47,7 @@ fn soft(x: f64, mut last: [f64]) -> f64 {        // there is no `use` and no imp
 - `sh build.sh --build-only` while you try things: seconds, into `build/preview`. Never hand that one over.
 - `sh build.sh` builds, checks that the settings come back, plays music through it and says what a person will notice. It opens nothing and sends nothing. Lines that begin with LOOK need a repair or a reason. It shows little when all is well and everything when not.
 - `sh build.sh --test` compares with `check/sound.blood`: write the samples your design should give, worked out apart from the code.
-- On Windows it is `.\build.cmd` with the same words, in Windows itself: a build in WSL makes a Linux plug-in. `sh au.sh` makes an Audio Unit on a Mac, outside your sandbox.
+- On Windows it is `.\build.cmd` with the same words, in Windows itself: a build in WSL makes a Linux plug-in. `sh au.sh` makes an Audio Unit on a Mac, outside your sandbox. `sh clap.sh` makes a CLAP plug-in on a Mac or Linux, `.\build.cmd --clap` on Windows.
 
 ## Finish
 

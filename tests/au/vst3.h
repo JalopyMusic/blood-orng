@@ -13,6 +13,8 @@ int v3_process(V3 *v, float **in, float **out, int frames, const V3Point *points
 typedef struct { uint32_t id; int steps; int bypass; double first; char unit[128]; } V3Knob;
 int v3_knob(V3 *v, int place, V3Knob *out);
 double v3_plain(V3 *v, uint32_t id, double normalized);
+// The text the VST3 shows for a value, without the unit. Letters outside ASCII become '?'. 0 if it has none.
+int v3_text(V3 *v, uint32_t id, double normalized, char text[128]);
 double v3_normalized(V3 *v, uint32_t id, double plain);
 // How late the sound is, in samples at the rate it was opened with.
 long v3_latency(V3 *v);

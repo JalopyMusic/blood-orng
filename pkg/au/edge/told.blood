@@ -1,0 +1,138 @@
+namespace orng.au.edge
+
+// The host hears that the song changed when the sound has made a document: a
+// take, with nothing else touched, has to be in the question a host asks before
+// it closes a project.
+//
+// Apple names no call for this in an Audio Unit of version 2. What a unit has
+// is the list of listeners a host hangs on its properties (AUComponent.h,
+// AudioUnitAddPropertyListener). Two properties carry a unit's saved state:
+// kAudioUnitProperty_ClassInfo is that state, kAudioUnitProperty_PresentPreset
+// the name it goes by. Their listeners are told, in that order. Which host
+// marks its project on which of the two is a measurement, written down in the
+// README; a host that listens to neither asks nothing more than before.
+//
+// A take ends on the render thread, and listeners are a host's own code: they
+// are called on the main thread only. So a unit with data of its own keeps a
+// clock on the main loop from open to close, four times a second, which reads
+// one word (pkg/native/docs.blood, docs_told).
+//
+// A host may close a unit on any thread. The clock's own memory outlives the
+// unit for a call that is in flight: the close takes the unit out of it under
+// its lock and waits for a call that is inside, unless the close comes from
+// inside that call, on the main thread itself.
+const TOLD_SECONDS: f64 = 0.25
+priv const T_HOLDERS: u64 = 0  // u32: the clock, each call of it, and the close while it works
+priv const T_LOCK: u64 = 4     // u32
+priv const T_INSIDE: u64 = 8   // u32: a call is in the unit
+priv const T_UNIT: u64 = 16    // the unit, or 0 once it closes. Under T_LOCK
+priv const T_CLOCK: u64 = 24
+priv const T_BYTES: u64 = 32
+
+pub extern service ToldTable {
+    @c_symbol("orng_au_told_tick") priv fn tick() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("orng_au_told_hold") priv fn hold() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("orng_au_told_drop") priv fn drop() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+priv fn told_hold(k: u64) needs { orng.native.Native } { let _ = orng.native.Native.add_4(k + T_HOLDERS, 1, ORDER) }
+priv fn told_let_go(k: u64) needs { orng.native.Native } {
+    if orng.native.Native.sub_4(k + T_HOLDERS, 1, ORDER) == 1 { orng.native.Native.free(k) }
+}
+priv fn told_lock(k: u64) needs { orng.native.Native } {
+    while orng.native.Native.swap_4(k + T_LOCK, 1, ORDER) != 0 { let _ = orng.native.Native.give_way() }
+}
+priv fn told_unlock(k: u64) needs { orng.native.Native } { orng.native.Native.store_4(k + T_LOCK, 0, ORDER) }
+
+/// A unit opens. Only one with data of its own gets a clock; without one
+/// (no memory) the host hears nothing, as before.
+fn told_start(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win, orng.native.WinMethods, ToldTable } {
+    // Planted 32: a unit with data of its own gets no clock.
+    if !has_doc(u) || g64(u + TOLD) != 0 || FAULT == 32 { return }
+    let k = orng.native.Native.calloc(1, T_BYTES)
+    if k == 0 { return }
+    orng.native.Native.store_8(k + T_UNIT, u, ORDER)
+    // The clock holds this memory by itself, from its making to its end and during each call.
+    let it = orng.native.clock_new(ToldTable.tick().raw(), ToldTable.hold().raw(), ToldTable.drop().raw(), k, TOLD_SECONDS)
+    if it == 0 { orng.native.Native.free(k); return }
+    p64(k + T_CLOCK, it)
+    p64(u + TOLD, k)
+}
+/// The unit closes, on any thread. No call of the clock comes into it after
+/// this, and one that is in it on another thread has left when this returns.
+fn told_stop(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Mac, orng.native.Win } {
+    let k = g64(u + TOLD)
+    if k == 0 { return }
+    p64(u + TOLD, 0)
+    told_hold(k)
+    told_lock(k)
+    orng.native.Native.store_8(k + T_UNIT, 0, ORDER)
+    told_unlock(k)
+    // On the main thread a call that is inside is the one this close comes
+    // from: a listener that closes the unit it hears of. It reads the unit no more.
+    // Planted 33: the close does not wait for a call that is in the unit.
+    if !orng.native.on_main() && FAULT != 33 {
+        while orng.native.Native.load_4(k + T_INSIDE, ORDER) != 0 { let _ = orng.native.Native.give_way() }
+    }
+    orng.native.clock_end(g64(k + T_CLOCK))
+    told_let_go(k)
+}
+/// Main thread: the listeners of the two properties, copied under the gate and
+/// called outside it. A listener may close the unit: then the rest hear nothing.
+/// It may take another listener off the list: that one is not called.
+priv fn told_tell(u: u64, k: u64) needs { std.Unsafe, orng.native.Native, Apple } {
+    let calls = [0u64; 128]
+    let contexts = [0u64; 128]
+    let ids = [0u32; 128]
+    let unit = g64(u + SELF)
+    let n = 0u64
+    let _ = orng.native.Native.lock(u + GATE)
+    for id in [CLASS_INFO, PRESENT_PRESET] {
+        // Planted 37: only the listeners of the state are told. 40: only those of its name.
+        if (FAULT == 37 && id == PRESENT_PRESET) || (FAULT == 40 && id == CLASS_INFO) { continue }
+        for i in 0..64u64 {
+            let l = g64(u + LISTENERS) + 24*i
+            if g32(l) == id && g64(l + 8) != 0 {
+                calls[n] = g64(l + 8)
+                contexts[n] = g64(l + 16)
+                ids[n] = id
+                n += 1
+            }
+        }
+    }
+    let _ = orng.native.Native.unlock(u + GATE)
+    for i in 0..n {
+        if orng.native.Native.load_8(k + T_UNIT, ORDER) == 0 { return }
+        if !listens(u, ids[i], calls[i], contexts[i]) { continue }
+        Apple.tell(calls[i], contexts[i], unit, ids[i], 0, 0)
+    }
+}
+
+/// Planted 36, from the render thread: it tells the listeners itself.
+fn told_wrongly(u: u64) needs { std.Unsafe, orng.native.Native, Apple } {
+    let k = g64(u + TOLD)
+    if FAULT == 36 && k != 0 && orng.native.docs_told(u + DOCS) { told_tell(u, k) }
+}
+
+@c_fn("orng_au_told_tick")
+pub fn told_tick(_it: u64, k: u64) {
+    provide { std.Unsafe, orng.native.Native, Apple } {
+        told_lock(k)
+        let u = orng.native.Native.load_8(k + T_UNIT, ORDER)
+        // A loop that a listener turns brings the clock again: one call at a time.
+        let goes = u != 0 && orng.native.Native.load_4(k + T_INSIDE, ORDER) == 0
+        if goes { orng.native.Native.store_4(k + T_INSIDE, 1, ORDER) }
+        told_unlock(k)
+        if !goes { return }
+        // Planted 34: the clock comes and tells nothing. 35: it tells every time, news or none.
+        if FAULT != 34 && (FAULT == 35 || orng.native.docs_told(u + DOCS)) { told_tell(u, k) }
+        orng.native.Native.store_4(k + T_INSIDE, 0, ORDER)
+    }
+}
+@c_fn("orng_au_told_hold")
+pub fn told_held(k: u64) -> u64 {
+    provide { std.Unsafe, orng.native.Native } { told_hold(k) }
+    k
+}
+@c_fn("orng_au_told_drop")
+pub fn told_dropped(k: u64) { provide { std.Unsafe, orng.native.Native } { told_let_go(k) } }

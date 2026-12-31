@@ -95,9 +95,15 @@ pub fn make(wanted: u64, features: orng.native.Features) -> u64 needs { std.Unsa
     p64(u + 8, Own.close().raw())
     p64(u + 16, Own.lookup().raw())
     let _ = orng.native.Native.copy(u + WHAT, wanted, 20)
-    p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc))
-    orng.native.mailbox_start(u + DOCS_IN, DOC_SLOT)
-    orng.native.mailbox_start(u + DOCS_OUT, DOC_SLOT)
+    p32(u + REAL, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join))
+    // Planted 26: the sound never gets a loaded document. 27: a take never
+    // reaches a save. 28: the check sum of a document is not compared. 29: a
+    // block looks for a loaded document a second time, after a pause. 30 is
+    // no fault: only that pause.
+    orng.native.docs_start(u + DOCS, match FAULT {
+        26 => orng.native.DOCS_NEVER_TAKEN, 27 => orng.native.DOCS_NEVER_COLLECTED, 28 => orng.native.DOCS_SUM_UNREAD,
+        29 => orng.native.DOCS_LOOK_AGAIN, 30 => orng.native.DOCS_PAUSE, 42 => orng.native.DOCS_NEWS_KEPT, _ => 0
+    })
     u
 }
 

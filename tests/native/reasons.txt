@@ -10,3 +10,4 @@ pkg/window/try/try.m 304  A host for sh look.sh, never part of a plug-in: a plug
 pkg/files/mac.m 102  The system gives the answer to a block, after the call has ended. Blood 0.0.28 cannot make a block that lives on
 pkg/files/windows.c 180  The system's dialog is called through tables of pointers, on a thread of its own (Blood issue 3764)
 pkg/files/none.c 7  Linux: says that there is no dialog. As small as the two above, and it links the same way
+pkg/clap/edge/entry.c     46  A CLAP host finds a plug-in by a record with a fixed name, clap_entry. Blood exports functions and no records. On Windows it also keeps the file loaded, as windows-loader.c does (Blood issue 12499)

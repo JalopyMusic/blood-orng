@@ -1,0 +1,206 @@
+namespace orng.clap.edge
+
+// The entry, the factory and the function tables. A host finds the record
+// `clap_entry` by name. Blood exports functions and no records, so that record
+// is the few lines of C in entry.c, and its three functions come here.
+
+pub extern service Own {
+    @c_symbol("orng_clap_count") fn count() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("orng_clap_descriptor") fn descriptor() -> std.ffi.CFn<fn(u64, u32) -> u64>
+    @c_symbol("orng_clap_create") fn create() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("orng_clap_start") fn start() -> std.ffi.CFn<fn(u64) -> bool>
+    @c_symbol("orng_clap_destroy") fn destroy() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("orng_clap_activate") fn activate() -> std.ffi.CFn<fn(u64, f64, u32, u32) -> bool>
+    @c_symbol("orng_clap_deactivate") fn deactivate() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("orng_clap_start_processing") fn start_processing() -> std.ffi.CFn<fn(u64) -> bool>
+    @c_symbol("orng_clap_stop_processing") fn stop_processing() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("orng_clap_reset") fn reset() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("orng_clap_process") fn process() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("orng_clap_extension") fn extension() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("orng_clap_on_main") fn on_main() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("orng_clap_params") fn params() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("orng_clap_param") fn param() -> std.ffi.CFn<fn(u64, u32, u64) -> bool>
+    @c_symbol("orng_clap_value") fn value() -> std.ffi.CFn<fn(u64, u32, u64) -> bool>
+    @c_symbol("orng_clap_to_text") fn to_text() -> std.ffi.CFn<fn(u64, u32, f64, u64, u32) -> bool>
+    @c_symbol("orng_clap_from_text") fn from_text() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> bool>
+    @c_symbol("orng_clap_flush") fn flush() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("orng_clap_save") fn save() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("orng_clap_load") fn load() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("orng_clap_ports") fn ports() -> std.ffi.CFn<fn(u64, bool) -> u32>
+    @c_symbol("orng_clap_port") fn port() -> std.ffi.CFn<fn(u64, u32, bool, u64) -> bool>
+    @c_symbol("orng_clap_tail") fn tail() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("orng_clap_note_ports") fn note_ports() -> std.ffi.CFn<fn(u64, bool) -> u32>
+    @c_symbol("orng_clap_note_port") fn note_port() -> std.ffi.CFn<fn(u64, u32, bool, u64) -> bool>
+}
+
+/// What the build knows and the plug-in does not say itself: its id for CLAP
+/// hosts (the bundle identifier), who made it, and its version.
+@derive(Copy)
+pub struct Words { pub id: std.ffi.CStr, pub vendor: std.ffi.CStr, pub version: std.ffi.CStr }
+
+// The ground is two words of the library's own memory that are 0 when it is
+// loaded: the card, and a lock for these three functions. CLAP lets a host call
+// init and deinit more than once and from any thread.
+fn take_ground(ground: u64) needs { orng.native.Native } {
+    while orng.native.Native.swap_8(ground + 8, 1, ORDER) != 0 { let _ = orng.native.Native.give_way() }
+}
+fn give_ground(ground: u64) needs { orng.native.Native } { orng.native.Native.store_8(ground + 8, 0, ORDER) }
+
+fn drop_card(c: u64) needs { std.Unsafe, orng.native.Native } {
+    if orng.native.Native.sub_4(c + C_REFS, 1, ORDER) == 1 { orng.native.Native.free(c) }
+}
+
+/// Read what the plug-in is and what it can be turned by. 0 when it is nothing this edge can carry.
+fn card_new(features: orng.native.Features, words: Words) -> u64 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Own } {
+    let c = orng.native.Native.calloc(1, CARD_BYTES)
+    if c == 0 { return 0 }
+    let d = c + C_DESCRIPTION
+    let whole = orng.native.Plugin.describe(d, 161) != 0 && orng.native.get<u8>(d + 160) <= 1
+    let n = if whole { orng.native.Plugin.controls(c + C_CONTROLS, MAX_CONTROLS*CONTROL_BYTES) } else { 0 }
+    if n < 2 || n > 32 { whole = false }
+    p32(c + C_COUNT, if whole { n.to_u32() } else { 0 })
+    let found = false
+    for j in 0..count(c) {
+        if (orng.native.get<i32>(control(c, j) + 788) & 65536) != 0 { // the bypass switch, exactly one
+            if found { whole = false }
+            found = true
+            p32(c + C_BYPASS, j.to_u32())
+        }
+        for k in 0..j { if g32(control(c, j)) == g32(control(c, k)) { whole = false } }
+    }
+    // The name: 8-bit letters after the two class ids, 63 at most.
+    let letters = 0u64
+    while letters < 63 && orng.native.get<u8>(d + 32 + letters) != 0 {
+        orng.native.put<u8>(c + C_NAME + letters, orng.native.get<u8>(d + 32 + letters))
+        letters += 1
+    }
+    if !whole || !found || letters == 0 {
+        orng.native.Native.free(c)
+        return 0
+    }
+    p32(c + C_REFS, 1)
+    p32(c + C_KIND, orng.native.get<u8>(d + 160).to_u32())
+    p32(c + C_HAS, one(features.memory) + 2*one(features.tail) + 4*one(features.doc) + 8*one(features.life) + 16*one(features.join))
+    let blank = c + C_NAME + 255
+    let desc = c + C_DESC
+    p32(desc, 1) // the CLAP version these places were read from
+    p32(desc + 4, 2)
+    p32(desc + 8, 9)
+    p64(desc + 16, words.id.as_ptr())
+    p64(desc + 24, c + C_NAME)
+    p64(desc + 32, words.vendor.as_ptr())
+    p64(desc + 40, blank) // url, manual, support
+    p64(desc + 48, blank)
+    p64(desc + 56, blank)
+    p64(desc + 64, words.version.as_ptr())
+    p64(desc + 72, blank) // description
+    p64(desc + 80, c + C_FEATURES)
+    if instrument(c) {
+        p64(c + C_FEATURES, c"instrument".as_ptr())
+        p64(c + C_FEATURES + 8, c"synthesizer".as_ptr())
+        p64(c + C_FEATURES + 16, c"stereo".as_ptr())
+    } else {
+        p64(c + C_FEATURES, c"audio-effect".as_ptr())
+        p64(c + C_FEATURES + 8, c"stereo".as_ptr())
+    }
+    p64(c, Own.count().raw())
+    p64(c + 8, Own.descriptor().raw())
+    p64(c + 16, Own.create().raw())
+    let t = c + C_PLUGIN
+    p64(t, Own.start().raw())
+    p64(t + 8, Own.destroy().raw())
+    p64(t + 16, Own.activate().raw())
+    p64(t + 24, Own.deactivate().raw())
+    p64(t + 32, Own.start_processing().raw())
+    p64(t + 40, Own.stop_processing().raw())
+    p64(t + 48, Own.reset().raw())
+    p64(t + 56, Own.process().raw())
+    p64(t + 64, Own.extension().raw())
+    p64(t + 72, Own.on_main().raw())
+    p64(c + C_PARAMS, Own.params().raw())
+    p64(c + C_PARAMS + 8, Own.param().raw())
+    p64(c + C_PARAMS + 16, Own.value().raw())
+    p64(c + C_PARAMS + 24, Own.to_text().raw())
+    p64(c + C_PARAMS + 32, Own.from_text().raw())
+    p64(c + C_PARAMS + 40, Own.flush().raw())
+    p64(c + C_STATE, Own.save().raw())
+    p64(c + C_STATE + 8, Own.load().raw())
+    p64(c + C_PORTS, Own.ports().raw())
+    p64(c + C_PORTS + 8, Own.port().raw())
+    p64(c + C_TAIL, Own.tail().raw())
+    p64(c + C_NOTE_PORTS, Own.note_ports().raw())
+    p64(c + C_NOTE_PORTS + 8, Own.note_port().raw())
+    c
+}
+
+/// clap_entry.init. The build's `wrap` package calls it with what it knows.
+pub fn enter(ground: u64, features: orng.native.Features, words: Words) -> bool needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Own } {
+    if ground == 0 { return false }
+    take_ground(ground)
+    let c = g64(ground)
+    if c == 0 {
+        c = card_new(features, words)
+        p64(ground, c)
+    }
+    if c != 0 { p32(c + C_ENTRIES, g32(c + C_ENTRIES) + 1) }
+    give_ground(ground)
+    c != 0
+}
+/// clap_entry.deinit: after as many of these as there were inits the library is as it was loaded.
+pub fn leave(ground: u64) needs { std.Unsafe, orng.native.Native } {
+    if ground == 0 { return }
+    take_ground(ground)
+    let c = g64(ground)
+    if c != 0 {
+        let left = g32(c + C_ENTRIES) - 1
+        p32(c + C_ENTRIES, left)
+        if left == 0 {
+            p64(ground, 0)
+            drop_card(c)
+        }
+    }
+    give_ground(ground)
+}
+/// clap_entry.get_factory: the card begins with the plug-in factory.
+pub fn factory(ground: u64, id: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    if ground == 0 || !same_text(id, b"clap.plugin-factory") { return 0 }
+    take_ground(ground)
+    let c = g64(ground)
+    give_ground(ground)
+    c
+}
+
+@c_fn("orng_clap_count") pub fn plugin_count(_factory: u64) -> u32 { 1 }
+@c_fn("orng_clap_descriptor") pub fn plugin_descriptor(c: u64, index: u32) -> u64 {
+    if c == 0 || index != 0 { 0 } else { c + C_DESC }
+}
+@c_fn("orng_clap_create") pub fn create(c: u64, host: u64, id: u64) -> u64 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        // CLAP calls every version from 1 on compatible.
+        if c == 0 || host == 0 || g32(host) < 1 || !same_c(id, g64(c + C_DESC + 16)) { return 0 }
+        let u = orng.native.Native.calloc(1, UNIT_BYTES)
+        if u == 0 { return 0 }
+        p64(u, c + C_DESC)
+        p64(u + 8, u)
+        let _ = orng.native.Native.copy(u + 16, c + C_PLUGIN, 80)
+        let _ = orng.native.Native.add_4(c + C_REFS, 1, ORDER)
+        p64(u + CARD, c)
+        p64(u + HOST, host)
+        pf(u + RATE, 44100.0)
+        orng.native.mailbox_start(u + SNAPSHOT, BOX_SLOT)
+        orng.native.mailbox_start(u + PENDING, BOX_SLOT)
+        // Planted 16: the sound never gets a loaded document. 17: a take never
+        // reaches a save. 18: the check sum of a document is not compared. 19:
+        // a block looks for a loaded document a second time, after a pause. 20
+        // is no fault: only that pause.
+        orng.native.docs_start(u + DOCS, match FAULT {
+            16 => orng.native.DOCS_NEVER_TAKEN, 17 => orng.native.DOCS_NEVER_COLLECTED, 18 => orng.native.DOCS_SUM_UNREAD,
+            19 => orng.native.DOCS_LOOK_AGAIN, 20 => orng.native.DOCS_PAUSE, 34 => orng.native.DOCS_NEWS_KEPT, _ => 0
+        })
+        let n = count(c)
+        for j in 0..n { pf(u + STATE + 8*j, first_value(c, j)) }
+        pf(u + STATE + 8*n, step(first_value(c, bypass(c))))
+        made(u)
+        u
+    }
+}

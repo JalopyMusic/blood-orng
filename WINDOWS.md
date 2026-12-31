@@ -36,6 +36,8 @@ In an existing clone just run `.\build.cmd --listen`. It checks the tools, build
 
 For the stereo starter, run `.\build.cmd`. It writes `build\dualgain.vst3` after checking save and recall in separate processes. Add `--test` for the expected sound, or use `--build-only` for a quick build without the check, in `build\preview`. The same commands work in a new effect made with `new.py`.
 
+For a CLAP plug-in run `.\build.cmd --clap`. It writes `build\dualgain.clap`, one file, after a small host has compared every sample and the saved bytes with the VST3. Look for **Same samples and the same saved bytes as the VST3.** Its licenses are in `build\dualgain.clap.licenses`.
+
 ## Open Glint in Helio
 
 We tried [Helio 3.18 portable for Windows x64](https://helio.fm/). You can check the editor without playing a note.
@@ -56,7 +58,7 @@ We tried [Helio 3.18 portable for Windows x64](https://helio.fm/). You can check
 
 ## Check a change
 
-Run `.\build.cmd --check` in the full repository. It covers the native source count, the host's answers to a misbehaving plug-in, lint, native tests, recall, stereo samples, unloading, the two plug-ins, the game input model and all the programs in `checks`.
+Run `.\build.cmd --check` in the full repository. It covers the native source count, the host's answers to a misbehaving plug-in, lint, native tests, recall, stereo samples, unloading, the two plug-ins, the game input model, all the programs in `checks`, and Stairwell, Glint and a tape recorder as CLAP plug-ins beside their VST3.
 
 For the editor run `py -3 -I tests\window\windows.py build\listen\glint.vst3` after building Glint. If you installed Python without the launcher, replace `py -3` with `python`. A hidden Windows host requests 100%, 150% and 200% via [IPlugViewContentScaleSupport](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/Change%2BHistory/3.6.6/IPlugViewContentScaleSupport.html). It compares each pixel of the child window to Blood's drawing before and after a drag, and checks the automation calls. This exercises host scaling without changing the desktop DPI.
 

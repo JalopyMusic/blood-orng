@@ -43,7 +43,7 @@ fn in_render(u: u64) -> bool needs { std.Unsafe, orng.native.Native } {
     orng.native.Native.load_8(u + RENDERER, ORDER) == orng.native.Native.thread()
 }
 fn release_buffers(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
-    seal_docs(u)
+    if has_doc(u) { orng.native.docs_closing(u + DOCS, g64(u + MEMORY)) }
     let memory = g64(u + MEMORY)
     if memory != 0 { orng.native.Plugin.close(memory) }
     p64(u + MEMORY, 0)
@@ -52,9 +52,29 @@ fn release_buffers(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.P
     p64(u + IO, 0)
     p64(u + PLANES, 0)
 }
+/// A unit begins: tell the plug-in, once. It gives a number of its own, which
+/// the end gets back. Apple gives a unit no name of the host at this time, so
+/// the name is empty.
+fn made(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(u + REAL) & 8 == 0 || g32(u + IS_MADE) != 0 { return }
+    p64(u + MADE, orng.native.Plugin.made(0, 0))
+    p32(u + IS_MADE, 1)
+}
+/// Under the gate, no render runs: the sound that was just opened hears which
+/// unit it belongs to, the number orng_made gave. Before its document.
+fn join_sound(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(u + REAL) & 16 == 0 || g32(u + IS_MADE) == 0 || g64(u + MEMORY) == 0 { return }
+    orng.native.Plugin.join_sound(g64(u + MADE), g64(u + MEMORY))
+}
+/// And ends, once, after its sound is closed.
+fn gone(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(u + IS_MADE) == 0 { return }
+    p32(u + IS_MADE, 0)
+    orng.native.Plugin.gone(g64(u + MADE))
+}
 
 @c_fn("orng_au_open") pub fn open_unit(u: u64, instance: u64) -> i32 {
-    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, orng.native.Mac, orng.native.Win, orng.native.WinMethods, ToldTable } {
         p64(u + SELF, instance)
         let _ = orng.native.Native.lock_make(u + GATE, 0)
         p64(u + PRESET, Apple.constant(c"Untitled"))
@@ -72,6 +92,8 @@ fn release_buffers(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.P
             p64(u + SHOWN + 8*i, v.to_bits())
             p64(u + EDIT + 8*i, v.to_bits())
         }
+        made(u)
+        told_start(u) // a unit with data of its own tells its listeners of a take
         0
     }
 }
@@ -83,12 +105,14 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
     orng.native.Native.free(u)
 }
 @c_fn("orng_au_close") pub fn close_unit(u: u64) -> i32 {
-    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Files } {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Apple, Files, orng.native.Mac, orng.native.Win } {
         if in_render(u) { return CANNOT }
         quiet(u)
+        told_stop(u) // no call of the clock is in the unit from here on
         trace_close(u)
         release_buffers(u)
-        forget_docs(u)
+        if has_doc(u) { orng.native.docs_forget(u + DOCS) }
+        if FAULT != 23 { gone(u) } // planted 23: a unit that closes never tells the plug-in
         let feed = g64(u + FEEDS)
         while feed != 0 {
             let older = g64(feed + 32)
@@ -113,6 +137,8 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
         let _ = orng.native.Native.lock(u + GATE)
         let status = 0i32
+        // Planted 24: the plug-in is told of a new unit with every rate, and of no end between.
+        if FAULT == 24 { p32(u + IS_MADE, 0); made(u) }
         if g64(u + IO) == 0 {
             if effect(u) && (gf(u + IN) != gf(u + OUT) || g32(u + IN + 28) != g32(u + OUT + 28)) {
                 status = FORMAT
@@ -146,7 +172,10 @@ fn free_unit(u: u64) needs { std.Unsafe, orng.native.Native } {
                     p64(u + NOTE_WORDS, 0)
                     // planted 46: switched off, the sound is not held back
                     if held_back(u) != 0 { orng.native.late_open(held_back(u), if FAULT == 46 { 0 } else { late }) }
-                    hand_kept(u)
+                    // Planted 38: the sound never hears which unit it belongs to. Planted 39: only after its document.
+                    if FAULT != 38 && FAULT != 39 { join_sound(u) }
+                    if has_doc(u) { orng.native.docs_opened(u + DOCS, g64(u + MEMORY)) }
+                    if FAULT == 39 { join_sound(u) }
                     orng.native.Native.store_4(u + READY, 1, ORDER)
                 }
             }

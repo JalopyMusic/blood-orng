@@ -1,0 +1,39 @@
+namespace orng.clap.edge
+
+// The host hears that the song changed when the sound has made a document: a
+// take, with nothing else touched, has to be in the question a host asks before
+// it closes a project. A host marks its project on its main thread only
+// (ext/state.h, mark_dirty), and a take ends on the audio thread. So the block
+// that gave the take asks the host for a turn on the main thread
+// (host.h, request_callback, the one function of a host that any thread may
+// call), and the turn (plugin.h, on_main_thread) tells it. The stop of the
+// sound is on the main thread already and tells of what it finished there and
+// then. A loaded song tells nothing: the host knows what it loaded.
+extern service Turn {
+    @indirect fn come(f: u64, host: u64)
+}
+
+/// Audio thread, after the block gave what the sound made. In clap_host the
+/// request is at 80 (host.h). Once for each time the sound made something.
+fn ask_turn(u: u64) needs { std.Unsafe, orng.native.Native, Host, Turn } {
+    // Planted 25: a take is made and no turn is asked for.
+    if FAULT == 25 || !orng.native.docs_ask(u + DOCS) { return }
+    // Planted 27: the audio thread tells the host itself.
+    if FAULT == 27 { say_changed(u); return }
+    let host = g64(u + HOST)
+    if g64(host + 80) != 0 { Turn.come(g64(host + 80), host) }
+}
+/// Main thread: the host is told, if there is news for it and it listens. A
+/// host is asked for its side each time, there are few takes.
+fn tell_changed(u: u64) needs { std.Unsafe, orng.native.Native, Host, Turn } {
+    // Planted 29: every turn and every stop tells, news or none.
+    if !has_doc(u) || (FAULT != 29 && !orng.native.docs_told(u + DOCS)) { return }
+    say_changed(u)
+}
+priv fn say_changed(u: u64) needs { std.Unsafe, Host, Turn } {
+    let host = g64(u + HOST)
+    // Planted 33: the host is never told, as before there was this file.
+    if g64(host + 56) == 0 || FAULT == 33 { return }
+    let side = Host.ask(g64(host + 56), host, c"clap.state".as_ptr())
+    if side != 0 && g64(side) != 0 { Turn.come(g64(side), host) }
+}

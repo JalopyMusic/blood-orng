@@ -1,0 +1,7 @@
+Package {
+    name: "orng.clap.edge"
+    version: "0.2.1"
+    caps: []
+    deps: [Dep { name: "orng.native", allow_ffi: true }, Dep { name: "orng.au", allow_ffi: true }]
+    ffi: Ffi { symbols: ["orng_clap_*", "orng_au_points", "@indirect"] }
+}

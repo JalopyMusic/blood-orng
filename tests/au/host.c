@@ -26,10 +26,28 @@ static V3 *told; // the VST3's controller says what its host is told about each 
 
 static AudioComponent component;
 static const char *vst3_path, *test_name = "";
-static int failures, instrument, plain_gain, has_data, asked_for_tape;
+static int failures, instrument, plain_gain, has_data, asked_for_tape, asked_for_life;
 // A test plug-in with data of its own (tests/doc/tape) counts here what it has alive.
 static atomic_llong living;
 __attribute__((used, visibility("default"))) void probe_alive(long long by) { atomic_fetch_add(&living, by); }
+// And how often a sound of it was offered a document before it had heard which unit it belongs to.
+static atomic_llong unowned;
+__attribute__((used, visibility("default"))) void probe_unowned(long long by) { atomic_fetch_add(&unowned, by); }
+// A test plug-in that wants to know when a unit begins and ends (tests/life/teller)
+// passes on here what it was told. It gets a new number each time.
+static atomic_int begun, ended, named;
+static atomic_ullong last_begun, last_ended;
+__attribute__((used, visibility("default"))) uint64_t probe_made(const char *host, uint64_t n) {
+    (void)host;
+    if (n) atomic_fetch_add(&named, 1);
+    uint64_t number = 5000 + (uint64_t)atomic_fetch_add(&begun, 1);
+    atomic_store(&last_begun, number);
+    return number;
+}
+__attribute__((used, visibility("default"))) void probe_gone(uint64_t number) {
+    atomic_fetch_add(&ended, 1);
+    atomic_store(&last_ended, number);
+}
 static AudioUnitParameterID ids[32], continuous[32], bypass_id;
 // The most bytes of one saved state this test keeps. A plug-in with data of its
 // own, a recording for one, saves far more than its controls.
@@ -935,6 +953,45 @@ static void test_two_copies(void) {
     rig_free(rb);
     free(input); free(al); free(ar); free(bl); free(br); free(vl); free(vr);
 }
+// A plug-in that asks is told once when a unit begins and once when it ends, with
+// the number it gave. A new rate in between is neither.
+static void test_life(void) {
+    int begun0 = atomic_load(&begun), ended0 = atomic_load(&ended), named0 = atomic_load(&named);
+    Rig *a = rig_new(48000, 2, 512);
+    if (atomic_load(&begun) == begun0) {
+        if (asked_for_life) CHECK(0, "a unit began and the plug-in was not told");
+        else printf("  not run: this plug-in does not ask when a unit begins and ends\n");
+        rig_free(a);
+        return;
+    }
+    uint64_t number_a = atomic_load(&last_begun);
+    CHECK(atomic_load(&begun) == begun0 + 1, "one new unit, and the plug-in was told %d times", atomic_load(&begun) - begun0);
+    CHECK(atomic_load(&named) == named0, "an Audio Unit knows no name of its host when it begins, and gave one");
+    float l[64], r[64];
+    AudioStreamBasicDescription f = format(96000, 2);
+    for (int turn = 0; turn < 3; turn++) {
+        OSStatus s = AudioUnitUninitialize(a->u);
+        s |= AudioUnitSetProperty(a->u, P(StreamFormat), kAudioUnitScope_Output, 0, &f, sizeof f);
+        if (!instrument) s |= AudioUnitSetProperty(a->u, P(StreamFormat), kAudioUnitScope_Input, 0, &f, sizeof f);
+        s |= AudioUnitInitialize(a->u);
+        CHECK(!s && !rig_render(a, l, r, 64), "a new rate and a block after it");
+    }
+    CHECK(atomic_load(&begun) == begun0 + 1 && atomic_load(&ended) == ended0,
+          "three new rates: the plug-in was told of %d units more and of %d ends", atomic_load(&begun) - begun0 - 1, atomic_load(&ended) - ended0);
+    Rig *b = rig_new(44100, 2, 512);
+    uint64_t number_b = atomic_load(&last_begun);
+    CHECK(atomic_load(&begun) == begun0 + 2 && number_b != number_a, "a second unit beside the first");
+    rig_free(a);
+    CHECK(atomic_load(&ended) == ended0 + 1 && atomic_load(&last_ended) == number_a,
+          "the first unit closed: %d ends, the last with the number %llu, its own is %llu", atomic_load(&ended) - ended0,
+          (unsigned long long)atomic_load(&last_ended), (unsigned long long)number_a);
+    CHECK(!rig_render(b, l, r, 64), "the second unit after the first closed");
+    rig_free(b);
+    CHECK(atomic_load(&ended) == ended0 + 2 && atomic_load(&last_ended) == number_b,
+          "the second unit closed: %d ends, the last with the number %llu, its own is %llu", atomic_load(&ended) - ended0,
+          (unsigned long long)atomic_load(&last_ended), (unsigned long long)number_b);
+    if (!strcmp(test_name, "life")) printf("  two units: each began once with its own number, kept it over three new rates, and ended once with it\n");
+}
 // A render is held inside the unit while another thread stops or closes it.
 typedef struct { atomic_int inside, go, returned; AudioUnit u; int dispose; } Latch;
 static OSStatus hold(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *t, UInt32 bus, UInt32 n, AudioBufferList *io) {
@@ -1786,6 +1843,224 @@ static void test_saved_data(void) {
     CHECK(atomic_load(&living) == alive_before, "%lld pieces of the plug-in's data are still alive after everything closed", atomic_load(&living) - alive_before);
     free(a); free(b); free(c); free(input); free(ul); free(ur); free(vl); free(vr);
 }
+// ---- The host hears that the song changed ----
+// A take, with nothing else touched, has to reach the host: else it closes the
+// project without a question and the take is gone. The unit tells the listeners
+// of its state (ClassInfo) and of the name of that state (PresentPreset), on the
+// main thread, from a clock on the main loop. This test is the main thread and
+// turns that loop; the audio runs on a thread of its own, as in a host.
+typedef struct { atomic_int info, preset, elsewhere, inside, deepest, turns; } Hears;
+static void hears(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)u; (void)s; (void)e;
+    Hears *h = c;
+    if (!pthread_main_np()) atomic_fetch_add(&h->elsewhere, 1);
+    atomic_fetch_add(id == P(ClassInfo) ? &h->info : &h->preset, 1);
+    int depth = atomic_fetch_add(&h->inside, 1) + 1;
+    if (depth > atomic_load(&h->deepest)) atomic_store(&h->deepest, depth);
+    // A host may open a dialog from here: its loop turns, and the clock comes by again.
+    if (atomic_load(&h->turns) && id == P(ClassInfo)) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.7, false);
+    atomic_fetch_sub(&h->inside, 1);
+}
+static void turn(double seconds) { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false); }
+static void hang(Rig *r, AudioUnitPropertyListenerProc call, void *context) {
+    CHECK(!AudioUnitAddPropertyListener(r->u, P(ClassInfo), call, context) && !AudioUnitAddPropertyListener(r->u, P(PresentPreset), call, context), "listeners");
+}
+typedef struct { Rig *r; AudioUnitParameterID record; int open; Hears *inside; atomic_int stop, taken; } Take;
+static void *one_take(void *context) {
+    Take *t = context;
+    float l[64], rr[64];
+    while (t->inside && !atomic_load(&t->inside->inside) && !atomic_load(&t->stop)) usleep(1000); // not before a listener is at work
+    t->r->feed = NULL;
+    t->r->steady = 0.25f;
+    set(t->r, t->record, 1, 0);
+    for (int i = 0; i < 4; i++) rig_render(t->r, l, rr, 64);
+    if (!t->open) { set(t->r, t->record, 0, 0); rig_render(t->r, l, rr, 64); }
+    atomic_store(&t->taken, 1);
+    while (!atomic_load(&t->stop)) rig_render(t->r, l, rr, 64);
+    return NULL;
+}
+// One take on a render thread; `open` leaves it running. Back when it is made.
+static void take(Rig *r, AudioUnitParameterID record, int open) {
+    Take t = {.r = r, .record = record, .open = open};
+    pthread_t th;
+    pthread_create(&th, NULL, one_take, &t);
+    while (!atomic_load(&t.taken)) sched_yield();
+    atomic_store(&t.stop, 1);
+    pthread_join(th, NULL);
+}
+// A listener that closes the unit it hears of.
+typedef struct { AudioUnit u; atomic_int calls, elsewhere; } Closes;
+static void closes(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)id; (void)s; (void)e;
+    Closes *h = c;
+    // Not from a render: Apple's dispose waits for the render it would be called from.
+    if (!pthread_main_np()) { atomic_fetch_add(&h->elsewhere, 1); return; }
+    if (atomic_fetch_add(&h->calls, 1) == 0) AudioComponentInstanceDispose(u);
+}
+// Units that another thread closes while the clock is in them.
+typedef struct { atomic_int inside, entered; } Slow;
+static void slow(void *c, AudioUnit u, AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e) {
+    (void)u; (void)id; (void)s; (void)e;
+    Slow *h = c;
+    atomic_store(&h->inside, 1);
+    atomic_store(&h->entered, 1);
+    usleep(20000);
+    atomic_store(&h->inside, 0);
+}
+typedef struct { AudioUnitParameterID record; atomic_int done, early, never; } Closing;
+static void *close_inside(void *context) {
+    Closing *t = context;
+    for (int i = 0; i < 6; i++) {
+        Rig *r = rig_new(48000, 2, 64);
+        Slow s = {0};
+        if (!r) { atomic_fetch_add(&t->never, 1); continue; }
+        AudioUnitAddPropertyListener(r->u, P(ClassInfo), slow, &s);
+        float l[64], rr[64];
+        r->steady = 0.25f;
+        set(r, t->record, 1, 0);
+        for (int k = 0; k < 4; k++) rig_render(r, l, rr, 64);
+        set(r, t->record, 0, 0);
+        rig_render(r, l, rr, 64);
+        for (int k = 0; k < 2000 && !atomic_load(&s.entered); k++) usleep(1000);
+        if (!atomic_load(&s.entered)) atomic_fetch_add(&t->never, 1);
+        AudioComponentInstanceDispose(r->u);
+        if (atomic_load(&s.inside)) atomic_fetch_add(&t->early, 1); // the close came back while the listener was still at work
+        free(r);
+    }
+    atomic_store(&t->done, 1);
+    return NULL;
+}
+static void test_told(void) {
+    if (!has_data) { printf("  not run: this plug-in has no data of its own\n"); return; }
+    if (!asked_for_tape) { printf("  not run: a take that the host hears of. That check knows only the tape recorder of tests/doc\n"); return; }
+    AudioUnitParameterID record = 0;
+    for (int i = id_count - 1; i >= 0; i--) if (switch_id(ids[i])) record = ids[i];
+    uint8_t *song = malloc(SONG);
+    float l[64], rr[64];
+    Hears h = {0};
+    // 1. Nothing recorded: nothing told.
+    Rig *r = rig_new(48000, 2, 64);
+    CHECK(r, "no unit");
+    if (!r) { free(song); return; }
+    hang(r, hears, &h);
+    r->steady = 0.25f;
+    for (int i = 0; i < 50; i++) rig_render(r, l, rr, 64);
+    set(r, continuous[0], (float)to_unit(continuous[0], 0.75), 0);
+    rig_render(r, l, rr, 64);
+    turn(0.7);
+    CHECK(!atomic_load(&h.info) && !atomic_load(&h.preset), "blocks and a knob with no take: the listeners heard %d and %d times", atomic_load(&h.info), atomic_load(&h.preset));
+    // 2. A take on the render thread: nothing is told from there, and the main
+    // loop tells both listeners within the second, once.
+    take(r, record, 0);
+    CHECK(!atomic_load(&h.info) && !atomic_load(&h.preset) && !atomic_load(&h.elsewhere), "the listeners were told from the render thread: a host expects them on its main thread");
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == 1 && atomic_load(&h.preset) == 1, "after a take the listeners of the state heard %d times and those of its name %d, not once each",
+        atomic_load(&h.info), atomic_load(&h.preset));
+    for (int i = 0; i < 50; i++) rig_render(r, l, rr, 64);
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == 1 && atomic_load(&h.preset) == 1, "one take was told %d and %d times", atomic_load(&h.info), atomic_load(&h.preset));
+    int n = state_of(r, song);
+    // A second take, the same sound again and a save between: it is told like the first.
+    take(r, record, 0);
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == 2 && atomic_load(&h.preset) == 2, "a second take: the listeners heard %d and %d times in all, not twice", atomic_load(&h.info), atomic_load(&h.preset));
+    // 3. A loaded song, and controls set again, are no news: the host knows what
+    // it loaded. (Setting the state tells its listeners at once, as setting any
+    // property does: that is counted before the clock gets its turn.)
+    CHECK(!load_into(r, song, n), "the song was refused");
+    int info = atomic_load(&h.info), preset = atomic_load(&h.preset);
+    for (int i = 0; i < 50; i++) rig_render(r, l, rr, 64);
+    set(r, continuous[0], (float)to_unit(continuous[0], 0.25), 0);
+    rig_render(r, l, rr, 64);
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == info && atomic_load(&h.preset) == preset, "a loaded song was told as news: %d and %d times more", atomic_load(&h.info) - info, atomic_load(&h.preset) - preset);
+    // 4. The sound stops in the middle of a take: what the stop finished is told too.
+    take(r, record, 1);
+    CHECK(!AudioUnitUninitialize(r->u), "uninitialize");
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == info + 1 && atomic_load(&h.preset) == preset + 1, "the stop ended a take: %d and %d times more, not once each", atomic_load(&h.info) - info, atomic_load(&h.preset) - preset);
+    CHECK(state_of(r, song) > n, "the take that the stop ended is not in the song");
+    CHECK(!AudioUnitInitialize(r->u), "initialize again");
+    // 5. A listener that turns the loop itself, as a host with a dialog does: the
+    // clock comes by and does not come in a second time. What was made meanwhile
+    // is told afterwards.
+    atomic_store(&h.turns, 1);
+    take(r, record, 0);
+    Take late = {.r = r, .record = record, .inside = &h};
+    pthread_t th;
+    pthread_create(&th, NULL, one_take, &late);
+    turn(0.5); // the first take is told, and inside that call the loop turns 0.7 s more, in which the second take is made
+    CHECK(atomic_load(&late.taken), "the second take was not made while the listener turned the loop");
+    atomic_store(&late.stop, 1);
+    pthread_join(th, NULL);
+    atomic_store(&h.turns, 0);
+    CHECK(atomic_load(&h.deepest) == 1, "the clock came into a listener that was still at work: %d deep", atomic_load(&h.deepest));
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == info + 3 && atomic_load(&h.preset) == preset + 3, "two takes around a listener that turned the loop: %d and %d times more, not twice each",
+        atomic_load(&h.info) - info - 1, atomic_load(&h.preset) - preset - 1);
+    CHECK(!atomic_load(&h.elsewhere), "listeners were called on another thread than the main one, %d times", atomic_load(&h.elsewhere));
+    // 6. A unit that goes with a take untold says nothing more.
+    take(r, record, 0);
+    rig_free(r);
+    turn(0.7);
+    CHECK(atomic_load(&h.info) == info + 3 && atomic_load(&h.preset) == preset + 3, "a unit that was closed told its listeners afterwards");
+    // 7. A listener that closes the unit it hears of: the one after it hears nothing, and nothing reads the unit again.
+    Rig *q = rig_new(48000, 2, 64);
+    CHECK(q, "no unit");
+    if (q) {
+        Closes c = {.u = q->u};
+        hang(q, closes, &c);
+        q->steady = 0.25f;
+        take(q, record, 0);
+        turn(0.7);
+        CHECK(!atomic_load(&c.elsewhere), "listeners were called on another thread than the main one, %d times", atomic_load(&c.elsewhere));
+        CHECK(atomic_load(&c.calls) == 1, "a listener closed its unit: listeners were called %d times, not once", atomic_load(&c.calls));
+        if (atomic_load(&c.calls)) free(q); else rig_free(q); // the listener has disposed of the unit
+    }
+    // 8. Another thread closes units while the clock is in them: the close comes
+    // back only when the listener has left.
+    Closing closing = {.record = record};
+    pthread_create(&th, NULL, close_inside, &closing);
+    while (!atomic_load(&closing.done)) turn(0.05);
+    pthread_join(th, NULL);
+    CHECK(!atomic_load(&closing.never), "%d of 6 units were never told of their take", atomic_load(&closing.never));
+    CHECK(!atomic_load(&closing.early), "%d of 6 units were closed while a call of the clock was still in them", atomic_load(&closing.early));
+    // 9. A listener takes another one off the list and frees what it hung on:
+    // the clock does not call the one that is off.
+    r = rig_new(48000, 2, 64);
+    CHECK(r, "no unit");
+    if (r) {
+        Remover remover = {.other = calloc(1, sizeof(int))};
+        CHECK(!AudioUnitAddPropertyListener(r->u, P(ClassInfo), removes, &remover) && !AudioUnitAddPropertyListener(r->u, P(ClassInfo), off_list, remover.other), "listeners");
+        r->steady = 0.25f;
+        off_list_calls = 0;
+        take(r, record, 0);
+        turn(0.7);
+        CHECK(remover.calls == 1, "after a take the first listener heard %d times, not once", remover.calls);
+        CHECK(off_list_calls == 0, "the clock called a listener that was off the list, %d times", off_list_calls);
+        rig_free(r);
+    }
+    // 10. A take, and a song loaded before the clock comes: the take is gone with
+    // the song it was made in, and the host knows what it loaded.
+    r = rig_new(48000, 2, 64);
+    CHECK(r, "no unit");
+    if (r) {
+        Hears late = {0};
+        r->steady = 0.25f;
+        rig_render(r, l, rr, 64);
+        n = state_of(r, song);
+        hang(r, hears, &late);
+        take(r, record, 0);
+        CHECK(!load_into(r, song, n), "the song was refused");
+        info = atomic_load(&late.info); preset = atomic_load(&late.preset);
+        for (int i = 0; i < 5; i++) rig_render(r, l, rr, 64);
+        turn(0.7);
+        CHECK(atomic_load(&late.info) == info && atomic_load(&late.preset) == preset, "a song loaded over a take was told as changed: %d and %d times more",
+            atomic_load(&late.info) - info, atomic_load(&late.preset) - preset);
+        rig_free(r);
+    }
+    free(song);
+}
 static void run(const char *name, void (*test)(void), const char *only) {
     if (only && strcmp(only, name)) return;
     int before = failures;
@@ -1801,7 +2076,8 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: host UNIT-PROGRAM|linked VST3-PROGRAM [test]\n"); return 2; }
     vst3_path = argv[2];
     const char *only = argc > 3 ? argv[3] : NULL;
-    asked_for_tape = only && !strcmp(only, "saved-data");
+    asked_for_tape = only && (!strcmp(only, "saved-data") || !strcmp(only, "told"));
+    asked_for_life = only && !strcmp(only, "life");
     AudioComponentFactoryFunction factory = NULL;
 #ifdef LINKED
     factory = (AudioComponentFactoryFunction)OrngAUFactory;
@@ -1884,12 +2160,15 @@ int main(int argc, char **argv) {
     run("notes-off", test_notes_off, only);
     run("panic", test_panic, only);
     run("properties", test_properties, only);
+    run("life", test_life, only);
     run("close-during-render", test_close_during_render, only);
     run("threads", test_threads, only);
     run("change-after-load", test_change_after_load, only);
     run("listeners", test_listeners, only);
     run("delay", test_delay, only);
     run("saved-data", test_saved_data, only);
+    run("told", test_told, only);
+    if (atomic_load(&unowned)) { failures++; printf("  FAIL a sound was offered a document before orng_join_sound, %lld times\n", (long long)atomic_load(&unowned)); }
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "ALL PASS", failures);
     return failures ? 1 : 0;
 }

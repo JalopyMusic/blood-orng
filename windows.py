@@ -1,4 +1,4 @@
-"""Build and reopen a Windows VST3. Run build.cmd from a local checkout."""
+"""Build and reopen a Windows VST3, or with --clap a CLAP plug-in. Run build.cmd from a local checkout."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import filecmp
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build"
 EDGE = ROOT / "pkg/vst3/edge"
 STARTER = "dualgain"
+CLAP_ID = "music.jalopy.orng.dualgain"
 ENV = os.environ
 WORK = []  # the work folders of this build
 
@@ -78,9 +79,11 @@ def build(stage, name, target, *options, cwd=ROOT):
         *options, "-o", target, cwd=cwd)
 
 
-def wrap(work, name, header, project=ROOT):
+def wrap(work, name, header, project=ROOT, clap=None):
     # The same one-runtime package as bundle.sh. Only the loader lives
     # outside the Blood image. The header describes this instrument's ABI.
+    # With `clap` (identifier, vendor) the package is the one of
+    # pkg/clap/edge/plugin.sh instead.
     symbols = set(re.findall(r"^extern \w+ (orng_\w+)\(", header.read_text(encoding="utf-8"), re.M))
     # An instrument that hears everything, see pkg/vst3/edge/instrument.blood.
     inst = "orng_inst_open" in symbols or "orng_inst_process" in symbols
@@ -169,7 +172,14 @@ def wrap(work, name, header, project=ROOT):
         if re.match(r'\s*Package\s*\{\s*name:\s*"' + re.escape(name) + '"', package):
             found = re.search(r"caps:\s*\[([^\]]*)\]", re.sub(r"Dep\s*\{[^}]*\}", "", package))
             caps = found[1] if found else ""
-    (folder / "package.blood").write_text(f"""Package {{
+    if clap:
+        if inst:
+            sys.exit(f"{name} hears everything through orng_inst_, and the CLAP plug-in does not carry that yet. Build the VST3.")
+        if editor or own_window:
+            print(f"The window of {name} is not in the CLAP plug-in yet. The host shows its own controls.")
+        source = clap_wrap(folder, name, caps, memory, tail, life, doc, join, version[1], *clap)
+    else:
+        (folder / "package.blood").write_text(f"""Package {{
     name: "orng_wrap"
     version: "0.1.0"
     caps: [{caps}]
@@ -180,7 +190,7 @@ def wrap(work, name, header, project=ROOT):
     ffi: Ffi {{ symbols: ["orng_*", "GetPluginFactory"] }}
 }}
 """, encoding="utf-8")
-    source = f"""namespace orng_wrap
+        source = f"""namespace orng_wrap
 @export("GetPluginFactory") pub fn factory() -> u64 {{
     provide {{ std.Unsafe }} {{ provide {{ orng.native.Native, orng.native.Plugin, orng.vst3edge.Table }} {{
         orng.vst3edge.factory(orng.native.Features {{
@@ -267,6 +277,40 @@ def wrap(work, name, header, project=ROOT):
     return root
 
 
+
+def clap_wrap(folder, name, caps, memory, tail, life, doc, join, version, identifier, vendor):
+    # entry.c holds the record a CLAP host looks up by name. Blood compiles it
+    # into its own library, so the plug-in is one file. Gives the text of wrap.blood.
+    def quoted(text):
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+    shutil.copyfile(ROOT / "pkg/clap/edge/entry.c", folder / "entry.c")
+    (folder / "package.blood").write_text(f"""Package {{
+    name: "orng_wrap", version: "0.1.0", caps: [{caps}]
+    ffi: Ffi {{ symbols: ["orng_*"], windows: Link {{ c_sources: ["entry.c"] }} }}
+    deps: [
+        Dep {{ name: "orng.native", allow_ffi: true }}, Dep {{ name: "orng.au", allow_ffi: true }}
+        Dep {{ name: "orng.clap.edge", allow_ffi: true }}, Dep {{ name: "{name}", caps: [{caps}], allow_ffi: true }}
+    ]
+}}
+""", encoding="utf-8")
+    return f"""namespace orng_wrap
+@export("orng_clap_init") pub fn init(ground: u64) -> bool {{
+    provide {{ std.Unsafe, orng.native.Native, orng.native.Plugin, orng.clap.edge.Own }} {{
+        orng.clap.edge.enter(ground, orng.native.Features {{
+            memory: {str(memory).lower()}, tail: {str(tail).lower()}, life: {str(life).lower()}, touch: false, meters: false, editor: false
+            many: false, part: false, meter_paint: false, tick: false, doc: {str(doc).lower()}
+            edits: false, join: {str(join).lower()}, own_window: false, items: false, inst: false, window: c""
+        }}, orng.clap.edge.Words {{ id: c"{identifier}", vendor: c"{quoted(vendor)}", version: c"{version}" }})
+    }}
+}}
+@export("orng_clap_deinit") pub fn deinit(ground: u64) {{
+    provide {{ std.Unsafe, orng.native.Native }} {{ orng.clap.edge.leave(ground) }}
+}}
+@export("orng_clap_factory") pub fn factory(ground: u64, id: u64) -> u64 {{
+    provide {{ std.Unsafe, orng.native.Native }} {{ orng.clap.edge.factory(ground, id) }}
+}}
+"""
+
 def bundle(stage, dist, name, project=ROOT):
     work = stage / name
     work.mkdir()
@@ -302,6 +346,65 @@ def bundle(stage, dist, name, project=ROOT):
     return package
 
 
+def clap(stage, dist, name, identifier, project=ROOT):
+    # The same plug-in as one CLAP file, with its licenses in a folder beside it.
+    work = stage / (name + "-clap")
+    work.mkdir()
+    header = work / "native.h"
+    build(work, name, work / "look.dll", "--dev", "--target", "windows-x64",
+          "--emit", "cdylib", "--emit-header", header, cwd=project)
+    vendor = ENV.get("ORNG_CLAP_VENDOR") or re.search(
+        r'^priv const VENDOR: \[u8\] = b"(.*)"$', (ROOT / "pkg/vst3/edge/factory.blood").read_text(encoding="utf-8"), re.M)[1]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", identifier):
+        sys.exit("The CLAP identifier is letters, digits, dots and dashes.")
+    src = wrap(work, name, header, project, clap=(identifier, vendor))
+    run("blood.exe", "pkg", "lock", "--offline", cwd=src)
+    plug = stage / (name + ".clap")
+    run("blood.exe", "build", "orng_wrap", "--offline", "--frozen", "--db", work / "wrap-db",
+        "--release", "--target", "windows-x64", "--emit", "cdylib", "-o", plug, cwd=src)
+    notices = stage / (name + ".clap.licenses")
+    (notices / "Blood").mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSE", notices / "LICENSE")
+    for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
+        shutil.copyfile(dist / path, notices / "Blood" / path)
+    return plug
+
+
+def clap_host(stage):
+    # tests/clap/host.c calls the plug-in the way a DAW does, with the VST3 beside it.
+    host = stage / "clap-host.exe"
+    run("clang.exe", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        "-I", ROOT / "tests", "-I", ROOT / "tests/au", ROOT / "tests/clap/host.c", ROOT / "tests/au/vst3.c",
+        "-o", host, cwd=stage)
+    return host
+
+
+def clap_same(host, plug, vst3, identifier, *check):
+    # All checks of the host, or the one that is named.
+    result = subprocess.run([host, plug, vst3 / "Contents/x86_64-win" / vst3.name, identifier, *check],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = (result.stdout + result.stderr).splitlines()
+    if result.returncode:
+        print("\n".join(line for line in lines if "FAIL" in line or "not run" in line) or "\n".join(lines[-5:]))
+        if result.returncode == 1:
+            sys.exit(f"The CLAP plug-in and the VST3 of {plug.stem} disagree.")
+        sys.exit(f"The CLAP plug-in of {plug.stem} did not get through the check (exit {result.returncode}).")
+    for line in lines:
+        if "not run" in line:
+            print(line)
+
+
+def clap_starter(stage, dist):
+    vst3 = bundle(stage, dist, STARTER)
+    plug = clap(stage, dist, STARTER, CLAP_ID)
+    clap_same(clap_host(stage), plug, vst3, CLAP_ID)
+    print("Same samples and the same saved bytes as the VST3.")
+    promote(stage / (plug.name + ".licenses"))
+    promote(plug)
+    print(f"Its licenses are in {OUT / (plug.name + '.licenses')}. Give them along with the file.")
+    print("To use it, copy it to %COMMONPROGRAMFILES%\\CLAP and rescan in your DAW. No DAW has loaded one yet.")
+
+
 def move(source, target):
     # A scanner or the last host process can still hold a file after close.
     for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 2.0):
@@ -326,11 +429,12 @@ def staging(folder):
 def put_away():
     # A DAW that scans the build folder must find only finished plug-ins. Work
     # copies stay when a build stops early or something held one of them. The
-    # module inside a bundle ends in .vst3 as well, so it is renamed first.
+    # module inside a bundle ends in .vst3 as well, so it is renamed first. A
+    # CLAP plug-in is one file that ends in .clap.
     for folder in WORK:
         held = None
         # os.walk passes over a folder it cannot list. Path.rglob stops there before Python 3.12.
-        found = [Path(at) / name for at, folders, files in os.walk(folder) for name in folders + files if name.endswith(".vst3")]
+        found = [Path(at) / name for at, folders, files in os.walk(folder) for name in folders + files if name.endswith((".vst3", ".clap"))]
         for path in sorted(found, key=lambda p: len(p.parts), reverse=True):
             if held and path in held.parents:
                 continue
@@ -369,7 +473,7 @@ def promote(path, folder=OUT):
                 move(previous, dest)
             except OSError:
                 print("The last good plug-in could not go back to", dest)
-                print("It is in", previous, "and the module inside now ends in .vst3.old.")
+                print("It is in", previous, "and the module inside now ends in .vst3.old." if previous.is_dir() else "under that name.")
         raise
     print("Built", dest)
 
@@ -477,6 +581,38 @@ def inst(stage, dist):
     run(driver, plugin)
 
 
+def doc_clap(stage, dist, host):
+    # The same tape recorder as a CLAP plug-in, beside the VST3 that doc() built: a take in
+    # both, the song in both directions, and a random walk through songs, as tests/clap/run.sh.
+    project = stage / "doc-kit"
+    for member in ("pkg/au", "pkg/clap/edge"):  # pkg/au brings pkg/au/edge with it
+        shutil.copytree(ROOT / member, project / member)
+    workspace = project / "workspace.blood"
+    text = workspace.read_text(encoding="ascii")
+    workspace.write_text(text.replace('members: [', 'members: ["pkg/au", "pkg/au/edge", "pkg/clap/edge", ', 1), encoding="ascii")
+    run("blood.exe", "pkg", "lock", "--offline", cwd=project)
+    plug = clap(stage, dist, "tape", "org.example.tape", project)
+    for check in ((), ("saved-data",), ("random-songs",)):
+        clap_same(host, plug, stage / "tape.vst3", "org.example.tape", *check)
+    print("The tape recorder as a CLAP plug-in: its recording is saved and loaded as in the VST3.")
+
+
+def life_clap(stage, dist, host):
+    # The same teller as a CLAP plug-in, beside the VST3 that life() built: it is told once
+    # when a plug-in begins, with the host's name, and once when it ends, as tests/clap/run.sh.
+    project = stage / "life-kit"
+    for member in ("pkg/au", "pkg/clap/edge"):  # pkg/au brings pkg/au/edge with it
+        shutil.copytree(ROOT / member, project / member)
+    workspace = project / "workspace.blood"
+    text = workspace.read_text(encoding="ascii")
+    workspace.write_text(text.replace('members: [', 'members: ["pkg/au", "pkg/au/edge", "pkg/clap/edge", ', 1), encoding="ascii")
+    run("blood.exe", "pkg", "lock", "--offline", cwd=project)
+    plug = clap(stage, dist, "teller", "org.example.teller", project)
+    for check in ((), ("life",)):
+        clap_same(host, plug, stage / "teller.vst3", "org.example.teller", *check)
+    print("The teller as a CLAP plug-in: it is told when a plug-in begins and when it ends.")
+
+
 def hear(stage):
     # The same listening as hear.sh: a short piece through the plug-in, two sounds and a picture.
     folder = stage / "hear"
@@ -528,6 +664,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--test", action="store_true", help="test the starter's exact samples")
     group.add_argument("--build-only", action="store_true", help="skip the recall check and write to build/preview")
+    group.add_argument("--clap", action="store_true", help="build a CLAP plug-in and compare it with the VST3")
     parser.set_defaults(listen=False, check=False, duet=False, plane=False)
     if (ROOT / "examples/listen").is_dir():
         group.add_argument("--listen", action="store_true", help="build Glint and Stairwell and render audio")
@@ -556,6 +693,8 @@ def main():
         print("Nobody has heard or seen this quick build. Before you answer your person, run build.cmd without --build-only.")
         return
     run("blood.exe", "check", "--offline", "--frozen", "--db", stage / "check-db")
+    if args.clap:
+        return clap_starter(stage, dist)
     if args.check:
         run(sys.executable, "-I", "tests/native/run.py")
         run(sys.executable, "-I", "tests/native/callbacks.py")
@@ -574,6 +713,13 @@ def main():
         doc(stage, dist)
         inst(stage, dist)
         checks(stage)
+        # The examples as CLAP plug-ins: an effect with memory and an instrument.
+        host = clap_host(stage)
+        for name in ("stairwell", "glint"):
+            clap_same(host, clap(stage, dist, name, "music.jalopy.orng." + name), OUT / "listen" / (name + ".vst3"), "music.jalopy.orng." + name)
+            print(f"{name} as a CLAP plug-in: same samples and the same saved bytes as the VST3.")
+        doc_clap(stage, dist, host)
+        life_clap(stage, dist, host)
 
 
 if __name__ == "__main__":

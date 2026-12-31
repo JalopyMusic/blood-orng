@@ -58,7 +58,8 @@ const RECALLED: u64 = 336
 const RESET_SEEN: u64 = 344
 const RENDERED: u64 = 348
 const CHANNELS: u64 = 352
-const REAL: u64 = 356       // 1: the plug-in has memory of its own, 2: it names its tail, 4: it has data to save
+const REAL: u64 = 356       // 1: the plug-in has memory of its own, 2: it names its tail, 4: it has data to save,
+                            // 8: it wants to know when a unit begins and ends, 16: and its sound which unit it belongs to
 const RATE: u64 = 360
 const IO: u64 = 368
 const POINTS: u64 = 376
@@ -102,15 +103,13 @@ const RANGE_BYTES: u64 = 24
 const STRAIGHT: u64 = 0
 const EVEN: u64 = 1 // every octave equally wide
 const ASKED: u64 = 2 // a scale this file does not know: the plug-in answers each time
-// A plug-in's own data, see saved.blood.
-const KEPT: u64 = 6952        // the document a save writes: one reference, 0 for the empty one. Under the gate
-const KEPT_NUMBER: u64 = 6960 // the number of the preset it came with. Under the gate
-const DOC_TAKEN: u64 = 6968     // render thread: the preset whose document the sound was offered last
-const SPARE: u64 = 6976       // a document the sound gave back, for a control thread to give up
-const DOCS_IN: u64 = 6984     // mailbox, control to render: a loaded document
-const DOCS_OUT: u64 = 8560    // mailbox, render to control: what the sound has made
-const DOC_SLOT: u64 = 520     // bytes in a slot of those two
-const UNIT_BYTES: u64 = 10136
+// A plug-in's own data: pkg/native/docs.blood keeps it here, 216 bytes. Its
+// "main side" is whoever holds the gate.
+const DOCS: u64 = 6952
+const MADE: u64 = 7168     // the plug-in's own number for this unit, from open to close
+const IS_MADE: u64 = 7176
+const TOLD: u64 = 7184     // the clock that tells the listeners of a take, or 0: told.blood
+const UNIT_BYTES: u64 = 7192
 /// In a key message in place of the velocity: every pressed key of this channel lets go.
 const ALL_KEYS: f64 = -2.0
 

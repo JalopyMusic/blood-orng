@@ -1,0 +1,113 @@
+namespace orng.clap.edge
+
+// clap.params. A control goes from 0 to 1 as in the VST3, so a host that draws
+// a slider or records a curve moves it the same way in both formats. People
+// read its text, which carries the knob's own unit: "-18.0 dB".
+// Places in clap_param_info, from ext/params.h: id 0, flags 4, the host's word
+// 8, name 16, module 272, lowest 1296, highest 1304, first 1312.
+
+@c_fn("orng_clap_params") pub fn params(u: u64) -> u32 {
+    provide { std.Unsafe } { if u == 0 { 0 } else { g32(card(u) + C_COUNT) } }
+}
+@c_fn("orng_clap_param") pub fn param(u: u64, index: u32, to: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native } {
+        if u == 0 || to == 0 || index.to_u64() >= count(card(u)) { return false }
+        let c = card(u)
+        let j = index.to_u64()
+        let _ = orng.native.Native.fill(to, 0, 1320)
+        p32(to, g32(control(c, j)))
+        // 1 stepped, 16 the bypass, 32 a host may automate it.
+        p32(to + 4, if j == bypass(c) { 49 } else if switched(c, j) { 33 } else { 32 })
+        p64(to + 8, j + 1)
+        let _ = narrow(to + 16, 256, control(c, j) + 4, 128)
+        pf(to + 1304, 1.0)
+        pf(to + 1312, first_value(c, j))
+        true
+    }
+}
+@c_fn("orng_clap_value") pub fn value(u: u64, id: u32, to: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native } {
+        if u == 0 || to == 0 { return false }
+        let j = slot(card(u), id, 0)
+        if j >= count(card(u)) { return false }
+        pf(to, gf(picture(u) + 8*j))
+        true
+    }
+}
+@c_fn("orng_clap_to_text") pub fn to_text(u: u64, id: u32, v: f64, to: u64, room: u32) -> bool {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if u == 0 || to == 0 || room == 0 || !(v >= 0.0 && v <= 1.0) { return false }
+        let c = card(u)
+        let j = slot(c, id, 0)
+        if j >= count(c) { return false }
+        if switched(c, j) {
+            if v >= 0.5 { write_text(to, room.to_u64(), b"On") } else { write_text(to, room.to_u64(), b"Off") }
+            return true
+        }
+        let wide = orng.native.Native.calloc(130, 2)
+        if wide == 0 { return false }
+        defer orng.native.Native.free(wide)
+        let number = [v]
+        // Planted 4: every knob is asked about as if it were the first in the list.
+        if orng.native.Plugin.text(wide, 128, mut number, 4*(if FAULT == 4 { 0 } else { j.to_i32() })) == 0 { return false }
+        let n = narrow(to, room.to_u64(), wide, 128)
+        // Planted 30: the number loses what stands after its point.
+        if FAULT == 30 {
+            let cut = 0u64
+            while cut < n && orng.native.get<u8>(to + cut) != 46u8 { cut += 1 }
+            if cut < n { orng.native.put<u8>(to + cut, 0u8); n = cut }
+        }
+        // The unit's letters follow the number, after a space.
+        let unit = control(c, j) + 516
+        if orng.native.get<u16>(unit) != 0 && n + 2 < room.to_u64() {
+            orng.native.put<u8>(to + n, 32u8)
+            let _ = narrow(to + n + 1, room.to_u64() - n - 1, unit, 128)
+        }
+        true
+    }
+}
+fn blank(b: u8) -> bool { b == 32u8 || b == 9u8 }
+@c_fn("orng_clap_from_text") pub fn from_text(u: u64, id: u32, text: u64, to: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if u == 0 || text == 0 || to == 0 { return false }
+        let c = card(u)
+        let j = slot(c, id, 0)
+        if j >= count(c) { return false }
+        let end = 0u64
+        while end < 256 && orng.native.get<u8>(text + end) != 0 { end += 1 }
+        if end == 256 { return false }
+        let from = 0u64
+        while from < end && blank(orng.native.get<u8>(text + from)) { from += 1 }
+        while end > from && blank(orng.native.get<u8>(text + end - 1)) { end -= 1 }
+        if switched(c, j) {
+            // "On", "Off" in any case, or 1 and 0.
+            let first = if end > from { orng.native.get<u8>(text + from) | 32u8 } else { 0u8 }
+            let second = if end > from + 1 { orng.native.get<u8>(text + from + 1) | 32u8 } else { 0u8 }
+            if end - from == 1 && (first == 49u8 || first == 48u8) { pf(to, if first == 49u8 { 1.0 } else { 0.0 }); return true }
+            if end - from == 2 && first == 111u8 && second == 110u8 { pf(to, 1.0); return true }
+            if end - from == 3 && first == 111u8 && second == 102u8 && (orng.native.get<u8>(text + from + 2) | 32u8) == 102u8 { pf(to, 0.0); return true }
+            return false
+        }
+        let work = orng.native.Native.calloc(1, 1024)
+        if work == 0 { return false }
+        defer orng.native.Native.free(work)
+        // A host may give the text back with the unit that to_text wrote after it.
+        let letters = narrow(work, 512, control(c, j) + 516, 128)
+        if letters != 0 && end - from > letters {
+            let same = true
+            for i in 0..letters { if orng.native.get<u8>(text + end - letters + i) != orng.native.get<u8>(work + i) { same = false } }
+            if same {
+                end -= letters
+                while end > from && blank(orng.native.get<u8>(text + end - 1)) { end -= 1 }
+            }
+        }
+        if end == from { return false }
+        let wide = work + 512
+        let .Some(n) = widen(wide, 256, text + from, end - from) else { return false }
+        let number = [0.0f64]
+        if orng.native.Plugin.text(wide, n + 1, mut number, 4*(if FAULT == 4 { 0 } else { j.to_i32() }) + 1) == 0 { return false }
+        if !(number[0] >= 0.0 && number[0] <= 1.0) { return false }
+        pf(to, number[0])
+        true
+    }
+}

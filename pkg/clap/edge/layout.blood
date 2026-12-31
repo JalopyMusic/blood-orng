@@ -1,0 +1,207 @@
+namespace orng.clap.edge
+
+// A CLAP plug-in over the plug-in's own Blood exports. CLAP's interface is C:
+// a host calls through function addresses that lie in records, and reads
+// records at addresses. So a plug-in is a block of zeroed memory, and this file
+// says where each thing lies in it. Sizes, places and numbers come from the
+// headers of CLAP 1.2.9 (github.com/free-audio/clap, MIT): entry.h, plugin.h,
+// host.h, process.h, events.h, audio-buffer.h, stream.h,
+// factory/plugin-factory.h and ext/params.h, state.h, audio-ports.h,
+// note-ports.h, tail.h. No code of theirs.
+
+/// Planted faults for tests/clap/run.sh. 0 in everything that ships.
+const FAULT: u32 = 0
+
+const MAX_CONTROLS: u64 = 32
+const CONTROL_BYTES: u64 = 792
+const PRIVATE_WORDS: u64 = 256
+const MAX_EVENTS: u64 = 4096
+const MAX_NOTES: u64 = 4096
+const MAX_HELD: u64 = 256      // notes that sound at once and are remembered
+/// The C11 memory order that is one order for everybody.
+const ORDER: i32 = 5
+
+// Card: one for a loaded library, made by the first init. It lives until the
+// last deinit and the last plug-in have gone. Nothing in it changes after it
+// is made, except the two counts.
+const C_REFS: u64 = 24         // the entry while it is in, and each plug-in
+const C_ENTRIES: u64 = 28      // how often init was called and deinit not yet
+const C_COUNT: u64 = 32        // controls
+const C_BYPASS: u64 = 36       // the place of the bypass control
+const C_KIND: u64 = 40         // 0 effect, 1 instrument
+const C_HAS: u64 = 44          // 1: memory of its own, 2: it names its tail, 4: data of its own in the song,
+                               // 8: it wants to know when a plug-in begins and ends, 16: and its sound which one it belongs to
+const C_DESC: u64 = 48         // clap_plugin_descriptor: the version, then nine addresses
+const C_FEATURES: u64 = 136    // four addresses, the last one 0
+const C_NAME: u64 = 168        // 256 bytes; the last one stays 0 and is every empty text
+const C_PARAMS: u64 = 424      // clap_plugin_params: six functions
+const C_STATE: u64 = 472       // clap_plugin_state: two
+const C_PORTS: u64 = 488       // clap_plugin_audio_ports: two
+const C_TAIL: u64 = 504        // clap_plugin_tail: one
+const C_NOTE_PORTS: u64 = 512  // clap_plugin_note_ports: two
+const C_PLUGIN: u64 = 528      // the ten functions of clap_plugin, copied into each plug-in
+const C_DESCRIPTION: u64 = 608 // what orng_describe wrote: two class ids, two names, the kind
+const C_CONTROLS: u64 = 776    // 32 times the VST3's ParameterInfo, as orng_controls writes it
+const CARD_BYTES: u64 = 26120
+
+// A plug-in begins with clap_plugin: the descriptor, a word of ours, ten functions.
+const CARD: u64 = 96
+const HOST: u64 = 104
+const MEMORY: u64 = 112        // the plug-in's own value, alive while active
+const RATE: u64 = 120
+const MAX: u64 = 128           // most frames in a block
+const ACTIVE: u64 = 132        // main thread only
+const RENDERED: u64 = 136      // sound was made since the last reset
+const LATE_MASK: u64 = 140     // controls whose last change found no room in this block
+const IO: u64 = 144            // the sound of one block, left and right in turn
+const POINTS: u64 = 152
+const EVENTS: u64 = 160
+const NOTES: u64 = 168
+const EVENT_WORDS: u64 = 176
+const NOTE_WORDS: u64 = 184
+const APPLIED: u64 = 192       // the serial of the state the audio thread has
+const RESTORED: u64 = 200      // the last state loaded: serial and values. Main thread
+const RANGES: u64 = 464        // three numbers for each control: first, length, kind
+const STATE: u64 = 848         // the controls, the bypass fade, 256 of the sound's own
+const LATE: u64 = 3160         // the values LATE_MASK names
+const BOX_SLOT: u64 = 520      // bytes in a slot of the two mailboxes: a serial number, then the values
+const SNAPSHOT: u64 = 3416     // mailbox, audio to main
+const PENDING: u64 = 4992      // mailbox, main to audio
+const HOST_PARAMS: u64 = 6568  // the host's side of clap.params, or 0. Main thread
+const HELD_N: u64 = 6576       // how many notes are held. Audio thread
+const HELD: u64 = 6584         // eight bytes for each
+const DOCS: u64 = 8632         // a plug-in's own data: pkg/native/docs.blood keeps it here, 216 bytes
+const MADE: u64 = 8848        // the plug-in's own number for this one, from create to destroy
+const IS_MADE: u64 = 8856
+const UNIT_BYTES: u64 = 8864
+
+// Who owns the controls. While a plug-in is not active the main thread does:
+// it reads and writes STATE. While it is active the audio thread does. The main
+// thread then reads what the last block published (SNAPSHOT) and sends a loaded
+// state through PENDING. activate and deactivate come on the main thread while
+// no block runs, so the change of hands needs nothing.
+
+fn g32(at: u64) -> u32 needs { std.Unsafe } { orng.native.get<u32>(at) }
+fn p32(at: u64, v: u32) needs { std.Unsafe } { orng.native.put<u32>(at, v) }
+fn g64(at: u64) -> u64 needs { std.Unsafe } { orng.native.get<u64>(at) }
+fn p64(at: u64, v: u64) needs { std.Unsafe } { orng.native.put<u64>(at, v) }
+fn gf(at: u64) -> f64 needs { std.Unsafe } { orng.native.get<f64>(at) }
+fn pf(at: u64, v: f64) needs { std.Unsafe } { orng.native.put<f64>(at, v) }
+fn one(yes: bool) -> u32 { if yes { 1 } else { 0 } }
+fn step(v: f64) -> f64 { if v >= 0.5 { 1.0 } else { 0.0 } }
+
+fn card(u: u64) -> u64 needs { std.Unsafe } { g64(u + CARD) }
+fn count(c: u64) -> u64 needs { std.Unsafe } { g32(c + C_COUNT).to_u64() }
+fn bypass(c: u64) -> u64 needs { std.Unsafe } { g32(c + C_BYPASS).to_u64() }
+fn instrument(c: u64) -> bool needs { std.Unsafe } { g32(c + C_KIND) == 1 }
+fn control(c: u64, j: u64) -> u64 { c + C_CONTROLS + CONTROL_BYTES*j }
+fn switched(c: u64, j: u64) -> bool needs { std.Unsafe } { orng.native.get<i32>(control(c, j) + 772) != 0 }
+fn first_value(c: u64, j: u64) -> f64 needs { std.Unsafe } { gf(control(c, j) + 776) }
+/// A control's value as the sound takes it: 0 to 1, a switch 0 or 1.
+fn fitted(c: u64, j: u64, v: f64) -> f64 needs { std.Unsafe } {
+    if switched(c, j) { return step(v) }
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+/// The place of the control with this id, or the count if there is none. A host
+/// may hand back the word param_info gave it: the place plus one.
+fn slot(c: u64, id: u32, hint: u64) -> u64 needs { std.Unsafe } {
+    let n = count(c)
+    if hint != 0 && hint <= n && g32(control(c, hint - 1)) == id { return hint - 1 }
+    for j in 0..n { if g32(control(c, j)) == id { return j } }
+    n
+}
+/// Is the C text at this address exactly these bytes?
+fn same_text(at: u64, text: [u8]) -> bool needs { std.Unsafe } {
+    if at == 0 { return false }
+    for i in 0..text.len() { if orng.native.get<u8>(at + i) != text[i] { return false } }
+    orng.native.get<u8>(at + text.len()) == 0
+}
+/// How many bytes a C text has before its zero, 4096 at most.
+fn c_length(at: u64) -> u64 needs { std.Unsafe } {
+    if at == 0 { return 0 }
+    let n = 0u64
+    while n < 4096 && orng.native.get<u8>(at + n) != 0 { n += 1 }
+    n
+}
+/// Are two C texts the same?
+fn same_c(a: u64, b: u64) -> bool needs { std.Unsafe } {
+    if a == 0 || b == 0 { return false }
+    let i = 0u64
+    while i < 4096 {
+        let x = orng.native.get<u8>(a + i)
+        if x != orng.native.get<u8>(b + i) { return false }
+        if x == 0 { return true }
+        i += 1
+    }
+    false
+}
+/// Bytes for a host, with a zero at the end, at most `room` in all.
+fn write_text(to: u64, room: u64, text: [u8]) needs { std.Unsafe } {
+    if room == 0 { return }
+    let n = if text.len() < room { text.len() } else { room - 1 }
+    for i in 0..n { orng.native.put<u8>(to + i, text[i]) }
+    orng.native.put<u8>(to + n, 0u8)
+}
+/// 16-bit letters, as the plug-in writes its texts, into UTF-8 for a host.
+/// Stops at a zero or after `most` letters, never in the middle of a
+/// character, and ends with a zero. How many bytes, without that zero.
+fn narrow(to: u64, room: u64, from: u64, most: u64) -> u64 needs { std.Unsafe } {
+    if room == 0 { return 0 }
+    let n = 0u64
+    let i = 0u64
+    while i < most {
+        let c = orng.native.get<u16>(from + 2*i).to_u32()
+        i += 1
+        if c == 0 { break }
+        if c >= 0xD800 && c < 0xE000 { // half of a pair counts only with its other half
+            let d = if c < 0xDC00 && i < most { orng.native.get<u16>(from + 2*i).to_u32() } else { 0 }
+            if d < 0xDC00 || d >= 0xE000 { continue }
+            i += 1
+            c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)
+        }
+        let more = if c < 0x80 { 0u64 } else if c < 0x800 { 1 } else if c < 0x10000 { 2 } else { 3 }
+        if n + more + 2 > room { break }
+        let lead = if more == 0 { c } else { ((0xFF00u32 >> (more.to_u32() + 1)) & 0xFF) | (c >> (6*more.to_u32())) }
+        orng.native.put<u8>(to + n, lead.to_u8())
+        n += 1
+        for k in 0..more {
+            orng.native.put<u8>(to + n, (0x80 | ((c >> (6*(more - 1 - k).to_u32())) & 0x3F)).to_u8())
+            n += 1
+        }
+    }
+    orng.native.put<u8>(to + n, 0u8)
+    n
+}
+/// `n` bytes of UTF-8 into 16-bit letters with a zero at the end, `room`
+/// letters in all. How many letters, or nothing for bytes that are no text.
+fn widen(to: u64, room: u64, from: u64, n: u64) -> Option<u64> needs { std.Unsafe } {
+    let out = 0u64
+    let i = 0u64
+    while i < n {
+        let b = orng.native.get<u8>(from + i).to_u32()
+        if (b >= 0x80 && b < 0xC2) || b >= 0xF5 { return .None }
+        let more = if b < 0x80 { 0u64 } else if b < 0xE0 { 1 } else if b < 0xF0 { 2 } else { 3 }
+        if i + more >= n { return .None }
+        let c = if more == 0 { b } else { b & (0x3Fu32 >> more.to_u32()) }
+        for k in 0..more {
+            let t = orng.native.get<u8>(from + i + 1 + k).to_u32()
+            if t < 0x80 || t >= 0xC0 { return .None }
+            c = (c << 6) | (t & 0x3F)
+        }
+        i += more + 1
+        if c >= 0x110000 || (c >= 0xD800 && c < 0xE000) { return .None }
+        if c >= 0x10000 {
+            if out + 3 > room { return .None }
+            orng.native.put<u16>(to + 2*out, (0xD800 + ((c - 0x10000) >> 10)).to_u16())
+            orng.native.put<u16>(to + 2*out + 2, (0xDC00 + ((c - 0x10000) & 0x3FF)).to_u16())
+            out += 2
+        } else {
+            if out + 2 > room { return .None }
+            orng.native.put<u16>(to + 2*out, c.to_u16())
+            out += 1
+        }
+    }
+    if out + 1 > room { return .None }
+    orng.native.put<u16>(to + 2*out, 0u16)
+    .Some(out)
+}

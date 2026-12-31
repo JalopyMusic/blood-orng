@@ -30,7 +30,7 @@ case "$maker" in *[A-Z]*) ;; *) echo "Apple keeps all-lowercase maker codes for 
 case "$vendor" in *:*|'') echo "The vendor name may not be empty or hold a colon. It is ORNG_AU_VENDOR, or the VENDOR line in pkg/vst3/edge/factory.blood." >&2; exit 2 ;; esac
 # Text for the property list: the three signs XML keeps for itself are written out.
 plain() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-# For tests/au/run.sh: ORNG_FAULT=1..31, 41 or 43..48 plants a fault (15 to 20, 23 and 24 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
+# For tests/au/run.sh: ORNG_FAULT=1..48 plants a fault (15 to 20 are free; 22 and 30 only pause where 21 and 29 break), ORNG_AU_SANITIZE=asan|tsan|ubsan
 # builds the unit with Blood's own sanitizer of that name.
 sanitize=
 case "${ORNG_AU_SANITIZE:-}" in
@@ -46,7 +46,7 @@ if test "${ORNG_AU_TRACE:-0}" = 1; then
     trace=true
     echo "Trace build: it writes down what the host sends. Not for release." >&2
 fi
-case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[01] | 41 | 4[3-8]) ;; *) echo "ORNG_FAULT is a number from 0 to 31, or 41, or 43 to 48." >&2; exit 2 ;; esac
+case "$fault" in [0-9] | 1[0-9] | 2[0-9] | 3[0-9] | 4[0-8]) ;; *) echo "ORNG_FAULT is a number from 0 to 48." >&2; exit 2 ;; esac
 case "$mode/$sanitize" in
     native/*|universal/) ;;
     *) echo "Use native, or universal without ORNG_AU_SANITIZE." >&2; exit 2 ;;
@@ -74,9 +74,13 @@ if has orng_inst_open || has orng_inst_process; then
 fi
 if has orng_open; then all orng_clear orng_close orng_process_held; memory=true; else all orng_process_many; fi
 if has orng_tail; then tail=true; fi
-if has orng_made; then
-    echo "The Audio Unit does not call orng_made, orng_gone or orng_join_sound yet. The sound of $pkg has to work there without them." >&2
-fi
+# It wants to know when a unit begins and ends: both names, as in the VST3 build.
+life=false
+if has orng_made || has orng_gone; then all orng_made orng_gone; life=true; fi
+# Its number comes to each sound it opens: both joins, as in the VST3 build, and the two names above.
+# The window of an Audio Unit is the host's, so orng_join_window is never called there.
+join=false
+if has orng_join_sound || has orng_join_window; then all orng_join_sound orng_join_window orng_made orng_gone; join=true; life=true; fi
 # Data of its own beside the controls, saved in the same bytes as the VST3 saves it: all eleven
 # names and memory to keep it in. The list is the VST3 build's.
 doc=false
@@ -126,8 +130,8 @@ namespace orng_wrap
 @export("OrngAUFactory") pub fn factory(wanted: u64) -> u64 {
     provide { std.Unsafe, orng.native.Native, orng.native.Plugin, orng.au.edge.Own } {
         orng.au.edge.make(wanted, orng.native.Features {
-            memory: $memory, tail: $tail, life: false, touch: false, meters: false, editor: false, many: false
-            part: false, meter_paint: false, tick: false, doc: $doc, edits: false, join: false, own_window: false, items: false, inst: false, window: c""
+            memory: $memory, tail: $tail, life: $life, touch: false, meters: false, editor: false, many: false
+            part: false, meter_paint: false, tick: false, doc: $doc, edits: false, join: $join, own_window: false, items: false, inst: false, window: c""
         })
     }
 }

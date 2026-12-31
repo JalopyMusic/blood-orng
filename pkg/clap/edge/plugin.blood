@@ -1,0 +1,221 @@
+namespace orng.clap.edge
+
+// The life of one plug-in, and how its control values pass between the two threads.
+
+/// Audio thread, or the main thread while the plug-in is not active: what the
+/// main thread may read from now on.
+fn publish(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let to = orng.native.mailbox_draft(u + SNAPSHOT)
+    let _ = orng.native.Native.copy(to + 8, u + STATE, 8*count(card(u)))
+    orng.native.mailbox_send(u + SNAPSHOT)
+}
+/// A whole state becomes the controls. As in the VST3: the same state again
+/// must not cut a running bypass fade short.
+fn take_values(u: u64, from: u64) needs { std.Unsafe } {
+    let c = card(u)
+    let n = count(c)
+    let settle = g32(u + RENDERED) == 0
+    for j in 0..n {
+        let v = fitted(c, j, gf(from + 8*j))
+        if gf(u + STATE + 8*j) != v { settle = true }
+        pf(u + STATE + 8*j, v)
+    }
+    if settle { pf(u + STATE + 8*n, gf(u + STATE + 8*bypass(c))) }
+}
+/// The plug-in keeps data of its own in the song: a recording, a pattern.
+/// pkg/native/docs.blood carries it between the threads. Its main side is the
+/// main thread, its number of a load the serial of the loaded state.
+fn has_doc(u: u64) -> bool needs { std.Unsafe } { g32(card(u) + C_HAS) & 4 != 0 }
+/// Audio thread: take over a state that the main thread has loaded, and with
+/// its controls its document, in one block.
+fn apply_pending(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let next = orng.native.mailbox_latest(u + PENDING)
+    let serial = g64(next)
+    if serial == orng.native.Native.load_8(u + APPLIED, ORDER) { return }
+    // The document was sent before its controls. One of a later state is here
+    // already: then that state's controls come too, and a later block takes both.
+    let loaded = if has_doc(u) { orng.native.docs_look(u + DOCS) } else { 0 }
+    if loaded != 0 && orng.native.docs_ahead(loaded, serial) { return }
+    take_values(u, next + 8)
+    publish(u)
+    orng.native.Native.store_8(u + APPLIED, serial, ORDER)
+    if loaded != 0 { orng.native.docs_take(u + DOCS, loaded, g64(u + MEMORY), serial) }
+}
+/// Main thread: where the controls stand, all of them from one moment. A state
+/// that was loaded counts at once, also while no block has taken it yet.
+fn picture(u: u64) -> u64 needs { std.Unsafe, orng.native.Native } {
+    // Planted 11: the main thread reads the controls while the audio thread writes them.
+    if g32(u + ACTIVE) == 0 || FAULT == 11 { return u + STATE }
+    // Planted 5: a loaded state shows only after a block.
+    if FAULT != 5 && g64(u + RESTORED) != orng.native.Native.load_8(u + APPLIED, ORDER) { return u + RESTORED + 8 }
+    orng.native.mailbox_latest(u + SNAPSHOT) + 8
+}
+/// Forget the sound. The controls stay.
+fn rest(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    let c = card(u)
+    p32(u + RENDERED, 0)
+    forget_notes(u)
+    let fade = u + STATE + 8*count(c)
+    if FAULT != 6 { // planted: a reset leaves the sound's memory as it was
+        let _ = orng.native.Native.fill(fade + 8, 0, 8*PRIVATE_WORDS)
+        if g64(u + MEMORY) != 0 { orng.native.Plugin.clear(g64(u + MEMORY)) }
+    }
+    pf(fade, step(gf(u + STATE + 8*bypass(c))))
+}
+/// A plug-in begins: tell it, once, and by which name the host goes. It gives
+/// a number of its own, which the end gets back.
+fn made(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(card(u) + C_HAS) & 8 == 0 || g32(u + IS_MADE) != 0 { return }
+    let name = g64(g64(u + HOST) + 24)
+    p64(u + MADE, orng.native.Plugin.made(name, c_length(name)))
+    p32(u + IS_MADE, 1)
+}
+/// Main thread, no block runs: the sound that was just opened hears which
+/// plug-in it belongs to, the number orng_made gave. Before its document.
+fn join_sound(u: u64, memory: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(card(u) + C_HAS) & 16 == 0 || g32(u + IS_MADE) == 0 || memory == 0 { return }
+    orng.native.Plugin.join_sound(g64(u + MADE), memory)
+}
+/// And ends, once, after its sound is closed.
+fn gone(u: u64) needs { std.Unsafe, orng.native.Plugin } {
+    if g32(u + IS_MADE) == 0 { return }
+    p32(u + IS_MADE, 0)
+    orng.native.Plugin.gone(g64(u + MADE))
+}
+/// Main thread, no block runs: the audio side ends and the main thread has the controls again.
+fn release(u: u64) needs { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+    if g32(u + ACTIVE) == 0 { return }
+    apply_pending(u)
+    p32(u + ACTIVE, 0)
+    let memory = g64(u + MEMORY)
+    // The sound may finish what is unfinished: its newest document stays for a save and for the next sound.
+    if has_doc(u) { orng.native.docs_closing(u + DOCS, memory) }
+    if memory != 0 { orng.native.Plugin.close(memory) }
+    p64(u + MEMORY, 0)
+    orng.native.Native.free(g64(u + IO))
+    p64(u + IO, 0)
+    p32(u + MAX, 0)
+}
+
+@c_fn("orng_clap_start") pub fn start(u: u64) -> bool {
+    provide { std.Unsafe, Host } {
+        if u == 0 { return false }
+        meet_host(u)
+        true
+    }
+}
+@c_fn("orng_clap_destroy") pub fn destroy(u: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if u == 0 { return }
+        release(u) // a host may destroy without deactivate
+        if has_doc(u) { orng.native.docs_forget(u + DOCS) }
+        if FAULT != 23 { gone(u) } // planted 23: a plug-in that is destroyed is never told
+        let c = card(u)
+        orng.native.Native.free(u)
+        drop_card(c)
+    }
+}
+@c_fn("orng_clap_activate") pub fn activate(u: u64, rate: f64, _least: u32, most: u32) -> bool {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if u == 0 || g32(u + ACTIVE) != 0 || most == 0 || !(rate > 0.0) || rate - rate != 0.0 { return false }
+        let c = card(u)
+        // Planted 24: it is told of a new plug-in with every rate, and of no end between.
+        if FAULT == 24 { p32(u + IS_MADE, 0); made(u) }
+        // One piece of memory: the block's sound, the host's changes as events
+        // and as points, the notes.
+        let frames = most.to_u64()
+        let io = orng.native.Native.calloc(2*frames + 6*MAX_EVENTS + 4*MAX_EVENTS + 2*MAX_CONTROLS + 6*MAX_NOTES, 8)
+        if io == 0 { return false }
+        let memory = 0u64
+        if g32(c + C_HAS) & 1 != 0 {
+            memory = orng.native.Plugin.open(rate)
+            if memory == 0 {
+                orng.native.Native.free(io)
+                return false
+            }
+        }
+        p64(u + IO, io)
+        p64(u + EVENTS, io + 8*2*frames)
+        p64(u + POINTS, io + 8*(2*frames + 6*MAX_EVENTS))
+        p64(u + NOTES, io + 8*(2*frames + 10*MAX_EVENTS + 2*MAX_CONTROLS))
+        p64(u + MEMORY, memory)
+        pf(u + RATE, rate)
+        p32(u + MAX, most)
+        rest(u)
+        // A new sound is empty: it gets the song's document, whatever rate that was made at.
+        // Planted 31: the sound never hears which plug-in it belongs to. Planted 32: only after its document.
+        if FAULT != 31 && FAULT != 32 { join_sound(u, memory) }
+        if has_doc(u) { orng.native.docs_opened(u + DOCS, memory) }
+        if FAULT == 32 { join_sound(u, memory) }
+        // From here the audio thread owns the controls. Nothing loaded waits: they are all in STATE.
+        publish(u)
+        orng.native.Native.store_8(u + APPLIED, g64(u + RESTORED), ORDER)
+        p32(u + ACTIVE, 1)
+        true
+    }
+}
+@c_fn("orng_clap_deactivate") pub fn deactivate(u: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Host, Turn } {
+        if u == 0 { return }
+        release(u)
+        // What the stop has finished is new to the host. Planted 28: it is not told.
+        if FAULT != 28 { tell_changed(u) }
+    }
+}
+@c_fn("orng_clap_start_processing") pub fn start_processing(u: u64) -> bool { u != 0 }
+@c_fn("orng_clap_stop_processing") pub fn stop_processing(_u: u64) { }
+@c_fn("orng_clap_reset") pub fn reset(u: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } { if u != 0 { rest(u) } }
+}
+/// The turn on the main thread that a block asked for: told.blood.
+@c_fn("orng_clap_on_main") pub fn on_main(u: u64) {
+    // Planted 26: the turn comes and tells nothing.
+    provide { std.Unsafe, orng.native.Native, Host, Turn } { if u != 0 && FAULT != 26 { tell_changed(u) } }
+}
+@c_fn("orng_clap_extension") pub fn extension(u: u64, id: u64) -> u64 {
+    provide { std.Unsafe } {
+        if u == 0 || id == 0 { return 0 }
+        let c = card(u)
+        if same_text(id, b"clap.params") { return c + C_PARAMS }
+        if same_text(id, b"clap.state") { return c + C_STATE }
+        if same_text(id, b"clap.audio-ports") { return c + C_PORTS }
+        if g32(c + C_HAS) & 2 != 0 && same_text(id, b"clap.tail") { return c + C_TAIL }
+        if instrument(c) && same_text(id, b"clap.note-ports") { return c + C_NOTE_PORTS }
+        0
+    }
+}
+
+// Ports: one stereo output, and for an effect one stereo input that may be the same memory.
+@c_fn("orng_clap_ports") pub fn ports(u: u64, input: bool) -> u32 {
+    provide { std.Unsafe } { if u == 0 || (input && instrument(card(u))) { 0 } else { 1 } }
+}
+@c_fn("orng_clap_port") pub fn port(u: u64, index: u32, input: bool, to: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native } {
+        if u == 0 || to == 0 || index != 0 || (input && instrument(card(u))) { return false }
+        let _ = orng.native.Native.fill(to, 0, 288)
+        p32(to, if input { 0 } else { 1 })
+        if input { write_text(to + 4, 256, b"Input") } else { write_text(to + 4, 256, b"Output") }
+        p32(to + 260, 1) // the main port
+        p32(to + 264, 2)
+        p64(to + 272, c"stereo".as_ptr())
+        // The id of the port on the other side that may share its memory with this one, or none.
+        p32(to + 280, if instrument(card(u)) { 4294967295 } else if input { 1 } else { 0 })
+        true
+    }
+}
+@c_fn("orng_clap_note_ports") pub fn note_ports(u: u64, input: bool) -> u32 {
+    provide { std.Unsafe } { if u != 0 && input && instrument(card(u)) { 1 } else { 0 } }
+}
+@c_fn("orng_clap_note_port") pub fn note_port(u: u64, index: u32, input: bool, to: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native } {
+        if u == 0 || to == 0 || index != 0 || !input || !instrument(card(u)) { return false }
+        let _ = orng.native.Native.fill(to, 0, 268)
+        p32(to + 4, 3)  // notes as CLAP events or as MIDI
+        p32(to + 8, 1)  // CLAP events rather
+        write_text(to + 12, 256, b"Notes")
+        true
+    }
+}
+@c_fn("orng_clap_tail") pub fn tail(u: u64) -> u32 {
+    provide { std.Unsafe, orng.native.Plugin } { if u == 0 { 0 } else { orng.native.Plugin.tail(gf(u + RATE)) } }
+}

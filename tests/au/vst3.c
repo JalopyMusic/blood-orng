@@ -2,8 +2,19 @@
 // comparison with the Audio Unit. Uses the declarations in tests/abi.h.
 #include "abi.h"
 #include "vst3.h"
-#include <dlfcn.h>
 #include <stdlib.h>
+#ifdef _WIN32 // abi.h has brought the system's header
+static void *library(const char *path) {
+    HMODULE lib = LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    unsigned char (*start)(void) = lib ? (unsigned char (*)(void))(void *)GetProcAddress(lib, "InitDll") : NULL;
+    return start && start() ? lib : NULL;
+}
+static void *named(void *lib, const char *name) { return (void *)GetProcAddress(lib, name); }
+#else
+#include <dlfcn.h>
+static void *library(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static void *named(void *lib, const char *name) { return dlsym(lib, name); }
+#endif
 
 typedef struct { const Stream *vt; uint8_t *data; I size, capacity, at; } Bytes;
 typedef struct { const Queue *vt; U id; I count; const V3Point *first; } Lane;
@@ -71,9 +82,9 @@ static const Events keys_table = {no_query, one, one, keys_count, keys_get, keys
 
 V3 *v3_open(const char *binary, double rate, int max_frames, int channels) {
     V3 *v = calloc(1, sizeof *v);
-    v->image = dlopen(binary, RTLD_NOW | RTLD_LOCAL);
+    v->image = library(binary);
     if (!v->image) return NULL;
-    void *(*get)(void) = (void *(*)(void))dlsym(v->image, "GetPluginFactory");
+    void *(*get)(void) = (void *(*)(void))named(v->image, "GetPluginFactory");
     void *factory = get ? get() : NULL;
     Class2 info;
     if (!factory || VT(Factory, factory)->get2(factory, 0, &info)) return NULL;
@@ -104,6 +115,14 @@ int v3_knob(V3 *v, int place, V3Knob *out) {
     return 1;
 }
 double v3_plain(V3 *v, uint32_t id, double normalized) { return VT(Controller, v->controller)->plain(v->controller, id, normalized); }
+int v3_text(V3 *v, uint32_t id, double normalized, char text[128]) {
+    W wide[128] = {0};
+    if (VT(Controller, v->controller)->format(v->controller, id, normalized, wide) != OK) return 0;
+    int n = 0;
+    for (; n < 127 && wide[n]; n++) text[n] = wide[n] < 128 ? (char)wide[n] : '?';
+    text[n] = 0;
+    return n;
+}
 double v3_normalized(V3 *v, uint32_t id, double plain) { return VT(Controller, v->controller)->normalized(v->controller, id, plain); }
 int v3_save(V3 *v, uint8_t *data, int capacity) {
     Bytes b = {&stream_table, data, 0, capacity, 0};

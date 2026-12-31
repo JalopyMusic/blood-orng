@@ -1,0 +1,64 @@
+namespace drone
+
+// For tests/clap/run.sh: an instrument that names a tail, which no example
+// does. One sine voice that holds its level while a key is down and dies away
+// in a tenth of a second after it. Last note wins.
+const PROCESSOR: [u8; 16] = b"\x1c\x93\x5a\x0e\x44\xb7\x4f\x21\x9d\x06\xe1\x7a\x38\xc5\x62\xf0"
+const CONTROLLER: [u8; 16] = b"\x83\x2e\xd4\x69\x0b\xf1\x47\x95\xa6\x3c\x17\xce\x50\x9a\x74\x2d"
+
+const DISPLAY: orng.vst3.Display = orng.vst3.Display { unit: "%", decimals: 1 }
+
+const CONTROLS: [orng.vst3.Control; 2] = [
+    orng.vst3.control(100, "Level", 0.5),
+    orng.vst3.toggle(101, "Bypass", true)
+]
+
+@export("orng_describe")
+pub fn describe(mut out: [u8]) -> i32 {
+    orng.vst3.describe(mut out, .Instrument, b"Drone", b"Level", PROCESSOR, CONTROLLER)
+}
+
+@export("orng_controls")
+pub fn metadata(mut out: [u8]) -> i32 { orng.vst3.parameters_as(CONTROLS, DISPLAY, mut out) }
+
+@export("orng_text")
+pub fn text(mut chars: [u16], mut value: [f64], parse: i32) -> i32 {
+    orng.vst3.text(CONTROLS, DISPLAY, mut chars, mut value, parse)
+}
+
+@export("orng_packet")
+pub fn packet(mut values: [f64], mut data: [u8], save: i32) -> i32 {
+    orng.vst3.bank_packet(PROCESSOR, CONTROLS, mut values, mut data, save)
+}
+
+/// The host may stop calling a tenth of a second after the last sound it sent.
+@export("orng_tail")
+pub fn tail(rate: f64) -> u32 { (rate / 10.0).to_u32() }
+
+@export("orng_process_many")
+pub fn process(mut state: [f64], mut io: [f64], rate: f64, mut values: [f64],
+               ranges: [u32], points: [f64], notes: [f64]) -> i32 {
+    orng.vst3.render_many(mut state, mut io, rate, mut values, ranges, points, notes, sing)
+}
+
+// Phase, increment, level, target, pitch, channel, note ID.
+fn sing(mut s: [f64], f: orng.vst3.Frame, p: [f64], notes: [f64]) -> orng.vst3.Stereo {
+    let i = 0u64
+    while i < notes.len() {
+        if notes[i+1] < 0.0 {
+            if s[4] == notes[i+2] && s[5] == notes[i+3] && s[6] == notes[i+4] { s[3] = 0.0 }
+        } else {
+            s[1] = 440.0 * ((notes[i+2] - 69.0) / 12.0).exp2() / f.rate
+            s[3] = notes[i+1]
+            s[4] = notes[i+2]
+            s[5] = notes[i+3]
+            s[6] = notes[i+4]
+        }
+        i = i + 6
+    }
+    s[2] = s[2] + (s[3] - s[2]) * (100.0 / f.rate).min(1.0)
+    if s[3] == 0.0 && s[2] < 0.000001 { s[2] = 0.0 }
+    s[0] = (s[0] + s[1]).fract()
+    let out = 0.25 * p[0] * s[2] * (std.f64.TAU * s[0]).sin()
+    orng.vst3.Stereo { left: out, right: out }
+}

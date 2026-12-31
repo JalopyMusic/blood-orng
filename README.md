@@ -6,7 +6,7 @@ Blood ORNG is Jalopy Music’s open source framework for making VST3 audio plug-
 
 Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyco/blood). It has one knob for each channel’s gain and a Bypass switch. The host draws the controls. The [starter](starter/main.blood) and libraries are [MIT licensed](LICENSE).
 
-[Build script](build.sh) · [Audio Unit script](au.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Working on the kit](KIT.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+[Build script](build.sh) · [Audio Unit script](au.sh) · [CLAP script](clap.sh) · [Workspace](workspace.blood) · [Lockfile](package.lock) · [Offline host](check/main.blood) · [Agent guide](AGENTS.md) · [Working on the kit](KIT.md) · [Examples](examples) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 ## Make your own, alone or with a coding agent
 
@@ -146,6 +146,40 @@ Not there yet: your own window inside the Audio Unit (the host shows its control
 
 **See what your DAW sends.** `ORNG_AU_TRACE=1 sh pkg/au/edge/component.sh dualgain music.jalopy.orng.dualgain /absolute/new/folder` makes a unit that notes every block, parameter change and key. When the DAW closes it, the list is written to `orng-au-trace-PID.tsv` in your temporary folder (`echo $TMPDIR`), and `python3 tests/au/trace.py FILE` sums it up. Use it to find out how a host automates. Do not give a trace build to anyone else.
 
+## Build a CLAP plug-in
+
+Bitwig Studio, REAPER and others load CLAP plug-ins. The same starter builds as one, on a Mac, on Linux and on Windows.
+
+```sh
+sh clap.sh
+```
+
+On Windows, from PowerShell in this repository, it is `.\build.cmd --clap`.
+
+The result is **`build/dualgain.clap`**, made from the same `starter/main.blood`. On a Mac it is a bundle, signed locally like the VST3, from macOS 13, and `sh clap.sh --universal` makes it for Apple silicon and Intel Macs. On Linux and on Windows it is one file, with its licenses in `build/dualgain.clap.licenses` beside it. The part that talks to the host is Blood ([`pkg/clap/edge`](pkg/clap/edge)). A CLAP host looks one record up by name, and Blood exports functions only, so that record is under fifty lines of C ([`entry.c`](pkg/clap/edge/entry.c)). Look for this line before the path:
+
+```text
+Same samples and the same saved bytes as the VST3.
+```
+
+A [small host](tests/clap/host.c) calls the plug-in through CLAP's own records, with the VST3 beside it. Both get the same input, the same knob moves and the same notes in blocks of changing size, and every output sample has to be equal. A song saved by one has to open in the other and come back as the same bytes. It opens no window and no audio device.
+
+To use it, copy it to `~/Library/Audio/Plug-Ins/CLAP/` on a Mac, `~/.clap/` on Linux or `%COMMONPROGRAMFILES%\CLAP` on Windows and rescan in your DAW.
+
+| The host sees | Where it comes from |
+| --- | --- |
+| An effect or an instrument, by the identifier of your project | `describe` in `starter/main.blood`, and `bundle_id` in `clap.sh` |
+| One parameter for each control, with the VST3 parameter ID | Every parameter runs from 0 to 1, as in the VST3, so a recorded curve moves the knob the same way in both. Its text is the knob's own: `-18.0 dB`. Bypass is marked as the bypass |
+| Changes inside a block | A change lands on the sample the host names |
+| Notes, for an instrument | CLAP's own note events or MIDI bytes. A release ends the notes it names: one key, one note by the host's number for it, or every key |
+| Saved state | The same bytes as the VST3 state. Data of your plug-in's own, a recording for one, is in them: a song moves between the formats with it |
+
+**What we tried.** [clap-validator](https://github.com/free-audio/clap-validator) 0.4.1 passes for Dual Gain, Glint and Stairwell on macOS 26.6 on Apple silicon and on Ubuntu 26.04 on x86_64. Its tests that do not apply are skipped: 64-bit sound, preset lists, notes into an effect. On Linux on x86_64 it still warns for Dual Gain that sound far too small to hear takes longer to work out. Such numbers count as zero while a block runs, and our own timing of the same blocks finds no difference; we have not found what the warning measures. On Windows on x64 the small host passes for Dual Gain, Glint, Stairwell and a tape recorder that keeps its recording in the song; clap-validator has not run there. REAPER 7.86 on a Mac automated Record on the tape recorder of `tests/doc` as a CLAP plug-in and reopened the song with the take intact. **We have not tried knobs by hand or a Windows or Linux DAW.** If you have Bitwig Studio or REAPER, a row in [HOSTS.md](HOSTS.md) is the most useful thing you can send us.
+
+Not there yet: your own window (the host shows its controls), modulation and expression for single notes, and signing for other people's Macs.
+
+`sh tests/clap/run.sh /absolute/new/folder` checks all three plug-ins of this repository as CLAP plug-ins, also under Blood's address and thread sanitizers and with thirty-three faults planted on purpose, each of which has to be caught.
+
 ## Change the gain
 
 Open [`starter/main.blood`](starter/main.blood). In `stereo`, change `f.left * (2.0 * p[0])` to `f.left * (1.0 * p[0])`. Run `sh build.sh` again. The left channel now has half its previous gain. The build checks that the controls survive reopening, so you can change the sound freely.
@@ -199,7 +233,7 @@ A plug-in may also export these. Without them nothing changes.
   - Either can come again with a new number, when the host ends a processor and begins it anew, or puts another one under the window. Then the old number is over.
   - Count the holders yourself: one more in a join, one fewer in `orng_close` or `orng_inst_close` and in `orng_window_close`. `orng_gone` gives back only what `orng_made` took, your sound and your window may still have theirs. No join brings a number whose `orng_gone` has begun.
   - `orng_join_window` runs under the lock that window and processor share. Only count there: do not wait, do not clean up, and do not call `document`, `edit`, `undo`, `redo` or `steps`, they would wait for that lock for ever. A `WINDOW_FRAME` follows with the next picture. Let go of an old number there.
-  - The Audio Unit does not call `orng_made`, `orng_gone` or these two yet. A sound has to work there without them, and the build says so.
+  - The Audio Unit and the CLAP plug-in call `orng_made` and `orng_gone`, once each: when the unit or the plug-in is made and when it is closed. A new rate in between is neither. The CLAP plug-in passes the host's name on; an Audio Unit has none to give at that time, so the name is empty there. They bring that number to each sound they open with `orng_join_sound`, before its document. `orng_join_window` never comes there: the window is the host's.
 - `orng_let_go(made: u64, control: u32, value: f64)` comes when a hand or a key has finished a change in your window and the host took it. It names the control by its ID. Automation, presets and a refused change do not call it. It needs `orng_made` and `orng_gone`.
 
 The kit does nothing with any of this and sends nothing anywhere.
@@ -240,7 +274,7 @@ Some sound comes out late: the drive stage by 108 samples, a band split by its r
 pub fn latency(_rate: f64) -> u32 { orng.sound.Drive.new().latency().to_u32() }
 ```
 
-An echo that dies away ends in numbers far too small to hear, and Intel and AMD processors are slow with them. While your sound runs they count as zero, on every system, as a VST3 and as an Audio Unit. You need no code of your own for that.
+An echo that dies away ends in numbers far too small to hear, and Intel and AMD processors are slow with them. While your sound runs they count as zero, on every system, as a VST3, as an Audio Unit and as a CLAP plug-in. You need no code of your own for that.
 
 ### Save data of your own in the song
 
@@ -284,12 +318,15 @@ What happens around it:
 - A loaded song begins the list anew.
 - The host hears that the project changed, `IComponentHandler2::setDirty`, where it offers that: after an edit, a step, and what your sound made. Not after a loaded song, which the host has; its own undo loads too.
 - With your window closed as well, on a Mac and on Windows. While the host has given the controller its handler, the controller of a plug-in with data of its own looks by itself four times a second, on the host's main thread: three numbers while nothing has happened, and when your sound has made a document it takes that in and tells the host, within the second. If a save is being written just then, it comes again. A gesture in your window that closed before its next picture is told the same way. REAPER 7.86 writes a line "Edit FX parameter" into its undo history each time it is told. Nothing is added to what the host sees of your plug-in: no control in its list, nothing in an envelope. When the sound is stopped the host hears there and then of whatever it has not been told, over the connection between the two halves. On Linux that is the only time: there is no loop to look from without a window, so the host is not told while the sound runs on with your window closed. A host has to join the two halves for any of this, as for your window.
+- In the CLAP plug-in and in the Audio Unit, where your window is not there yet, the host hears of what your sound made, and of nothing else. Not after a loaded song either.
+  - CLAP has a rule for it. A host marks its project on its main thread, and a take ends on the audio thread: the block that gave the take asks the host for a turn there (`request_callback`), and in that turn the host's `clap.state` side is told (`mark_dirty`). When the sound is stopped the host hears there and then of what it has not been told. In REAPER 7.86, with no window open and Record moved by an envelope, the project is marked within the second after a take, also after a save and a second take. A take that leaves the saved bytes as they were is not marked there. The same build without the call never marks the project.
+  - Apple names no call for an Audio Unit of version 2. A unit with data of its own keeps a clock on the main loop, four times a second, and tells the listeners a host has put on its state (`kAudioUnitProperty_ClassInfo`) and on the name of that state (`kAudioUnitProperty_PresentPreset`), in that order, on the main thread, never from the render. What a host does with that is the host's: **REAPER 7.86 listens to neither**, so there a take alone does not make it ask: save before you close. Logic Pro and GarageBand have not run here. The makers of another open plug-in project report that Logic Pro answers to the second of the two and to nothing else; we have not seen it ourselves.
 
 [`tests/doc/steps`](tests/doc/steps/window.blood) is the tape recorder with such a window, and `sh tests/doc/steps.sh NEW_FOLDER` runs it on a Mac with faults planted in the edge. It has not run on Windows.
 
-The Audio Unit saves the document too, in the same bytes, and gives it to your sound in the block that takes the song's controls ([`pkg/au/edge/saved.blood`](pkg/au/edge/saved.blood)). Its window is the host's, so there are no edits and no steps from a window there.
+The Audio Unit and the CLAP plug-in save the document too, in the same bytes, and give it to your sound in the block that takes the song's controls ([`pkg/native/docs.blood`](pkg/native/docs.blood)). Their window is the host's, so there are no edits and no steps from a window there.
 
-Not there yet: on Linux a take with your window closed is told only when the sound stops; on Windows with no window open the edge cannot tell the host's main thread from another and takes the host's word that it calls a controller there, and a host that gives the handler on a thread which then reads no messages gets no look from it: there a take is told when the sound stops, or while your window is open; in the Audio Unit the host is not told that the project changed when your sound makes a new document, and a build of your plug-in from before you added a document, VST3 or Audio Unit, takes the controls of such a song and saves it without the document. An Audio Unit that was built before ORNG saved documents in Audio Units refuses such a song.
+Not there yet: on Linux a take with your window closed is told only when the sound stops; on Windows with no window open the edge cannot tell the host's main thread from another and takes the host's word that it calls a controller there, and a host that gives the handler on a thread which then reads no messages gets no look from it: there a take is told when the sound stops, or while your window is open; in an Audio Unit REAPER does not ask about a take with nothing else changed, and no other host has been watched with one; a build of your plug-in from before you added a document, in any of the three formats, takes the controls of such a song and saves it without the document. An Audio Unit that was built before ORNG saved documents in Audio Units refuses such a song.
 
 ### Listen to parts of it
 

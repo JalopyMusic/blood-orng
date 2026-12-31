@@ -1,0 +1,110 @@
+namespace orng.clap.edge
+
+// The notes that sound. A CLAP host may give a note a number and release it by
+// its key, or name the key and leave the number open, or let go of "every key"
+// (events.h: -1 for the number, the channel or the key matches all of them).
+// The sound ends a note when channel, key and number are the ones it began
+// with. So the edge remembers what is held and turns one release of the host
+// into one release for each held note it names, with that note's own numbers.
+// Audio thread only. A held note is eight bytes: the host's number, key,
+// channel, and whether a release is owed.
+
+fn held_at(u: u64, i: u64) -> u64 { u + HELD + 8*i }
+fn held(u: u64) -> u64 needs { std.Unsafe } { g32(u + HELD_N).to_u64() }
+fn forget_notes(u: u64) needs { std.Unsafe } { p32(u + HELD_N, 0) }
+fn drop_held(u: u64, i: u64) needs { std.Unsafe } {
+    // One note after the other, upwards: the places overlap, which a copy of memory does not allow.
+    let n = held(u)
+    let k = i
+    while k + 1 < n {
+        p64(held_at(u, k), g64(held_at(u, k + 1)))
+        k += 1
+    }
+    p32(u + HELD_N, (n - 1).to_u32())
+}
+
+// A note is six numbers: frame, velocity or -1 for a release, key, channel, the host's id, tuning.
+fn queue_note(u: u64, at: f64, velocity: f64, key: f64, channel: f64, id: f64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let words = g64(u + NOTE_WORDS)
+    if words + 6 > 6*MAX_NOTES { return false }
+    let n = g64(u + NOTES)
+    let i = words
+    // CLAP promises the events in order of time. Keep that order if a host does not.
+    while i > 0 && gf(n + 8*(i - 6)) > at {
+        let _ = orng.native.Native.copy(n + 8*i, n + 8*(i - 6), 48)
+        i -= 6
+    }
+    pf(n + 8*i, at)
+    pf(n + 8*(i + 1), velocity)
+    pf(n + 8*(i + 2), key)
+    pf(n + 8*(i + 3), channel)
+    pf(n + 8*(i + 4), id)
+    pf(n + 8*(i + 5), 0.0)
+    p64(u + NOTE_WORDS, words + 6)
+    true
+}
+fn release_held(u: u64, i: u64, at: f64) -> bool needs { std.Unsafe, orng.native.Native } {
+    let e = held_at(u, i)
+    queue_note(u, at, -1.0, orng.native.get<u8>(e + 4).to_f64(), orng.native.get<u8>(e + 5).to_f64(),
+               orng.native.get<i32>(e).to_f64())
+}
+/// A note begins. With no room left to remember it the oldest held note is
+/// let go first, so that none is ever out of the host's reach.
+fn begin_note(u: u64, at: f64, velocity: f64, key: i32, channel: i32, id: i32) needs { std.Unsafe, orng.native.Native } {
+    if g64(u + NOTE_WORDS) + 12 > 6*MAX_NOTES { return } // room for this note and for one let go
+    if held(u) == MAX_HELD {
+        let _ = release_held(u, 0, at)
+        drop_held(u, 0)
+    }
+    if !queue_note(u, at, velocity, key.to_f64(), channel.to_f64(), id.to_f64()) { return }
+    let e = held_at(u, held(u))
+    orng.native.put<i32>(e, id)
+    orng.native.put<u8>(e + 4, key.to_u8())
+    orng.native.put<u8>(e + 5, channel.to_u8())
+    orng.native.put<u16>(e + 6, 0u16)
+    p32(u + HELD_N, g32(u + HELD_N) + 1)
+}
+/// A release, where -1 for the key, the channel or the number means every one.
+/// `sound` is false for a block without sound: the releases wait for the next.
+fn end_notes(u: u64, at: f64, key: i32, channel: i32, id: i32, sound: bool) needs { std.Unsafe, orng.native.Native } {
+    if FAULT == 13 && key < 0 {
+        // Planted: every key there is gets a release of its own, held or not.
+        for ch in 0..16 { for k in 0..128 { let _ = queue_note(u, at, -1.0, k.to_f64(), ch.to_f64(), -1.0) } }
+        return
+    }
+    let found = false
+    let i = 0u64
+    while i < held(u) {
+        let e = held_at(u, i)
+        let same = orng.native.get<u8>(e + 6) == 0
+            && (key < 0 || key == orng.native.get<u8>(e + 4).to_i32())
+            && (channel < 0 || channel == orng.native.get<u8>(e + 5).to_i32())
+            && (id == -1 || id == orng.native.get<i32>(e))
+        if !same {
+            i += 1
+            continue
+        }
+        found = true
+        // Planted 12: the release carries the host's words, not the note's own.
+        let told = if FAULT == 12 {
+            sound && queue_note(u, at, -1.0, key.to_f64(), channel.to_f64(), id.to_f64())
+        } else {
+            sound && release_held(u, i, at)
+        }
+        if told {
+            drop_held(u, i)
+        } else {
+            orng.native.put<u8>(e + 6, 1u8) // no room in this block: first thing in the next
+            i += 1
+        }
+    }
+    // A note the edge does not know, named in full: the sound may know it.
+    if !found && sound && key >= 0 && channel >= 0 { let _ = queue_note(u, at, -1.0, key.to_f64(), channel.to_f64(), id.to_f64()) }
+}
+/// Before the events of a block with sound: the releases that found no room.
+fn owed_notes(u: u64) needs { std.Unsafe, orng.native.Native } {
+    let i = 0u64
+    while i < held(u) {
+        if orng.native.get<u8>(held_at(u, i) + 6) != 0 && release_held(u, i, 0.0) { drop_held(u, i) } else { i += 1 }
+    }
+}

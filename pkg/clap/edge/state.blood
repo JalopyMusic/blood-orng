@@ -1,0 +1,145 @@
+namespace orng.clap.edge
+
+// clap.state: the same bytes as the VST3 component state, through the host's
+// stream: the packet of the controls, and after it the frame with the plug-in's
+// own data if it has any (pkg/native/docs.blood). A stream is a word of the
+// host's and one function (stream.h), which may move fewer bytes than asked: 0
+// is the end, less is an error.
+extern service Host {
+    @indirect fn move_bytes(f: u64, stream: u64, bytes: u64, n: u64) -> i64
+    @indirect fn ask(f: u64, host: u64, id: u64) -> u64
+    @indirect fn rescan(f: u64, host: u64, flags: u32)
+}
+/// Main thread, in the plug-in's init: a host is asked for its side from here on (plugin.h).
+/// In clap_host the function that answers is at 56 (host.h).
+fn meet_host(u: u64) needs { std.Unsafe, Host } {
+    let host = g64(u + HOST)
+    if g64(host + 56) != 0 { p64(u + HOST_PARAMS, Host.ask(g64(host + 56), host, c"clap.params".as_ptr())) }
+}
+fn packet_size(c: u64) -> u64 needs { std.Unsafe } { 28 + 12*count(c) }
+
+@c_fn("orng_clap_save") pub fn save(u: u64, stream: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Host } {
+        if u == 0 || stream == 0 || g64(stream + 8) == 0 { return false }
+        let c = card(u)
+        let n = count(c)
+        let size = packet_size(c)
+        let values = orng.native.Native.calloc(1, 8*n + size)
+        if values == 0 { return false }
+        defer orng.native.Native.free(values)
+        let data = values + 8*n
+        let _ = orng.native.Native.copy(values, picture(u), 8*n)
+        if orng.native.Plugin.packet(values, n, data, size, 1) == 0 { return false }
+        if !has_doc(u) || FAULT == 15 { return write_all(stream, data, size) } // planted 15: the document is left out of a save
+        let length = size
+        let all = orng.native.docs_saved(u + DOCS, data, size, mut length)
+        if all == 0 { return false }
+        let done = write_all(stream, all, length)
+        orng.native.Native.free(all)
+        done
+    }
+}
+fn write_all(stream: u64, from: u64, n: u64) -> bool needs { std.Unsafe, Host } {
+    let at = 0u64
+    while at < n {
+        let done = Host.move_bytes(g64(stream + 8), stream, from + at, n - at)
+        if done <= 0 || done.to_u64() > n - at { return false }
+        at += done.to_u64()
+    }
+    true
+}
+/// Everything a stream still has, as one piece of memory for the caller to
+/// free, and its length in `length`. 0 when memory is out or the stream fails.
+fn read_rest(stream: u64, mut length: u64) -> u64 needs { std.Unsafe, orng.native.Native, Host } {
+    let room = 65536u64
+    let all = orng.native.Native.calloc(1, room)
+    let n = 0u64
+    while all != 0 {
+        if n == room {
+            let more = orng.native.Native.calloc(2, room)
+            if more != 0 { let _ = orng.native.Native.copy(more, all, n) }
+            orng.native.Native.free(all)
+            all = more
+            room = 2*room
+            continue
+        }
+        let done = Host.move_bytes(g64(stream + 8), stream, all + n, room - n)
+        if done < 0 || done.to_u64() > room - n {
+            orng.native.Native.free(all)
+            return 0
+        }
+        if done == 0 { break }
+        n += done.to_u64()
+    }
+    length = n
+    all
+}
+/// Everything is read and checked before anything changes. A refused state leaves the plug-in as it was.
+@c_fn("orng_clap_load") pub fn load(u: u64, stream: u64) -> bool {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Host } {
+        if u == 0 || stream == 0 || g64(stream + 8) == 0 { return false }
+        let c = card(u)
+        let n = count(c)
+        let size = packet_size(c)
+        let values = orng.native.Native.calloc(1, 8*n + size)
+        if values == 0 { return false }
+        defer orng.native.Native.free(values)
+        let data = values + 8*n
+        let at = 0u64
+        while at < size {
+            let done = Host.move_bytes(g64(stream + 8), stream, data + at, size - at)
+            if done <= 0 || done.to_u64() > size - at { return false }
+            at += done.to_u64()
+        }
+        if orng.native.Plugin.packet(values, n, data, size, 0) == 0 {
+            if FAULT != 3 { return false }
+            // Planted 3: a damaged packet is taken as it stands.
+            for j in 0..n { let _ = orng.native.Native.copy(values + 8*j, data + 28 + 12*j, 8) }
+        }
+        if FAULT == 2 { pf(values, first_value(c, 0)) } // planted: the first control is forgotten
+        // The document after the controls: read and checked whole before anything changes.
+        let pair = [0u64; 2] // one reference for a save, one for the sound
+        if has_doc(u) {
+            let length = 0u64
+            let rest = read_rest(stream, mut length)
+            if rest == 0 { return false }
+            let read = orng.native.docs_read(u + DOCS, rest, length)
+            orng.native.Native.free(rest)
+            match read { .Some(both) => pair = both, .None => return false }
+        }
+        let serial = g64(u + RESTORED) + 1 // of this state, if the audio thread has to take it
+        let moved = false
+        let before = picture(u)
+        for j in 0..n {
+            pf(values + 8*j, fitted(c, j, gf(values + 8*j)))
+            if gf(values + 8*j) != gf(before + 8*j) { moved = true }
+        }
+        if g32(u + ACTIVE) == 0 {
+            // No sound is open and nothing is on its way to one: the document
+            // waits for the next sound, under the number of the last state.
+            if has_doc(u) { orng.native.docs_loaded(u + DOCS, g64(u + RESTORED), pair) }
+            take_values(u, values)
+            tell_host(u, moved)
+            return true
+        }
+        // The audio thread owns the controls: it takes the state before its next
+        // block. The document is on its way first and bears the state's serial,
+        // so one block takes both.
+        let _ = orng.native.Native.copy(u + RESTORED + 8, values, 8*n)
+        p64(u + RESTORED, serial)
+        if has_doc(u) { orng.native.docs_loaded(u + DOCS, serial, pair) }
+        let to = orng.native.mailbox_draft(u + PENDING)
+        p64(to, serial)
+        let _ = orng.native.Native.copy(to + 8, values, 8*n)
+        orng.native.mailbox_send(u + PENDING)
+        tell_host(u, moved)
+        true
+    }
+}
+/// A loaded state moved controls: the host reads every value again (params.h,
+/// "Loading a preset"; 1 is CLAP_PARAM_RESCAN_VALUES, the function the first of
+/// the host's three).
+fn tell_host(u: u64, moved: bool) needs { std.Unsafe, Host } {
+    let side = g64(u + HOST_PARAMS)
+    if moved && side != 0 && g64(side) != 0 { Host.rescan(g64(side), g64(u + HOST), 1) }
+}

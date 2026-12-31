@@ -1,0 +1,321 @@
+namespace orng.native
+
+// A plug-in's own data beside its controls: a recording, a pattern, clips. For
+// an edge whose host takes and gives a saved state as one run of bytes, the
+// Audio Unit and CLAP. pkg/vst3/edge/saved.blood says what a document is and
+// which of the eleven functions belongs to which thread. The bytes are the
+// frame the VST3 writes after its controls, so a song moves from one format to
+// another with its data.
+//
+//   main side, one thread at a time          audio thread
+//   load: orng_doc_begin, _feed, _end        with its state's controls: orng_doc_use
+//   save: orng_doc_size, _read               after a block:             orng_doc_made
+//   before the sound closes: orng_doc_seal   overtaken:                 orng_doc_back
+//
+// Nothing on the audio thread asks for memory, gives it back, waits or copies
+// the data. A document crosses in a message of its own that names the loaded
+// state it came with, a number that grows with every load. The audio thread
+// gives it to the sound in the block that takes that state's controls, so no
+// block gets one without the other.
+//
+// The edge keeps DOCS_BYTES of zeroed memory for each plug-in and names them
+// `d` in every call. `memory` is the sound's, from orng_open.
+pub const DOCS_BYTES: u64 = 40 + 2*DOC_BOX
+priv const DOC_SLOT: u64 = 24        // a message, see below
+priv const DOC_BOX: u64 = MAILBOX_HEAD + 3*DOC_SLOT
+priv const DOC_KEPT: u64 = 0         // the document a save writes: one reference, 0 for the empty one. Main side
+priv const DOC_KEPT_NUMBER: u64 = 8  // the number of the load it came with. Main side
+priv const DOC_TAKEN: u64 = 16       // audio thread: the load whose document the sound was offered last
+priv const DOC_SPARE: u64 = 24       // a document the sound gave back, for the main side to give up
+priv const DOC_PLANTED: u64 = 32     // faults planted for the tests, 0 in everything that ships
+priv const DOC_NEWS: u64 = 36        // what the host has not heard: 0 nothing, 1 the sound has made a document, 2 and the main side is asked to say so
+priv const DOC_IN: u64 = 40          // mailbox, main side to audio: a loaded document
+priv const DOC_OUT: u64 = 40 + DOC_BOX // mailbox, audio to main side: what the sound has made
+priv const DOC_TAG: u64 = 0x434F444F // "ODOC"
+priv const DOC_VERSION: u64 = 1
+priv const DOC_CHUNK: u64 = 65536    // no call sees more of a document at once
+// A message is a slot of a mailbox: the load's number, the document, and then
+// 1 while somebody still has to take it or 2 when the receiver left one in it
+// for the sender to give up.
+priv const DOC_WAITS: u64 = 1
+priv const DOC_SPENT: u64 = 2
+/// For the tests: the sound never gets a loaded document, a take never reaches
+/// a save, the check sum of a loaded document is not compared, a block looks
+/// for a loaded document a second time after a pause. The last is no fault:
+/// only that pause, in which a load can send the next document.
+pub const DOCS_NEVER_TAKEN: u32 = 1
+pub const DOCS_NEVER_COLLECTED: u32 = 2
+pub const DOCS_SUM_UNREAD: u32 = 4
+pub const DOCS_LOOK_AGAIN: u32 = 8
+pub const DOCS_PAUSE: u32 = 16
+/// A loaded song leaves the news of a take in the song before.
+pub const DOCS_NEWS_KEPT: u32 = 32
+
+/// Once, before anything else. `planted` is 0 but in a test.
+pub fn docs_start(d: u64, planted: u32) needs { std.Unsafe, Native } {
+    put<u32>(d + DOC_PLANTED, planted)
+    put<u32>(d + DOC_NEWS, 0)
+    mailbox_start(d + DOC_IN, DOC_SLOT)
+    mailbox_start(d + DOC_OUT, DOC_SLOT)
+}
+priv fn docs_planted(d: u64, which: u32) -> bool needs { std.Unsafe } { get<u32>(d + DOC_PLANTED) & which != 0 }
+/// Empty a message. The document that was still in it.
+priv fn doc_clear(m: u64) -> u64 needs { std.Unsafe } {
+    if get<u64>(m + 16) == 0 { return 0 }
+    let doc = get<u64>(m + 8)
+    put<u64>(m + 16, 0)
+    put<u64>(m + 8, 0)
+    doc
+}
+/// Send a document with its number. The slot that comes back may still hold
+/// one that nobody took, or one the receiver left: it is the answer.
+priv fn doc_send(box: u64, number: u64, doc: u64) -> u64 needs { std.Unsafe, Native } {
+    let to = mailbox_draft(box)
+    put<u64>(to, number)
+    put<u64>(to + 8, doc)
+    put<u64>(to + 16, DOC_WAITS)
+    mailbox_send(box)
+    doc_clear(mailbox_draft(box))
+}
+
+/// Audio thread, once in a block that is about to take a loaded state: the
+/// newest message with a loaded document. It stays this thread's until the
+/// next look. A block looks once and decides on what it saw: a load may send
+/// the next document at any moment, and a second look could find that one,
+/// which belongs to controls this block does not have.
+pub fn docs_look(d: u64) -> u64 needs { std.Unsafe, Native } { mailbox_latest(d + DOC_IN) }
+/// Audio thread: the document in the message `seen` is of a later load than
+/// `number`. Then this block takes no loaded controls, and a later one takes both.
+pub fn docs_ahead(seen: u64, number: u64) -> bool needs { std.Unsafe } { get<u64>(seen + 16) == DOC_WAITS && get<u64>(seen) > number }
+/// Audio thread, in the block that has just taken the controls of the load
+/// `number`: its document, in the message `seen` that this block looked at,
+/// goes to the sound.
+pub fn docs_take(d: u64, seen: u64, memory: u64, number: u64) needs { std.Unsafe, Native, Plugin } {
+    if docs_planted(d, DOCS_LOOK_AGAIN | DOCS_PAUSE) {
+        for _ in 0..200u64 { let _ = Native.give_way() }
+    }
+    let m = if docs_planted(d, DOCS_LOOK_AGAIN) { mailbox_latest(d + DOC_IN) } else { seen }
+    if get<u64>(m + 16) != DOC_WAITS || get<u64>(m) != number || docs_planted(d, DOCS_NEVER_TAKEN) { return }
+    // What the sound makes from here on belongs to this load.
+    put<u64>(d + DOC_TAKEN, number)
+    // The sound answers with a document it no longer needs: the one before,
+    // or this one if it keeps its own.
+    let spare = Plugin.doc_use(memory, get<u64>(m + 8))
+    put<u64>(m + 8, 0)
+    put<u64>(m + 16, 0)
+    if spare != 0 {
+        // The main side fetches it at its next visit. One that still waits
+        // there goes the long way, with this message.
+        let waiting = Native.swap_8(d + DOC_SPARE, spare, 5)
+        if waiting != 0 {
+            put<u64>(m + 8, waiting)
+            put<u64>(m + 16, DOC_SPENT)
+        }
+    }
+}
+/// Audio thread, after a block: what the sound has made.
+pub fn docs_give(d: u64, memory: u64) needs { std.Unsafe, Native, Plugin } {
+    let made = Plugin.doc_made(memory)
+    if made == 0 { return }
+    let unread = doc_send(d + DOC_OUT, get<u64>(d + DOC_TAKEN), made)
+    if unread != 0 { Plugin.doc_back(memory, unread) }
+    Native.store_4(d + DOC_NEWS, 1, 5)
+}
+/// Audio thread, after `docs_give`: true once for what the sound has made, and
+/// then the edge asks its host for a turn on the main side. No host is told
+/// from here: a host marks its project on its own thread.
+pub fn docs_ask(d: u64) -> bool needs { std.Unsafe, Native } {
+    let news = 1u32
+    Native.change_4(d + DOC_NEWS, mut news, 2, 5, 5)
+}
+/// Main side: true when the sound has made a document that the host has not
+/// been told of. Then tell it that the song changed, now. A loaded song is no
+/// news: only what `docs_give` and the seal of `docs_closing` bring.
+pub fn docs_told(d: u64) -> bool needs { std.Unsafe, Native } { Native.swap_4(d + DOC_NEWS, 0, 5) != 0 }
+
+/// Main side. A document the sound gave back when it took another.
+priv fn docs_spare(d: u64) needs { std.Unsafe, Native, Plugin } {
+    let spare = Native.swap_8(d + DOC_SPARE, 0, 5)
+    if spare != 0 { Plugin.doc_drop(spare) }
+}
+/// Main side. What the sound has made since becomes the kept document, unless
+/// a load has replaced the song since.
+priv fn docs_collect(d: u64) needs { std.Unsafe, Native, Plugin } {
+    if docs_planted(d, DOCS_NEVER_COLLECTED) { return }
+    let m = mailbox_latest(d + DOC_OUT)
+    if get<u64>(m + 16) != DOC_WAITS { return }
+    let number = get<u64>(m)
+    let doc = doc_clear(m)
+    if number < get<u64>(d + DOC_KEPT_NUMBER) {
+        Plugin.doc_drop(doc)
+        return
+    }
+    let old = get<u64>(d + DOC_KEPT)
+    put<u64>(d + DOC_KEPT, doc)
+    if old != 0 { Plugin.doc_drop(old) }
+}
+// The audio thread stands still: whatever waits in the messages to it comes out.
+priv fn docs_unhook(d: u64) needs { std.Unsafe, Plugin } {
+    for i in 0..3u64 {
+        let doc = doc_clear(mailbox_slot(d + DOC_IN, i))
+        if doc != 0 { Plugin.doc_drop(doc) }
+    }
+}
+/// Main side, the sound has just been opened and no block runs: it gets the
+/// kept document, whatever rate it was made at.
+pub fn docs_opened(d: u64, memory: u64) needs { std.Unsafe, Native, Plugin } {
+    docs_unhook(d) // a load that no block saw is in the kept document
+    docs_spare(d)
+    put<u64>(d + DOC_TAKEN, get<u64>(d + DOC_KEPT_NUMBER))
+    let kept = get<u64>(d + DOC_KEPT)
+    if kept == 0 { return } // a sound just opened is empty
+    let doc = Plugin.doc_hold(kept)
+    if doc == 0 { return }
+    let spare = Plugin.doc_use(memory, doc)
+    if spare != 0 { Plugin.doc_drop(spare) }
+}
+/// Main side, no block runs and the sound is about to be closed. It may finish
+/// what is unfinished, and wait for a disk to do so.
+pub fn docs_closing(d: u64, memory: u64) needs { std.Unsafe, Native, Plugin } {
+    if memory == 0 { return }
+    let last = Plugin.doc_seal(memory)
+    docs_collect(d)
+    if last != 0 {
+        if get<u64>(d + DOC_TAKEN) >= get<u64>(d + DOC_KEPT_NUMBER) {
+            let old = get<u64>(d + DOC_KEPT)
+            put<u64>(d + DOC_KEPT, last)
+            if old != 0 { Plugin.doc_drop(old) }
+            Native.store_4(d + DOC_NEWS, 1, 5) // what the stop has finished is new to the host too
+        } else {
+            Plugin.doc_drop(last) // of a song that a load has replaced
+        }
+    }
+    docs_unhook(d)
+    docs_spare(d)
+}
+/// The plug-in goes, and nobody else is here.
+pub fn docs_forget(d: u64) needs { std.Unsafe, Native, Plugin } {
+    docs_spare(d)
+    let kept = get<u64>(d + DOC_KEPT)
+    put<u64>(d + DOC_KEPT, 0)
+    if kept != 0 { Plugin.doc_drop(kept) }
+    docs_unhook(d)
+    for i in 0..3u64 {
+        let doc = doc_clear(mailbox_slot(d + DOC_OUT, i))
+        if doc != 0 { Plugin.doc_drop(doc) }
+    }
+}
+
+// A number of up to eight bytes at any address, lowest byte first.
+priv fn doc_word(at: u64, bytes: u64) -> u64 needs { Native } {
+    let b = [0u8; 8]
+    let _ = Native.read_bytes(mut b, at, bytes)
+    let v = 0u64
+    for i in 0..8u64 { v = v | (b[i].to_u64() << (8*i)) }
+    v
+}
+priv fn doc_put_word(at: u64, v: u64, bytes: u64) needs { Native } {
+    let b = [0u8; 8]
+    for i in 0..8u64 { b[i] = ((v >> (8*i)) & 255).to_u8() }
+    let _ = Native.write_bytes(at, b, bytes)
+}
+priv fn doc_sum(from: u64, n: u64) -> u64 needs { Native } {
+    let sum = std.hash.Xxh64.new(0)
+    let piece = [0u8; 4096]
+    let at = 0u64
+    while at < n {
+        let m = if n - at < piece.len() { n - at } else { piece.len() }
+        let _ = Native.read_bytes(mut piece, from + at, m)
+        sum.update(piece[..m])
+        at = at + m
+    }
+    sum.finish()
+}
+
+/// Main side, for a save: the packet of `size` bytes at `packet`, then the
+/// frame with the kept document, as one piece of memory for the caller to
+/// free. Its length goes to `length`. 0 when memory is out or the plug-in
+/// gives less than it promised.
+pub fn docs_saved(d: u64, packet: u64, size: u64, mut length: u64) -> u64 needs { std.Unsafe, Native, Plugin } {
+    docs_collect(d)
+    docs_spare(d)
+    let doc = get<u64>(d + DOC_KEPT)
+    let n = if doc != 0 { Plugin.doc_size(doc) } else { 0 }
+    let all = Native.calloc(1, size + 24 + n)
+    if all == 0 { return 0 }
+    let _ = Native.copy(all, packet, size)
+    let frame = all + size
+    doc_put_word(frame, DOC_TAG, 4)
+    doc_put_word(frame + 4, DOC_VERSION, 4)
+    doc_put_word(frame + 8, n, 8)
+    let at = 0u64
+    while at < n {
+        let want = if n - at < DOC_CHUNK { n - at } else { DOC_CHUNK }
+        if Plugin.doc_read(doc, at, frame + 16 + at, want) != want {
+            Native.free(all)
+            return 0
+        }
+        at = at + want
+    }
+    doc_put_word(frame + 16 + n, doc_sum(frame + 16, n), 8)
+    length = size + 24 + n
+    all
+}
+/// The `n` bytes at `from` are one whole frame: the length of the document in
+/// it. The plug-in is not asked. A plug-in without data of its own uses this
+/// too: it takes the controls of a song that a later build of it saved with a
+/// document, as the VST3 does, and still refuses whatever else follows them.
+pub fn docs_framed(d: u64, from: u64, n: u64) -> Option<u64> needs { std.Unsafe, Native } {
+    if n < 24 || doc_word(from, 4) != DOC_TAG || doc_word(from + 4, 4) != DOC_VERSION { return .None }
+    let size = doc_word(from + 8, 8)
+    if size != n - 24 { return .None }
+    if !docs_planted(d, DOCS_SUM_UNREAD) && doc_sum(from + 16, size) != doc_word(from + 16 + size, 8) { return .None }
+    .Some(size)
+}
+/// Main side, for a load. What follows the controls in a saved state, `n`
+/// bytes at `from`: a document and a second reference to it, one for a save and
+/// one for the sound; two zeros for the empty one; or none if it does not fit.
+/// Nothing has changed then. The length comes from a file that somebody may
+/// have damaged: the plug-in answers orng_doc_begin with 0 for a size it does
+/// not want.
+pub fn docs_read(d: u64, from: u64, n: u64) -> Option<[u64; 2]> needs { std.Unsafe, Native, Plugin } {
+    if n == 0 { return .Some([0, 0]) } // a song from before there were documents
+    let size = match docs_framed(d, from, n) { .Some(size) => size, .None => return .None }
+    if size == 0 { return .Some([0, 0]) }
+    let loader = Plugin.doc_begin(size)
+    if loader == 0 { return .None }
+    let whole = true
+    let at = 0u64
+    while at < size {
+        let want = if size - at < DOC_CHUNK { size - at } else { DOC_CHUNK }
+        if Plugin.doc_feed(loader, from + 16 + at, want) == 0 { whole = false; break }
+        at = at + want
+    }
+    let doc = Plugin.doc_end(loader, if whole { 1 } else { 0 })
+    if !whole || doc == 0 { return .None }
+    let twin = Plugin.doc_hold(doc)
+    if twin == 0 {
+        Plugin.doc_drop(doc)
+        return .None
+    }
+    .Some([doc, twin])
+}
+/// Main side, when a load is taken: what docs_read gave becomes the song's
+/// document under the load's `number`. Call it before the audio thread can take
+/// that load's controls: the document is on its way first and bears their
+/// number, so one block takes both.
+pub fn docs_loaded(d: u64, number: u64, pair: [u64; 2]) needs { std.Unsafe, Native, Plugin } {
+    let old = get<u64>(d + DOC_KEPT)
+    put<u64>(d + DOC_KEPT, pair[0])
+    put<u64>(d + DOC_KEPT_NUMBER, number)
+    docs_collect(d) // of the song before: its number keeps it out
+    // A take of the song before is gone with it, and the host knows what it
+    // loaded. Before the send: a take in the loaded song is news again. (A take
+    // that a block ends after this line and before it takes the load is told
+    // once more than needed.)
+    if !docs_planted(d, DOCS_NEWS_KEPT) { Native.store_4(d + DOC_NEWS, 0, 5) }
+    let unread = doc_send(d + DOC_IN, number, pair[1])
+    if old != 0 { Plugin.doc_drop(old) }
+    if unread != 0 { Plugin.doc_drop(unread) }
+    docs_spare(d)
+}

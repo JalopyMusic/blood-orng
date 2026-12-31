@@ -56,9 +56,10 @@ files = [
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
     "get.sh", "report.sh", "hear.sh", "next.sh", "pack.sh", "show.py", "FINISH.md", "SELLING.md", "facts.txt", "build.cmd", "windows.py",
     "au.sh", "pkg/au/edge/who.py", "tests/au/host.c", "tests/au/vst3.c", "tests/au/vst3.h", "tests/abi.h", "tests/way.h",
+    "clap.sh", "tests/clap/host.c",
 ]
 # Whole folders, so that a file added to the kit is never missing in a new project.
-for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/au", "pkg/au/edge"):
+for folder in ("hear", "pkg/sound", "pkg/native", "pkg/vst3/edge", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge"):
     files += sorted(p.relative_to(source).as_posix() for p in (source / folder).iterdir()
                     if p.suffix in (".blood", ".c", ".h", ".m", ".sh") and p.name[0] != ".")
 
@@ -131,7 +132,7 @@ def transform(path, text):
         more = "".join(f', "{p}"' for p in [*parts, "look", "pictures"]) if args.look else ""
         if args.base == "patchbay":
             more = "".join(f', "{p}"' for p in PAGE) + ', "pictures"'
-        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "starter", "check", "hear"' + more + "]", text)
+        return re.sub(r'members: \[.*\]', 'members: ["pkg/sound", "pkg/native", "pkg/vst3/exporter", "pkg/vst3/edge", "pkg/vst3/host", "pkg/au", "pkg/au/edge", "pkg/clap/edge", "starter", "check", "hear"' + more + "]", text)
     if path == "look.sh":
         return once(text, "pkg=dualgain", "pkg=" + name)
     if path == "pictures/main.blood" and args.base == "patchbay":
@@ -147,9 +148,11 @@ def transform(path, text):
                 parser.error(f"Expected one {key} in {path}.")
         return section(text, "pads: [0x", "], small", "pads: [" + ", ".join("0x" + c for c in BODIES[body][9:]))
     if path == "windows.py":
-        return once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"')
+        return once(once(text, 'STARTER = "dualgain"', f'STARTER = "{name}"'), "music.jalopy.orng.dualgain", args.identifier)
     if path == "build.sh":
         return once(once(text, "pkg=dualgain", "pkg=" + name), "music.jalopy.orng.dualgain", args.identifier)
+    if path == "clap.sh":
+        return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)
     if path == "au.sh":
         text = once(text, "maker=OrnG", "maker=" + maker) # the vendor comes from the VST3 edge
         return once(once(text, "music.jalopy.orng.dualgain", args.identifier), "pkg=dualgain", "pkg=" + name)

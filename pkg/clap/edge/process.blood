@@ -1,0 +1,230 @@
+namespace orng.clap.edge
+
+// One block of sound. Nothing here allocates, locks or waits.
+
+/// The host's parameter events become point lanes in orng.au, which the Audio
+/// Unit uses too. It takes lists, and raw memory is no list, so the edge goes
+/// through its C name.
+pub extern service Lanes {
+    fn points(events: u64, events_n: u64, values: u64, values_n: u64, ranges: u64, ranges_n: u64,
+              points: u64, points_n: u64, frames: u32) -> i32 = "orng_au_points"
+}
+// The sound has left and right in turn, the host one list for each channel.
+// These two take lists, so the compiler checks the lengths once and then runs
+// the loop without a check for each sample.
+pub extern service Loop {
+    fn take(io: u64, io_n: u64, from: u64, from_n: u64, k: u64) = "orng_clap_take"
+    fn give(io: u64, io_n: u64, to: u64, to_n: u64, k: u64) = "orng_clap_give"
+}
+@overflow(wrap) @export("orng_clap_take")
+pub fn take(mut io: [f64], from: [f32], k: u64) {
+    let n = from.len()
+    if io.len() != 2*n || k > 1 { return }
+    for i in 0..n { io[2*i + k] = from[i].to_f64() }
+}
+@overflow(wrap) @export("orng_clap_give")
+pub fn give(io: [f64], mut to: [f32], k: u64) {
+    let n = to.len()
+    if io.len() != 2*n || k > 1 { return }
+    for i in 0..n { to[i] = io[2*i + k].to_f32() }
+}
+
+// An event for orng.au is six numbers: control, kind (0: a step), frame, value and two for ramps.
+fn queue_event(u: u64, place: u64, at: f64, v: f64) needs { std.Unsafe, orng.native.Native } {
+    let words = g64(u + EVENT_WORDS)
+    let e = g64(u + EVENTS)
+    let i = words
+    // CLAP promises the events in order of time. Keep that order if a host does not.
+    while i > 0 && gf(e + 8*(i - 4)) > at {
+        let _ = orng.native.Native.copy(e + 8*i, e + 8*(i - 6), 48)
+        i -= 6
+    }
+    pf(e + 8*i, place.to_f64())
+    pf(e + 8*(i + 1), 0.0)
+    pf(e + 8*(i + 2), at)
+    pf(e + 8*(i + 3), v)
+    pf(e + 8*(i + 4), 0.0)
+    pf(e + 8*(i + 5), 0.0)
+    p64(u + EVENT_WORDS, words + 6)
+}
+/// Read the host's list of events. With `frames` 0 no sound is made: every
+/// value is set at once, no note begins, and a release waits for the next block. Places in an event, from events.h:
+/// size 0, time 4, space 8, type 10; a parameter value has its id at 16, the
+/// host's word at 24, note id 32, key 40, value 48; a note has its id at 16,
+/// channel 22, key 24, velocity 32; MIDI has three bytes from 18.
+fn gather(u: u64, list: u64, frames: u32) needs { std.Unsafe, orng.native.Native } {
+    p64(u + EVENT_WORDS, 0)
+    p64(u + NOTE_WORDS, 0)
+    p32(u + LATE_MASK, 0)
+    let c = card(u)
+    let notes = instrument(c)
+    let keys = notes && frames != 0 // a block without sound begins no note; a release waits for the next
+    if keys { owed_notes(u) }
+    if list == 0 || g64(list + 8) == 0 || g64(list + 16) == 0 { return }
+    let n = orng.native.Native.hold(g64(list + 8), list)
+    let get = g64(list + 16)
+    for i in 0..n.to_u64() {
+        let e = orng.native.Native.item(get, list, i.to_i32())
+        if e == 0 || orng.native.get<u16>(e + 8) != 0 { continue } // not CLAP's own kind of event
+        let size = g32(e)
+        let kind = orng.native.get<u16>(e + 10)
+        let time = g32(e + 4)
+        // An event beyond the block lands on its last frame. Planted 1: on its first.
+        let at = if frames == 0 || FAULT == 1 { 0.0 } else if time >= frames { (frames - 1).to_f64() } else { time.to_f64() }
+        if kind == 5 && size >= 56 {
+            // A value for one note or one key is not for the plug-in as a whole.
+            if orng.native.get<i32>(e + 32) != -1 || orng.native.get<i16>(e + 40) != -1 { continue }
+            let j = slot(c, g32(e + 16), g64(e + 24))
+            let v = gf(e + 48)
+            if j >= count(c) || v - v != 0.0 { continue }
+            v = fitted(c, j, v)
+            if frames == 0 {
+                pf(u + STATE + 8*j, v)
+            } else if g64(u + EVENT_WORDS) + 6 > 6*MAX_EVENTS {
+                // No room: the control still ends this block on its last value.
+                pf(u + LATE + 8*j, v)
+                p32(u + LATE_MASK, g32(u + LATE_MASK) | (1u32 << j.to_u32()))
+            } else {
+                queue_event(u, j, at, v)
+            }
+        } else if notes && kind <= 2 && size >= 40 {
+            // Note on, note off, and choke, which is a release here. -1 for the
+            // port, the channel or the key means every one of them (events.h).
+            let port = orng.native.get<i16>(e + 20)
+            let channel = orng.native.get<i16>(e + 22).to_i32()
+            let key = orng.native.get<i16>(e + 24).to_i32()
+            if (port != 0 && port != -1) || channel < -1 || channel > 15 || key < -1 || key > 127 { continue }
+            let id = orng.native.get<i32>(e + 16)
+            if kind == 0 {
+                // A note begins on one key of one channel.
+                let velocity = gf(e + 32)
+                if !keys || key < 0 || channel < 0 || !(velocity > 0.0) { continue }
+                // As exact as the VST3 hears it: a 32-bit number.
+                let heard = if velocity > 1.0 { 1.0 } else { velocity.to_f32().to_f64() }
+                begin_note(u, at, heard, key, channel, id)
+            } else if FAULT != 8 { // planted 8: releases are lost
+                end_notes(u, at, key, channel, id, keys)
+            }
+        } else if notes && kind == 10 && size >= 21 {
+            let status = orng.native.get<u8>(e + 18).to_u32()
+            let key = orng.native.get<u8>(e + 19).to_i32()
+            let velocity = orng.native.get<u8>(e + 20).to_u32()
+            let channel = (status & 15).to_i32()
+            if key > 127 { continue }
+            if (status & 240) == 144 && velocity != 0 {
+                if keys { begin_note(u, at, (velocity.to_f32() / 127.0f32).to_f64(), key, channel, -1) }
+            } else if FAULT == 8 { // planted 8: releases are lost
+                continue
+            } else if (status & 240) == 128 || (status & 240) == 144 {
+                end_notes(u, at, key, channel, -1, keys)
+            } else if (status & 240) == 176 && (key == 120 || key == 123) {
+                // All sound off, all notes off: every key of this channel.
+                end_notes(u, at, -1, channel, -1, keys)
+            }
+        }
+    }
+}
+/// Places in clap_process, from process.h: frames 8, inputs 24, outputs 32,
+/// their counts 40 and 44, events in 48. In an audio buffer: the 32-bit
+/// channels 0, how many 16, the constant mask 24.
+fn run(u: u64, p: u64) -> i32 needs { std.Unsafe, orng.native.Native, orng.native.Plugin, Lanes, Loop, Host, Turn } {
+    let c = card(u)
+    let frames = g32(p + 8)
+    let work = g64(u + IO)
+    if work == 0 || frames > g32(u + MAX) { return 0 }
+    apply_pending(u)
+    let n = frames.to_u64()
+    let controls = count(c)
+    if n == 0 { // no sound to make: the values count at once
+        gather(u, g64(p + 48), 0)
+        publish(u)
+        return 1
+    }
+    let out = if g32(p + 44) != 0 { g64(p + 32) } else { 0 }
+    if out == 0 || g32(out + 16) != 2 || g64(out) == 0 { return 0 }
+    let to = g64(out)
+    if g64(to) == 0 || g64(to + 8) == 0 { return 0 }
+    let from = 0u64
+    if !instrument(c) && g32(p + 40) != 0 && g64(p + 24) != 0 {
+        let input = g64(p + 24)
+        if g32(input + 16) != 2 || g64(input) == 0 { return 0 }
+        from = g64(input)
+        if g64(from) == 0 || g64(from + 8) == 0 { return 0 }
+    }
+    gather(u, g64(p + 48), frames)
+    // From here on no code of the host runs in here, so its thread counts our
+    // way: numbers too small to hear are zero until the block is done.
+    let counting = orng.native.tiny_is_zero()
+    if FAULT == 21 { counting.back() } // planted 21: numbers too small to hear stay
+    defer { if FAULT != 22 { counting.back() } } // planted 22: the host's thread is not put back
+    // The input first: a host may give the same memory for input and output.
+    if from == 0 {
+        let _ = orng.native.Native.fill(work, 0, 16*n)
+    } else {
+        for k in 0..2u64 { Loop.take(work, 2*n, g64(from + 8*k), n, k) }
+    }
+    let ranges = u + RANGES
+    for j in 0..controls { p32(ranges + 4*(3*j + 2), if j == bypass(c) { 2 } else { one(switched(c, j)) }) }
+    let points = g64(u + POINTS)
+    let kept = Lanes.points(g64(u + EVENTS), g64(u + EVENT_WORDS), u + STATE, controls, ranges, 3*controls,
+                            points, 4*MAX_EVENTS + 2*MAX_CONTROLS, frames)
+    if kept < 0 { // refused: the block runs on the values it has, and ends on the newest
+        let e = g64(u + EVENTS)
+        let i = 0u64
+        while i < g64(u + EVENT_WORDS) {
+            let j = gf(e + 8*i).to_u64()
+            pf(u + LATE + 8*j, gf(e + 8*(i + 3)))
+            p32(u + LATE_MASK, g32(u + LATE_MASK) | (1u32 << j.to_u32()))
+            i += 6
+        }
+        for j in 0..controls {
+            p32(ranges + 12*j, 0)
+            p32(ranges + 12*j + 4, 0)
+        }
+    }
+    let used = (g32(ranges + 12*(controls - 1)) + g32(ranges + 12*(controls - 1) + 4)).to_u64()
+    let state = u + STATE + 8*controls
+    let memory = g64(u + MEMORY)
+    let ok = if memory != 0 {
+        orng.native.Plugin.process_held(memory, state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
+            ranges, 3*controls, points, used, g64(u + NOTES), g64(u + NOTE_WORDS))
+    } else {
+        orng.native.Plugin.process(state, PRIVATE_WORDS + 1, work, 2*n, gf(u + RATE), u + STATE, controls,
+            ranges, 3*controls, points, used, g64(u + NOTES), g64(u + NOTE_WORDS))
+    }
+    if ok == 0 { return 0 }
+    if FAULT != 7 { // planted: what found no room is forgotten
+        for j in 0..controls {
+            if (g32(u + LATE_MASK) >> j.to_u32()) & 1 != 0 { pf(u + STATE + 8*j, gf(u + LATE + 8*j)) }
+        }
+    }
+    p32(u + RENDERED, 1)
+    publish(u)
+    if has_doc(u) {
+        orng.native.docs_give(u + DOCS, g64(u + MEMORY)) // what the sound has made in this block
+        ask_turn(u) // and the host is to hear of it: told.blood
+    }
+    Loop.give(work, 2*n, g64(to), n, 0)
+    Loop.give(work, 2*n, g64(to + 8), n, if FAULT == 10 { 0 } else { 1 }) // planted 10: left on both sides
+    p64(out + 24, 0) // no channel is promised to be constant
+    // 1: go on. 3: go on until the tail the plug-in names has run out. Under a
+    // held key a host has to go on, so 3 only when none is held.
+    if g32(c + C_HAS) & 2 != 0 && (held(u) == 0 || FAULT == 14) { 3 } else { 1 }
+}
+@c_fn("orng_clap_process") pub fn process(u: u64, p: u64) -> i32 {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin, Lanes, Loop, Host, Turn } {
+        if u == 0 || p == 0 { return 0 }
+        run(u, p)
+    }
+}
+/// Values without sound. On the audio thread while the plug-in is active, else on the main thread.
+@c_fn("orng_clap_flush") pub fn flush(u: u64, list: u64, _out: u64) {
+    provide { std.Unsafe, orng.native.Native, orng.native.Plugin } {
+        if u == 0 { return }
+        let active = g32(u + ACTIVE) != 0
+        if active { apply_pending(u) }
+        if FAULT == 9 && !active { return } // planted: a stopped plug-in hears no change
+        gather(u, list, 0)
+        if active { publish(u) }
+    }
+}

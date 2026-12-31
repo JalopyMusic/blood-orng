@@ -31,7 +31,7 @@ fn save_state(u: u64, out: u64) -> i32 needs { std.Unsafe, orng.native.Native, o
     } else if has_doc(u) && FAULT != 25 { // planted 25: the document is left out of a save
         // The document under the same gate as its controls: a load on another
         // thread comes wholly before this save or wholly after it.
-        all = with_doc(u, work, packet_size(u), mut length)
+        all = orng.native.docs_saved(u + DOCS, work, packet_size(u), mut length)
         if all == 0 { status = MEMORY_FULL }
     }
     let _ = orng.native.Native.unlock(u + GATE)
@@ -66,7 +66,7 @@ fn state_ok(u: u64, d: u64, work: u64) -> bool needs { std.Unsafe, orng.native.N
     // With data of its own the frame of the document follows the packet. A
     // plug-in without takes the controls of such a song and leaves the frame.
     if Apple.length(bytes) < size.to_i64() { return false }
-    if !has_doc(u) && Apple.length(bytes) != size.to_i64() && framed(Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .None { return false }
+    if !has_doc(u) && Apple.length(bytes) != size.to_i64() && orng.native.docs_framed(u + DOCS, Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .None { return false }
     let _ = orng.native.Native.copy(work, Apple.bytes(bytes), size)
     let accepted = orng.native.Plugin.packet(work + 512, count(u), work, size, 0) != 0
     if FAULT == 3 && !accepted { // planted: a damaged packet is taken as it stands
@@ -85,21 +85,13 @@ fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native,
     // feeding of a document need no care for threads.
     let _ = orng.native.Native.lock(u + GATE)
     let fits = state_ok(u, plist, work)
-    let doc = 0u64
-    let twin = 0u64
+    let pair = [0u64; 2] // the loaded document: one reference for a save, one for the sound
     if fits && has_doc(u) {
         // The whole state is read and checked before the controls or the document change.
         let bytes = Apple.look(plist, Apple.constant(c"data"))
         let size = packet_size(u)
-        if load_doc(Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .Some(loaded) {
-            doc = loaded
-            if doc != 0 {
-                twin = orng.native.Plugin.doc_hold(doc) // one for a save, one for the sound
-                if twin == 0 {
-                    orng.native.Plugin.doc_drop(doc)
-                    fits = false
-                }
-            }
+        if orng.native.docs_read(u + DOCS, Apple.bytes(bytes) + size, Apple.length(bytes).to_u64() - size) is .Some(loaded) {
+            pair = loaded
         } else {
             fits = false
         }
@@ -110,15 +102,7 @@ fn load_state(u: u64, plist: u64) -> i32 needs { std.Unsafe, orng.native.Native,
         if has_doc(u) {
             // The document is on its way before its controls can be taken, and
             // bears their number: the render thread takes both in one block.
-            let number = orng.native.Native.load_8(u + RECALL, ORDER) + 2
-            let old = g64(u + KEPT)
-            p64(u + KEPT, doc)
-            p64(u + KEPT_NUMBER, number)
-            collect_made(u) // of the song before: its number keeps it out
-            let unread = doc_send(u + DOCS_IN, number, twin)
-            if old != 0 { orng.native.Plugin.doc_drop(old) }
-            if unread != 0 { orng.native.Plugin.doc_drop(unread) }
-            drop_spare(u)
+            orng.native.docs_loaded(u + DOCS, orng.native.Native.load_8(u + RECALL, ORDER) + 2, pair)
         }
         let _ = orng.native.Native.add_8(u + RECALL, 1, ORDER)
         for i in 0..count(u) {
