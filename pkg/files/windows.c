@@ -1,4 +1,4 @@
-// One open dialog on a thread of its own. IFileOpenDialog runs an event loop
+// One dialog, to open or to save, on a thread of its own. It runs an event loop
 // until the person answers. On the host's thread that loop could take the
 // window or the whole plug-in away in the middle of our call.
 #define WIN32_LEAN_AND_MEAN
@@ -14,8 +14,8 @@ enum { WAITING, CANCELLED, PICKED };
 typedef struct {
     volatile LONG holders,state,closed;
     HMODULE image; // keeps this code loaded until the thread has ended
-    IFileOpenDialog *dialog;
-    wchar_t *title,*kinds;
+    IFileDialog *dialog;
+    wchar_t *title,*kinds,*name,*ending; // the last two only to save
     char *path; int bytes;
 } Job;
 
@@ -25,7 +25,7 @@ static Job *job;
 
 static void drop(Job *j) {
     if(InterlockedDecrement(&j->holders))return;
-    free(j->title);free(j->kinds);free(j->path);free(j);
+    free(j->title);free(j->kinds);free(j->name);free(j->ending);free(j->path);free(j);
 }
 
 static wchar_t *wide(const uint8_t *s,size_t n) {
@@ -54,14 +54,19 @@ static wchar_t *pattern(const uint8_t *s,size_t n) {
 
 // Presses Cancel. IFileDialog::Close did not close the dialog from here, only
 // its own callbacks may call it. A box in front of the dialog ("this file does
-// not exist") goes first, the dialog itself with a later tick.
-static void press_cancel(IFileOpenDialog *d) {
+// not exist") goes first, the dialog itself with a later tick. "Replace it?" has
+// no way out but its buttons, so it gets a No as well, in both ways it can hear.
+static void press_cancel(IFileDialog *d) {
     IOleWindow *it=NULL;
     HWND w=NULL;
-    if(FAILED(IFileOpenDialog_QueryInterface(d,&IID_IOleWindow,(void **)&it)))return;
+    if(FAILED(IFileDialog_QueryInterface(d,&IID_IOleWindow,(void **)&it)))return;
     if(SUCCEEDED(IOleWindow_GetWindow(it,&w)) && w && IsWindowVisible(w)) {
         HWND front=GetLastActivePopup(w);
-        if(front && front!=w && IsWindowVisible(front))PostMessageW(front,WM_CLOSE,0,0);
+        if(front && front!=w && IsWindowVisible(front)) {
+            PostMessageW(front,WM_CLOSE,0,0);
+            PostMessageW(front,WM_COMMAND,IDNO,0);
+            PostMessageW(front,WM_USER+102,IDNO,0); // TDM_CLICK_BUTTON
+        }
         else if(IsWindowEnabled(w))PostMessageW(w,WM_COMMAND,IDCANCEL,0);
     }
     IOleWindow_Release(it);
@@ -81,7 +86,7 @@ static LRESULT CALLBACK beat(HWND w,UINT m,WPARAM a,LPARAM b) {
 static void keep(Job *j) {
     IShellItem *item=NULL;
     wchar_t *name=NULL;
-    if(FAILED(IFileOpenDialog_GetResult(j->dialog,&item)))return;
+    if(FAILED(IFileDialog_GetResult(j->dialog,&item)))return;
     if(SUCCEEDED(IShellItem_GetDisplayName(item,SIGDN_FILESYSPATH,&name))) {
         int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name,-1,NULL,0,NULL,NULL);
         if(n>1 && (j->path=malloc((size_t)n))) {
@@ -94,24 +99,28 @@ static void keep(Job *j) {
 }
 
 static void show(Job *j) {
-    if(FAILED(CoCreateInstance(&CLSID_FileOpenDialog,NULL,CLSCTX_INPROC_SERVER,&IID_IFileOpenDialog,(void **)&j->dialog)))return;
+    if(FAILED(CoCreateInstance(j->ending?&CLSID_FileSaveDialog:&CLSID_FileOpenDialog,NULL,CLSCTX_INPROC_SERVER,&IID_IFileDialog,(void **)&j->dialog)))return;
     DWORD how=0;
-    IFileOpenDialog_GetOptions(j->dialog,&how);
-    IFileOpenDialog_SetOptions(j->dialog,how|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
-    if(j->title[0])IFileOpenDialog_SetTitle(j->dialog,j->title);
+    // A dialog without these would not ask before it replaces a file, or give one of another kind. Then there is none.
+    BOOL ready=SUCCEEDED(IFileDialog_GetOptions(j->dialog,&how)) && SUCCEEDED(IFileDialog_SetOptions(j->dialog,how|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR|(j->ending?FOS_OVERWRITEPROMPT|FOS_STRICTFILETYPES|FOS_NOREADONLYRETURN:FOS_FILEMUSTEXIST)));
+    if(j->title[0])IFileDialog_SetTitle(j->dialog,j->title);
     if(j->kinds[0]) {
         COMDLG_FILTERSPEC only={j->kinds,j->kinds};
-        IFileOpenDialog_SetFileTypes(j->dialog,1,&only);
+        ready=ready && SUCCEEDED(IFileDialog_SetFileTypes(j->dialog,1,&only));
     }
-    HWND clock=CreateWindowExW(0,L"STATIC",NULL,0,0,0,0,0,HWND_MESSAGE,NULL,NULL,NULL);
+    if(j->ending) {
+        ready=ready && SUCCEEDED(IFileDialog_SetDefaultExtension(j->dialog,j->ending));
+        if(j->name[0])IFileDialog_SetFileName(j->dialog,j->name);
+    }
+    HWND clock=ready?CreateWindowExW(0,L"STATIC",NULL,0,0,0,0,0,HWND_MESSAGE,NULL,NULL,NULL):NULL;
     if(clock) {
         SetWindowLongPtrW(clock,GWLP_USERDATA,(LONG_PTR)j);
         SetWindowLongPtrW(clock,GWLP_WNDPROC,(LONG_PTR)beat);
         // Without the clock nobody could close the dialog, so there is none.
-        if(SetTimer(clock,1,50,NULL) && !j->closed && SUCCEEDED(IFileOpenDialog_Show(j->dialog,NULL)) && !j->closed)keep(j);
+        if(SetTimer(clock,1,50,NULL) && !j->closed && SUCCEEDED(IFileDialog_Show(j->dialog,NULL)) && !j->closed)keep(j);
         DestroyWindow(clock);
     }
-    IFileOpenDialog_Release(j->dialog);
+    IFileDialog_Release(j->dialog);
 }
 
 static DWORD WINAPI run(void *it) {
@@ -123,12 +132,13 @@ static DWORD WINAPI run(void *it) {
     FreeLibraryAndExitThread(image,0);
 }
 
-uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) {
+// `name` and `ending` belong to this function from here on, also when it fails.
+static uint64_t begin(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m,wchar_t *name,wchar_t *ending) {
     uint64_t mine=0;
     AcquireSRWLockExclusive(&door);
     Job *j=now?NULL:calloc(1,sizeof *j);
     if(j) {
-        j->holders=2;j->title=wide(title,n);j->kinds=pattern(kinds,m);
+        j->holders=2;j->title=wide(title,n);j->kinds=pattern(kinds,m);j->name=name;j->ending=ending;
         HANDLE thread=NULL;
         if(j->title && j->kinds && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,(LPCWSTR)(void *)run,&j->image)) {
             thread=CreateThread(NULL,0,run,j,0,NULL);
@@ -136,9 +146,18 @@ uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) {
         }
         if(thread){CloseHandle(thread);job=j;mine=now=++last;}
         else {j->holders=1;drop(j);}
-    }
+    } else {free(name);free(ending);}
     ReleaseSRWLockExclusive(&door);
     return mine;
+}
+
+uint64_t ofl_ask(const uint8_t *title,size_t n,const uint8_t *kinds,size_t m) { return begin(title,n,kinds,m,NULL,NULL); }
+
+uint64_t ofl_save(const uint8_t *title,size_t n,const uint8_t *name,size_t k,const uint8_t *kind,size_t m) {
+    wchar_t *file=wide(name,k),*ending=wide(kind,m);
+    if(file && ending && ending[0])return begin(title,n,kind,m,file,ending);
+    free(file);free(ending);
+    return 0;
 }
 
 int64_t ofl_answer(uint64_t ticket,uint8_t *to,size_t room) {

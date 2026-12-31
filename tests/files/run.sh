@@ -1,6 +1,6 @@
 #!/bin/sh
 # sh tests/files/run.sh NEW-FOLDER   The file dialog on this Mac, answered by a program. It puts panels on the desktop
-# for half a minute and presses keys: run it in a guest. Exit 0 when every case is right.
+# for a minute and presses keys: run it in a guest. Exit 0 when every case is right.
 set -eu
 test "$(uname -s)" = Darwin || { echo "This test is for the Mac. For Windows see tests/files/windows.c." >&2; exit 2; }
 test $# = 1 && test ! -e "$1" || { echo "Give a folder that does not exist yet." >&2; exit 2; }

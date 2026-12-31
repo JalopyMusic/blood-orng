@@ -3,9 +3,16 @@ namespace orng.files
 test "files: what cannot be a file ending opens nothing, and no ticket means no answer" {
     provide { Chooser } {
         for kinds in ["*.wav", "wav,aif", "wav;aif", "../wav", "wäv"] { assert ask("Open a sound", kinds) == 0 }
+        for kind in ["", ".wav", "wav aif", "wav/..", "wäv"] { assert save("Save the beat", "My beat", kind) == 0 }
         assert answer(0) is .Cancelled
         assert answer(12345) is .Cancelled
         forget(0)
         forget(12345)
+    }
+}
+
+test "files: any name of a song can be offered as the name of a file" {
+    for (name, file) in [("My beat", "My beat"), (" 4/4: why? ", "4-4- why-"), ("Größe 音", "Größe 音"), ("..hidden", "hidden"), ("a\\b\nc", "a-b-c"), ("", "")] {
+        assert tidy(name) == std.bytes.of_str(file)
     }
 }

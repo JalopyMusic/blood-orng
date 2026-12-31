@@ -7,6 +7,6 @@ pkg/vst3/exporter/wait.c 121  Waiting on macOS 13. Blood 0.0.28 calls Apple func
 pkg/native/windows.c       30  Windows has no library for atomics by address, and locks of its own. Blood gives a package no atomics by address
 pkg/vst3/edge/windows-loader.c 73  It has to keep Blood's library loaded before any Blood code runs: Blood leaves a call for the end of a thread (Blood issue 12499)
 pkg/window/try/try.m 304  A host for sh look.sh, never part of a plug-in: a plug-in's opponent should not share its language. It also plays an instrument: notes from the host, then a press on every pad, and it listens
-pkg/files/mac.m 78  The system gives the answer to a block, after the call has ended. Blood 0.0.28 cannot make a block that lives on
-pkg/files/windows.c 150  The system's dialog is called through tables of pointers, on a thread of its own (Blood issue 3764)
-pkg/files/none.c 6  Linux: says that there is no dialog. As small as the two above, and it links the same way
+pkg/files/mac.m 100  The system gives the answer to a block, after the call has ended. Blood 0.0.28 cannot make a block that lives on
+pkg/files/windows.c 167  The system's dialog is called through tables of pointers, on a thread of its own (Blood issue 3764)
+pkg/files/none.c 7  Linux: says that there is no dialog. As small as the two above, and it links the same way
