@@ -28,6 +28,18 @@ fn knob(mut c: orng.draw.Canvas, a: orng.hands.Area, value: f64, name: str) {
 - Shapes: `fill fade border glow disc circle arc line tip`, and `shape` for one
   of your own by its distance. `shape` measures every pixel of its area, the
   others only those near an edge.
+- What makes a flat box look like a thing, painted over it: `shine` is soft light
+  or shade from a point, `ribs` are the grooves of ribbed or brushed metal,
+  `wood` is grain, `lit` writes words with a halo as on a display, and `surface`
+  asks a function of your own for every pixel. A domed key:
+
+  ```blood
+  c.glow(orng.hands.area(a.x, a.y + 4.0, a.w, a.h), 14.0, 9.0, 0x000000, 0.45)
+  c.fade(a, 14.0, orng.draw.mix(color, 0xffffff, 0.12), orng.draw.mix(color, 0x000000, 0.14), 1.0)
+  c.shine(a, 14.0, a.x + a.w*0.32, a.y + a.h*0.24, a.w*0.75, 0xffffff, 0.55)
+  c.shine(a, 14.0, a.x + a.w*0.6, a.y + a.h*1.1, a.w*0.7, 0x000000, 0.22)
+  c.border(a, 14.0, 1.0, 0xffffff, 0.25)
+  ```
 - Letters: `.Regular` and `.Bold` (Inter) for names and values, `.Black` (Archivo
   Black) for the name of the instrument, `.Mono` (Share Tech Mono) for displays,
   scales and numbers. `.Light` (Inter) for large numbers: thin figures, all equally wide.

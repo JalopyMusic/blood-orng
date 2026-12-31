@@ -14,6 +14,11 @@ fn all(mut c: Canvas) {
     c.line(5.0, 90.0, 150.0, 90.0, 1.0, 0xffffff, 1.0)
     c.tip(80.0, 50.0, 8.0, 1.0, 0xff5a3c)
     c.write("Threshold 12.5 ms", 6.2, 60.3, 11.0, .Regular, 0xe8e4d8)
+    c.wood(orng.hands.area(2.0, 62.0, 40.0, 30.0), 4.0, 0x2a1206, 0.8)
+    c.ribs(orng.hands.area(44.0, 62.0, 30.5, 14.0), 3.0, 3.0, 0.3)
+    c.ribs(orng.hands.area(44.0, 78.0, 30.5, 14.0), 3.0, 2.0, 0.3, true)
+    c.shine(orng.hands.area(100.0, 4.0, 40.0, 40.0), 9.0, 112.0, 10.0, 34.0, 0xffffff, 0.7)
+    c.lit("Ready", 92.0, 60.0, 14.0, .Mono, 0x9dffc4, 5.0, 1.0)
     c.text("A long name that shrinks", orng.hands.area(70.0, 76.0, 84.0, 14.0), 12.0, .Bold, .Center, 0xe8e4d8)
 }
 

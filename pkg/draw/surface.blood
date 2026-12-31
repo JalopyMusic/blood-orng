@@ -1,0 +1,102 @@
+namespace orng.draw
+
+// What makes a flat box look like a thing: light that falls on it, grooves, grain, and words that shine. Each goes over what is
+// painted already and depends only on the place, so a part painted again equals the whole.
+
+/// A surface of your own on a box with round corners: `how(x, y)` gives a color and its alpha for every point, counted from the
+/// box's upper left corner. It asks for every pixel, so keep it short.
+pub fn Canvas.surface(mut c: Canvas, a: orng.hands.Area, radius: f64, how: (f64, f64) -> (u32, f64)) {
+    if !(a.w > 0.0 && a.h > 0.0) { return }
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    let s = c.scale
+    let r = radius.min(a.w*0.5).min(a.h*0.5)
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        for col in x0..x1 {
+            let x = (col.to_f64() + 0.5)/s
+            let in_it = cover(a, r, x, y, s)
+            if in_it <= 0.0 { continue }
+            let (color, alpha) = how(x - a.x, y - a.y)
+            if alpha > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), color, in_it*alpha.min(1.0)) }
+        }
+    }
+}
+
+/// Soft light, or shade with a dark color, on a box: strongest at `x`, `y`, gone `reach` points away. A domed key is a `fill`, white
+/// light near its upper left corner and dark shade from below. The point may lie outside of the box.
+pub fn Canvas.shine(mut c: Canvas, a: orng.hands.Area, radius: f64, x: f64, y: f64, reach: f64, color: u32, alpha: f64) {
+    if !(reach > 0.0) { return }
+    let (px, py) = (x - a.x, y - a.y)
+    c.surface(a, radius) { u, v =>
+        let t = (1.0 - std.f64.hypot(u - px, v - py)/reach).max(0.0)
+        (color, alpha*t*t*(3.0 - 2.0*t))
+    }
+}
+
+/// Fine grooves, `step` points apart, as in ribbed or brushed metal: a light and a dark side each. `lying` turns them by a quarter.
+/// Where they would be finer than the pixels they fade away.
+pub fn Canvas.ribs(mut c: Canvas, a: orng.hands.Area, radius: f64, step: f64, alpha: f64, lying: bool = false) {
+    let seen = (step*c.scale - 1.0).max(0.0).min(1.0)*alpha
+    if !(seen > 0.0) { return }
+    if !(a.w > 0.0 && a.h > 0.0) { return }
+    let (x0, y0, x1, y1) = c.bounds(a, 0.0)
+    if x1 <= x0 || y1 <= y0 { return }
+    let s = c.scale
+    let r = radius.min(a.w*0.5).min(a.h*0.5)
+    // Every row or column is the same, so one line of them is enough. A larger picture than the line reckons each pixel.
+    let sides: [f32; 4096] = [0.0; 4096]
+    let (first, many) = if lying { (y0, std.num.max(y1 - y0, 0)) } else { (x0, std.num.max(x1 - x0, 0)) }
+    let start = if lying { a.y } else { a.x }
+    let turn = std.f64.TAU/step
+    for i in 0..std.num.min(many.to_u64(), 4096) { sides[i] = (std.f64.cos((((first + i.to_i64()).to_f64() + 0.5)/s - start)*turn)*seen).to_f32() }
+    for row in y0..y1 {
+        let y = (row.to_f64() + 0.5)/s
+        for col in x0..x1 {
+            let in_it = cover(a, r, (col.to_f64() + 0.5)/s, y, s)
+            let i = (if lying { row - y0 } else { col - x0 }).to_u64()
+            let side = if i < 4096 { sides[i].to_f64() } else { (std.f64.cos((((first + i.to_i64()).to_f64() + 0.5)/s - start)*turn)*seen).to_f32().to_f64() }
+            if in_it > 0.0 { dab(mut c.px, (row*c.w.to_i64() + col).to_u64(), if side > 0.0 { 0xffffff } else { 0x000000 }, in_it*side.abs()) }
+        }
+    }
+}
+
+/// The grain of wood along the longer side of a box, in a color darker than the wood.
+pub fn Canvas.wood(mut c: Canvas, a: orng.hands.Area, radius: f64, color: u32, alpha: f64) {
+    let along = a.w >= a.h
+    c.surface(a, radius) { u, v =>
+        let (l, q) = if along { (u, v) } else { (v, u) }
+        // Rings, cut lengthwise: they wander slowly. Fibers: thin and long.
+        let ring = (q*0.16 + 2.6*cloud(l/110.0, q/16.0)).fract()
+        let fiber = cloud(l/22.0 + 40.0, q*1.7)
+        (color, alpha*(0.62*ring*ring + 0.55*(fiber - 0.35).max(0.0)))
+    }
+}
+
+/// Words that shine, as on a display: a halo that reaches `reach` points, and `write` over it.
+pub fn Canvas.lit(mut c: Canvas, words: str, x: f64, y: f64, size: f64, weight: Weight, color: u32, reach: f64, apart: f64 = 0.0) {
+    if reach > 0.0 && reach < 1.0e4 { for (far, much, many) in [(1.0f64, 0.022f64, 16u64), (0.66, 0.036, 12), (0.33, 0.06, 8)] {
+        for i in 0..many {
+            let way = i.to_f64()/many.to_f64()*std.f64.TAU
+            c.letters(words, x + reach*far*std.f64.cos(way), y + reach*far*std.f64.sin(way), size, weight, color, much, apart)
+        }
+    } }
+    c.write(words, x, y, size, weight, color, 1.0, apart)
+}
+
+// Soft noise from 0 to 1 with one hill or valley in every unit.
+fn cloud(far_x: f64, far_y: f64) -> f64 {
+    let (x, y) = (far_x.max(-1.0e9).min(1.0e9), far_y.max(-1.0e9).min(1.0e9))
+    let (i, j) = (x.floor(), y.floor())
+    let (u, v) = (x - i, y - j)
+    let (p, q) = (u*u*(3.0 - 2.0*u), v*v*(3.0 - 2.0*v))
+    let (m, n) = (i.to_i64(), j.to_i64())
+    let top = lot(m, n)*(1.0 - p) + lot(m + 1, n)*p
+    let low = lot(m, n + 1)*(1.0 - p) + lot(m + 1, n + 1)*p
+    top*(1.0 - q) + low*q
+}
+@overflow(wrap)
+fn lot(i: i64, j: i64) -> f64 {
+    let h = (i*374761393 + j*668265263).to_u64()
+    h = (h ^ (h >> 13))*1274126177
+    ((h ^ (h >> 16)) & 65535).to_f64()/65535.0
+}

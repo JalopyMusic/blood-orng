@@ -1,0 +1,107 @@
+namespace orng.draw
+
+fn grey(px: [u32], w: u64, x: u64, y: u64) -> i64 { (px[y*w + x] & 255).to_i64() }
+fn sheet() -> Vec<u32> { Vec.filled(120*60, 0x808080u32) }
+fn whole() -> orng.hands.Area { orng.hands.area(0.0, 0.0, 120.0, 60.0) }
+
+test "shine is strongest at its point, falls off without a step and ends at its reach" {
+    let px = sheet()
+    let c = canvas(mut px[..], 120, 60, 1.0, 0, 0, 120, 60)
+    c.shine(whole(), 0.0, 10.5, 30.5, 60.0, 0xffffff, 0.8)
+    assert grey(px[..], 120, 10, 30) > 220 && grey(px[..], 120, 71, 30) == 128
+    for x in 10..100u64 { let fall = grey(px[..], 120, x, 30) - grey(px[..], 120, x + 1, 30); assert fall >= 0 && fall <= 4 }
+}
+test "ribs leave a face as light as it was, turn with lying, and fade away where they are finer than the pixels" {
+    for lying in [false, true] {
+        let px = sheet()
+        let c = canvas(mut px[..], 120, 60, 1.0, 0, 0, 120, 60)
+        c.ribs(whole(), 0.0, 4.0, 0.4, lying)
+        let sum = 0i64
+        for v in px { sum += (v & 255).to_i64() }
+        assert (sum/7200 - 128).abs() <= 2
+        let (over, down) = ((grey(px[..], 120, 40, 30) - grey(px[..], 120, 42, 30)).abs(), (grey(px[..], 120, 40, 30) - grey(px[..], 120, 40, 32)).abs())
+        assert if lying { down > 40 && over == 0 } else { over > 40 && down == 0 }
+        let fine = sheet()
+        let d = canvas(mut fine[..], 120, 60, 1.0, 0, 0, 120, 60)
+        d.ribs(whole(), 0.0, 1.0, 0.4, lying)
+        for v in fine { assert v == 0x808080 }
+    }
+}
+test "wood only darkens, changes more across the grain than along it, and the grain follows the longer side" {
+    for tall in [false, true] {
+        let (w, h) = if tall { (60u32, 120u32) } else { (120u32, 60u32) }
+        let px = sheet()
+        let c = canvas(mut px[..], w, h, 1.0, 0, 0, w, h)
+        c.wood(c.area(), 0.0, 0x000000, 0.6)
+        let (n, over, down) = (w.to_u64(), 0i64, 0i64)
+        for y in 0..h.to_u64() - 1 { for x in 0..n - 1 {
+            let g = grey(px[..], n, x, y)
+            assert g <= 128
+            over += (g - grey(px[..], n, x + 1, y)).abs()
+            down += (g - grey(px[..], n, x, y + 1)).abs()
+        } }
+        assert if tall { over > down*3 } else { down > over*3 }
+    }
+}
+test "words that shine have a soft halo, stay readable, and count as one line of words" {
+    let px = Vec.filled(120*60, 0x06100bu32)
+    let c = canvas(mut px[..], 120, 60, 1.0, 0, 0, 120, 60)
+    c.listed = true
+    c.lit("12.5", 30.0, 40.0, 24.0, .Mono, 0x9dffc4, 8.0)
+    assert c.lines.len() == 1 && c.crossed() == ""
+    let (near, far, most) = (0u64, 0u64, 0i64)
+    for y in 0..60u64 { for x in 0..120u64 {
+        let g = grey(px[..], 120, x, y)
+        if g > 11 && g < 90 { near += 1 }
+        if (x < 16 || y < 10 || y > 52) && g != 11 { far += 1 }
+        most = std.num.max(most, g)
+    } }
+    assert near > 600 && far == 0 && most == 196
+}
+test "a surface of your own is asked from the corner of its box, in points, and only inside its round corners" {
+    let px = sheet()
+    let c = canvas(mut px[..], 120, 60, 2.0, 0, 0, 120, 60)
+    c.surface(orng.hands.area(10.0, 5.0, 20.0, 20.0), 8.0) { x, y => (if x < 10.0 { 0xffffff } else { 0x000000 }, if y < 10.0 { 1.0 } else { 0.0 }) }
+    assert px[20*120 + 30] == 0xffffff && px[20*120 + 50] == 0x000000 && px[40*120 + 30] == 0x808080 && px[10*120 + 20] == 0x808080 && px[9*120 + 40] == 0x808080
+}
+test "ribs go on in a picture that is wider than their line" {
+    let px = Vec.filled(4400*3, 0x808080u32)
+    let c = canvas(mut px[..], 4400, 3, 1.0, 0, 0, 4400, 3)
+    c.ribs(c.area(), 0.0, 4.0, 0.4)
+    for x in 4090..4300u64 { assert px[4400 + x] == px[4400 + x - 4000] }
+}
+
+test "ribs beyond their line are the same when a part is painted again" {
+    for alpha in [0.25f64, 0.4, 0.5, 1.0] {
+        let whole = Vec.filled(6000*2, 0u32)
+        { let c = canvas(mut whole[..], 6000, 2, 1.0, 0, 0, 6000, 2); c.ribs(c.area(), 0.0, 3.0, alpha) }
+        let part = Vec.filled(6000*2, 0u32)
+        { let c = canvas(mut part[..], 6000, 2, 1.0, 4500, 0, 6000, 2); c.ribs(orng.hands.area(0.0, 0.0, 6000.0, 2.0), 0.0, 3.0, alpha) }
+        for x in 4500..6000u64 { assert whole[x] == part[x] }
+    }
+}
+
+fn next(mut s: u64) -> f64 { s = (s*1103515245 + 12345) % 2147483648; (s/64 % 1000).to_f64()/1000.0 }
+
+test "strange numbers in every place come back, and paint nothing outside the part" {
+    let odd = [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY, 1.0e300, -1.0e300, 1.0e19, -1.0e19, 1.0e9, -1.0e9, 9999.0, 0.0, -3.0, 1.0e-300, 1.0e-6, 5.0, 12.0, 20.0, 0.5]
+    let (s, outside) = (5u64, 0u64)
+    for n in 0..4000u64 {
+        let px = Vec.filled(40*30, 0u32)
+        let c = canvas(mut px[..], 40, 30, [1.0f64, 1.25, 1.75, 2.0][n % 4], 5, 5, 30, 25)
+        c.listed = n % 2 == 0
+        let p: [f64; 8] = [0.0; 8]
+        for i in 0..8u64 { p[i] = odd[(next(mut s)*18.0).to_u64()] }
+        let a = orng.hands.area(p[0], p[1], p[2], p[3])
+        match n % 5 {
+            0 => c.shine(a, p[4], p[5], p[6], p[7], 0xffffff, p[(n/5) % 8])
+            1 => c.ribs(a, p[4], p[5], p[6], n % 2 == 0)
+            2 => c.wood(a, p[4], 0xffffff, p[5])
+            3 => c.lit("Gain", p[0], p[1], p[2], .Regular, 0xffffff, p[3], p[4])
+            _ => c.surface(a, p[4]) { x, y => (0xffffff, x*y*p[5]) }
+        }
+        let _ = c.crossed()
+        for y in 0..30u64 { for x in 0..40u64 { if x < 5 || x >= 30 || y < 5 || y >= 25 { if px[y*40 + x] != 0 { outside += 1 } } } }
+    }
+    assert outside == 0
+}
