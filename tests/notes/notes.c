@@ -132,7 +132,7 @@ int main(int count_args,char **args){
         for(int k=0;k<20;k++,played++)note(1,(k*13+played)%7+k*12,played%16,20+k,(k+1)/20.f);
         EXPECT(run(1)==OK);CHECK(out_n==20,"20 notes in, %d out",out_n);
         for(int k=0;k<20;k++)CHECK(is(k,1,(k*13+from+k)%7+k*12,(from+k)%16,32+k)&&out[k].on.velocity==(k+1)/20.f,"note %d is not where it was played: key %d at %d, %g loud",from+k,out[k].on.pitch,out[k].offset,out[k].on.velocity);
-        for(int i=0;i<2*N;i++)EXPECT(sound[0][i]==0);
+        for(int ch=0;ch<2;ch++)for(int i=0;i<N;i++)EXPECT(sound[ch][i]==0);
         for(int k=0;k<20;k++)note(0,k*12,(from+k)%16,20+k,0);
         EXPECT(run(1)==OK);for(int k=0;k<20;k++)CHECK(is(k,0,k*12,(from+k)%16,32+k),"end %d is not where it was let go",from+k);
     }
@@ -188,9 +188,11 @@ int main(int count_args,char **args){
     note(0,3,0,40,0);EXPECT(run(1)==OK);CHECK(out_n==0,"an end that comes after all: %d events",out_n);
     // As many ends at one sample as there is room for, then two more: refused whole, never two as one.
     turn(WHAT,0,OCTAVE);note(1,0,0,40,1);EXPECT(run(1)==OK&&on_now()==1);
-    for(int k=0;k<256;k++)note(0,9,k/128,k%128,0);EXPECT(run(1)==OK);CHECK(out_n==1&&is(0,0,9,0,52),"256 ends at one sample: %d events",out_n);
+    for(int k=0;k<256;k++)note(0,9,k/128,k%128,0);
+    EXPECT(run(1)==OK);CHECK(out_n==1&&is(0,0,9,0,52),"256 ends at one sample: %d events",out_n);
     note(1,0,0,40,1);EXPECT(run(1)==OK&&on_now()==1);
-    for(int k=0;k<258;k++)note(0,9,k/128,k<2?40:k%128,0);CHECK(run(1)!=OK,"258 ends at one sample are taken");
+    for(int k=0;k<258;k++)note(0,9,k/128,k<2?40:k%128,0);
+    CHECK(run(1)!=OK,"258 ends at one sample are taken");
     EXPECT(run(1)==OK);TIDY("258 ends at one sample");
     puts("ok a refused block: a plug-in that hears notes begins anew");
 
