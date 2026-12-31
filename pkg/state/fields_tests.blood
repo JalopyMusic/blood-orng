@@ -1,0 +1,117 @@
+namespace orng.state
+
+// The example of the guide: a drum pattern whose second version knows more.
+struct Beat { tempo: f64 = 120.0, swing: f64 = 0.0, steps: Vec<u32> = [] }
+
+fn save(b: Beat, newer: bool) -> Vec<u8> {
+    let w = Writer {}
+    let song = w.record()
+    w.real(song,"tempo",b.tempo)
+    if newer {
+        w.real(song,"swing",b.swing)
+        w.text(song,"mood","late")
+    }
+    let list = w.field(song,"steps")
+    w.out.push_u32_le(b.steps.len().to_u32())
+    for s in b.steps {
+        let step = w.record()
+        w.whole(step,"at",s)
+    }
+    w.end(list)
+    std.mem.take(mut w.out)
+}
+
+fn load(d: [u8]) -> Beat fails { Error } {
+    let b = Beat {}
+    if measure(d)? != d.len() { fail Error.Size }
+    b.tempo = real(d,"tempo") ?? b.tempo
+    b.swing = real(d,"swing") ?? b.swing
+    let list = find(d,"steps") ?? return b
+    if list.len() < 4 { fail Error.Size }
+    let at = 4u64
+    for _ in 0..u32_at(list,0) {
+        let n = measure(list[at..])?
+        b.steps.push(whole(list[at..at+n],"at") ?? 0)
+        at += n
+    }
+    if at != list.len() { fail Error.Size }
+    b
+}
+
+fn old_load(d: [u8]) -> f64 fails { Error } {
+    let _ = measure(d)?
+    real(d,"tempo") ?? 120.0
+}
+
+test "a newer song opens in the older program and an older one in the newer" {
+    let beat = Beat { tempo: 96.0, swing: 0.25, steps: [0,960,2880] }
+    let newer = save(beat,true)
+    assert old_load(newer)? == 96.0
+    let back = load(newer)?
+    assert back.tempo == 96.0 && back.swing == 0.25 && back.steps == [0,960,2880]
+    let older = load(save(beat,false))?
+    assert older.tempo == 96.0 && older.swing == 0.0 && older.steps == [0,960,2880]
+}
+
+test "the bytes of a record are fixed" {
+    assert name_hash("") == 0x811c9dc5 && name_hash("a") == 0xe40c292c && name_hash("foobar") == 0xbf9cf968
+    let w = Writer {}
+    let r = w.record()
+    w.whole(r,"a",513)
+    assert std.bytes.cmp(w.out,[1,0, 0x2c,0x29,0x0c,0xe4, 4,0,0,0, 1,2,0,0]) == .Equal
+}
+
+test "a song cut short anywhere is refused and damage never reads past the end" {
+    let d = save(Beat { tempo: 96.0, swing: 0.25, steps: [0,960,2880] },true)
+    for i in 0..d.len() {
+        assert (try load(d[..i])) is .Err(_)
+        for bit in 0..8 {
+            let bad = d.clone()
+            bad[i] = bad[i] ^ (1u8 << bit.to_u8())
+            let _ = try load(bad)
+        }
+    }
+}
+
+test "one name twice is refused and a field of another size counts as missing" {
+    let w = Writer {}
+    let r = w.record()
+    w.whole(r,"level",1)
+    assert measure(w.out)? == w.out.len() && whole(w.out,"level") == .Some(1)
+    assert real(w.out,"level") is .None && whole(w.out,"pan") is .None
+    w.whole(r,"level",2)
+    assert (try measure(w.out)) is .Err(.Format)
+}
+
+test "records go through a sealed packet" {
+    let key = Key { schema: 1, rate: 48000, revision: [7; 32] }
+    let packet = seal(key,save(Beat { tempo: 141.0 },true))?
+    assert load(open(key,packet)?)?.tempo == 141.0
+}
+
+// The code of the guide, as it stands in README.md.
+test "the guide's song reads back" {
+    let w = Writer {}
+    let song = w.record()
+    w.real(song, "tempo", 96.0)
+    w.real(song, "swing", 0.25)     // new in version 2
+    let bytes = w.out
+
+    if measure(bytes)? != bytes.len() { fail Error.Size }  // one record, whole, and nothing after it
+    let tempo = real(bytes, "tempo") ?? 120.0
+    let swing = real(bytes, "swing") ?? 0.0  // an old song has none
+    assert tempo == 96.0 && swing == 0.25
+}
+
+test "measure stops at the end of the first record, and a new revision refuses a sealed one" {
+    let w = Writer {}
+    let song = w.record()
+    w.real(song, "tempo", 96.0)
+    let one = w.out.len()
+    w.out.push_bytes(b"left over")
+    assert measure(w.out)? == one && one != w.out.len()
+    let old = Key { schema: 1, rate: 48000, revision: [1; 32] }
+    let new = Key { schema: 1, rate: 48000, revision: [2; 32] }
+    let packet = seal(old,w.out[..one])?
+    assert real(open(old,packet)?,"tempo") == .Some(96.0) && (try open(new,packet)) is .Err(.Revision)
+}

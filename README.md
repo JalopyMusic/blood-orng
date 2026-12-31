@@ -450,6 +450,24 @@ Use a nonzero schema and sample rate, and assign 32 revision bytes that identify
 
 The checksum detects accidental damage. It does not authenticate data. Keep serialization and validation outside the audio callback.
 
+### Let a song grow without breaking old ones
+
+A packet opens only in the engine that sealed it. For a song that people keep for years, write a record of [named fields](pkg/state/fields.blood) instead. A newer version of your plug-in adds a field. The older version steps over it and still opens the song, and the newer one uses its own value where an old song has none.
+
+```blood
+let w = orng.state.Writer {}
+let song = w.record()
+w.real(song, "tempo", 96.0)
+w.real(song, "swing", 0.25)     // new in version 2
+let bytes = w.out
+
+if orng.state.measure(bytes)? != bytes.len() { fail orng.state.Error.Size }  // one record, whole, and nothing after it
+let tempo = orng.state.real(bytes, "tempo") ?? 120.0
+let swing = orng.state.real(bytes, "swing") ?? 0.0  // an old song has none
+```
+
+`measure` checks the one record that `bytes` begins with and tells how long it is. What comes after it is yours to check. A list is a count of your own followed by that many records. Never give an old name a new meaning, take a new name. Records carry no checksum: add your own around them. `seal` is no help here. A sealed record opens only with the key it was sealed with, the same schema, rate and revision, so a newer version with a new revision refuses it. [The tests](pkg/state/fields_tests.blood) hold a whole example, a drum pattern in two versions, and the exact bytes.
+
 ## Take part
 
 [CONTRIBUTING.md](CONTRIBUTING.md) says how, step by step. [ROADMAP.md](ROADMAP.md) says what works, what does not and what we would like you to decide. [HOSTS.md](HOSTS.md) lists the DAWs people have tried.

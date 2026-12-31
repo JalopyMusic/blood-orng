@@ -1,0 +1,125 @@
+namespace orng.state
+
+// A song outlives the program that saved it. In a record every value carries
+// its name, so a newer program can add one and an older one still opens the
+// song: it steps over what it does not know and keeps its own value for what is
+// missing. On disk a record is a u16 count and that many fields; a field is the
+// FNV-1a hash of its name (u32), its length in bytes (u32) and its content.
+// Everything is little endian. Control thread only: writing allocates.
+
+/// Writes records. `out` is the finished file, or the payload for `seal`.
+pub struct Writer { pub out: Vec<u8> = [] }
+
+/// A record that is being written. More fields can follow at any time, as long
+/// as no other record was begun outside a field of this one.
+@derive(Copy)
+pub struct Record { at: u64 }
+
+/// A field that is being written, until `end`.
+@derive(Copy)
+pub struct Field { at: u64 }
+
+/// The hash a name is stored as.
+pub fn name_hash(name: str) -> u32 {
+    let h = 2166136261u64
+    for b in std.bytes.of_str(name) { h = ((h ^ b.to_u64())*16777619) & 0xffff_ffff }
+    h.to_u32()
+}
+
+/// Begins a record. A list is a count of your own and that many records.
+pub fn Writer.record(mut w: Writer) -> Record {
+    let at = w.out.len()
+    w.out.push_u16_le(0)
+    Record { at }
+}
+
+/// Opens a field of `r`. What is pushed to `out` until `end` is its content.
+pub fn Writer.field(mut w: Writer, r: Record, name: str) -> Field {
+    let n = w.out[r.at].to_u64() + 256*w.out[r.at+1].to_u64() + 1
+    assert n <= 65535
+    w.out.put_u16_le(r.at,n.to_u16())
+    w.out.push_u32_le(name_hash(name))
+    let at = w.out.len()
+    w.out.push_u32_le(0)
+    Field { at }
+}
+
+/// Closes a field and notes how long it became.
+pub fn Writer.end(mut w: Writer, f: Field) {
+    let n = w.out.len()-f.at-4
+    assert n <= 0xffff_ffff
+    w.out.put_u32_le(f.at,n.to_u32())
+}
+
+pub fn Writer.whole(mut w: Writer, r: Record, name: str, x: u32) {
+    let f = w.field(r,name)
+    w.out.push_u32_le(x)
+    w.end(f)
+}
+
+pub fn Writer.real(mut w: Writer, r: Record, name: str, x: f64) {
+    let f = w.field(r,name)
+    w.out.push_u64_le(x.to_bits())
+    w.end(f)
+}
+
+pub fn Writer.text(mut w: Writer, r: Record, name: str, x: str) {
+    let f = w.field(r,name)
+    w.out.push_bytes(std.bytes.of_str(x))
+    w.end(f)
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u64 {
+    let r = std.bytes.Reader.new(d[at..at+4])
+    (r.u32_le() ?? 0).to_u64()
+}
+
+/// The length of the record that begins `d`, so a list can be walked. Fails on
+/// a record that is cut short, and on two fields of one name: with fewer than
+/// 65536 names that is how a clash of two hashes shows, in your first test.
+pub fn measure(d: [u8]) -> u64 fails { Error } {
+    if d.len() < 2 { fail Error.Size }
+    let n = d[0].to_u64() + 256*d[1].to_u64()
+    let seen: Vec<u32> = []
+    let at = 2u64
+    for _ in 0..n {
+        if d.len()-at < 8 { fail Error.Size }
+        let size = u32_at(d,at+4)
+        seen.push(u32_at(d,at).to_u32())
+        at += 8
+        if d.len()-at < size { fail Error.Size }
+        at += size
+    }
+    seen.sort()
+    for i in 1..seen.len() { if seen[i] == seen[i-1] { fail Error.Format } }
+    at
+}
+
+/// The content of a field, or nothing if the record does not have it. Use it on
+/// a record that `measure` has accepted.
+pub fn find(record: [u8], name: str) -> Option<[u8]> {
+    let hash = name_hash(name).to_u64()
+    let n = record[0].to_u64() + 256*record[1].to_u64()
+    let at = 2u64
+    for _ in 0..n {
+        let size = u32_at(record,at+4)
+        if u32_at(record,at) == hash { return .Some(record[at+8..at+8+size]) }
+        at += 8+size
+    }
+    .None
+}
+
+/// The number in a field. Nothing if it is missing or has another size.
+pub fn whole(record: [u8], name: str) -> Option<u32> {
+    let d = find(record,name)?
+    if d.len() != 4 { return .None }
+    let r = std.bytes.Reader.new(d)
+    r.u32_le()
+}
+
+pub fn real(record: [u8], name: str) -> Option<f64> {
+    let d = find(record,name)?
+    if d.len() != 8 { return .None }
+    let r = std.bytes.Reader.new(d)
+    .Some(std.f64.from_bits(r.u64_le()?))
+}
