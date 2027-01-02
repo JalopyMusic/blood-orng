@@ -1,0 +1,107 @@
+namespace orng.surface
+
+// Absolute backing pixels from the top left. Right and bottom are excluded.
+@derive(Copy, Eq)
+pub struct Rect { pub left: u32, pub top: u32, pub right: u32, pub bottom: u32 }
+
+pub fn rect(left: u32, top: u32, right: u32, bottom: u32) -> Rect {
+    Rect { left, top, right, bottom }
+}
+
+// One owner on the drawing thread. Allocate only on resize.
+pub struct Surface {
+    pixels: Vec<u32>
+    width: u32
+    height: u32
+    areas: [Rect; 32]
+    count: u64
+}
+
+pub fn surface() -> Surface {
+    Surface { pixels: [], width: 0, height: 0, areas: [rect(0, 0, 0, 0); 32], count: 0 }
+}
+
+pub fn invalidate(mut s: Surface) {
+    if s.width == 0 { return }
+    s.areas[0] = rect(0, 0, s.width, s.height)
+    s.count = 1
+}
+
+// At most 256 MiB. A rejected size leaves the previous surface intact.
+pub fn resize(mut s: Surface, width: u32, height: u32) -> bool {
+    let n = width.to_u64()*height.to_u64()
+    if n == 0 || n > 67108864 { return false }
+    if width != s.width || height != s.height {
+        s.pixels = Vec.filled(n, 0u32)
+        s.width = width
+        s.height = height
+        invalidate(mut s)
+    }
+    true
+}
+
+// Mark both old and new footprints when something moves. Merge overlaps,
+// keeping distant rectangles independent until the fixed list fills.
+pub fn dirty(mut s: Surface, area: Rect) {
+    let a = rect(area.left, area.top, smaller(area.right, s.width), smaller(area.bottom, s.height))
+    if a.left >= a.right || a.top >= a.bottom { return }
+    let i = 0u64
+    while i < s.count {
+        let b = s.areas[i]
+        if a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top {
+            i = i + 1
+            continue
+        }
+        a = rect(smaller(a.left, b.left), smaller(a.top, b.top), larger(a.right, b.right), larger(a.bottom, b.bottom))
+        s.count = s.count - 1
+        s.areas[i] = s.areas[s.count]
+        i = 0
+    }
+    if s.count == s.areas.len() {
+        invalidate(mut s)
+        return
+    }
+    s.areas[s.count] = a
+    s.count = s.count + 1
+}
+
+// Paint into the entire retained 0x00RRGGBB buffer using absolute coordinates.
+// Upload only the rectangle, with the full row stride (in pixels). Both calls
+// are synchronous. Return rectangles presented, zero if clean, -1 on failure.
+pub fn frame(mut s: Surface, now_ns: u64,
+             paint: |mut [u32], u32, u32, u32, u32, u32, u32, u64| -> i32,
+             upload: |[u32], u32, Rect| -> bool) -> i32 {
+    while s.count > 0 {
+        let full = s.count == 1 && s.areas[0] == rect(0, 0, s.width, s.height)
+        let done = 0u64
+        for i in 0..s.count {
+            let a = s.areas[i]
+            if paint(mut s.pixels[..], s.width, s.height, a.left, a.top, a.right, a.bottom, now_ns) != 1 ||
+                !upload(s.pixels[..], s.width, a) { break }
+            done = done + 1
+        }
+        if done == s.count {
+            s.count = 0
+            return done.to_i32()
+        }
+        invalidate(mut s)
+        if full { return -1 }
+    }
+    0
+}
+
+fn smaller(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn larger(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
+
+/// Draw in points on a canvas borrowed from the retained backing. The
+/// uploader still sees the full row stride and an absolute pixel rectangle.
+/// An invalid scale leaves the current damage pending for a later retry.
+pub fn canvas_frame(mut s: Surface, now_ns: u64, scale: f64,
+                    paint: |mut orng.draw.Canvas, u64| -> i32,
+                    upload: |[u32], u32, Rect| -> bool) -> i32 {
+    if !scale.is_finite() || scale <= 0.0 { return -1 }
+    frame(mut s, now_ns, |mut px, w, h, l, t, r, b, now| {
+        let c = orng.draw.canvas(mut px, w, h, scale, l, t, r, b)
+        paint(mut c, now)
+    }, upload)
+}

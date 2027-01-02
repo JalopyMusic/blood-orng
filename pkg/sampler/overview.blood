@@ -1,0 +1,209 @@
+namespace orng.sampler
+
+@derive(Copy, Eq, Show)
+pub struct Peak {
+    pub frame: u64
+    pub value: f64
+}
+
+/// Signed extrema with absolute positions, unweighted RMS and the number
+/// of individual samples outside [-1,1] on this channel.
+@derive(Copy)
+pub struct Column {
+    pub low: Peak
+    pub high: Peak
+    pub rms: f64
+    pub overloads: u64
+}
+
+priv fn louder(a: Peak, b: Peak) -> Peak {
+    let x = std.f64.abs(a.value)
+    let y = std.f64.abs(b.value)
+    if x > y || (x == y && a.frame <= b.frame) { a } else { b }
+}
+
+/// A time span partitioned into nonempty columns. Every frame belongs
+/// to exactly one column. Pixel counts above frame count give one column
+/// per frame. No interpolation and no interchannel summation.
+pub struct Overview {
+    priv range: orng.slices.Span
+    priv width: u64
+    priv channels: u64
+    priv values: Vec<Column>
+}
+
+pub fn Overview.columns(o: Overview) -> u64 { o.width }
+pub fn Overview.channels(o: Overview) -> u64 { o.channels }
+pub fn Overview.range(o: Overview) -> orng.slices.Span { o.range }
+
+// floor(length*x/width) with no product of two arbitrary frame offsets.
+priv fn column_edge(o: Overview, x: u64) -> u64 {
+    let n = o.range.end-o.range.start
+    o.range.start + (n/o.width)*x + (n%o.width)*x/o.width
+}
+
+pub fn Overview.span(o: Overview, x: u64) -> Option<orng.slices.Span> {
+    if x >= o.width { return .None }
+    .Some(orng.slices.Span { start: column_edge(o,x), end: column_edge(o,x+1) })
+}
+
+pub fn Overview.column(o: Overview, frame: u64) -> Option<u64> {
+    if frame < o.range.start || frame >= o.range.end { return .None }
+    let left = 0u64
+    let right = o.width
+    while right-left > 1 {
+        let mid = (left+right)/2
+        if column_edge(o, mid) <= frame { left = mid } else { right = mid }
+    }
+    .Some(left)
+}
+
+pub fn Overview.get(o: Overview, x: u64, channel: u64) -> Option<Column> {
+    if x >= o.width || channel >= o.channels { return .None }
+    .Some(o.values[x*o.channels+channel])
+}
+
+/// Return the earliest largest absolute sample with its original sign.
+pub fn Overview.peak(o: Overview, x: u64, channel: u64) -> Option<Peak> {
+    let c = o.get(x,channel) ?? return .None
+    .Some(louder(c.low,c.high))
+}
+
+/// Incremental variant for reads on a worker. Feed contiguous, whole
+/// interleaved frames. Poll progress between calls or discard to cancel.
+pub struct Trace {
+    priv view: Overview
+    priv compensation: [f64; 64] = [0.0; 64]
+    priv cursor: u64
+    priv index: u64
+    priv stop: u64
+    priv start: u64
+}
+
+/// At most 1,048,576 channel columns, enough for a 16K view of 64 tracks.
+pub fn trace(range: orng.slices.Span, channels: u64, columns: u64) -> Trace fails { WaveError } {
+    if range.start >= range.end || channels == 0 || channels > 64 || columns == 0 { fail WaveError.Range }
+    let width = std.num.min(columns, range.end-range.start)
+    if width > 1048576/channels { fail WaveError.Range }
+    let p = Peak { frame: 0, value: 0.0 }
+    let blank = Column { low: p, high: p, rms: 0.0, overloads: 0 }
+    let view = Overview { range, width, channels, values: std.Vec.filled(width*channels, blank) }
+    let stop = column_edge(view, 1)
+    Trace { view: move view, cursor: range.start, stop, start: range.start, index: 0 }
+}
+
+pub fn Trace.next_frame(t: Trace) -> u64 { t.cursor }
+pub fn Trace.ready(t: Trace) -> u64 { t.index }
+
+priv fn observe(mut c: Column, mut correction: f64, at: u64, start: u64, stop: u64, x: f64) {
+    let peak = Peak { frame: at, value: x }
+    let a = std.f64.abs(x)
+    // During accumulation rms holds the sum of squares in units of
+    // the running peak. Rescale whenever that peak grows. Squaring a
+    // raw float64 directly can overflow even for one valid sample.
+    if at == start {
+        c.overloads = 0
+        correction = 0.0
+        c.low = peak
+        c.high = peak
+        c.rms = if a == 0.0 { 0.0 } else { 1.0 }
+    } else {
+        let scale = std.f64.max(std.f64.abs(c.low.value), std.f64.abs(c.high.value))
+        if a > scale {
+            let ratio = scale/a
+            let tail = ((c.rms-correction)*ratio)*ratio
+            c.rms = 1.0+tail
+            correction = if tail >= 1.0 { (c.rms-tail)-1.0 } else { (c.rms-1.0)-tail }
+        } else if scale != 0.0 {
+            let ratio = a/scale
+            let add = ratio*ratio-correction
+            let total = c.rms+add
+            correction = (total-c.rms)-add
+            c.rms = total
+        }
+        if x < c.low.value { c.low = peak }
+        if x > c.high.value { c.high = peak }
+    }
+    if a > 1.0 { c.overloads += 1 }
+    if at+1 == stop {
+        let scale = std.f64.max(std.f64.abs(c.low.value), std.f64.abs(c.high.value))
+        let power = std.f64.min(1.0, c.rms / (stop-start).to_f64())
+        c.rms = scale * std.f64.sqrt(power)
+    }
+}
+
+pub fn Trace.push(mut t: Trace, at: u64, pcm: [f64]) fails { WaveError } {
+    let ch = t.view.channels
+    if at != t.cursor || pcm.len()%ch != 0 || pcm.len()/ch > t.view.range.end-at { fail WaveError.Range }
+    for x in pcm { if !std.f64.is_finite(x) { fail WaveError.BadSample } }
+    for i in 0..(pcm.len()/ch) {
+        for k in 0..ch {
+            observe(mut t.view.values[t.index*ch+k], mut t.compensation[k], t.cursor, t.start, t.stop, pcm[i*ch+k])
+        }
+        t.cursor += 1
+        if t.cursor == t.stop {
+            t.index += 1
+            t.start = t.cursor
+            if t.index < t.view.width { t.stop = column_edge(t.view,t.index+1) }
+        }
+    }
+}
+
+pub fn Trace.finish(move t: Trace) -> Overview fails { WaveError } {
+    if t.cursor != t.view.range.end { fail WaveError.Truncated }
+    move t.view
+}
+
+pub fn Clip.overview(c: Clip, range: orng.slices.Span, columns: u64) -> Overview fails { WaveError } {
+    if range.end > c.frames() { fail WaveError.Range }
+    let t = trace(range, c.channels, columns)?
+    t.push(range.start, c.pcm[(range.start*c.channels)..(range.end*c.channels)])?
+    t.finish()?
+}
+
+pub fn Wave.overview(w: Wave, range: orng.slices.Span, columns: u64) -> Overview
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if range.end > w.info().frames { fail WaveError.Range }
+    let t = trace(range, w.info().channels, columns)?
+    while t.cursor < range.end {
+        let n = std.num.min(16384, range.end-t.cursor)
+        let page = w.page(t.cursor,n)?
+        let pos = t.cursor
+        t.push(pos, page)?
+    }
+    t.finish()?
+}
+
+pub fn Recording.overview(r: Recording, range: orng.slices.Span, columns: u64) -> Overview
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if range.end > r.frames() { fail WaveError.Range }
+    let t = trace(range, r.channels(), columns)?
+    while t.cursor < range.end {
+        let n = std.num.min(16384, range.end-t.cursor)
+        let page = r.page(t.cursor,n)?
+        let pos = t.cursor
+        t.push(pos, page)?
+    }
+    t.finish()?
+}
+
+/// Reuse storage for another region. The channel count stays fixed. A
+/// failed reset preserves all progress. A successful reset is constant
+/// work regardless of width. Each column initializes on its first frame.
+pub fn Trace.restart(mut t: Trace, range: orng.slices.Span, columns: u64) fails { WaveError } {
+    if range.start >= range.end || columns == 0 { fail WaveError.Range }
+    let width = std.num.min(columns, range.end-range.start)
+    if width > t.view.values.len()/t.view.channels { fail WaveError.Range }
+    t.view.range = range
+    t.view.width = width
+    t.cursor = range.start
+    t.start = range.start
+    t.stop = column_edge(t.view, 1)
+    t.index = 0
+}
+
+/// Only finished columns are visible. Pending and stale data stay private.
+pub fn Trace.read(t: Trace, column: u64, channel: u64) -> Option<Column> {
+    if column >= t.index { return .None }
+    t.view.get(column, channel)
+}

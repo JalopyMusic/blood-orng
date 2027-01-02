@@ -1,0 +1,142 @@
+namespace orng.instrument
+
+/// What the host said, in the order and at the sample it said it. The edge
+/// writes eight numbers per message: sample offset in the block, kind, then
+/// up to five fields. Everything is checked here, so a hostile host can
+/// send any numbers at all.
+///
+///   0 note on    channel, key, velocity, note ID or -1, tuning in cents
+///   1 note off   channel, key, velocity, note ID or -1
+///   2 pressure   channel, key, pressure, note ID or -1
+///   3 expression note ID, type, value 0 to 1
+///   4 parameter  index, value 0 to 1, 1 to jump there without a ramp
+///   5 transport and 7 input: see transport.blood
+pub const WIDTH: u64 = 8
+
+@derive(Copy)
+pub enum Message {
+    On(u16, u8, f64, i64, f64)
+    Off(u16, u8, f64, i64)
+    Pressure(u16, u8, f64, i64)
+    /// Note ID and a change the pool understands.
+    Express(u32, orng.notes.Expression)
+    /// Note ID and a gain, 1 for no change, up to 4.
+    Volume(u32, f64)
+    Param(u32, f64, bool)
+    /// Where the host's playhead stands at this block's first sample.
+    Clock(Transport)
+    /// Whether the host feeds the audio input in this block.
+    Input(bool)
+    Nothing
+}
+
+priv fn count(x: f64, low: f64, high: f64) -> bool {
+    x >= low && x <= high && x == std.f64.floor(x)
+}
+
+priv fn inside(x: f64) -> bool { x >= 0.0 && x <= 1.0 }
+
+/// Sample offset of the message at `index`, held to the block.
+pub fn offset(wire: [f64], index: u64, frames: u64) -> u64 {
+    let x = wire[index * WIDTH]
+    if !(x > 0.0) || frames == 0 { return 0 }
+    if x >= frames.to_f64() { return frames - 1 }
+    x.to_u64()
+}
+
+pub fn read(wire: [f64], index: u64) -> Message {
+    let at = index * WIDTH
+    if at + WIDTH > wire.len() { return .Nothing }
+    let kind = wire[at + 1]
+    let a = wire[at + 2]
+    let b = wire[at + 3]
+    let c = wire[at + 4]
+    let d = wire[at + 5]
+    let e = wire[at + 6]
+    if kind == 5.0 {
+        if transport(a, b, c, d, e, wire[at + 7]) is .Some(t) { return .Clock(t) }
+        return .Nothing
+    }
+    if kind == 7.0 {
+        if a == 1.0 { return .Input(true) }
+        if a == 0.0 { return .Input(false) }
+        return .Nothing
+    }
+    if kind == 0.0 || kind == 1.0 || kind == 2.0 {
+        if !count(a, 0.0, 15.0) || !count(b, 0.0, 127.0) || !inside(c) || !count(d, -1.0, 2147483647.0) { return .Nothing }
+        let channel = a.to_u16()
+        let key = b.to_u8()
+        let id = d.to_i64()
+        if kind == 1.0 { return .Off(channel, key, c, id) }
+        if kind == 2.0 { return .Pressure(channel, key, c, id) }
+        // A note on at velocity zero is a note off, as on the wire.
+        if c == 0.0 { return .Off(channel, key, 0.0, id) }
+        let cents = if e >= -12000.0 && e <= 12000.0 { e } else { 0.0 }
+        return .On(channel, key, c, id, cents)
+    }
+    if kind == 3.0 {
+        if !count(a, 0.0, 2147483647.0) || !inside(c) { return .Nothing }
+        let id = a.to_u32()
+        // Steinberg's numbering: 0 volume, 1 pan, 2 tuning, 5 brightness.
+        if b == 0.0 { return .Volume(id, 4.0 * c) }
+        if b == 1.0 { return .Express(id, .Pan(2.0 * c - 1.0)) }
+        if b == 2.0 { return .Express(id, .Bend(240.0 * c - 120.0)) }
+        if b == 5.0 { return .Express(id, .Timbre(c)) }
+        return .Nothing
+    }
+    if kind == 4.0 {
+        if !count(a, 0.0, 65535.0) || !inside(b) { return .Nothing }
+        return .Param(a.to_u32(), b, c == 1.0)
+    }
+    .Nothing
+}
+
+priv fn owner(channel: u16) -> orng.notes.Owner { orng.notes.Owner { source: 1, channel } }
+
+priv fn send(mut pool: orng.notes.Pool, frame: u64, channel: u16, action: orng.notes.Action) -> bool {
+    pool.at(frame, orng.notes.Event { frame, owner: owner(channel), action }) == .Applied
+}
+
+/// Play a note message into the pool at `frame`. A note without an ID is
+/// a plain key. When the host provides an ID, only that press may change.
+/// An unknown or rejected ID can share its pitch with another held key.
+pub fn play(mut pool: orng.notes.Pool, frame: u64, message: Message) -> bool {
+    match message {
+        .On(channel, key, velocity, id, _) => {
+            if id < 0 { return send(mut pool, frame, channel, .Strike(key, velocity)) }
+            send(mut pool, frame, channel, .On(id.to_u32(), key, velocity))
+        }
+        .Off(channel, key, velocity, id) => {
+            if id >= 0 { return send(mut pool, frame, channel, .Off(id.to_u32(), velocity)) }
+            if send(mut pool, frame, channel, .KeyUp(key, velocity)) { return true }
+            send(mut pool, frame, channel, .Lift(key))
+        }
+        .Pressure(channel, key, pressure, id) => {
+            if id >= 0 { return send(mut pool, frame, channel, .Express(id.to_u32(), .Pressure(pressure))) }
+            // Pressure that names only a key presses every note held on
+            // that key of that channel, whether it began with an ID or not.
+            let reached = send(mut pool, frame, channel, .KeyPressure(key, pressure))
+            for slot in 0..pool.capacity() {
+                if pool.voice(slot) is .Some(v) {
+                    if !v.keyed && v.gate && v.key == key && v.owner.channel == channel && v.owner.source == 1 {
+                        if pool.express_token(slot, v.token, .Pressure(pressure)) { reached = true }
+                    }
+                }
+            }
+            reached
+        }
+        .Express(id, change) => {
+            // The host names the note, not its channel.
+            for channel in 0..16u16 {
+                if send(mut pool, frame, channel, .Express(id, change)) { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Sustain and sostenuto pedals of one channel.
+pub fn pedal(mut pool: orng.notes.Pool, frame: u64, channel: u16, which: orng.notes.Pedal, down: bool) -> bool {
+    send(mut pool, frame, channel, .Pedal(which, down))
+}

@@ -165,7 +165,7 @@ if ! $mac; then
     # nobody has to install a library.
     build "" staticlib "$stage/engine.a" "$ws.db-native"
     echo '{ global: clap_entry; local: *; };' > "$stage/exports"
-    clang -std=c11 -O2 -fPIC -shared "$edge/entry.c" "$stage/engine.a" \
+    "${BLOOD_CC:-clang}" -std=c11 -O2 -fPIC -shared "$edge/entry.c" "$stage/engine.a" \
         -Wl,--exclude-libs,libatomic.a -Wl,-z,defs -Wl,-z,nodelete -Wl,--version-script="$stage/exports" \
         -Wl,--push-state,-Bstatic -latomic -Wl,--pop-state -pthread -ldl -lm -o "$stage/$pkg.clap"
     licenses "$stage/$pkg.clap.licenses"
@@ -196,7 +196,7 @@ engine="$root/Frameworks/$pkg.engine.dylib"
 lipo -create "$@" -output "$engine"
 install_name_tool -id "@loader_path/../Frameworks/$pkg.engine.dylib" "$engine"
 # shellcheck disable=SC2086
-clang -std=c11 -O2 $flags -bundle -DORNG_ENGINE_APART "$edge/entry.c" "$engine" \
+"${BLOOD_CC:-clang}" -std=c11 -O2 $flags -bundle -DORNG_ENGINE_APART "$edge/entry.c" "$engine" \
     -Wl,-exported_symbol,_clap_entry -o "$root/MacOS/$pkg"
 for file in "$engine" "$root/MacOS/$pkg"; do
     for arch in $archs; do

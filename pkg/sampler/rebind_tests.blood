@@ -1,0 +1,68 @@
+namespace orng.sampler
+
+test "rebind keeps cue position and phase when storage length changes" {
+    let long = prepare([9.0,1.0,2.0,3.0,4.0,8.0,8.0],1,24000)?
+    let short = prepare([9.0,2.0,4.0,6.0,8.0],1,24000)?
+    let trim = orng.slices.Span { start: 1, end: 5 }
+    let a = long.cursor(trim,.Forward,.Wrap { span: trim, fade: 0 },48000,0.0,.Linear)?
+    let b = short.cursor(trim,.Forward,.Wrap { span: trim, fade: 0 },48000,0.0,.Linear)?
+    let x = [0.0f64; 16]
+    let y = [0.0f64; 16]
+    let _ = a.render(long,mut x[..7])?
+    let _ = b.render(short,mut y[..7])?
+    assert a.rebind(short)
+    assert a.render(short,mut x[..])? == 16
+    let _ = b.render(short,mut y[..])?
+    assert x == y && a.position() == b.position()
+    assert a.rebind(long)
+    assert a.render(long,mut x[..])? == 16
+    for i in 0..16u64 { assert 2.0*x[i] == y[i] }
+}
+
+test "rebind rejects a lost cue end or changed format without moving the read head" {
+    let c = prepare([1.0,2.0,3.0],1,48000)?
+    let short = prepare([1.0,2.0],1,48000)?
+    let slow = prepare([1.0,2.0,3.0,4.0],1,44100)?
+    let wide = prepare([1.0,1.0,2.0,2.0,3.0,3.0],2,48000)?
+    let a = c.cursor(orng.slices.Span { start: 0, end: 3 },.Reverse,.Once,48000,0.0,.Linear)?
+    assert !a.rebind(short) && !a.rebind(slow) && !a.rebind(wide)
+    let out = [0.0f64; 3]
+    assert a.render(c,mut out[..])? == 3 && out == [3.0,2.0,1.0]
+}
+
+test "rebind a reverse cue after another region changed length" {
+    let old = prepare([9.0,1.0,2.0,3.0,4.0,8.0],1,24000)?
+    let next = prepare([6.0,9.0,5.0,1.0,2.0,3.0,4.0],1,24000)?
+    let trim = orng.slices.Span { start: 1, end: 5 }
+    let a = old.cursor(trim,.Reverse,.Bounce(trim),48000,0.0,.Linear)?
+    let b = old.cursor(trim,.Reverse,.Bounce(trim),48000,0.0,.Linear)?
+    let x = [0.0f64; 32]
+    let y = [0.0f64; 32]
+    let _ = a.render(old,mut x[..9])?
+    let _ = b.render(old,mut y[..9])?
+    assert !a.relocate(next,4) && !a.relocate(next,0xffff_ffff_ffff_ffff)
+    assert a.position() == b.position() && a.relocate(next,3)
+    let _ = a.render(next,mut x[..])?
+    let _ = b.render(old,mut y[..])?
+    assert x == y
+}
+
+test "relocate to zero keeps a fast sinc loop and rejects format changes" {
+    let old = prepare([7.0,8.0,0.0,0.12,0.8,-0.2,0.4,0.1,-0.4,0.2,0.25,0.5],1,48000)?
+    let cut = prepare([0.0,0.12,0.8,-0.2,0.4,0.1,-0.4,0.2,0.25,0.5],1,48000)?
+    let slow = prepare(Vec.filled(12,0.0f64),1,44100)?
+    let stereo = prepare(Vec.filled(24,0.0f64),2,48000)?
+    let trim = orng.slices.Span { start: 2, end: 12 }
+    let a = old.cursor(trim,.Forward,.Wrap { span: trim, fade: 0 },32000,0.0,.Sinc)?
+    let b = old.cursor(trim,.Forward,.Wrap { span: trim, fade: 0 },32000,0.0,.Sinc)?
+    let x = [0.0f64; 37]
+    let y = [0.0f64; 37]
+    let _ = a.render(old,mut x[..3])?
+    let _ = b.render(old,mut y[..3])?
+    assert !a.relocate(slow,0) && !a.relocate(stereo,0)
+    assert a.position() == .Some(6) && a.relocate(cut,0)
+    assert a.position() == .Some(4)
+    let _ = a.render(cut,mut x[..])?
+    let _ = b.render(old,mut y[..])?
+    assert x == y
+}

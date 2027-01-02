@@ -1,0 +1,64 @@
+namespace orng.sampler
+
+priv fn stream_fixture(dir: Direction) -> Stream {
+    let stamp = FileStamp { dev: 1, low: 2, high: 3, modified: 4, changed: 5, bytes: 100 }
+    Stream {
+        stamp, trim: orng.slices.Span { start: 4, end: 9 }, direction: dir,
+        channels: 2, block: 3, offset: 0, epoch: 0, valid: [.None, .None],
+        data: std.Vec.filled(12, 0.0),
+    }
+}
+
+test "an underrun zeroes only the suffix and retries the first missing frame" {
+    let s = stream_fixture(.Forward)
+    if s.request(0) is .Some(job) {
+        assert job.start == 4 && job.count == 3
+        let page = Page { job: job.clone(), pcm: [1.0, -1.0, 2.0, -2.0, 3.0, -3.0] }
+        assert s.supply(page) && !s.supply(page)
+        let buf: [f64; 8] = [9.0; 8]
+        assert (try s.pull(mut buf[..7])) is .Err(.Range)
+        assert s.position() == .Some(4) && buf[0] == 9.0
+        assert s.pull(mut buf)? == Pulled { frames: 3, state: .Starved }
+        assert buf == [1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 0.0, 0.0]
+        assert s.position() == .Some(7)
+        if s.request(0) is .Some(last) {
+            assert last.start == 7 && last.count == 2 && s.request(1) is .None
+            assert s.supply(Page { job: last, pcm: [4.0, -4.0, 5.0, -5.0] })
+            assert s.pull(mut buf)? == Pulled { frames: 2, state: .End }
+            assert buf == [4.0, -4.0, 5.0, -5.0, 0.0, 0.0, 0.0, 0.0]
+            assert s.position() is .None
+        } else { assert false }
+    } else { assert false }
+}
+
+test "seek and source changes invalidate outstanding pages" {
+    let s = stream_fixture(.Reverse)
+    if s.request(0) is .Some(job) {
+        assert job.start == 6 && job.count == 3
+        let old = Page { job: job.clone(), pcm: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] }
+        s.seek(7)?
+        assert !s.supply(old)
+        if s.request(0) is .Some(new) {
+            let foreign = new.clone()
+            foreign.stamp.low = 999
+            assert !s.supply(Page { job: move foreign, pcm: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] })
+            assert s.supply(Page { job: new.clone(), pcm: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] })
+            let buf: [f64; 4] = [0.0; 4]
+            assert s.pull(mut buf)? == Pulled { frames: 2, state: .Ready }
+            assert buf == [3.0, 4.0, 1.0, 2.0]
+            assert (try s.seek(9)) is .Err(.Range)
+            assert s.position() == .Some(5)
+        } else { assert false }
+    } else { assert false }
+}
+
+test "opposite-direction jobs for the same PCM do not satisfy a new stream" {
+    let a = stream_fixture(.Forward)
+    let b = stream_fixture(.Reverse)
+    a.block = 5
+    b.block = 5
+    if a.request(0) is .Some(job) {
+        let page = Page { job: job.clone(), pcm: std.Vec.filled(10, 0.5) }
+        assert !b.supply(page)
+    } else { assert false }
+}

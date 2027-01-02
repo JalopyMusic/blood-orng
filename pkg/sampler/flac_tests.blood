@@ -1,0 +1,136 @@
+namespace orng.sampler
+
+// Two unequal blocks with sample (not frame) numbers, no duration and
+// no seek table. Last block may be shorter than STREAMINFO's minimum.
+priv fn test_flac(second: u8) -> Vec<u8> {
+    let file: Vec<u8> = Vec.with_capacity(100)
+    file.push_bytes(b"fLaC")
+    file.push_u32_be(0x8000_0022)
+    file.push_u16_be(16)
+    file.push_u16_be(32)
+    file.push_bytes([0; 6])
+    file.push_u64_be((44100u64 << 44) | (15u64 << 36))
+    file.push_bytes([0; 16])
+    for block in 0u64..2 {
+        let at = file.len()
+        let number = if block == 0 { 0u8 } else { second }
+        let size = if block == 0 { 22u8 } else { 2u8 }
+        file.push_bytes([255,249,0x69,8,number,size])
+        let header = flac_crc(file[at..], false)
+        file.push(header.to_u8())
+        file.push(0)
+        file.push_u16_be(if block == 0 { 0x8000 } else { 0x4000 })
+        let sum = flac_crc(file[at..], true)
+        file.push_u16_be(sum.to_u16())
+    }
+    file
+}
+
+test "variable FLAC without duration seeks across a short final block" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/native", test_flac(23))?
+        let w = open_audio("/native")?
+        defer w.close()
+        assert w.info().frames == 26 && w.info().encoding == .Flac(16)
+        assert w.page(21, 16)? == [-1.0,-1.0,0.5,0.5,0.5]
+        assert w.page(0, 2)? == [-1.0,-1.0]
+        assert w.page(26, 10)?.len() == 0
+    }
+}
+
+test "sample numbering and both FLAC checksums are verified at open" {
+    provide { std.sys.MemFs } {
+        let bytes = test_flac(23)
+        bytes[48] ^= 1
+        std.sys.Fs.write("/header", bytes)?
+        bytes[48] ^= 1
+        bytes[50] ^= 2
+        std.sys.Fs.write("/pcm", bytes)?
+        std.sys.Fs.write("/gap", test_flac(24))?
+        for name in ["/header", "/pcm", "/gap"] {
+            let code = try {
+                let w = open_audio(name)?
+                w.close()
+                WaveError.Empty
+            } catch {
+                WaveError.BadChecksum => WaveError.BadChecksum,
+                WaveError.Format => WaveError.Format,
+                e => fail e,
+            }
+            if name == "/gap" { assert code == .Format }
+            else { assert code == .BadChecksum }
+        }
+    }
+}
+
+test "FLAC escape-coded zero residual and signed side extremes" {
+    let pos = 0u64
+    let data: [i64; 3] = [9,8,7]
+    // method 0, no partitions, parameter 15, 0 raw bits
+    flac_residuals([3,192], mut pos, 1, mut data)?
+    assert data == [9,0,0] && pos == 15
+    pos = 0
+    assert signed_field([128,0,0,0,128], mut pos, 33)? == -4294967295
+    pos = 0
+    assert signed_field([127,255,255,255,128], mut pos, 33)? == 4294967295
+}
+
+test "FLAC defaults and explicit partial, zero and case-insensitive speaker layouts" {
+    assert default_flac_mask(8) == 1599 && default_flac_mask(7) == 0x70f
+    assert channel_tag(b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0X00005003", 4)? == .Some(0x5003)
+    assert channel_tag(b"waveformatextensible_channel_mask=0x0", 3)? == .Some(0)
+    assert channel_tag(b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x03", 4)? == .Some(3)
+    assert (try channel_tag(b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x3", 1)) is .Err(.Format)
+    assert channel_tag(b"TITLE=0x3", 4)? is .None
+}
+
+test "riff application data in native FLAC carries a WAV pad map" {
+    provide { std.sys.MemFs } {
+        let native = test_flac(23)
+        let b: Vec<u8> = Vec.with_capacity(256)
+        b.push_bytes(native[..42])
+        b[4] = 0
+        let settings = Export { depth: .Pcm16, root: .Some(45), sustain: .Some(orng.slices.Span { start: 3, end: 18 }) }
+        b.push_u32_be(0x0200_0048)
+        b.push_bytes(b"riff")
+        write_sampler(mut b, settings, 44100)
+        b.push_u32_be(0x8200_0040)
+        b.push_bytes(b"riff")
+        write_cues(mut b, [0,17])
+        b.push_bytes(native[42..])
+        std.sys.Fs.write("/pads", b)?
+        let w = open_audio("/pads")?
+        defer w.close()
+        let markers = w.markers()?
+        assert markers.root == .Some(45) && markers.starts == [0,17]
+        assert w.info().sustain == settings.sustain
+    }
+}
+
+test "an incomplete embedded loop stays visible on marker request without hiding the take" {
+    provide { std.sys.MemFs } {
+        let native = test_flac(23)
+        let data: Vec<u8> = Vec.with_capacity(120)
+        data.push_bytes(native[..42])
+        data[4] = 0
+        data.push_u32_be(0x0400_0004)
+        data.push_u32_be(0)
+        data.push_u32_be(0x8200_000c)
+        data.push_bytes(b"riffsmpl")
+        data.push_u32_le(60)
+        data.push_bytes(native[42..])
+        std.sys.Fs.write("/something", data)?
+        let f = open_audio("/something")?
+        defer f.close()
+        assert f.page(22, 2)? == [-1.0,0.5]
+        assert f.info().sustain is .None && f.info().mask == 0
+        let saw_truncated = try {
+            let _ = f.markers()?
+            false
+        } catch {
+            WaveError.Truncated => true,
+            e => fail e,
+        }
+        assert saw_truncated
+    }
+}

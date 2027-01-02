@@ -1,0 +1,106 @@
+namespace orng.sampler
+
+/// File covers the entire container. Audio covers clock, speaker order,
+/// channel and frame counts, and decoded interleaved sample values. Keep
+/// both in the project. Neither includes the original pathname.
+@derive(Copy, Eq, Show)
+pub struct Fingerprint {
+    pub file: [u8; 32]
+    pub audio: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Match {
+    Exact(Resolution),
+    AudioOnly(u64),
+    AudioChoices(u64),
+    Unresolved(Resolution),
+}
+
+// Ordinary mono/stereo PCM files often omit their mask, while a native
+// FLAC carries conventional speaker labels. Do not equate surround,
+// unusual pairs or single LFE channels with an unspecified layout.
+priv fn signal_mask(info: Info) -> u32 {
+    if info.mask == 0 {
+        if info.channels == 1 { return 4 }
+        if info.channels == 2 { return 3 }
+    }
+    info.mask
+}
+
+priv fn audio_stamp(rate: f64, info: Info) -> std.hash.Blake3 {
+    let h = std.hash.Blake3.new()
+    h.update(b"orng.sampler.pcm.v1")
+    let header = Vec.with_capacity<u8>(28)
+    header.push_u64_le(std.f64.to_bits(rate))
+    header.push_u64_le(info.channels)
+    header.push_u64_le(info.frames)
+    header.push_u32_le(signal_mask(info))
+    h.update(header.view_of())
+    h
+}
+
+priv fn hash_pcm(mut digest: std.hash.Blake3, pcm: [f64]) {
+    let words = Vec.with_capacity<u8>(8*pcm.len())
+    for x in pcm {
+        words.push_u64_le(if x == 0.0 { 0u64 } else { std.f64.to_bits(x) })
+    }
+    digest.update(words.view_of())
+}
+
+/// Offline only. No perceptual, tolerance or filename matching. Signed
+/// zeros compare equal. Marker or tuning differences require a choice.
+pub fn Wave.fingerprint(w: Wave) -> Fingerprint needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    let info = w.info()
+    let h = audio_stamp(w.hz(), info)
+    let at = 0u64
+    while at < info.frames {
+        let page = w.page(at, 16384)?
+        hash_pcm(mut h, page)
+        at += page.len()/info.channels
+    }
+    Fingerprint { audio: h.finish(), file: w.identity()? }
+}
+
+pub fn Catalog.fingerprint(c: Catalog, index: u64) -> Option<Fingerprint> {
+    if index >= c.entries.len() { return .None }
+    if c.entries[index].observation is .Found(file) {
+        let audio = c.entries[index].audio ?? return .None
+        return .Some(Fingerprint { file, audio })
+    }
+    .None
+}
+
+/// Prefer the original bytes over every replacement, including a repack
+/// at the original path. AudioOnly is a suggestion, not permission to
+/// replace a project's root, slice offsets, sustain or other metadata.
+pub fn Catalog.find(c: Catalog, original: str, wanted: Fingerprint) -> Match {
+    let status = c.resolve(original, wanted.file)
+    match status {
+        .Original(_) => { return .Exact(status) },
+        .Moved(_) => { return .Exact(status) },
+        .Ambiguous(_) => { return .Exact(status) },
+        _ => {},
+    }
+    let count = 0u64
+    let index = 0u64
+    for i in 0..c.entries.len() {
+        if c.entries[i].audio == .Some(wanted.audio) {
+            count += 1
+            index = i
+        }
+    }
+    if count > 1 { return .AudioChoices(count) }
+    if count == 1 { return .AudioOnly(index) }
+    .Unresolved(status)
+}
+
+/// Explicit selection only. Recheck the chosen file against its own
+/// full-file identity from the scan, even if changed PCM would still fit.
+pub fn Catalog.open_audio_match(c: Catalog, index: u64, wanted: Fingerprint) -> Wave
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let chosen = c.fingerprint(index) ?? fail WaveError.Range
+    if chosen.audio != wanted.audio { fail WaveError.Changed }
+    c.open(index, chosen.file)?
+}

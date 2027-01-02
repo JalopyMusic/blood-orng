@@ -1,0 +1,56 @@
+namespace orng.sampler
+
+// RFC 9639 Tables 10 and 16. If an explicit partial layout is given,
+// the remaining channels follow the assigned ones in original file order.
+priv fn default_flac_mask(channels: u64) -> u32 {
+    let mask = [0u32,4,3,7,0x33,0x37,0x3f,0x70f,0x63f]
+    mask[channels]
+}
+
+priv fn lower_byte(c: u8) -> u8 { if c >= 65 && c <= 90 { c+32 } else { c } }
+
+priv fn channel_tag(s: [u8], channels: u64) -> Option<u32> fails { WaveError } {
+    let key = b"waveformatextensible_channel_mask="
+    if s.len() < key.len() { return .None }
+    for i in 0..key.len() {
+        if lower_byte(s[i]) != key[i] { return .None }
+    }
+    let value = s[key.len()..]
+    if value.len() < 3 || value[0] != 48 || lower_byte(value[1]) != 120 { fail WaveError.Format }
+    let mask = 0u32
+    for raw in value[2..] {
+        let x = lower_byte(raw)
+        let digit = if x >= 48 && x <= 57 { x-48 }
+            else if x >= 97 && x <= 102 { x-87 }
+            else { fail WaveError.Format }
+        if mask > 0x3fff { fail WaveError.Unsupported }
+        mask = (mask << 4) + digit.to_u32()
+    }
+    let n = 0u64
+    for i in 0u64..18 { n += ((mask >> i.to_u8()) & 1).to_u64() }
+    if n > channels { fail WaveError.Format }
+    .Some(mask)
+}
+
+priv fn flac_mask(data: [u8], channels: u64) -> u32 fails { WaveError } {
+    if data.len() < 8 { fail WaveError.Truncated }
+    let cursor = le32(data, 0).to_u64() + 4
+    if data.len() < cursor+4 { fail WaveError.Truncated }
+    let count = le32(data, cursor).to_u64()
+    if count > 65536 { fail WaveError.TooManyChunks }
+    cursor += 4
+    let result: Option<u32> = .None
+    for _ in 0..count {
+        if data.len() < cursor+4 { fail WaveError.Truncated }
+        let size = le32(data, cursor).to_u64()
+        cursor += 4
+        if data.len()-cursor < size { fail WaveError.Truncated }
+        let tag_mask = channel_tag(data[cursor..(cursor+size)], channels)?
+        if tag_mask is .Some(mask) {
+            if result is .Some(_) { fail WaveError.Ambiguous }
+            result = .Some(mask)
+        }
+        cursor += size
+    }
+    result ?? default_flac_mask(channels)
+}

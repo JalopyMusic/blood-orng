@@ -1,0 +1,122 @@
+namespace orng.sampler
+
+// Native FLAC, RFC 9639 section 9. Frame numbers in fixed-block
+// streams are not sample offsets. The index verifies both conventions.
+@derive(Copy)
+priv struct FlacHeader {
+    number: u64
+    variable: bool
+    count: u64
+    mode: u64
+    bytes: u64
+}
+
+priv fn flac_crc(b: [u8], wide: bool) -> u32 {
+    let crc = 0u32
+    let poly = if wide { 0x8005u32 } else { 0x07u32 }
+    let mask = if wide { 0xffffu32 } else { 0xffu32 }
+    let bit = if wide { 0x8000u32 } else { 0x80u32 }
+    let shift = if wide { 8u8 } else { 0u8 }
+    for x in b {
+        crc ^= x.to_u32() << shift
+        for _ in 0u64..8 {
+            let feedback = if (crc & bit) == 0 { 0u32 } else { poly }
+            crc = ((crc << 1) & mask) ^ feedback
+        }
+    }
+    crc
+}
+
+priv fn frame_number(data: [u8], mut pos: u64, variable: bool) -> u64 fails { WaveError } {
+    let first = field(data, mut pos, 8)?
+    if first < 128 { return first }
+    let count = std.u64.leading_zeros(255-first) - 56
+    if count < 2 || count > 7 || (count == 7 && !variable) { fail WaveError.Format }
+    let n = first & (127u64 >> count.to_u8())
+    for _ in 1..count {
+        let byte = field(data, mut pos, 8)?
+        if byte < 128 || byte > 191 { fail WaveError.Format }
+        n = 64*n + (byte-128)
+    }
+    let minimum = [0u64,0,128,2048,65536,2097152,67108864,2147483648]
+    if n < minimum[count] { fail WaveError.Format }
+    n
+}
+
+priv fn flac_header(data: [u8], info: Info, depth: u64) -> FlacHeader fails { WaveError } {
+    if data.len() < 6 { fail WaveError.Truncated }
+    if data[0] != 255 || (data[1] & 254) != 248 || (data[3] & 1) != 0 { fail WaveError.Format }
+    let variable = data[1] == 249
+    let size = (data[2] >> 4).to_u64()
+    let clock = (data[2] & 15).to_u64()
+    let mode = (data[3] >> 4).to_u64()
+    let bits = [depth,8u64,12,0,16,20,24,32]
+    if bits[((data[3] >> 1) & 7).to_u64()] != depth || mode > 10 { fail WaveError.Format }
+    let channels = if mode >= 8 { 2u64 } else { mode+1 }
+    if channels != info.channels { fail WaveError.Format }
+    let pos = 32u64
+    let number = frame_number(data, mut pos, variable)?
+    let count = match size {
+        0 => { fail WaveError.Format },
+        1 => 192u64,
+        6 => field(data, mut pos, 8)? + 1,
+        7 => field(data, mut pos, 16)? + 1,
+        _ => if size < 6 { 144u64 << size.to_u8() } else { 1u64 << size.to_u8() },
+    }
+    if count > 65535 { fail WaveError.Format }
+    let rates = [info.rate.to_u64(),88200u64,176400,192000,8000,16000,22050,24000,32000,44100,48000,96000]
+    let hz = match clock {
+        12 => 1000 * field(data, mut pos, 8)?,
+        13 => field(data, mut pos, 16)?,
+        14 => 10 * field(data, mut pos, 16)?,
+        15 => { fail WaveError.Format },
+        _ => rates[clock],
+    }
+    if hz != info.rate.to_u64() { fail WaveError.Format }
+    let crc = flac_crc(data[..(pos/8)], false)
+    if field(data, mut pos, 8)? != crc.to_u64() { fail WaveError.BadChecksum }
+    FlacHeader { number, variable, count, mode, bytes: pos/8 }
+}
+
+priv struct Decoded {
+    header: FlacHeader
+    bytes: u64
+    samples: Vec<i64>
+}
+
+priv fn flac_decode(data: [u8], info: Info, depth: u64) -> Decoded fails { WaveError } {
+    let h = flac_header(data, info, depth)?
+    let pos = 8*h.bytes
+    let n = h.count
+    let x: Vec<i64> = std.Vec.filled(n*info.channels, 0)
+    for side in 0..info.channels {
+        let diff = if h.mode == 9 { side == 0 } else { h.mode >= 8 && side == 1 }
+        let width = if diff { depth+1 } else { depth }
+        subframe(data, mut pos, width, mut x[(side*n)..(side*n+n)])?
+    }
+    if pos%8 != 0 {
+        let pad = 8-pos%8
+        if field(data, mut pos, pad)? != 0 { fail WaveError.Format }
+    }
+    let check = flac_crc(data[..(pos/8)], true)
+    if field(data, mut pos, 16)? != check.to_u64() { fail WaveError.BadChecksum }
+    if h.mode >= 8 {
+        let limit = 1i64 << (depth-1).to_i64()
+        for i in 0..n {
+            let a = x[i]
+            let b = x[i+n]
+            if h.mode == 8 { x[i+n] = a - b }
+            else if h.mode == 9 { x[i] = a + b }
+            else {
+                // Mid is the floor of the mean. Side recovers its low bit.
+                let sum = 2*a + (b & 1)
+                x[i] = (sum+b)/2
+                x[i+n] = (sum-b)/2
+            }
+            if x[i] < -limit || x[i] >= limit || x[i+n] < -limit || x[i+n] >= limit {
+                fail WaveError.BadSample
+            }
+        }
+    }
+    Decoded { header: h, bytes: pos/8, samples: move x }
+}

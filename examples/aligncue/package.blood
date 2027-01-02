@@ -1,0 +1,12 @@
+Package {
+    name: "aligncue"
+    version: "0.1.0"
+    caps: [.Fs, .Clock, .Env, .Scheduler]
+    deps: [
+        Dep { name: "orng.capture" },
+        Dep { name: "orng.slices" },
+        Dep { name: "orng.sampler", caps: [.Fs] },
+        Dep { name: "orng.stretch", caps: [.Fs] },
+        Dep { name: "orng.recorder", caps: [.Fs, .Clock, .Env, .Scheduler] }
+    ]
+}

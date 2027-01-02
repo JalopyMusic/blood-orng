@@ -1,0 +1,33 @@
+namespace orng.hands
+
+/// Last active contact on one destination. A resting finger is still
+/// present, even at zero force. Keep one value per independently held part.
+@derive(Copy)
+pub struct ContactPressure {
+    priv owner: Option<u64> = .None
+    priv force: f64 = 0.0
+}
+
+pub fn ContactPressure.new() -> ContactPressure { ContactPressure {} }
+
+/// Transfer ownership on Down. Use a known initial force for devices
+/// without pressure. An invalid value never inherits the previous force.
+pub fn ContactPressure.begin(mut p: ContactPressure, pointer: u64, initial: f64) {
+    p.owner = .Some(pointer)
+    p.force = if initial.is_finite() { initial.max(0.0).min(1.0) } else { 0.0 }
+}
+
+/// Ignore missing or invalid force, late motion and replaced contacts.
+pub fn ContactPressure.change(mut p: ContactPressure, pointer: u64, value: f64) {
+    if !value.is_finite() || value < 0.0 { return }
+    if p.owner is .Some(id) && id == pointer { p.force = value.min(1.0) }
+}
+
+/// Up and Cancel both release the matching contact.
+pub fn ContactPressure.end(mut p: ContactPressure, pointer: u64) {
+    if p.owner is .Some(id) && id == pointer { p.owner = .None }
+}
+
+pub fn ContactPressure.value(p: ContactPressure) -> Option<f64> {
+    if p.owner is .Some(_) { .Some(p.force) } else { .None }
+}

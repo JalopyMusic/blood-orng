@@ -1,0 +1,8 @@
+Package {
+    name: "orng.sampler"
+    version: "0.1.0"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "orng.slices" }
+    ]
+}

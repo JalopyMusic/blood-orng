@@ -1,0 +1,144 @@
+namespace orng.notes
+
+test "history exhaustion reports the approximation and still releases every key" {
+    let p = prepare(2, 4, 0)
+    let a = hand(1)
+    assert p.at(7, tap_action(.On(0, 60, 1.0))) == .Applied
+    assert p.at(7, tap_action(.On(1, 61, 1.0))) == .Applied
+    for i in 1u32..100u32 {
+        assert p.express(a, i % 2, .Bend(i.to_f64()))
+    }
+    assert !p.history_complete()
+    assert p.at(7, tap_action(.Off(1, 0.5))) == .Applied
+    assert p.at(7, tap_action(.Off(0, 0.5))) == .Applied
+    assert p.lead(.Last) is .None
+    assert p.at(8, Event { frame: 8, owner: a, action: .On(2, 62, 1.0) }) == .Applied
+    assert p.history_complete() && p.release(a, 2) is .Ended(_)
+}
+
+test "repeated wheel motion on one finger coalesces between two strikes" {
+    let p = prepare(2, 3, 0)
+    assert p.at(7, tap_action(.On(0, 60, 1.0))) == .Applied
+    for i in 1u32..100u32 {
+        assert p.express(hand(1), 0, .Bend(i.to_f64() / 10.0))
+    }
+    assert p.history_complete() && p.edits == 1
+    assert p.at(7, tap_action(.Strike(72, 0.5))) == .Applied
+    assert p.at(7, tap_action(.KeyUp(72, 0.0))) == .Applied
+    assert p.slots[0].gate && p.slots[0].bend == 9.9
+}
+
+test "a borrowed press still damps on disconnect unplug and flush" {
+    for mode in 0..3 {
+        let p = prepare(1, 2, 1)
+        let a = hand(1)
+        let s = strip(0, envelope(1, 0, 1.0, 4) ?? return std.test.fail_msg("shape"), 2, 0)
+        let unit = Stereo { left: 1.0, right: 1.0 }
+        assert p.press(a, 0, 60, 1.0) == .Started(0)
+        assert p.pedal(a, .Sustain, true)
+        assert s.begin(p).start && s.finish(mut p, unit).left == 1.0
+        let events = [
+            tap_action(.On(1, 64, 1.0)), tap_action(.Express(0, .Bend(12.0))),
+            tap_action(.Off(0, 0.75)), tap_action(.On(2, 67, 1.0)),
+        ]
+        for e in events { assert p.at(7, e) == .Applied }
+        if mode == 0 { assert p.at(7, tap_action(.Disconnect)) == .Applied }
+        if mode == 1 { p.unplug_at(7, a.source) }
+        if mode == 2 { p.flush_at(7) }
+        assert p.history_complete() && p.lead(.Last) is .None
+        for gain in [0.75f64, 0.5, 0.25, 0.0] {
+            let f = s.begin(p)
+            assert !f.gate && f.release_velocity == 0.75
+            assert s.finish(mut p, unit).left == gain
+        }
+        assert p.voice(0) is .None
+    }
+}
+
+test "a policy change applies only to attacks that follow it" {
+    let a = Owner { source: 42, channel: 0 }
+    let p = prepare(1, 3, 0)
+    assert p.press(a, 0, 60, 1.0) == .Started(0)
+    assert p.at(7, Event { frame: 7, owner: a, action: .On(1, 67, 1.0) }) == .Applied
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    p.stealing(.Refuse)
+    p.unplug_at(7, hand(1).source)
+    assert p.slots[0].gate && p.slots[0].key == 67
+    assert p.press(a, 3, 71, 1.0) == .Full
+}
+
+test "losing a channel cannot evict a displaced pedal tone from mono memory" {
+    for pedal in [Pedal.Sustain, Pedal.Sostenuto] {
+        for count in [2u32, 4u32] {
+            let p = prepare(1, count, 1)
+            let l = line(.Low, .Legato, 0)
+            let a = hand(1)
+            for i in 0u32..count {
+                let velocity = if i == 0 { 0.75f64 } else { 0.25f64 }
+                let _ = p.press(a, i, 48 + 4 * i.to_u8(), velocity)
+            }
+            assert p.pedal(a, pedal, true)
+            for i in 0u32..count { assert p.off(a, i, 0.25) == .Held }
+            assert l.follow(p) == .Attack && l.step().pitch == 48.0
+            for i in 0u32..count {
+                let on = Event { frame: 7, owner: hand(2), action: .On(i, 72, 1.0) }
+                assert p.at(7, on) == .Applied
+            }
+            assert p.at(7, Event { frame: 7, owner: hand(2), action: .Disconnect }) == .Applied
+            assert l.follow(p) == .Same
+            let f = l.step()
+            assert f.pitch == 48.0 && f.gate && f.velocity == 0.75
+            assert p.pedal(a, pedal, false) && l.follow(p) == .Release
+        }
+    }
+}
+
+test "a held tone can reclaim its ID after a short pad choke in either lift order" {
+    for late in [false, true] {
+        let a = hand(1)
+        let p = prepare(1, 1, 2)
+        assert p.press(a, 0, 60, 1.0) == .Started(0)
+        assert p.pedal(a, .Sostenuto, true)
+        assert p.off(a, 0, 0.75) == .Held
+        let original = p.slots[0].token
+        for action in [Action.On(0, 64, 1.0), Action.Pedal(.Sustain, true), Action.Off(0, 0.5)] {
+            assert p.at(7, Event { frame: 7, owner: hand(2), action }) == .Applied
+        }
+        assert p.at(7, tap_action(.On(0, 67, 1.0))) == .Applied
+        let c = p.bind(a, 0) ?? return std.test.fail_msg("pad")
+        assert p.choke_at(7, c)
+        if !late { assert p.up_at(7, c, 0.0).result == .Silent }
+        assert p.at(7, Event { frame: 7, owner: hand(2), action: .Pedal(.Sustain, false) }) == .Applied
+        if late { assert p.up_at(7, c, 0.0).result == .Silent }
+        assert p.slots[0].token == original && p.slots[0].gate && p.slots[0].captured
+        assert p.lead(.Low) is .Some(_)
+        p.flush_at(7)
+        assert p.slots[0].token == original && !p.slots[0].gate
+    }
+}
+
+test "a covered pad contact can choke its sustained oscillator at capacity" {
+    let p = prepare(1, 1, 1)
+    let a = hand(2)
+    assert p.press(a, 0, 46, 1.0) == .Started(0)
+    let c = p.bind(a, 0) ?? return std.test.fail_msg("pad")
+    assert p.pedal(a, .Sustain, true) && p.up(c, 0.25).result == .Held
+    assert p.at(7, tap_action(.On(0, 38, 1.0))) == .Applied
+    assert p.choke_at(7, c)
+    assert p.at(7, tap_action(.Off(0, 0.0))) == .Applied
+    assert !p.slots[0].gate && p.slots[0].key == 46 && p.slots[0].release_velocity == 0.25
+    assert !p.choke_at(7, c)
+}
+
+test "a silent tap cannot turn one press record into two sounding pedal notes" {
+    let p = prepare(2, 1, 1)
+    let a = hand(2)
+    assert p.press(a, 0, 60, 1.0) == .Started(0)
+    assert p.pedal(a, .Sustain, true) && p.release(a, 0) == .Held
+    assert p.at(7, Event { frame: 7, owner: a, action: .On(1, 64, 1.0) }) == .Applied
+    assert p.at(7, Event { frame: 7, owner: a, action: .Off(1, 0.5) }) == .Applied
+    assert p.at(7, tap_action(.Strike(38, 1.0))) == .Applied
+    assert p.at(7, tap_action(.KeyUp(38, 0.0))) == .Applied
+    assert p.slots[0].key == 64 && p.slots[0].gate && !p.slots[1].gate
+    assert p.at(8, Event { frame: 8, owner: a, action: .On(2, 67, 1.0) }) == .Applied
+}

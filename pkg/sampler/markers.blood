@@ -1,0 +1,239 @@
+namespace orng.sampler
+
+pub struct Markers {
+    pub starts: Vec<u64>
+    /// Integer base of the recorded pitch. For key assignment use assigned_note().
+    pub root: Option<u8>
+    pub fraction: u32 = 0
+    pub below_zero: bool = false
+    pub instrument: Option<InstrumentHint> = .None
+    pub sustain: Option<orng.slices.Span> = .None
+}
+
+pub fn Markers.assigned_note(m: Markers) -> Option<u8> {
+    if m.instrument is .Some(i) { return .Some(i.note) }
+    m.root
+}
+
+/// Carry both the precise pitch and the original mapping to a new file.
+/// A pickup below MIDI zero can only be represented by inst, never smpl.
+pub fn Markers.export_settings(m: Markers, depth: Depth) -> Export fails { WaveError } {
+    if m.below_zero {
+        if m.sustain is .Some(_) || m.instrument is .None { fail WaveError.Range }
+        return Export { depth, instrument: m.instrument }
+    }
+    Export { depth, root: m.root, fraction: m.fraction, instrument: m.instrument, sustain: m.sustain }
+}
+
+
+priv fn cue_points(data: [u8], length: u64) -> Vec<u64> fails { WaveError } {
+    if data.len() < 4 { fail WaveError.Truncated }
+    let n = le32(data, 0).to_u64()
+    if n > 65536 { fail WaveError.TooManyChunks }
+    if n * 24 + 4 > data.len() { fail WaveError.Truncated }
+    let starts: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let at = 4 + 24 * i
+        if !tag(data[(at + 8)..], b"data") || le32(data, at + 12) != 0
+            || le32(data, at + 16) != 0 { fail WaveError.Unsupported }
+        let frame = le32(data, at + 20).to_u64()
+        if frame >= length { fail WaveError.Range }
+        starts.push(frame)
+    }
+    starts.sort_u64()
+    for j in 0..starts.len() {
+        if j != 0 && starts[j - 1] == starts[j] { fail WaveError.Ambiguous }
+    }
+    move starts
+}
+
+@derive(Copy)
+priv struct MarkerChunk { at: u64, size: u64 }
+
+priv struct MarkerData {
+    sample: Option<MarkerChunk> = .None
+    instrument: Option<MarkerChunk> = .None
+    inst_error: Option<WaveError> = .None
+    cue: Option<MarkerChunk> = .None
+    sample_error: Option<WaveError> = .None
+    cue_error: Option<WaveError> = .None
+}
+
+priv fn remember_markers(mut m: MarkerData, id: [u8], at: u64, size: u64) {
+    let entry = MarkerChunk { at, size }
+    if tag(id, b"cue ") {
+        if m.cue is .Some(_) { m.cue_error = .Some(.Ambiguous) }
+        m.cue = .Some(entry)
+    } else if tag(id, b"inst") {
+        if m.instrument is .Some(_) { m.inst_error = .Some(.Ambiguous) }
+        m.instrument = .Some(entry)
+    } else if tag(id, b"smpl") {
+        if m.sample is .Some(_) { m.sample_error = .Some(.Ambiguous) }
+        m.sample = .Some(entry)
+    }
+}
+
+priv fn sustain_hint(fd: std.os.Fd, m: MarkerData, frames: u64) -> Option<orng.slices.Span>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if m.sample_error is .Some(_) { return .None }
+    let s = m.sample ?? return .None
+    if s.size < 60 { return .None }
+    let span = hint(std.sys.Fs.read_exact_at(fd, s.at, 60)?, s.size) ?? return .None
+    if span.end <= frames { return .Some(span) }
+    .None
+}
+
+/// WAVE smpl encodes pitch as an unsigned fraction of a semitone
+/// above the unity note. Preserve the full word through a round trip.
+@derive(Copy, Eq, Show)
+pub struct SampleRoot {
+    pub note: u8
+    pub fraction: u32 = 0
+    /// For an inst correction at note zero only, subtract the fraction.
+    pub below_zero: bool = false
+}
+
+pub fn SampleRoot.semitones_to(r: SampleRoot, key: u64) -> f64 fails { orng.slices.Error } {
+    if key > 127 || r.note > 127 { fail orng.slices.Error.Settings }
+    if r.below_zero {
+        if r.note != 0 { fail orng.slices.Error.Settings }
+        return key.to_f64()+r.fraction.to_f64()/4294967296.0
+    }
+    key.to_f64()-r.note.to_f64()-r.fraction.to_f64()/4294967296.0
+}
+
+/// Convert a measured note and signed cents to the nearest storable
+/// note and fraction. A flat note borrows from the semitone below it.
+pub fn Tuning.sample_root(t: Tuning) -> SampleRoot fails { orng.slices.Error } {
+    let adjust = -t.semitones_to(t.note)?
+    root_word(t.note, adjust)?
+}
+
+priv fn root_word(key: u64, adjust: f64) -> SampleRoot fails { orng.slices.Error } {
+    let note = key
+    let part = adjust
+    if part < 0.0 {
+        if note == 0 { fail orng.slices.Error.Settings }
+        note -= 1
+        part += 1.0
+    }
+    let word = std.f64.round_ties_even(part * 4294967296.0)
+    if word == 4294967296.0 { note += 1 }
+    let fraction = if word == 4294967296.0 { 0u32 } else { word.to_u32() }
+    SampleRoot { note: note.to_u8(), fraction }
+}
+
+/// Read the cue table independently of malformed pitch or loop hints.
+pub fn Wave.cues(w: Wave) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let raw = cue_bytes(w)?
+    if raw.len() == 0 { return [] }
+    cue_points(raw, w.info().frames)?
+}
+
+priv fn cue_bytes(w: Wave) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if w.container() != .Wave && w.container() != .Flac { fail WaveError.Unsupported }
+    unchanged(w)?
+    if w.layout.marks.cue_error is .Some(e) { fail e }
+    let chunk = w.layout.marks.cue ?? return []
+    if chunk.size < 4 { fail WaveError.Truncated }
+    if chunk.size > 4 + 65536 * 24 { fail WaveError.TooManyChunks }
+    let data = std.sys.Fs.read_exact_at(w.fd, chunk.at, chunk.size)?
+    unchanged(w)?
+    move data
+}
+
+/// Read just the original pitch, even if a slice points beyond the file.
+pub fn Wave.sampler_pitch(w: Wave) -> Option<SampleRoot> needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    if w.container() != .Wave && w.container() != .Flac { fail WaveError.Unsupported }
+    unchanged(w)?
+    if w.layout.marks.sample_error is .Some(e) { fail e }
+    let chunk = w.layout.marks.sample ?? return .None
+    if chunk.size < 36 { fail WaveError.Truncated }
+    let head = std.sys.Fs.read_exact_at(w.fd, chunk.at, 36)?
+    unchanged(w)?
+    let note = le32(head, 12)
+    if note > 127 { fail WaveError.Range }
+    .Some(SampleRoot { note: note.to_u8(), fraction: le32(head, 16) })
+}
+
+/// Flat WAV or preserved FLAC riff markers. The combined read fails if
+/// either table is invalid. Use cues and unity for independent recovery.
+pub fn Wave.markers(w: Wave) -> Markers needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let starts = w.cues()?
+    if w.unity()? is .Some(r) {
+        return Markers { starts: move starts, root: .Some(r.note), fraction: r.fraction,
+            below_zero: r.below_zero, sustain: w.info().sustain, instrument: w.instrument_hint()? }
+    }
+    Markers { starts: move starts, root: .None }
+}
+
+/// Original WAVE inst values. Correction is signed cents to ADD to
+/// playback at note, opposite to the source pitch deviation.
+@derive(Copy, Eq, Show)
+pub struct InstrumentHint {
+    pub note: u8
+    pub correction: i64
+    pub gain_db: i64
+    pub low: u8
+    pub high: u8
+    pub soft: u8
+    pub hard: u8
+}
+
+priv fn signed_byte(v: u8) -> i64 {
+    if v >= 128 { v.to_i64()-256 } else { v.to_i64() }
+}
+
+pub fn Wave.instrument_hint(w: Wave) -> Option<InstrumentHint> needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    if w.container() != .Wave && w.container() != .Flac { fail WaveError.Unsupported }
+    unchanged(w)?
+    if w.layout.marks.inst_error is .Some(e) { fail e }
+    let chunk = w.layout.marks.instrument ?? return .None
+    if chunk.size < 7 { fail WaveError.Truncated }
+    let b = std.sys.Fs.read_exact_at(w.fd, chunk.at, 7)?
+    unchanged(w)?
+    let correction = signed_byte(b[1])
+    let h = InstrumentHint { note: b[0], correction, gain_db: signed_byte(b[2]),
+        low: b[3], high: b[4], soft: b[5], hard: b[6] }
+    if !valid_inst(h) { fail WaveError.Range }
+    .Some(h)
+}
+
+/// Prefer the more precise smpl fraction where the two pitches agree
+/// to a rounded cent. Expose conflicting hints separately to the editor.
+pub fn Wave.unity(w: Wave) -> Option<SampleRoot> needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    let pitch = w.sampler_pitch()?
+    let inst = w.instrument_hint()? ?? return pitch
+    let part = -inst.correction.to_f64()/100.0
+    if pitch is .Some(r) {
+        if !consistent_pitch(r, inst) { fail WaveError.Ambiguous }
+        return pitch
+    }
+    if inst.note == 0 && part < 0.0 {
+        let bits = std.f64.round_ties_even(-part*4294967296.0).to_u32()
+        return .Some(SampleRoot { note: 0, fraction: bits, below_zero: true })
+    }
+    match try root_word(inst.note.to_u64(), part) {
+        .Ok(root) => .Some(root),
+        .Err(_) => { fail WaveError.Range },
+    }
+}
+
+priv fn valid_inst(h: InstrumentHint) -> bool {
+    h.note <= 127 && h.correction >= -50 && h.correction <= 50
+        && h.gain_db >= -128 && h.gain_db <= 127
+        && h.low <= h.high && h.high <= 127 && h.soft <= h.hard && h.hard <= 127
+}
+
+priv fn consistent_pitch(r: SampleRoot, inst: InstrumentHint) -> bool {
+    let delta = r.note.to_f64()-inst.note.to_f64()+r.fraction.to_f64()/4294967296.0
+    std.f64.abs(delta+inst.correction.to_f64()/100.0) <= 0.005+0.5/4294967296.0
+}
+
+pub fn InstrumentHint.semitones_to(h: InstrumentHint, key: u64) -> f64 fails { orng.slices.Error } {
+    if !valid_inst(h) || key > 127 { fail orng.slices.Error.Settings }
+    key.to_f64()-h.note.to_f64()+h.correction.to_f64()/100.0
+}

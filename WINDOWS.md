@@ -7,16 +7,16 @@ Glint is a VST3 instrument for a 64-bit x86 host. Its Brightness knob changes th
 Use a local drive. You need these tools to build. To run a finished plug-in you need the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist), which provides VCRUNTIME140.dll.
 
 1. Install [Git for Windows](https://gitforwindows.org/) and [64-bit Python 3.10 or newer](https://www.python.org/downloads/windows/). Include the Python launcher or add Python to PATH. If you have an older Git for Windows, update it to 2.56.0(2) or newer: with some older ones Blood cannot fetch a library from GitHub and says `unable to access 'NUL'`. Building a plug-in works with them, and `build.cmd` tells you if yours is one.
-2. In [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio), select **Desktop development with C++**, including the x64 MSVC tools and the Windows 11 SDK. Use [LLVM for Windows x64](https://github.com/llvm/llvm-project/releases) with Clang and LLD. Put its `bin` directory on PATH. The build also looks for Visual Studio's bundled LLVM. We tested Visual Studio 2022 and LLVM 21.1.8. Installing system tools can require an administrator.
-3. Extract the [Blood 0.0.28 x64 ZIP](https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip) into a folder you own. Keep `bin`, `share` and the notices together. Add its `bin` directory to your user PATH. Open a new terminal.
+2. In [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio), select **Desktop development with C++**, including the x64 MSVC tools and the Windows 11 SDK. Use [LLVM for Windows x64](https://github.com/llvm/llvm-project/releases) with Clang 16 or later and LLD. Put its `bin` directory on PATH. The build also looks for Visual Studio's bundled LLVM. We tested Visual Studio 2022 and LLVM 21.1.8. Installing system tools can require an administrator.
+3. Extract the [Blood 0.0.30 x64 ZIP](https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip) into a folder you own. Keep `bin`, `share` and the notices together. Add its `bin` directory to your user PATH. Open a new terminal.
 
 Check the archive with PowerShell before extracting it.
 
 ```powershell
-Get-FileHash .\blood-0.0.28-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\blood-0.0.30-windows-x86_64.zip -Algorithm SHA256
 ```
 
-Expected SHA-256 is `096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b`.
+Expected SHA-256 is `cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec`.
 
 ## Build and listen
 

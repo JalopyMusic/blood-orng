@@ -1,0 +1,15 @@
+namespace triggerlog
+
+// See which four gain readings led up to a limiter trip. A slow display
+// gets two readings per block while the meter keeps running.
+test "a limiter can inspect readings before the overload" {
+    let log = orng.recall.prepare(1,4)?
+    assert log.listen([0.25,0.35,0.5,0.6,0.95])
+    assert log.freeze()
+    assert log.listen([1.1,0.9])
+    let display = [0.0f64; 2]
+    assert log.read(mut display) == 2 && display[0] == 0.35
+    assert log.listen([0.8])
+    assert log.read(mut display) == 2 && display[1] == 0.95
+    assert log.available() == 3
+}

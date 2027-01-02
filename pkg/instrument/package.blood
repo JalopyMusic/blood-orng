@@ -1,0 +1,1 @@
+Package { name: "orng.instrument", version: "0.1.0", caps: [], deps: [Dep { name: "orng.notes" }] }

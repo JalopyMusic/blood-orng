@@ -1,0 +1,219 @@
+namespace orng.notes
+
+/// Linear pan, normalized for coherent sources. Keep oscillator and phase
+/// state in the instrument, precompute the layers before processing.
+@derive(Copy)
+pub struct Layer {
+    pub cents: f64
+    pub left: f64
+    pub right: f64
+}
+
+@derive(Copy)
+pub struct Unison {
+    priv count: u32
+    priv detune: f64
+    priv spread: f64
+}
+
+/// detune is the maximum distance from center. A singleton stays centered.
+pub fn unison(count: u32, detune: f64, spread: f64) -> Option<Unison> {
+    if count == 0 || !inside(detune, 0.0, 1200.0) || !inside(spread, 0.0, 1.0) {
+        return .None
+    }
+    .Some(Unison { count, detune, spread })
+}
+
+pub fn Unison.layer(u: Unison, index: u32) -> Option<Layer> {
+    if index >= u.count { return .None }
+    let n = u.count.to_f64()
+    let at = if u.count == 1 { 0.0f64 } else {
+        (2.0 * index.to_f64() - (n - 1.0)) / (n - 1.0)
+    }
+    let side = at * u.spread
+    .Some(Layer { cents: at * u.detune, left: (1.0 - side) / n, right: (1.0 + side) / n })
+}
+
+@derive(Copy)
+pub struct Stereo {
+    pub left: f64
+    pub right: f64
+}
+
+@derive(Copy)
+pub struct Bridge {
+    priv last: Stereo
+    priv anchor: Stereo
+    priv peak: Stereo
+    priv frames: u32
+    priv remaining: u32
+    priv additive: bool
+    priv fade_silence: bool
+}
+
+/// Use one per output slot. A cut on a nonzero sample starts at that value even
+/// when interrupted. The shortest bridge is two frames (old then new).
+pub fn bridge(frames: u32) -> Bridge {
+    let silence = Stereo { left: 0.0, right: 0.0 }
+    Bridge {
+        last: silence, anchor: silence, peak: silence, remaining: 0, additive: false, fade_silence: false,
+        frames: if frames < 2 { 2 } else { frames },
+    }
+}
+
+/// Preserve attacks on quiet channels, with a smooth transition below
+/// 0.0001 full scale. Use fade for unconditional phase smoothing.
+pub fn Bridge.cut(mut b: Bridge) {
+    b.fade()
+    b.fade_silence = false
+    if b.last.left == 0.0 && b.last.right == 0.0 { b.remaining = 0 }
+}
+
+/// Always fade in the replacement, including at a zero crossing.
+pub fn Bridge.fade(mut b: Bridge) {
+    b.anchor = b.last
+    b.remaining = b.frames
+    b.additive = false
+    b.fade_silence = true
+}
+
+/// Preserve a shaped incoming transient at full level. Reserve headroom
+/// for the outgoing value added on top of the incoming signal.
+pub fn Bridge.tail(mut b: Bridge) {
+    b.cut()
+    b.additive = true
+}
+
+priv fn limit_tail(value: f64, peak: f64) -> f64 {
+    if value < -peak { return -peak }
+    if value > peak { return peak }
+    value
+}
+
+pub fn Bridge.busy(b: Bridge) -> bool { b.remaining != 0 }
+
+/// Supply finite, bounded samples. Continue stepping with silence after
+/// the oscillator stops until busy() is false.
+pub fn Bridge.step(mut b: Bridge, x: Stereo) -> Stereo {
+    let left = x.left.abs()
+    let right = x.right.abs()
+    if b.remaining == 0 || left > b.peak.left { b.peak.left = left }
+    if b.remaining == 0 || right > b.peak.right { b.peak.right = right }
+    if b.remaining == 0 {
+        b.last = x
+        return x
+    }
+    let elapsed = b.frames - b.remaining
+    b.remaining -= 1
+    if b.remaining == 0 {
+        b.last = x
+        return x
+    }
+    let t = elapsed.to_f64() / (b.frames - 1).to_f64()
+    let mix = t * t * (3.0 - 2.0 * t)
+    let left_wet = wet_gain(b, b.anchor.left, mix)
+    let right_wet = wet_gain(b, b.anchor.right, mix)
+    let l = b.anchor.left * (1.0 - mix) + x.left * left_wet
+    let r = b.anchor.right * (1.0 - mix) + x.right * right_wet
+    // Constrain only a composite exceeding two input peaks. Never clip
+    // the anchor on restart when the incoming waveform starts at zero.
+    b.last = Stereo {
+        left: limit_tail(l, 2.0 * b.peak.left),
+        right: limit_tail(r, 2.0 * b.peak.right),
+    }
+    b.last
+}
+
+@derive(Copy)
+pub enum Stage { Idle, Attack, Decay, Sustain, Release }
+
+@derive(Copy)
+pub struct Envelope {
+    priv rise: u32
+    priv decay: u32
+    priv sustain: f64
+    priv fall: u32
+    priv stage: Stage
+    priv level: f64
+    priv from: f64
+    priv elapsed: u32
+    priv ring: u32
+    priv travel: f64
+    priv correction: f64
+}
+
+/// Sample counts. Rise and fall must be positive. With no decay the
+/// attack itself goes straight to the sustain level.
+pub fn envelope(rise: u32, decay: u32, sustain: f64, fall: u32) -> Option<Envelope> {
+    if rise == 0 || fall == 0 || !inside(sustain, 0.0, 1.0) { return .None }
+    .Some(Envelope {
+        rise, decay, sustain, fall, stage: .Idle, level: 0.0, from: 0.0, elapsed: 0,
+        ring: 0, travel: 0.0, correction: 0.0,
+    })
+}
+
+pub fn Envelope.stage(e: Envelope) -> Stage { e.stage }
+pub fn Envelope.idle(e: Envelope) -> bool { e.stage is .Idle }
+pub fn Envelope.value(e: Envelope) -> f64 { e.level }
+
+/// Retriggers rise from the last output, including mid-release.
+pub fn Envelope.attack(mut e: Envelope) {
+    e.stage = .Attack
+    e.from = e.level
+    e.elapsed = 0
+}
+
+pub fn Envelope.release(mut e: Envelope) {
+    if e.idle() || e.stage is .Release { return }
+    e.stage = .Release
+    e.from = e.level
+    e.elapsed = 0
+    e.travel = 0.0
+    e.correction = 0.0
+}
+
+priv fn segment(mut e: Envelope, length: u32, target: f64, next: Stage) {
+    e.elapsed += 1
+    if e.elapsed == length {
+        e.level = target
+        e.from = target
+        e.elapsed = 0
+        e.stage = next
+    } else {
+        let x = e.elapsed.to_f64() / length.to_f64()
+        e.level = e.from * (1.0 - x) + target * x
+    }
+}
+
+/// The first sample advances once, the last equals the target exactly.
+pub fn Envelope.step(mut e: Envelope) -> f64 { e.step_damped(0.0) }
+
+/// Use normalized continuous pedal depth, including during a release.
+/// Invalid input lets the damper close. A plain step also closes it.
+pub fn Envelope.step_damped(mut e: Envelope, depth: f64) -> f64 {
+    let rise = e.rise
+    let fall = e.fall
+    let decay = e.decay
+    let sustain = e.sustain
+    match e.stage {
+        .Idle => {}
+        .Sustain => {}
+        .Attack => {
+            if decay == 0 { segment(mut e, rise, sustain, .Sustain) }
+            else { segment(mut e, rise, 1.0, .Decay) }
+        }
+        .Decay => segment(mut e, decay, sustain, .Sustain)
+        .Release => {
+            if e.ring == 0 { segment(mut e, fall, 0.0, .Idle) }
+            else { damp(mut e, depth) }
+        }
+    }
+    e.level
+}
+
+priv fn wet_gain(b: Bridge, anchor: f64, mix: f64) -> f64 {
+    if b.additive { return 1.0 }
+    if b.fade_silence || anchor.abs() >= 0.0001 { return mix }
+    let t = anchor.abs() / 0.0001
+    1.0 - t * t * (3.0 - 2.0 * t) * (1.0 - mix)
+}

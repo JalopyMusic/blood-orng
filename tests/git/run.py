@@ -19,6 +19,7 @@ def readme(library):  # the first program in its readme
 
 toolchain = re.search(r'toolchain: "[^"]+"', (root / "workspace.blood").read_text(encoding="utf-8")).group()
 PROGRAMS = {
+    "recall": lambda: readme("recall"),
     "sound": lambda: (root / "checks/bandreturn/main.blood").read_text(encoding="utf-8"),
     "midi": lambda: readme("midi"), "fm": lambda: readme("fm"), "judge": lambda: readme("judge"), "hosting": lambda: readme("hosting"),
     "state": lambda: """namespace tryit
@@ -75,7 +76,7 @@ part = text.split("### Use one library in your own Blood program", 1)[1].split("
 promised = set(re.findall(r"orng\.(\w+)", part))
 missing = promised - set(PROGRAMS)
 if missing: sys.exit(f"DETAILS.md says these can be added alone, and there is no program here for them: {', '.join(sorted(missing))}")
-if not {"sound", "midi", "fm", "judge", "hosting", "state"} <= promised: sys.exit("DETAILS.md no longer names all six libraries. Change it or this test.")
+if not {"sound", "midi", "fm", "judge", "hosting", "state", "recall"} <= promised: sys.exit("DETAILS.md no longer names all seven libraries. Change it or this test.")
 
 def git(where, *words):
     return subprocess.run(["git", "-C", str(where), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false",

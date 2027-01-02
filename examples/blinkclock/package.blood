@@ -1,0 +1,6 @@
+Package {
+    name: "blinkclock"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "orng.midi" }]
+}

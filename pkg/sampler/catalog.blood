@@ -1,0 +1,157 @@
+namespace orng.sampler
+
+/// One entry per supplied path, preserving caller order. No recursive
+/// directory search, fuzzy name matching or path rewriting.
+@derive(Copy, Eq, Show)
+pub enum Observation {
+    Found([u8; 32]),
+    Missing,
+    Unreadable,
+    Rejected(WaveError),
+    Duplicate(u64),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Resolution {
+    Original(u64),
+    Moved(u64),
+    Ambiguous(u64),
+    Changed,
+    Missing,
+    Unreadable,
+    Rejected(WaveError),
+    NotScanned,
+}
+
+priv struct Entry { path: str, observation: Observation, audio: Option<[u8; 32]> = .None }
+
+pub struct Catalog { priv entries: Vec<Entry> }
+
+/// Validate decoded samples one page at a time. Metadata alone is not
+/// enough to promise that a replacement can play.
+priv fn scan_one(path: str) -> Fingerprint needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let w = open_audio(path)?
+    defer w.close()
+    w.fingerprint()?
+}
+
+priv fn inspect_path(path: str, mut audio: Option<[u8; 32]>) -> Observation needs { std.sys.Fs } {
+    try {
+        let pair = scan_one(path)?
+        audio = .Some(pair.audio)
+        .Found(pair.file)
+    } catch {
+        std.sys.IoError { .. } => .Unreadable,
+        WaveError.Missing => .Missing,
+        e => .Rejected(e),
+    }
+}
+
+/// Offline. Scans each distinct string once. Alias paths that point to
+/// identical bytes count as separate choices, including hard links.
+pub fn catalog(paths: [str]) -> Catalog needs { std.sys.Fs } {
+    let seen: Map<str, u64> = std.Map.new()
+    let entries: Vec<Entry> = Vec.with_capacity(paths.len())
+    for i in 0..paths.len() {
+        let path = paths[i]
+        let audio: Option<[u8; 32]> = .None
+        let observation = if seen.get_cloned_str(path) is .Some(index) {
+            Observation.Duplicate(index)
+        } else {
+            seen.insert_str_view(path, i)
+            inspect_path(path, mut audio)
+        }
+        entries.push(Entry { path: path.clone(), observation, audio })
+    }
+    Catalog { entries: move entries }
+}
+
+pub fn Catalog.observation(c: Catalog, index: u64) -> Option<Observation> {
+    if index >= c.entries.len() { return .None }
+    .Some(c.entries[index].observation)
+}
+
+/// Prefer the recorded path only if its content still matches. A unique
+/// replacement may be suggested even when the original has changed.
+/// Ambiguous carries a count. Inspect the observations before choosing.
+pub fn Catalog.resolve(c: Catalog, original: str, wanted: [u8; 32]) -> Resolution {
+    let matches = 0u64
+    let index = 0u64
+    let problem = Resolution.NotScanned
+    for i in 0..c.entries.len() {
+        let same_path = c.entries[i].path == original
+        let obs = c.entries[i].observation
+        if obs is .Found(actual) {
+            if actual == wanted {
+                if same_path { return .Original(i) }
+                matches += 1
+                index = i
+            } else if same_path { problem = .Changed }
+        } else if same_path {
+            match obs {
+                .Missing => { problem = .Missing },
+                .Unreadable => { problem = .Unreadable },
+                .Rejected(e) => { problem = .Rejected(e) },
+                _ => {},
+            }
+        }
+    }
+    if matches > 1 { return .Ambiguous(matches) }
+    if matches == 1 { return .Moved(index) }
+    problem
+}
+
+/// Recheck the file now. The caller only swaps a live sound after success.
+pub fn Catalog.open(c: Catalog, index: u64, wanted: [u8; 32]) -> Wave
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if index >= c.entries.len() { fail WaveError.Range }
+    if c.entries[index].observation != .Found(wanted) { fail WaveError.Changed }
+    reopen(c.entries[index].path, wanted)?
+}
+
+/// Check the spelling the maker chose before copying. This is a
+/// portability check for a stable directory tree. Use the physical path
+/// for a linked scratch root. The caller owns the containing project.
+priv fn physical_parents(destination: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    let child = destination.clone()
+    while true {
+        let parent = std.path.parent_view(child) ?? return
+        if parent == child || parent == "" { return }
+        let stat = std.sys.Fs.stat(parent)?
+        if stat.kind == .Symlink { fail WaveError.LinkedFolder }
+        child = parent.to_owned()
+    }
+}
+
+priv fn copy_bytes(w: Wave, destination: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let finished = {
+        let fd = std.sys.Fs.open(destination, .ReadWriteCreateNew)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let offset = 0u64
+        while offset < w.stamp.len {
+            let remaining = w.stamp.len - offset
+            let n = if remaining > 65536 { 65536 } else { remaining }
+            let data = std.sys.Fs.read_exact_at(w.fd, offset, n)?
+            put(fd, offset, data)?
+            offset += n
+        }
+        unchanged(w)?
+        std.sys.Fs.sync(fd, .Stable)?
+        move fd
+    }
+    std.sys.Fs.close(move finished)?
+}
+
+/// Collect the exact file, metadata and all, into a fresh project path.
+/// A failed copy may leave an unverified partial destination. Keep using
+/// the old reference until the new descriptor returns successfully.
+pub fn Catalog.collect(c: Catalog, index: u64, wanted: [u8; 32], destination: str) -> Wave
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let w = c.open(index, wanted)?
+    defer w.close()
+    physical_parents(destination)?
+    copy_bytes(w, destination)?
+    reopen(destination, wanted)?
+}

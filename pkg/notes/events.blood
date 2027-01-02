@@ -1,0 +1,244 @@
+namespace orng.notes
+
+/// On takes ID, key, strike velocity. Off takes ID and release velocity.
+/// Convert any wire-format zero-velocity on to an off before dispatch.
+@derive(Copy)
+pub enum Action {
+    On(u32, u8, f64)
+    Off(u32, f64)
+    Strike(u8, f64)
+    KeyUp(u8, f64)
+    KeyPressure(u8, f64)
+    Lift(u8)
+    Express(u32, Expression)
+    Pedal(Pedal, bool)
+    AllOff
+    Disconnect
+}
+
+@derive(Copy)
+pub struct Event {
+    pub frame: u64
+    pub owner: Owner
+    pub action: Action
+}
+
+@derive(Copy, std.Eq)
+pub enum Delivery { Late, Future, Applied, Rejected }
+
+/// Equal frames are legal. Keep their original order.
+pub fn ordered(events: [Event]) -> bool {
+    let previous = 0u64
+    for event in events {
+        if event.frame < previous { return false }
+        previous = event.frame
+    }
+    true
+}
+
+/// Lift every key for a single owner. Unlike disconnect, respect both pedals.
+pub fn Pool.all_off(mut p: Pool, owner: Owner) {
+    let held = sustained(p, owner)
+    for i in 0..p.keys.len() {
+        let k = p.keys[i].clone()
+        if k.owner == owner && k.down {
+            let _ = update_key(mut p, i, Voice { down: false, ..k }, held || k.captured)
+        }
+    }
+}
+
+priv fn lifted(result: Lift) -> bool {
+    !(result is .Missing) && !(result is .Invalid)
+}
+
+/// Dispatch exactly one event, before rendering its sample. No cursor or
+/// clock inside the pool. Consume rejections explicitly, keep future events.
+/// Use direct calls if you need detailed reasons or a stolen slot number.
+pub fn Pool.at(mut p: Pool, frame: u64, event: Event) -> Delivery {
+    if event.frame > frame { return .Future }
+    if event.frame < frame { return .Late }
+    if p.group_frame != frame { p.snapshot = false }
+    let attack = event.action is .On(_, _, _) || event.action is .Strike(_, _)
+    if attack && !p.snapshot {
+        p.group_frame = frame
+        p.group_start = p.serial
+        p.initial_phrase = p.phrase
+        p.edits = 0
+        p.overflow = false
+        p.removed = 0
+        p.deferred = false
+        p.snapshot = true
+        for i in 0..p.slots.len() {
+            p.prior[i] = p.slots[i].clone()
+            p.prior_levels[i] = p.levels[i]
+        }
+    }
+    let a = event.owner
+    let ok = match event.action {
+        .On(id, key, velocity) => {
+            let result = p.press(a, id, key, velocity)
+            result is .Started(_) || result is .Stolen(_)
+        }
+        .Off(id, velocity) => lifted(p.off(a, id, velocity))
+        .Strike(key, velocity) => {
+            let result = p.strike(a, key, velocity)
+            result is .Started(_) || result is .Stolen(_)
+        }
+        .KeyUp(key, velocity) => lifted(p.key_up(a, key, velocity))
+        .KeyPressure(key, pressure) => p.key_pressure(a, key, pressure) != 0
+        .Lift(key) => lifted(p.lift(a, key))
+        .Pedal(which, down) => p.pedal(a, which, down)
+        .Express(id, change) => p.express(a, id, change)
+        .AllOff => {
+            p.all_off(a)
+            true
+        }
+        .Disconnect => {
+            p.disconnect(a)
+            true
+        }
+    }
+    if ok && p.snapshot && !attack && !(event.action is .Express(_, _)) {
+        recover_taps(mut p)
+    }
+    if ok { .Applied } else { .Rejected }
+}
+
+/// Caller renders [frame, end) before dispatching the event at next.
+/// Rejections have been consumed. first_rejected indexes the original slice.
+@derive(Copy)
+pub struct Span {
+    pub next: u64
+    pub end: u64
+    pub rejected: u64
+    pub first_rejected: Option<u64>
+}
+
+/// Preflight ordered(events) once and keep the list unchanged. Dispatch
+/// the full equal-time group in order. Call Line.follow once afterwards.
+/// A stale cursor, empty block, past event or malformed adjacent order fails
+/// before dispatch. An action rejection never strands later releases.
+pub fn Pool.span(mut p: Pool, events: [Event], index: u64, frame: u64, end: u64) -> Option<Span> {
+    if index > events.len() || frame >= end { return .None }
+    if index > 0 && events[index - 1].frame >= frame { return .None }
+    let next = index
+    while next < events.len() && events[next].frame == frame { next += 1 }
+    let stop = end
+    if next < events.len() {
+        if events[next].frame < frame { return .None }
+        if events[next].frame < end { stop = events[next].frame }
+    }
+    let rejected = 0u64
+    let first: Option<u64> = .None
+    for i in index..next {
+        if p.at(frame, events[i]) != .Applied {
+            if rejected == 0 { first = .Some(i) }
+            rejected += 1
+        }
+    }
+    .Some(Span { next, end: stop, rejected, first_rejected: first })
+}
+
+// A tap can change both stealing order and protected pitch. Reconstruct the
+// original slots with current expression, gates and pedal state. Then assign
+// only the attacks still gated, in their actual press order. The original
+// oscillators never move. No list or scratch allocator is needed at dispatch.
+priv fn recover_taps(mut p: Pool) {
+    // A missing attack may already have been stolen. Counting only visible
+    // slots would leave its influence on later victim choices intact.
+    let removed = p.serial - p.group_start
+    for k in p.keys {
+        if k.token > p.group_start && k.gate { removed -= 1 }
+    }
+    if removed == p.removed && !p.deferred { return }
+    p.removed = removed
+    p.deferred = false
+    for i in 0..p.slots.len() {
+        let prior = p.prior[i].clone()
+        if prior.gate && !prior.down && !recall(mut p, prior) {
+            p.slots[i] = empty()
+            // A choked press may still own this ID. Its late physical
+            // lift frees the ID without changing the canceled count.
+            p.deferred = true
+        } else if prior.token != 0 || p.slots[i].gate {
+            p.slots[i] = prior.clone()
+        } else {
+            let silent = p.slots[i].clone()
+            p.slots[i] = Voice { token: 0, ..silent }
+        }
+        // Token zero preserves the lift metadata internally while making
+        // the silent tap's oscillator available to the very next attack.
+        p.levels[i] = p.prior_levels[i]
+    }
+    let cursor = rewind(mut p)
+    let through = p.group_start
+    while through < p.serial {
+        let next = p.keys.len()
+        for j in 0..p.keys.len() {
+            let k = p.keys[j]
+            if k.gate && k.token > through && (next == p.keys.len() || k.token < p.keys[next].token) {
+                next = j
+            }
+        }
+        if next == p.keys.len() { break }
+        let token = p.keys[next].token
+        if through == p.group_start { recover_phrase(mut p, token) }
+        through = token
+        while cursor < p.edits && p.history[cursor].after < through {
+            let edit = p.history[cursor]
+            apply_choice(mut p, edit.token, edit.now)
+            cursor += 1
+        }
+        // A smaller press budget can force reuse of a pedal-held note
+        // even when an additional oscillator is physically available.
+        let tight = false
+        if p.budget < p.slots.len() {
+            let active = 0u64
+            for v in p.slots { if v.gate { active += 1 } }
+            tight = active >= p.budget
+        }
+        let slot = choose(p, tight, p.keys[next].policy)
+        if slot == p.slots.len() { break }
+        if tight {
+            let victim = p.slots[slot].token
+            for j in 0..p.keys.len() {
+                if p.keys[j].token == victim && !p.keys[j].down {
+                    p.keys[j] = empty()
+                    break
+                }
+            }
+        }
+        p.keys[next].slot = slot.to_u32()
+        let key = p.keys[next].clone()
+        p.slots[slot] = if p.overflow { key.clone() } else { Voice { down: true, bend: 0.0, ..key } }
+        p.levels[slot] = p.slots[slot].velocity
+    }
+    // Edits affect allocation only. Never feed a reconstructed gate to
+    // the renderer. Restore final controls from the actual input records.
+    for i in 0..p.slots.len() {
+        if p.slots[i].token != 0 && p.slots[i].token == p.prior[i].token {
+            p.slots[i] = p.prior[i].clone()
+        }
+    }
+    for k in p.keys {
+        if k.token <= p.group_start || !k.gate { continue }
+        let i = k.slot.to_u64()
+        if p.slots[i].token == k.token { p.slots[i] = k.clone() }
+    }
+}
+
+// At saturation a pedal-only voice can lend its record. Reinsert it only
+// while its identity remains available and its pedal is still holding it.
+priv fn recall(mut p: Pool, prior: Voice) -> bool {
+    let free = p.keys.len()
+    for i in 0..p.keys.len() {
+        let k = p.keys[i]
+        if k.token == prior.token { return true }
+        if k.token == 0 { free = i }
+        else if !prior.keyed && !k.keyed && k.owner == prior.owner && k.id == prior.id { return false }
+    }
+    if free == p.keys.len() { return false }
+    p.keys[free] = prior.clone()
+    p.skipped[free] = 0
+    true
+}

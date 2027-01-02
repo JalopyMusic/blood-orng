@@ -1,0 +1,126 @@
+namespace orng.sampler
+
+// RFC 9639, sections 9.2 and 9.3. All fields here are MSB first.
+// The cursor is relative to one encoded frame, including its header.
+priv fn field(data: [u8], mut pos: u64, count: u64) -> u64 fails { WaveError } {
+    if count > 36 || pos + count > data.len()*8 { fail WaveError.Truncated }
+    let value = 0u64
+    let end = pos + count
+    while pos < end {
+        let left = 8 - pos % 8
+        let take = std.num.min(left, end-pos)
+        let next = data[pos/8].to_u64() >> (left-take).to_u8()
+        value = (value << take.to_u8()) | (next & ((1u64 << take.to_u8()) - 1))
+        pos += take
+    }
+    value
+}
+
+priv fn signed_field(data: [u8], mut pos: u64, bits: u64) -> i64 fails { WaveError } {
+    if bits == 0 { return 0 }
+    let value = field(data, mut pos, bits)?.to_i64()
+    let limit = 1i64 << (bits-1).to_i64()
+    if value < limit { value } else { value - 2*limit }
+}
+
+priv fn unary(data: [u8], mut pos: u64, maximum: u64) -> u64 fails { WaveError } {
+    let start = pos
+    while pos/8 < data.len() {
+        let left = 8 - pos%8
+        let byte = data[pos/8].to_u64() & ((1u64 << left.to_u8())-1)
+        if byte != 0 {
+            pos += std.u64.leading_zeros(byte) - (64-left)
+            let value = pos-start
+            if value > maximum { fail WaveError.Format }
+            pos += 1
+            return value
+        }
+        pos += left
+        if pos-start > maximum { fail WaveError.Format }
+    }
+    fail WaveError.Truncated
+}
+
+priv fn flac_residuals(data: [u8], mut pos: u64, order: u64, mut dst: [i64]) fails { WaveError } {
+    let method = field(data, mut pos, 2)?
+    if method > 1 { fail WaveError.Unsupported }
+    let width = 4 + method
+    let escape = (1u64 << width.to_u8())-1
+    let partitions = 1u64 << field(data, mut pos, 4)?.to_u8()
+    let count = dst.len()/partitions
+    if count <= order || count*partitions != dst.len() { fail WaveError.Format }
+    let index = order
+    for p in 0..partitions {
+        let parameter = field(data, mut pos, width)?
+        let stop = count * (p+1)
+        if parameter == escape {
+            let bits = field(data, mut pos, 5)?
+            while index < stop {
+                dst[index] = signed_field(data, mut pos, bits)?
+                index += 1
+            }
+        } else {
+            while index < stop {
+                let q = unary(data, mut pos, 0xffff_fffeu64 >> parameter.to_u8())?
+                let folded = (q << parameter.to_u8()) + field(data, mut pos, parameter)?
+                if folded > 0xffff_fffe { fail WaveError.Format }
+                let half = (folded/2).to_i64()
+                dst[index] = if folded%2 == 0 { half } else { -1-half }
+                index += 1
+            }
+        }
+    }
+}
+
+priv fn predictive(data: [u8], mut pos: u64, kind: u64, depth: u64, mut dst: [i64]) fails { WaveError } {
+    let order = if kind >= 32 { kind-31 } else { kind-8 }
+    if order >= dst.len() { fail WaveError.Format }
+    for i in 0..order { dst[i] = signed_field(data, mut pos, depth)? }
+    let scale = 0u8
+    let weights: [i64; 32] = [0; 32]
+    if kind >= 32 {
+        let precision = field(data, mut pos, 4)?+1
+        if precision == 16 { fail WaveError.Format }
+        let shift = signed_field(data, mut pos, 5)?
+        if shift < 0 { fail WaveError.Unsupported }
+        scale = shift.to_u8()
+        for i in 0..order { weights[i] = signed_field(data, mut pos, precision)? }
+    } else {
+        // Binomial coefficients for the four fixed difference orders.
+        let coefficient = 1i64
+        for i in 0..order {
+            coefficient = coefficient * (order-i).to_i64() / (i+1).to_i64()
+            weights[i] = if i%2 == 0 { coefficient } else { -coefficient }
+        }
+    }
+    flac_residuals(data, mut pos, order, mut dst)?
+    let limit = 1i64 << (depth-1).to_i64()
+    for i in order..dst.len() {
+        // At most 32 terms, 15-bit coefficients and 33-bit signed values.
+        let prediction = 0i64
+        for k in 0..order { prediction += dst[i-k-1]*weights[k] }
+        let value = (prediction >> scale.to_i64()) + dst[i]
+        if value < -limit || value >= limit { fail WaveError.BadSample }
+        dst[i] = value
+    }
+}
+
+priv fn subframe(data: [u8], mut pos: u64, bits: u64, mut dst: [i64]) fails { WaveError } {
+    if field(data, mut pos, 1)? != 0 { fail WaveError.Format }
+    let kind = field(data, mut pos, 6)?
+    let wasted = if field(data, mut pos, 1)? == 0 { 0u64 } else { unary(data, mut pos, bits)? + 1 }
+    if wasted >= bits { fail WaveError.Format }
+    let depth = bits - wasted
+    if kind == 0 {
+        let x = signed_field(data, mut pos, depth)?
+        for i in 0..dst.len() { dst[i] = x }
+    } else if kind == 1 {
+        for i in 0..dst.len() { dst[i] = signed_field(data, mut pos, depth)? }
+    } else if (kind >= 8 && kind <= 12) || kind >= 32 {
+        predictive(data, mut pos, kind, depth, mut dst)?
+    } else { fail WaveError.Unsupported }
+    if wasted != 0 {
+        let unit = 1i64 << wasted.to_i64()
+        for i in 0..dst.len() { dst[i] *= unit }
+    }
+}

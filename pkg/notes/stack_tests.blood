@@ -1,0 +1,36 @@
+namespace orng.notes
+
+test "center blend, phase range and pair symmetry over odd and even stacks" {
+    for n in 1u32..34u32 {
+        let bank = unison(n, 16.0, 0.8) ?? return std.test.fail_msg("bank")
+        for focus in [0.0f64, 0.5, 1.0] {
+            let s = bank.shape(2.0, focus, 0.5) ?? return std.test.fail_msg("shape")
+            let left = 0.0f64
+            let right = 0.0f64
+            for i in 0u32..n {
+                let x = s.member(i, std.u64.MAX) ?? return std.test.fail_msg("layer")
+                let y = s.member(n - 1 - i, std.u64.MAX) ?? return std.test.fail_msg("mirror")
+                assert x.left == y.right && x.right == y.left && x.cents == -y.cents
+                assert x.phase >= 0.0 && x.phase < 0.5
+                left += x.left
+                right += x.right
+            }
+            assert (left - 1.0).abs() < 0.000000000001
+            assert (right - 1.0).abs() < 0.000000000001
+            assert s.member(n, 0) is .None
+        }
+    }
+}
+
+test "phase lock survives seed changes and invalid unison requests fail" {
+    let bank = unison(3, 32.0, 0.8) ?? return std.test.fail_msg("bank")
+    assert bank.shape(0.0, 0.5, 0.5) is .None
+    assert bank.shape(1.0, 1.5, 0.5) is .None
+    assert bank.shape(1.0, 0.5, -0.5) is .None
+    let s = bank.shape(1.0, 1.0, 0.0) ?? return std.test.fail_msg("shape")
+    for seed in [0u64, 1u64, std.u64.MAX] {
+        let solo = s.member(1, seed) ?? return std.test.fail_msg("center")
+        assert solo.phase == 0.0 && solo.cents == 0.0
+        assert solo.left == 1.0 && solo.right == 1.0
+    }
+}

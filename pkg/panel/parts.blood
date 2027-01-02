@@ -41,6 +41,88 @@ pub struct Pad {
 // pad has its own and a repaint gives the same ones.
 fn cloud(x: f64, y: f64) -> f64 { 0.65*cloud_of(x, y, 5.3) + 0.35*cloud_of(x + 31.0, y + 17.0, 2.1) }
 
+// Soft unevenness over a surface that is already painted, inside a shape:
+// the grain of a textured tray, of leather, of a cast case. cell is the
+// size of a cloud in mm, amount how much lighter and darker it gets (0.1 is
+// strong). It depends on the place alone, so a repaint gives the same
+// picture, and it fades out where a cloud would be smaller than two pixels.
+pub fn uneven(mut px: [u32], v: View, clip: Rect, shape: Shape, cell: f64, amount: f64) {
+    if px.len() != v.w*v.h || !cell.is_finite() || cell <= 0.0 || !amount.is_finite() || amount <= 0.0 { return }
+    let area = v.touch(shape.bounds(), clip)
+    if area.empty() { return }
+    let pixel = 1.0 / v.scale
+    let strength = amount.min(1.0)
+    let strong = strength*ramp(1.2, 3.0, cell*v.scale)
+    let small = cell*0.37
+    let fine = strength*0.5*ramp(1.2, 3.0, small*v.scale)
+    if strong <= 0.0 { return }
+    // The clouds' knots for one row of pixels are worked out once per row,
+    // not once per pixel: between them a pixel only has to interpolate.
+    let x0 = v.left + (area.x0.to_f64() + 0.5)*pixel
+    let first = ((x0 + 1000.0)/cell).floor()
+    let first_small = ((x0 + 31.0 + 1000.0)/small).floor()
+    let wide = (area.x1 - area.x0).to_f64()*pixel
+    let knots = (wide/cell).ceil().to_u64() + 3
+    let knots_small = if fine > 0.0 { (wide/small).ceil().to_u64() + 3 } else { 0 }
+    let upper: Vec<f64> = Vec.filled(knots, 0.0)
+    let lower: Vec<f64> = Vec.filled(knots, 0.0)
+    let upper_small: Vec<f64> = Vec.filled(knots_small, 0.0)
+    let lower_small: Vec<f64> = Vec.filled(knots_small, 0.0)
+    for row in area.y0..area.y1 {
+        let y = v.top + (row.to_f64() + 0.5)*pixel
+        let gy = (y + 1000.0)/cell
+        let iy = gy.floor()
+        let fy = gy - iy
+        let sy = fy*fy*(3.0 - 2.0*fy)
+        for n in 0..knots {
+            upper[n] = knot(first.to_u64() + n, iy.to_u64())
+            lower[n] = knot(first.to_u64() + n, iy.to_u64() + 1)
+        }
+        let hy = (y + 17.0 + 1000.0)/small
+        let jy = hy.floor()
+        let ty = hy - jy
+        let sy_small = ty*ty*(3.0 - 2.0*ty)
+        for n in 0..knots_small {
+            upper_small[n] = knot(first_small.to_u64() + n, jy.to_u64())
+            lower_small[n] = knot(first_small.to_u64() + n, jy.to_u64() + 1)
+        }
+        // Well inside the outline no distance is needed.
+        let deep = shape.inner(y, 0.75*pixel)
+        let from = if deep.0 > deep.1 { area.x1 } else { std.num.max(pos((deep.0 - v.left)*v.scale + 0.5).ceil().to_u64(), area.x0) }
+        let to = if deep.0 > deep.1 { area.x1 } else { std.num.min(pos((deep.1 - v.left)*v.scale - 0.5).floor().to_u64(), area.x1) }
+        for col in area.x0..area.x1 {
+            let x = v.left + (col.to_f64() + 0.5)*pixel
+            let inside = if col >= from && col < to { 1.0 } else { unit(0.5 - shape.distance(x, y)*v.scale) }
+            if inside <= 0.0 { continue }
+            let gx = (x + 1000.0)/cell
+            let ix = gx.floor()
+            let fx = gx - ix
+            let sx = fx*fx*(3.0 - 2.0*fx)
+            let n = (ix - first).to_u64()
+            let a = upper[n] + (upper[n + 1] - upper[n])*sx
+            let b = lower[n] + (lower[n + 1] - lower[n])*sx
+            let cloud = strong*(a + (b - a)*sy)
+            if fine > 0.0 {
+                let hx = (x + 31.0 + 1000.0)/small
+                let jx = hx.floor()
+                let tx = hx - jx
+                let ux = tx*tx*(3.0 - 2.0*tx)
+                let m = (jx - first_small).to_u64()
+                let c = upper_small[m] + (upper_small[m + 1] - upper_small[m])*ux
+                let d = lower_small[m] + (lower_small[m + 1] - lower_small[m])*ux
+                cloud = cloud + fine*(c + (d - c)*sy_small)
+            }
+            let by = 1.0 + 0.5*inside*cloud
+            let i = row*v.w + col
+            let was = px[i]
+            let r = most(((was >> 16) & 255).to_f64()*by + 0.5)
+            let g = most(((was >> 8) & 255).to_f64()*by + 0.5)
+            let b2 = most((was & 255).to_f64()*by + 0.5)
+            px[i] = (r.to_u32() << 16) | (g.to_u32() << 8) | b2.to_u32()
+        }
+    }
+}
+
 fn cloud_of(x: f64, y: f64, cell: f64) -> f64 {
     let gx = (x + 1000.0)/cell
     let gy = (y + 1000.0)/cell
@@ -401,13 +483,17 @@ pub struct Knob {
     pub dent: f64 = 0.0,
     // How deep the ribs are cut: 0.55 is a knob to grip hard, 0.25 fine moulded lines.
     pub grip: f64 = 0.55,
+    /// Shadow length in millimeters. Zero uses the height of the knob.
+    pub shadow: f64 = 0.0,
 }
 
 pub fn Knob.shape(k: Knob) -> Shape { disc(k.x, k.y, k.r) }
 
 pub fn Knob.bounds(k: Knob) -> (f64, f64, f64, f64) {
-    let m = k.cast()*1.45 + 0.8
-    (k.x - k.r - 2.6, k.y - k.r - 2.6, k.x + k.r + m, k.y + k.r + m)
+    // Light can come from any direction. Include the soft edge on
+    // every side so a partial repaint erases the previous shadow too.
+    let m = (k.cast()*1.45 + 0.8).max(2.6)
+    (k.x - k.r - m, k.y - k.r - m, k.x + k.r + m, k.y + k.r + m)
 }
 
 // What a turn can change: the knob itself, not its shadow. Give this to the
@@ -417,7 +503,7 @@ pub fn Knob.turning(k: Knob) -> (f64, f64, f64, f64) { (k.x - k.r - 0.4, k.y - k
 
 // How far the shadow lies from the knob: half its height under a soft lamp,
 // never more than its own size.
-fn Knob.cast(k: Knob) -> f64 { (k.height*0.5).min(k.r*0.8) }
+fn Knob.cast(k: Knob) -> f64 { if k.shadow.is_finite() && k.shadow > 0.0 { k.shadow } else { (k.height*0.5).min(k.r*0.8) } }
 
 pub fn Knob.paint(k: Knob, mut px: [u32], v: View, clip: Rect, light: Light) {
     if px.len() != v.w*v.h { return }

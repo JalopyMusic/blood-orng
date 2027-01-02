@@ -1,0 +1,29 @@
+namespace orng.sampler
+
+priv fn format_size(ch: u64, float: bool) -> u64 {
+    if ch > 2 { 40 } else if float { 18 } else { 16 }
+}
+
+// An input number is not a speaker position. A zero channel mask in
+// WAVEFORMATEXTENSIBLE preserves an unassigned set of microphone tracks.
+// Keep the existing mono and stereo format bytes unchanged.
+priv fn wave_format(mut h: Vec<u8>, rate: u32, ch: u64, bytes: u64, float: bool) {
+    let bits = (bytes*8).to_u16()
+    let code = if float { 3u16 } else { 1u16 }
+    let stride = bytes*ch
+    h.push_bytes(b"WAVEfmt ")
+    h.push_u32_le(format_size(ch,float).to_u32())
+    h.push_u16_le(if ch > 2 { 65534 } else { code })
+    h.push_u16_le(ch.to_u16())
+    h.push_u32_le(rate)
+    h.push_u32_le((rate.to_u64()*stride).to_u32())
+    h.push_u16_le(stride.to_u16())
+    h.push_u16_le(bits)
+    if ch > 2 {
+        h.push_u16_le(22)
+        h.push_u16_le(bits)
+        h.push_u32_le(0)
+        h.push_u16_le(code)
+        h.push_bytes([0,0,0,0,16,0,128,0,0,170,0,56,155,113])
+    } else if float { h.push_u16_le(0) }
+}

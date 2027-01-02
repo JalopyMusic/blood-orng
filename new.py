@@ -55,7 +55,7 @@ if ":" in args.vendor:
 # Give the processor and controller independent UUIDs once. The test pins both.
 ids = {k: "".join(f"\\x{x:02x}" for x in uuid.uuid4().bytes) for k in ("PROCESSOR", "CONTROLLER")}
 files = [
-    ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh",
+    ".gitignore", ".gitattributes", "LICENSE", "STEINBERG-LICENSE.txt", "workspace.blood", "package.lock", "build.sh", "tools.sh", "compiler.sh",
     "starter/main.blood", "starter/package.blood", "check/main.blood", "check/sound.blood", "check/package.blood",
     "get.sh", "report.sh", "hear.sh", "next.sh", "pack.sh", "show.py", "FINISH.md", "SELLING.md", "facts.txt", "build.cmd", "windows.py",
     "au.sh", "pkg/au/edge/who.py", "tests/au/host.c", "tests/au/vst3.c", "tests/au/vst3.h", "tests/abi.h", "tests/way.h",
@@ -235,7 +235,7 @@ def notes_for_agents():
 Read NOTES.md first. It says what the person wants and what was tried.
 
 - `python3 show.py` lists the building blocks, `python3 show.py Split` shows one with an example. On Windows write `py -3` for `python3`.
-- On a new computer run `sh get.sh` once. Blood takes about 250 MB in the home folder, and Linux may also download compiler packages. Deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. Tell your person afterwards. For Windows see https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md and ask before its setup.
+- On a new computer run `sh get.sh` once. Blood takes about 250 MB in the home folder, and Linux may also download compiler packages. Deleting `~/blood-0.0.30`, `~/.local/share/orng/clang-16` (arm64 uses `clang-18`) and `~/.orng-part` undoes it. Tell your person afterwards. For Windows see https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md and ask before its setup.
 {window}
 """ + page[page.index("## The sound\n"):]
 

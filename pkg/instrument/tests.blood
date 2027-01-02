@@ -1,0 +1,113 @@
+namespace orng.instrument
+
+test "numbers read as people write them" {
+    let out = [0u8; 32]
+    assert out[..number(mut out, 1250.4)] == b"1250"
+    assert out[..number(mut out, 82.5)] == b"82.5"
+    assert out[..number(mut out, 0.35)] == b"0.35"
+    assert out[..number(mut out, -7.0)] == b"-7"
+    assert out[..number(mut out, 0.004)] == b"0.004"
+    assert out[..number(mut out, -0.0001)] == b"0"
+    assert out[..number(mut out, 440.0)] == b"440"
+    assert out[..number(mut out, 99.999)] == b"100"
+    assert number(mut out, std.f64.NAN) == 0 && number(mut out, 1.0e300) == 0
+}
+
+test "ranges: hertz and times move in ratios, lists land on a choice" {
+    let cutoff = curved(1, "Cutoff", "Hz", 20.0, 20000.0, 1000.0)
+    assert std.f64.abs(cutoff.plain(0.5) - 632.4555320336759) < 1.0e-9
+    assert std.f64.abs(cutoff.norm(cutoff.plain(0.3)) - 0.3) < 1.0e-12
+    assert cutoff.plain(-4.0) == 20.0 && cutoff.plain(std.f64.NAN) == 20.0 && cutoff.norm(0.0) == 0.0
+    let shape = list(2, "Shape", "Saw|Pulse|Triangle|Sine", 0)
+    assert shape.steps() == 3 && shape.plain(0.4) == 1.0 && shape.settle(0.4) == 1.0 / 3.0
+    let out = [0u8; 32]
+    assert out[..shape.text(0.7, mut out)] == b"Triangle"
+    assert shape.parse(b"  SINE ") is .Some(_) && shape.parse(b"") is .None
+    assert cutoff.parse(b"440 Hz") is .Some(_) && cutoff.parse(b"Hz") is .None
+    if cutoff.parse(b"1e9") is .Some(x) { assert cutoff.plain(x) == 20.0 } else { assert false }
+}
+
+test "the table is refused for two parameters with one ID, a list too long, or no room" {
+    let data: Vec<u8> = Vec.filled(1584, 0u8)
+    let good = [linear(1, "A", "", 0.0, 1.0, 0.5), controller(2, "Bend", 0.5)]
+    assert table(good, mut data) == 2
+    // ID, then the hidden flag of the second record.
+    assert data[0] == 1 && data[792] == 2 && data[792 + 788] == 16 && data[788] == 1
+    assert table([linear(1, "A", "", 0.0, 1.0, 0.5), linear(1, "B", "", 0.0, 1.0, 0.5)], mut data) == 0
+    assert table([linear(1, "A", "", 1.0, 1.0, 1.0)], mut data) == 0
+    assert table([curved(1, "A", "", 0.0, 1.0, 0.5)], mut data) == 0
+    let small: Vec<u8> = Vec.filled(791, 0u8)
+    assert table([linear(1, "A", "", 0.0, 1.0, 0.5)], mut small) == 0
+}
+
+test "state: newer and older saves both load; unknown IDs are skipped; what a save does not name takes its default" {
+    let cid = b"SignalTestClass1"
+    let old = [linear(1, "A", "", 0.0, 1.0, 0.5), linear(2, "B", "", 0.0, 1.0, 0.5)]
+    let new = [linear(2, "B", "", 0.0, 1.0, 0.5), linear(3, "C", "", 0.0, 4.0, 3.0), linear(1, "A", "", 0.0, 1.0, 0.5)]
+    let data: Vec<u8> = Vec.filled(packed_size(old), 0u8)
+    assert pack(cid, old, [0.25f64, 0.75], mut data) == 52
+    let values = [0.1f64, 0.2, 0.3]
+    assert unpack(cid, new, mut values, data)
+    // C came after that save was made. It takes its default, 3 of 4, and
+    // not what the sound before left there: one file, one sound.
+    assert values[0] == 0.75 && values[1] == 0.75 && values[2] == 0.25
+    // A controller position is no part of a sound: a load leaves it.
+    let played = [linear(1, "A", "", 0.0, 1.0, 0.5), Spec { id: 9, name: "Bend", unit: "", low: 0.0, high: 1.0, initial: 0.5, scale: .Linear, names: "", hidden: true }]
+    let held = [0.1f64, 0.9]
+    assert unpack(cid, played, mut held, data)
+    assert held[0] == 0.25 && held[1] == 0.9
+    // A refused save changes nothing, the default included.
+    let kept = [0.1f64, 0.2, 0.3]
+    assert !unpack(b"SignalTestClass2", new, mut kept, data)
+    assert kept[0] == 0.1 && kept[1] == 0.2 && kept[2] == 0.3
+    // And the other way: a save from the newer build into the older one.
+    let more: Vec<u8> = Vec.filled(packed_size(new), 0u8)
+    assert pack(cid, new, [0.6f64, 0.7, 0.8], mut more) == 64
+    let fewer = [0.0f64, 0.0]
+    assert unpack(cid, old, mut fewer, more)
+    assert fewer[0] == 0.8 && fewer[1] == 0.6
+    assert !unpack(b"SignalTestClass2", old, mut fewer, more)
+    assert pack(cid, old, [0.25f64, 1.5], mut data) == 0
+}
+
+test "wire: only whole, in-range messages are read" {
+    let ok = [3.0f64, 0.0, 2.0, 60.0, 0.5, 9.0, 25.0, 0.0]
+    assert read(ok, 0) is .On(2, 60, _, 9, _)
+    assert offset(ok, 0, 512) == 3 && offset(ok, 0, 2) == 1 && offset(ok, 0, 0) == 0
+    assert read([0.0f64, 0.0, 16.0, 60.0, 0.5, 9.0, 0.0, 0.0], 0) is .Nothing
+    assert read([0.0f64, 0.0, 2.0, 60.5, 0.5, 9.0, 0.0, 0.0], 0) is .Nothing
+    assert read([0.0f64, 0.0, 2.0, 60.0, std.f64.NAN, 9.0, 0.0, 0.0], 0) is .Nothing
+    assert read([0.0f64, 0.0, 2.0, 60.0, 0.0, 9.0, 0.0, 0.0], 0) is .Off(2, 60, _, 9)
+    assert read([0.0f64, 9.0, 2.0, 60.0, 0.5, 9.0, 0.0, 0.0], 0) is .Nothing
+    assert read([0.0f64, 4.0, 7.0, 0.5, 1.0, 0.0, 0.0, 0.0], 0) is .Param(7, _, true)
+    assert read([0.0f64, 4.0, 7.0, 1.5, 0.0, 0.0, 0.0, 0.0], 0) is .Nothing
+    assert read([0.0f64, 3.0, 5.0, 2.0, 0.5, 0.0, 0.0, 0.0], 0) is .Express(5, _)
+    assert read(ok, 1) is .Nothing
+    assert offset([std.f64.NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0, 64) == 0
+    assert offset([1.0e30f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0, 64) == 63
+}
+
+test "rejected addressed release leaves a pitch-only key held" {
+    let pool = orng.notes.prepare(1,1,0)
+    assert play(mut pool,0,.On(0,60,0.8,-1,0.0))
+    assert !play(mut pool,1,.On(0,60,0.8,7,0.0))
+    assert !play(mut pool,2,.Off(0,60,0.5,7))
+    assert pool.voice(0) is .Some(v) && v.down
+    assert play(mut pool,3,.Off(0,60,0.5,-1))
+}
+
+test "rejected addressed pressure leaves a pitch-only key unaltered" {
+    let pool = orng.notes.prepare(1,1,0)
+    assert play(mut pool,0,.On(0,60,0.8,-1,0.0))
+    assert !play(mut pool,1,.On(0,60,0.8,7,0.0))
+    assert !play(mut pool,2,.Pressure(0,60,0.5,7))
+    assert pool.voice(0) is .Some(v) && v.pressure == 0.0
+    assert play(mut pool,3,.Pressure(0,60,0.5,-1))
+}
+
+test "whole parameters require integral limits and defaults" {
+    let out = [0u8;792]
+    assert table([whole(1,"Voices","",0.25,1.75,1.0)],mut out) == 0
+    assert table([whole(1,"Voices","",1.0,3.0,1.5)],mut out) == 0
+    assert table([whole(1,"Voices","",1.0,3.0,2.0)],mut out) == 1
+}

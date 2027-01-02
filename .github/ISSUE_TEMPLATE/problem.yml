@@ -13,7 +13,7 @@ body:
     id: system
     attributes:
       label: System, Blood version and ORNG commit
-      placeholder: macOS 26.2 on M4, blood 0.0.28, e55c0b1
+      placeholder: macOS 26.2 on M4, blood 0.0.30, e55c0b1
     validations:
       required: true
   - type: textarea

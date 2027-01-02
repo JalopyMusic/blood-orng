@@ -13,7 +13,7 @@ fault=0
 "$out/pictures/look" "$out/pictures" || fault=1
 echo "Look at them yourself: $out/pictures"
 if test "$(uname -s)" = Darwin && test -d "$out/$pkg.vst3"; then
-    clang -std=gnu11 -O1 -Ipkg/window/try pkg/window/try/try.m -framework AppKit -o "$out/pictures/try"
+    "${BLOOD_CC:-clang}" -std=gnu11 -O1 -Ipkg/window/try pkg/window/try/try.m -framework AppKit -o "$out/pictures/try"
     "$out/pictures/try" "$out/$pkg.vst3" "$out/pictures/plug-in.png" ${1:+"$1"} || fault=1
 fi
 exit $fault

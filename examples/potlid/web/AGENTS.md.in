@@ -6,7 +6,7 @@ The web page is for **Mac VST3 only**. All three systems play the drums from not
 - **Windows x64** · Run `.\build.cmd` in Windows for native knobs. Ask before installing the tools in [Windows setup](https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md).
 - **Linux** (x86_64 or arm64) · Run `sh build.sh` for host controls. Windows and Linux have no page or on-screen pads.
 
-On Mac and Linux, if Blood 0.0.28 is missing, run `sh get.sh` once before building. Tell your person Blood takes about 250 MB in their home folder. Linux may also download and unpack compiler packages and package lists. To undo that setup, remove the folders it added (`~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part`).
+On Mac and Linux, if Blood 0.0.30 is missing, run `sh get.sh` once before building. Tell your person Blood takes about 250 MB in their home folder. Linux may also download and unpack compiler packages and package lists. To undo that setup, remove the folders it added (`~/blood-0.0.30`, `~/.local/share/orng/clang-16` (arm64 uses `clang-18`) and `~/.orng-part`).
 
 Build in this folder. The check saves at 48 kHz, reopens at 96 kHz and writes `build/PACKAGE.vst3` and `build/hear/sound.wav`. The listening check uses notes from the host. It opens no window.
 

@@ -1,0 +1,183 @@
+namespace orng.capture
+
+test "threshold crosses on right after history wraps, retries and acknowledgements" {
+    let c = capture(7, 2, 2, 4, 100, .Some(0.75))?
+    assert c.feed(100, [0.0, 0.0, 0.1, -0.1, 0.2, -0.2])? == 3
+    assert c.pending() == 0 && c.trigger() is .None
+    assert c.feed(103, [0.3, -0.3, 0.4, -0.75, 0.5, -0.5, 0.6, -0.6])? == 3
+    assert c.trigger() == .Some(104) && c.pending() == 4 && c.cursor() == 106
+    assert c.feed(106, [0.6, -0.6])? == 0
+    let pair: [f64; 2] = [0.0; 2]
+    let r = c.peek(mut pair)?
+    assert r.start() == 102 && r.take() == 7 && r.frames() == 1
+    assert pair == [0.2, -0.2] && c.peek(mut pair)? == r
+    c.ack(r)?
+    assert c.feed(106, [0.6, -0.6])? == 1
+    assert (try c.ack(r)) is .Err(.Stale)
+    c.seal()?
+    assert !c.drained()
+    let all: [f64; 10] = [1.0; 10]
+    let tail = c.peek(mut all)?
+    assert all == [0.3, -0.3, 0.4, -0.75, 0.5, -0.5, 0.6, -0.6, 0.0, 0.0]
+    assert (try c.ack(Receipt { id: 6, ..tail })) is .Err(.Stale)
+    c.ack(tail)?
+    assert c.drained() && (try c.peek(mut pair)) is .Err(.Empty)
+    assert (try c.feed(107, [0.0, 0.0])) is .Err(.Closed)
+}
+
+test "manual punch, no pre-roll, malformed blocks never consume input" {
+    let c = capture(9, 1, 0, 2, 11, .None)?
+    assert c.feed(11, [0.0, 0.1, 0.2])? == 3
+    assert (try c.seal()) is .Err(.Empty)
+    c.punch()?
+    assert (try c.seal()) is .Err(.Empty)
+    assert (try c.feed(14, [0.3, std.f64.NAN])) is .Err(.Level)
+    assert (try c.feed(15, [0.4])) is .Err(.Order)
+    assert c.cursor() == 14 && c.pending() == 0
+    assert c.feed(14, [0.3])? == 1
+    let out: [f64; 2] = [0.0; 2]
+    let r = c.peek(mut out)?
+    assert r.start() == 14 && out == [0.3, 0.0]
+    assert c.feed(15, [0.4])? == 1
+    c.ack(r)?
+    assert c.pending() == 1
+    let next = c.peek(mut out)?
+    assert next.start() == 15 && out[0] == 0.4
+    c.ack(next)?
+    c.seal()?
+    assert c.drained()
+}
+
+test "impossible capacities and unrepresentable timeline end fail before writes" {
+    assert (try capture(1, 2, 5, 5, 0, .None)) is .Err(.Shape)
+    assert (try capture(1, 1, 0, 5, 0, .Some(0.0))) is .Err(.Level)
+    let c = capture(1, 2, 1, 3, 0xffff_ffff_ffff_fffe, .Some(0.1))?
+    assert (try c.feed(c.cursor(), [0.1])) is .Err(.Shape)
+    assert (try c.feed(c.cursor(), [0.1, 0.0, 0.0, 0.0])) is .Err(.Order)
+    assert c.feed(c.cursor(), [0.1, 0.0])? == 1 && c.pending() == 1
+    c.seal()?
+}
+
+test "manual history stays private until the punch and a short input blocks sealing" {
+    let c = capture(99, 1, 2, 3, 40, .None)?
+    assert c.feed(40, [0.25, 0.5, 0.75])? == 3
+    c.punch()?
+    assert c.pending() == 0
+    let b = batch(1, 3)?
+    assert (try c.copy_at(41, mut b)) is .Err(.Empty)
+    assert c.feed(43, [0.1, 0.2, 0.3])? == 1
+    assert (try c.seal()) is .Err(.Order)
+    c.copy_at(41, mut b)?
+    assert b.pcm == [0.5, 0.75, 0.1]
+    c.ack(b.receipt()?)?
+    assert c.feed(44, [0.2])? == 1
+    assert (try c.seal()) is .Err(.Order)
+    assert c.feed(45, [0.3])? == 1
+    c.seal()?
+    assert c.pending() == 2 && c.cursor() == 46
+}
+
+test "recover wrapped history without waiting for another frame" {
+    let c = capture(11, 2, 3, 4, 100, .None)?
+    assert (try c.recover()) is .Err(.Empty)
+    assert c.feed(100, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])? == 5
+    c.recover()?
+    assert c.trigger() is .None && c.pending() == 3 && c.cursor() == 105
+    assert (try c.recover()) is .Err(.Closed)
+    assert (try c.feed(105, [0.1, 0.2])) is .Err(.Closed)
+    let b = batch(2, 2)?
+    assert (try b.samples()) is .Err(.Empty)
+    c.copy_at(102, mut b)?
+    let r = b.receipt()?
+    assert r.channels() == 2 && r.frames() == 2 && r.start() == 102
+    assert b.samples()?[0] == 0.4 && b.samples()?[3] == 0.7
+    c.copy_at(104, mut b)?
+    assert b.samples()?.len() == 2 && b.samples()?[1] == 0.9
+    assert (try c.ack(b.receipt()?)) is .Err(.Stale)
+    c.ack(r)?
+    c.ack(b.receipt()?)?
+    assert c.drained()
+    assert (try c.copy_at(104, mut b)) is .Err(.Empty)
+    assert (try b.samples()) is .Err(.Empty)
+}
+
+test "recovery never replaces a punch" {
+    let c = capture(12, 1, 2, 4, 0, .None)?
+    assert c.feed(0, [0.5])? == 1
+    c.punch()?
+    assert (try c.recover()) is .Err(.Closed)
+    assert c.pending() == 0
+}
+
+test "a device overrun can close the accepted prefix and drain after the final acknowledgement" {
+    let c = capture(17, 1, 0, 4, 100, .None)?
+    assert (try c.seal_prefix()) is .Err(.Empty)
+    c.punch()?
+    assert (try c.seal_prefix()) is .Err(.Empty)
+    assert c.feed(100, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6])? == 4
+    assert (try c.feed(106, [0.7])) is .Err(.Order)
+    assert (try c.seal()) is .Err(.Order)
+    let b = batch(1, 4)?
+    c.copy_at(100, mut b)?
+    assert c.seal_prefix()? == 2
+    assert !c.drained() && c.pending() == 4 && c.cursor() == 104
+    assert (try c.feed(104, [0.5])) is .Err(.Closed)
+    assert b.samples()? == [0.1, 0.2, 0.3, 0.4]
+    c.ack(b.receipt()?)?
+    assert c.drained()
+    assert (try c.seal_prefix()) is .Err(.Closed)
+}
+
+test "a partial retry counts only the still missing suffix even after the writer catches up" {
+    let c = capture(18, 2, 0, 1, 0, .Some(0.2))?
+    let b = batch(2, 1)?
+    assert c.feed(0, [1.0, -1.0, 0.5, -0.5, 0.2, -0.2])? == 1
+    c.copy_at(0, mut b)?
+    c.ack(b.receipt()?)?
+    assert c.feed(1, [0.5, -0.5])? == 1
+    c.copy_at(1, mut b)?
+    c.ack(b.receipt()?)?
+    assert !c.drained() && c.pending() == 0
+    assert c.seal_prefix()? == 1 && c.drained() && c.cursor() == 2
+}
+
+test "invalid audio is rejected before accepting any part of its block" {
+    let c = capture(19, 1, 0, 8, 0, .Some(0.2))?
+    assert c.feed(0, [0.5])? == 1
+    assert (try c.feed(1, [0.2, std.f64.NAN])) is .Err(.Level)
+    assert c.cursor() == 1 && c.pending() == 1
+    assert (try c.feed(3, [0.0])) is .Err(.Order)
+    c.seal()?
+    let b = batch(1, 8)?
+    c.copy_at(0, mut b)?
+    assert b.samples()? == [0.5]
+    c.ack(b.receipt()?)?
+    assert c.drained()
+}
+
+test "rearm retains the trigger settings but no samples or valid old receipts" {
+    let c = capture(10, 1, 2, 4, 0, .Some(0.7))?
+    assert c.feed(0, [0.1, 0.2, -0.9])? == 3
+    c.seal()?
+    let out = [0.0f64; 4]
+    let old = c.peek(mut out)?
+    assert (try c.rearm(11, 0)) is .Err(.Closed)
+    assert c.peek(mut out)? == old && out == [0.1, 0.2, -0.9, 0.0]
+    c.ack(old)?
+    assert (try c.rearm(10, 0)) is .Err(.Order)
+    assert (try c.rearm(9, 0)) is .Err(.Order)
+    assert c.drained() && c.cursor() == 3
+    c.rearm(11, 0)?
+    assert !c.drained() && c.trigger() is .None && c.pending() == 0
+    assert (try c.recover()) is .Err(.Empty)
+    assert c.feed(0, [0.3, -0.4, 0.8])? == 3
+    assert c.trigger() == .Some(2) && (try c.ack(old)) is .Err(.Stale)
+    c.seal()?
+    let next = c.peek(mut out)?
+    assert out == [0.3, -0.4, 0.8, 0.0] && next.take() == 11
+    c.ack(next)?
+    c.rearm(12, 77)?
+    assert c.feed(77, [-0.1])? == 1
+    c.recover()?
+    assert c.peek(mut out)?.start() == 77 && out == [-0.1, 0.0, 0.0, 0.0]
+}

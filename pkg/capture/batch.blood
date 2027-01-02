@@ -1,0 +1,47 @@
+namespace orng.capture
+
+/// Allocate on the control thread. The array, its channel count and the
+/// receipt travel together. Only copy_at can build a valid transfer.
+pub struct Batch {
+    priv channels: u64
+    priv ticket: Option<Receipt>
+    priv pcm: Vec<f64>
+}
+
+pub fn batch(channels: u64, frames: u64) -> Batch fails { CaptureError } {
+    if channels < 1 || channels > 64 || frames < 1 || frames > 1048576 / channels {
+        fail CaptureError.Shape
+    }
+    Batch { channels, ticket: .None, pcm: std.Vec.filled(channels * frames, 0.0) }
+}
+
+pub fn Batch.receipt(b: Batch) -> Receipt fails { CaptureError } {
+    b.ticket ?? fail CaptureError.Empty
+}
+
+/// Copy any queued prefix starting at an absolute frame. Advance the send
+/// cursor by receipt.frames(). Keep an independent acknowledgement cursor
+/// by calling ack in order only after the writer accepts the transfers.
+pub fn Capture.copy_at(c: Capture, first: u64, mut block: Batch) fails { CaptureError } {
+    block.ticket = .None
+    if block.channels != c.channels { fail CaptureError.Shape }
+    if c.pending() == 0 { fail CaptureError.Empty }
+    if first < c.next - c.count || first >= c.next { fail CaptureError.Order }
+    let skip = first - (c.next - c.count)
+    let available = c.next - first
+    let space = block.pcm.len() / c.channels
+    let n = if space < available { space } else { available }
+    for j in 0..n {
+        let at = (c.head + skip + j) % c.capacity
+        for k in 0..c.channels { block.pcm[j * c.channels + k] = c.data[at * c.channels + k] }
+    }
+    block.ticket = .Some(Receipt { id: c.id, first, count: n, channels: c.channels })
+}
+
+pub fn Receipt.channels(r: Receipt) -> u64 { r.channels }
+
+/// Borrow only the valid prefix. An empty or failed transfer has no audio.
+pub fn Batch.samples(b: Batch) -> [f64] fails { CaptureError } {
+    let r = b.receipt()?
+    b.pcm[..(r.count * r.channels)]
+}

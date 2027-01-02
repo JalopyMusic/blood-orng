@@ -1,0 +1,526 @@
+namespace orng.notes
+
+test "legato retains bend on the covered key and skips pedal priority" {
+    let a = hand(3)
+    let p = prepare(4, 4, 1)
+    let l = line(.High, .Legato, 2)
+    assert l.follow(p) == .Same
+    assert !l.step().gate
+    assert p.press(a, 3, 69, 0.9) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert p.press(a, 4, 57, 0.6) == .Started(1)
+    assert l.follow(p) == .Same
+    assert p.express(a, 4, .Bend(2.0))
+    assert p.express(a, 4, .Pan(-0.25))
+    assert p.express(a, 4, .Timbre(0.9))
+    assert l.step().pitch == 69.0
+    assert p.pedal(a, .Sustain, true)
+    assert p.release(a, 3) == .Held
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 64.0
+    let next = l.step()
+    assert next.pan == -0.25 && next.timbre == 0.9 && next.pitch == 59.0
+    assert p.release(a, 4) == .Held
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 59.0
+    assert p.pedal(a, .Sustain, false)
+    assert l.follow(p) == .Release
+    assert !l.step().gate
+    assert p.press(a, 5, 31, 0.3) == .Started(2)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 31.0
+}
+
+test "expression cannot chase a recycled slot, invalid axes change nothing" {
+    let a = hand(1)
+    let p = prepare(1, 3, 1)
+    assert p.press(a, 8, 59, 0.7) == .Started(0)
+    let token = p.slots[0].token
+    assert p.express_token(0, token, .Pressure(0.6))
+    assert !p.express(a, 8, .Pressure(1.01))
+    assert !p.express(a, 8, .Bend(-120.1))
+    assert !p.express(a, 8, .Timbre(-0.01))
+    assert !p.express(a, 8, .Pan(1.01))
+    assert p.slots[0].pressure == 0.6
+    assert p.release(a, 8) == .Ended(0)
+    assert !p.express_token(0, token, .Pressure(0.4))
+    assert p.press(a, 8, 59, 0.4) == .Stolen(0)
+    assert !p.express_token(0, token, .Pressure(0.9))
+    assert !p.express(hand(2), 8, .Bend(1.0))
+    assert p.slots[0].pressure == 0.0 && p.slots[0].bend == 0.0
+}
+
+test "retrigger low priority and zero glide distinguish unison fingers" {
+    let p = prepare(3, 3, 0)
+    let a = hand(0)
+    let l = line(.Low, .Retrigger, 0)
+    assert p.press(a, 0, 88, 0.6) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert p.press(a, 1, 32, 0.7) == .Started(1)
+    assert l.follow(p) == .Attack
+    assert p.press(a, 2, 32, 0.8) == .Started(2)
+    assert l.follow(p) == .Attack
+    assert l.step().velocity == 0.8
+    assert p.lift(a, 32) == .Ended(2)
+    assert l.follow(p) == .Attack
+    assert l.step().velocity == 0.7
+    assert p.lift(a, 32) == .Ended(1)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 88.0
+}
+
+test "glide reaches the target once despite continuing pressure traffic" {
+    let p = prepare(2, 2, 0)
+    let a = hand(0)
+    let l = line(.Last, .Legato, 257)
+    assert p.press(a, 0, 127, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 127.0
+    assert p.press(a, 1, 0, 1.0) == .Started(1)
+    assert l.follow(p) == .Join
+    for i in 0u32..256u32 {
+        assert p.express(a, 1, .Pressure(i.to_f64() / 256.0))
+        assert l.follow(p) == .Same
+        assert l.step().pitch > 0.0
+    }
+    assert l.step().pitch == 0.0
+    assert l.step().pitch == 0.0
+}
+
+test "high and low compare sounding pitches including newest ties" {
+    let p = prepare(2, 3, 0)
+    let a = hand(1)
+    assert p.press(a, 1, 62, 0.5) == .Started(0)
+    assert p.express(a, 1, .Bend(-3.0))
+    assert p.press(a, 2, 60, 1.0) == .Started(1)
+    assert (p.lead(.High) ?? empty()).id == 2
+    assert (p.lead(.Low) ?? empty()).id == 1
+    assert p.express(a, 1, .Bend(-2.0))
+    assert (p.lead(.High) ?? empty()).id == 2
+    assert (p.lead(.Low) ?? empty()).id == 2
+}
+
+test "sustain never reattacks a hidden octave on the final finger lift" {
+    let p = prepare(2, 3, 1)
+    let l = line(.Last, .Retrigger, 0)
+    let a = hand(1)
+    assert p.pedal(a, .Sustain, true)
+    assert p.press(a, 1, 60, 0.2) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 72, 1.0) == .Started(1)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 72.0
+    assert p.release(a, 2) == .Held
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.release(a, 1) == .Held
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 60.0
+    assert p.pedal(a, .Sustain, false)
+    assert l.follow(p) == .Release
+}
+
+test "bend rides a moving glide without changing the arrival sample" {
+    let p = prepare(2, 3, 0)
+    let l = line(.Last, .Legato, 4)
+    let a = hand(1)
+    assert p.press(a, 1, 60, 0.4) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert p.express(a, 1, .Bend(2.0))
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 62.0
+    assert p.press(a, 2, 70, 0.5) == .Started(1)
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 64.0
+    assert p.express(a, 2, .Bend(1.0))
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 67.0
+    assert l.step().pitch == 69.0
+    assert l.step().pitch == 71.0
+}
+
+test "mono priority remembers physical notes after polyphonic eviction" {
+    let p = prepare(2, 3, 0)
+    let a = hand(1)
+    assert p.press(a, 1, 84, 0.5) == .Started(0)
+    assert p.press(a, 2, 60, 0.5) == .Started(1)
+    assert p.press(a, 3, 48, 0.5) == .Stolen(0)
+    assert (p.lead(.High) ?? empty()).id == 1
+    assert p.express(a, 1, .Pressure(0.6))
+    assert p.slots[0].pressure == 0.0
+    assert p.release(a, 2) == .Ended(1)
+    assert p.release(a, 3) == .Ended(0)
+    assert (p.lead(.High) ?? empty()).pressure == 0.6
+    assert p.release(a, 1) == .Silent
+    assert p.lead(.High) is .None
+}
+
+test "a new attack on the same target gets its own glide duration" {
+    let p = prepare(3, 3, 0)
+    let l = line(.Last, .Retrigger, 4)
+    let a = hand(1)
+    assert p.press(a, 1, 60, 0.4) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 72, 0.5) == .Started(1)
+    assert l.follow(p) == .Attack
+    for pitch in [63.0f64, 66.0, 69.0] { assert l.step().pitch == pitch }
+    assert p.press(a, 3, 72, 0.5) == .Started(2)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 69.75
+}
+
+test "equal-frame expression cannot pull glide from a pitch nobody heard" {
+    let a = hand(1)
+    let p = prepare(3, 3, 0)
+    let l = line(.Last, .Legato, 4)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 72, 1.0) == .Started(1)
+    assert l.follow(p) == .Join
+    assert p.express(a, 2, .Bend(-12.0))
+    assert l.follow(p) == .Same
+    for _ in 0..4 { assert l.step().pitch == 60.0 }
+    assert p.express(a, 2, .Bend(0.0))
+    assert l.follow(p) == .Same
+    assert p.press(a, 3, 60, 1.0) == .Started(2)
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 60.0
+}
+
+test "crossed bends select new pitches without firing the envelope twice" {
+    let a = hand(1)
+    let p = prepare(2, 2, 0)
+    let l = line(.High, .Retrigger, 0)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert p.press(a, 2, 59, 0.5) == .Started(1)
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 60.0
+    assert p.express(a, 2, .Bend(2.0))
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 61.0
+    assert p.express(a, 2, .Bend(0.0))
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 60.0
+}
+
+test "stolen mono fingers retain pedal state independently of polyphony" {
+    let a = hand(1)
+    for pedal in [Pedal.Sustain, Pedal.Sostenuto] {
+        let p = prepare(1, 2, 1)
+        let l = line(.High, .Legato, 0)
+        assert p.press(a, 1, 72, 1.0) == .Started(0)
+        assert l.follow(p) == .Attack
+        assert p.pedal(a, pedal, true)
+        assert p.press(a, 2, 48, 0.5) == .Stolen(0)
+        assert l.follow(p) == .Same
+        let _ = p.release(a, 2)
+        assert l.follow(p) == .Same
+        assert p.release(a, 1) == .Held
+        assert l.follow(p) == .Same
+        assert l.step().pitch == 72.0
+        assert p.pedal(a, pedal, false)
+        assert l.follow(p) == .Release
+        assert p.press(a, 3, 60, 0.5) == .Stolen(0)
+    }
+}
+
+test "a simultaneous chord starts at the winning pitch without phantom travel" {
+    let p = prepare(2, 2, 0)
+    let a = hand(2)
+    let l = line(.Last, .Legato, 4800)
+    assert p.press(a, 1, 40, 0.5) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert p.press(a, 2, 70, 0.9) == .Started(1)
+    assert l.follow(p) == .Join
+    assert p.express(a, 2, .Bend(2.0))
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 72.0
+}
+
+test "pedal-only memory survives loss of the poly slot while press space remains" {
+    let a = hand(1)
+    let p = prepare(1, 2, 1)
+    assert p.press(a, 1, 48, 0.5) == .Started(0)
+    assert p.pedal(a, .Sostenuto, true)
+    assert p.release(a, 1) == .Held
+    assert p.press(a, 2, 72, 0.6) == .Stolen(0)
+    assert p.release(a, 2) == .Ended(0)
+    assert (p.lead(.Last) ?? empty()).key == 48
+    assert p.pedal(a, .Sostenuto, false)
+    assert p.lead(.Last) is .None
+}
+
+test "two bend crossings between samples do not restart a glide" {
+    let a = hand(1)
+    let p = prepare(2, 2, 0)
+    let l = line(.High, .Legato, 4)
+    assert p.press(a, 1, 70, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 70.0
+    assert p.press(a, 2, 72, 1.0) == .Started(1)
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 70.5
+    assert l.step().pitch == 71.0
+    assert p.express(a, 1, .Bend(2.5))
+    assert l.follow(p) == .Join
+    assert p.express(a, 1, .Bend(0.0))
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 71.5
+    assert l.step().pitch == 72.0
+}
+
+test "equal-frame shared bends do not depend on the order voices were visited" {
+    let a = hand(1)
+    for first in [1u32, 2u32] {
+        let p = prepare(2, 3, 0)
+        let l = line(.High, .Legato, 4)
+        assert p.press(a, 1, 60, 1.0) == .Started(0)
+        assert l.follow(p) == .Attack
+        assert p.press(a, 2, 61, 1.0) == .Started(1)
+        assert l.follow(p) == .Join
+        assert l.step().pitch == 61.0
+        assert p.express(a, first, .Bend(-2.0))
+        let _ = l.follow(p)
+        assert p.express(a, 3 - first, .Bend(-2.0))
+        let _ = l.follow(p)
+        assert l.step().pitch == 59.0
+    }
+}
+
+test "simultaneous chord release retains the last audible finger and pan" {
+    let p = prepare(2, 4, 0)
+    let a = hand(1)
+    let l = line(.Last, .Legato, 0)
+    assert p.press(a, 1, 48, 1.0) == .Started(0)
+    assert p.express(a, 1, .Pan(-1.0))
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 48.0
+    assert p.press(a, 2, 72, 0.25) == .Started(1)
+    assert p.express(a, 2, .Pan(1.0))
+    assert l.follow(p) == .Join
+    let last = l.step()
+    assert p.release(a, 2) == .Ended(1)
+    assert l.follow(p) == .Join
+    assert p.release(a, 1) == .Ended(0)
+    assert l.follow(p) == .Release
+    let tail = l.step()
+    assert !tail.gate && tail.pitch == 72.0
+    assert tail.token == last.token && tail.pan == 1.0 && tail.velocity == 0.25
+}
+
+test "pedal keeps the audible octave through either order of simultaneous lifts" {
+    for first in [1u32, 2u32] {
+        let p = prepare(2, 4, 1)
+        let a = hand(1)
+        let l = line(.Last, .Legato, 0)
+        assert p.pedal(a, .Sustain, true)
+        assert p.press(a, 1, 60, 0.5) == .Started(0)
+        assert l.follow(p) == .Attack
+        assert l.step().pitch == 60.0
+        assert p.press(a, 2, 72, 1.0) == .Started(1)
+        assert l.follow(p) == .Join
+        assert l.step().pitch == 72.0
+        assert p.release(a, first) == .Held
+        let _ = l.follow(p)
+        assert p.release(a, 3 - first) == .Held
+        let _ = l.follow(p)
+        assert l.step().pitch == 72.0
+    }
+}
+
+test "new pedal tap wins over previously held note even without an intervening sample" {
+    let a = hand(2)
+    let p = prepare(2, 4, 1)
+    let l = line(.Last, .Retrigger, 0)
+    assert p.pedal(a, .Sustain, true)
+    assert p.press(a, 1, 48, 0.25) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 48.0
+    assert p.release(a, 1) == .Held
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 48.0
+    assert p.press(a, 2, 72, 1.0) == .Started(1)
+    assert p.off(a, 2, 0.5) == .Held
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 72.0
+}
+
+test "one edge per sample prevents phantom envelope restarts" {
+    let a = hand(1)
+    for first in [1u32, 2u32] {
+        let l = line(.Last, .Retrigger, 0)
+        let p = prepare(2, 4, 1)
+        let amp = envelope(1, 1, 0.25, 8) ?? return std.test.fail_msg("amp")
+        assert p.pedal(a, .Sustain, true)
+        assert p.press(a, 1, 60, 0.5) == .Started(0)
+        assert l.follow(p) == .Attack
+        assert l.step().pitch == 60.0
+        assert p.press(a, 2, 72, 1.0) == .Started(1)
+        assert l.follow(p) == .Attack
+        amp.attack()
+        assert l.step().pitch == 72.0 && amp.step() == 1.0
+        assert l.step().pitch == 72.0 && amp.step() == 0.25
+        assert p.release(a, first) == .Held
+        assert p.release(a, 3 - first) == .Held
+        assert l.follow(p) == .Same
+        assert l.step().pitch == 72.0 && amp.step() == 0.25
+    }
+}
+
+test "a pre-bent note cannot retrigger an unchanged higher lead" {
+    let a = hand(1)
+    let l = line(.High, .Retrigger, 0)
+    let p = prepare(2, 4, 0)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 61, 0.5) == .Started(1)
+    assert p.express(a, 2, .Bend(-2.0))
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 60.0
+}
+
+test "aftertouch cannot erase an articulation and unrelated pedals cannot create one" {
+    let p = prepare(3, 4, 2)
+    let a = hand(1)
+    let l = line(.High, .Retrigger, 0)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 72, 1.0) == .Started(1)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 72.0
+    assert p.release(a, 2) == .Ended(1)
+    assert p.express(a, 1, .Pressure(0.5))
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 3, 59, 1.0) == .Started(2)
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 60.0
+    assert p.express(a, 3, .Bend(2.0))
+    assert p.pedal(a, .Sustain, true)
+    p.disconnect(hand(9))
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 61.0
+}
+
+test "reset and release-before-press start new phrases, overlap joins" {
+    let a = hand(1)
+    for mode in 0..3 {
+        let p = prepare(2, 2, 0)
+        let l = line(.Last, .Legato, 4)
+        assert p.press(a, 1, 48, 1.0) == .Started(0)
+        assert l.follow(p) == .Attack
+        assert l.step().pitch == 48.0
+        if mode == 0 { p.reset() }
+        if mode == 1 { assert p.release(a, 1) == .Ended(0) }
+        let _ = p.press(a, 2, 72, 1.0)
+        if mode == 2 {
+            assert p.release(a, 1) == .Ended(0)
+            assert l.follow(p) == .Join
+            assert l.step().pitch == 54.0
+        } else {
+            assert l.follow(p) == .Attack
+            assert l.step().pitch == 72.0
+        }
+    }
+}
+
+test "a common pitch wheel across repeated unison fingers cannot bend backwards" {
+    let a = hand(1)
+    let p = prepare(2, 2, 0)
+    let l = line(.Last, .Legato, 4)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack
+    assert l.step().pitch == 60.0
+    assert p.press(a, 2, 60, 1.0) == .Started(1)
+    assert p.express(a, 1, .Bend(4.0)) && p.express(a, 2, .Bend(4.0))
+    assert l.follow(p) == .Join
+    assert l.step().pitch == 64.0
+    assert p.express(a, 1, .Bend(0.0)) && p.express(a, 2, .Bend(0.0))
+    assert l.follow(p) == .Same
+    assert l.step().pitch == 60.0
+}
+
+test "per-octave travel rounds up and a new setting applies on the next finger" {
+    let p = prepare(2, 4, 0)
+    let l = line(.Last, .Legato, 0)
+    l.glide(.PerOctave(12))
+    assert p.strike(hand(1), 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack && l.step().pitch == 60.0
+    assert p.press(hand(1), 0, 62, 1.0) == .Started(1)
+    assert p.express(hand(1), 0, .Bend(0.25))
+    assert l.follow(p) == .Join && l.step().pitch == 60.75
+    l.glide(.Fixed(0))
+    assert l.step().pitch == 61.5 && l.step().pitch == 62.25
+    assert p.release(hand(1), 0) == .Ended(1)
+    assert l.follow(p) == .Join && l.step().pitch == 60.0
+}
+
+test "per-octave travel handles small and very large intervals" {
+    assert duration(.PerOctave(0), 12.0) == 0
+    assert duration(.PerOctave(1), 0.0) == 0
+    assert duration(.PerOctave(1), -0.125) == 1
+    assert duration(.PerOctave(480), -19.0) == 760
+    assert duration(.PerOctave(std.u32.MAX), 367.0) == std.u32.MAX
+    assert duration(.Fixed(3), 0.0) == 3
+}
+
+test "common wheel rides above travel from the first sample of a slide" {
+    for mode in [Glide.Fixed(4), Glide.PerOctave(12)] {
+        let p = prepare(2, 2, 0)
+        let l = line(.Last, .Legato, 0)
+        l.glide(mode)
+        assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+        assert l.follow(p) == .Attack && l.step().pitch == 60.0
+        assert p.press(hand(1), 2, 64, 1.0) == .Started(1)
+        for id in [1u32, 2u32] { assert p.express(hand(1), id, .Bend(2.0)) }
+        assert l.follow(p) == .Join && l.step().pitch == 63.0
+        for id in [1u32, 2u32] { assert p.express(hand(1), id, .Bend(0.0)) }
+        assert l.follow(p) == .Same && l.step().pitch == 62.0
+        assert l.step().pitch == 63.0 && l.step().pitch == 64.0
+    }
+}
+
+test "an independently bent unison travels the full sounding distance" {
+    for mode in [Glide.Fixed(4), Glide.PerOctave(4)] {
+        let p = prepare(2, 2, 0)
+        let l = line(.Last, .Legato, 0)
+        l.glide(mode)
+        assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+        assert l.follow(p) == .Attack && l.step().pitch == 60.0
+        assert p.press(hand(2), 1, 60, 1.0) == .Started(1)
+        assert p.express(hand(2), 1, .Bend(12.0))
+        assert l.follow(p) == .Join
+        for pitch in [63.0f64, 66.0, 69.0, 72.0] { assert l.step().pitch == pitch }
+        assert p.release(hand(2), 1) == .Ended(1)
+        assert l.follow(p) == .Join && l.step().pitch == 69.0
+    }
+}
+
+test "an exact tenth-semitone step back takes one frame at 120 frames per octave" {
+    let p = prepare(2, 2, 0)
+    let l = line(.Last, .Legato, 0)
+    l.glide(.PerOctave(120))
+    assert p.strike(hand(1), 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack && l.step().pitch == 60.0
+    assert p.strike(hand(1), 61, 1.0) == .Started(1)
+    assert l.follow(p) == .Join && l.step().pitch == 60.1
+    assert p.key_up(hand(1), 61, 0.0) == .Ended(1)
+    assert l.follow(p) == .Join && l.step().pitch == 60.0
+}
+
+test "explicit wheel center differs from an untouched note" {
+    let p = prepare(2, 2, 0)
+    let l = line(.Last, .Legato, 4)
+    assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+    assert p.express(hand(1), 1, .Bend(2.0))
+    assert l.follow(p) == .Attack && l.step().pitch == 62.0
+    assert p.press(hand(1), 2, 64, 1.0) == .Started(1)
+    for id in [1u32, 2u32] { assert p.express(hand(1), id, .Bend(0.0)) }
+    assert l.follow(p) == .Join && l.step().pitch == 61.0
+}

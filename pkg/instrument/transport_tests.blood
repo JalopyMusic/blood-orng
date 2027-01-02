@@ -1,0 +1,119 @@
+namespace orng.instrument
+
+priv fn record(kind: f64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Message {
+    read([0.0f64, kind, a, b, c, d, e, f], 0)
+}
+
+priv fn told(given: f64, frame: f64) -> Transport {
+    if transport(given, frame, 120.0, 0.0, 0.0, 4100.0) is .Some(t) { return t }
+    Transport { running: false, recording: false, frame: .None, tempo: .None, quarter: .None, bar: .None, meter: .None, jumped: false }
+}
+
+test "transport: only what the host said is there, and nothing is invented" {
+    // Running, with position, tempo, quarters, bar line and six-eight.
+    if record(5.0, 125.0, -4800.0, 97.5, 12.25, 12.0, 6.0 * 1024.0 + 8.0) is .Clock(t) {
+        assert t.running && !t.recording && !t.jumped
+        assert t.frame is .Some(at) && at == -4800
+        assert t.tempo is .Some(bpm) && bpm == 97.5
+        assert t.quarter is .Some(q) && q == 12.25
+        assert t.bar is .Some(b) && b == 12.0
+        assert t.meter is .Some(m) && m.beats == 6 && m.unit == 8
+    } else { assert false }
+    // The same numbers with nothing marked as given: stopped, all none.
+    if record(5.0, 0.0, -4800.0, 97.5, 12.25, 12.0, 6152.0) is .Clock(t) {
+        assert !t.running && t.frame is .None && t.tempo is .None && t.quarter is .None && t.bar is .None && t.meter is .None
+    } else { assert false }
+    // Recording only.
+    if record(5.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Clock(t) { assert t.running && t.recording } else { assert false }
+}
+
+test "transport: a field that cannot be true is taken as not said, the rest stays" {
+    let nan = 0.0f64 / 0.0
+    let inf = 1.0f64 / 0.0
+    if record(5.0, 125.0, 0.5, 0.0, nan, inf, 4.0 * 1024.0 + 3.0) is .Clock(t) {
+        assert t.running
+        assert t.frame is .None && t.tempo is .None && t.quarter is .None && t.bar is .None && t.meter is .None
+    } else { assert false }
+    if record(5.0, 125.0, 48000.0, -120.0, 1.0, 0.0, 0.0) is .Clock(t) {
+        assert t.frame is .Some(_) && t.tempo is .None && t.quarter is .Some(_) && t.meter is .None
+    } else { assert false }
+    if record(5.0, 77.0, 1.0e300, 2.0e6, 0.0, 0.0, 1024.0 * 300.0 + 4.0) is .Clock(t) {
+        assert t.frame is .None && t.tempo is .None && t.meter is .None
+    } else { assert false }
+    // Flags that are no flags at all: the whole record is dropped.
+    assert record(5.0, 128.0, 0.0, 120.0, 0.0, 0.0, 0.0) is .Nothing
+    assert record(5.0, -1.0, 0.0, 120.0, 0.0, 0.0, 0.0) is .Nothing
+    assert record(5.0, 1.5, 0.0, 120.0, 0.0, 0.0, 0.0) is .Nothing
+    assert record(5.0, nan, 0.0, 120.0, 0.0, 0.0, 0.0) is .Nothing
+}
+
+test "input: connected, not connected, and nothing else" {
+    assert record(7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Input(on) && on
+    assert record(7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Input(on) && !on
+    assert record(7.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Nothing
+    assert record(7.0, 0.0f64 / 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Nothing
+    assert record(6.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0) is .Nothing
+}
+
+test "playhead: a start, a seek and a loop are jumps; playing on and stopping are not" {
+    let p = Playhead.new()
+    // The first block ever.
+    assert p.follow(told(5.0, 0.0), 512).jumped
+    assert !p.follow(told(5.0, 512.0), 512).jumped
+    assert !p.follow(told(5.0, 1024.0), 100).jumped
+    // One sample off is a jump: a block of 100 ended at 1124.
+    assert p.follow(told(5.0, 1125.0), 64).jumped
+    assert !p.follow(told(5.0, 1189.0), 64).jumped
+    // Round a loop, back to where it began.
+    assert p.follow(told(5.0, 0.0), 64).jumped
+    // Stopping where it is: no jump. Standing still: no jump.
+    assert !p.follow(told(4.0, 64.0), 64).jumped
+    assert !p.follow(told(4.0, 64.0), 64).jumped
+    // Moved while stopped.
+    assert p.follow(told(4.0, 9000.0), 64).jumped
+    assert !p.follow(told(4.0, 9000.0), 64).jumped
+    // Started again from the same place: a start is a jump.
+    assert p.follow(told(5.0, 9000.0), 64).jumped
+    assert !p.follow(told(5.0, 9064.0), 64).jumped
+    // A host that gives no position shows only its starts.
+    assert !p.follow(told(1.0, 0.0), 64).jumped
+    assert !p.follow(told(1.0, 0.0), 64).jumped
+    assert !p.follow(told(0.0, 0.0), 64).jumped
+    assert p.follow(told(1.0, 0.0), 64).jumped
+    // Position comes back: nothing to compare it with yet.
+    assert !p.follow(told(5.0, 123.0), 64).jumped
+    assert !p.follow(told(5.0, 187.0), 64).jumped
+    // After a reset the next block is a jump again.
+    p.forget()
+    assert p.follow(told(5.0, 251.0), 64).jumped
+}
+
+priv fn grid_at(quarter: f64, tempo: f64, step: f64, frames: u64) -> i64 {
+    if transport(29.0, 0.0, tempo, quarter, 0.0, 0.0) is .Some(t) {
+        if t.grid(step, 48000.0, frames) is .Some(at) { return at.to_i64() }
+    }
+    -1
+}
+
+test "grid: the sample where the beat falls, from the host's position" {
+    // 120 a minute at 48 kHz: a quarter is 24000 samples, an eighth 12000.
+    assert grid_at(0.0, 120.0, 0.5, 512) == 0
+    assert grid_at(1.0, 120.0, 0.5, 512) == 0
+    // One sample before the line: it falls on the second sample.
+    assert grid_at(0.5 - 1.0 / 24000.0, 120.0, 0.5, 512) == 1
+    assert grid_at(0.5 - 100.0 / 24000.0, 120.0, 0.5, 512) == 100
+    // Too far for this block.
+    assert grid_at(0.5 - 512.0 / 24000.0, 120.0, 0.5, 512) == -1
+    assert grid_at(0.5 - 511.0 / 24000.0, 120.0, 0.5, 512) == 511
+    // Just past a line: the next is a whole step away.
+    assert grid_at(0.5 + 1.0 / 24000.0, 120.0, 0.5, 12000) == 11999
+    // Before the project's start the lines go on.
+    assert grid_at(-0.25, 120.0, 0.5, 6001) == 6000
+    // A line between two samples falls on the sample after it.
+    assert grid_at(0.0, 97.0, 1.0, 1) == 0
+    assert grid_at(1.0 - 10.5 * 97.0 / (60.0 * 48000.0), 97.0, 1.0, 64) == 11
+    // Stopped, or no tempo, or no position: no line.
+    if transport(28.0, 0.0, 120.0, 0.0, 0.0, 0.0) is .Some(t) { assert t.grid(0.5, 48000.0, 512) is .None } else { assert false }
+    if transport(21.0, 0.0, 120.0, 0.0, 0.0, 0.0) is .Some(t) { assert t.grid(0.5, 48000.0, 512) is .None } else { assert false }
+    if transport(13.0, 0.0, 120.0, 0.0, 0.0, 0.0) is .Some(t) { assert t.grid(0.5, 48000.0, 512) is .None } else { assert false }
+}

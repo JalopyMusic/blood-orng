@@ -1,0 +1,18 @@
+namespace pressurelight
+
+// A lamp stays faintly lit under a resting stylus. Lift to go dark.
+pub fn brightness(contact: orng.hands.ContactPressure) -> f64 {
+    if contact.value() is .Some(force) { 0.1+0.9*force } else { 0.0 }
+}
+
+test "ContactPressure drives a light even when a stylus rests" {
+    let touch = orng.hands.ContactPressure.new()
+    touch.begin(12,1.0)
+    assert brightness(touch) == 1.0
+    touch.change(12,0.0)
+    assert brightness(touch) == 0.1
+    touch.change(12,0.5)
+    assert brightness(touch) == 0.55
+    touch.end(12)
+    assert brightness(touch) == 0.0
+}

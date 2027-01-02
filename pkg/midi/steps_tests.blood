@@ -1,0 +1,36 @@
+namespace orng.midi
+
+test "StepGrid bounds and exact neutral timing" {
+    assert StepGrid.new(0,240) is .None && StepGrid.new(16,0) is .None
+    assert StepGrid.new(1048577,1) is .None
+    let g = StepGrid.new(16,240) ?? return
+    assert g.index(0.06)==1 && g.index(0.9999)==15 && g.index(-1.0)==0
+    assert g.position(3)==0.1875
+    assert g.nudge(0.125,-120)==0.09375 && g.nudge(0.0,-1)==0.0
+    assert g.nudge(0.99,240)<1.0
+    assert g.swing(0.123456,0.5)==0.123456
+    assert (g.swing(0.0625,0.6)*2000.0).round()==150.0
+    assert (g.swing(0.09375,0.6)*2000.0).round()==200.0
+    assert g.swing(0.125,0.6)==0.125
+    let odd = StepGrid.new(5,120) ?? return
+    assert odd.swing(0.9,0.75)==0.9
+}
+
+test "StepGrid nudge preserves the fraction within the final tick" {
+    let one = StepGrid.new(1,1) ?? return
+    assert one.nudge(0.75,0)==0.75
+    let two = StepGrid.new(2,24) ?? return
+    assert two.nudge(0.96875,1)>0.98
+    assert two.nudge(0.9999,0)==0.9999
+    assert two.nudge(0.9999,1)<1.0
+}
+
+test "StepGrid swing never moves the last pair to the next loop" {
+    let two = StepGrid.new(2,24) ?? return
+    assert two.swing(0.5,1.0)<1.0
+    assert two.swing(0.99,2.0)<1.0
+    assert two.swing(1.0,0.5)<1.0
+    let large = StepGrid.new(1048576,1048576) ?? return
+    assert large.swing(large.position(1048575),1.0)<1.0
+    assert large.nudge(0.9999999999999999,0)==0.9999999999999999
+}

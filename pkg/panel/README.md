@@ -75,3 +75,16 @@ A panel is quickest when it keeps two pictures per size: one with everything tha
 - No hit testing here. Give each part's place to `orng.hands` as a control in the one list, from the same numbers it is drawn from.
 - A `Display` shown smaller than its own pixels averages them, so thin lines dim instead of vanishing. Letters in it need 2 display pixels of stroke to stay readable there.
 - Painting is on the processor. Nothing here opens a window or a device.
+
+## Paint a meter surround
+
+Draw a base surface first, then call `uneven` with the same view and damage rectangle on every pass. The texture is fixed in panel coordinates, so repainting a strip after a meter changes matches repainting the whole face. Keep this work on the drawing thread. It uses temporary rows. Cell size is in millimeters. Strength ranges from zero to one. Grain below pixel size fades away.
+
+```blood
+let view = orng.panel.View.window(200,120,1.0,8.0)
+let surround = orng.panel.boxed(3.0,2.0,18.0,10.0,2.0)
+let pixels = [0x59636au32; 24000]
+orng.panel.uneven(mut pixels[..],view,view.whole(),surround,0.6,0.14)
+```
+
+A positive `Knob.shadow` sets the cast length in millimeters. Zero keeps the automatic length. Invalidate the old and new bounds when it changes. The turning area stays the same.

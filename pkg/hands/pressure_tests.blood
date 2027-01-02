@@ -1,0 +1,21 @@
+namespace orng.hands
+
+test "ContactPressure can rest at zero, return and release across a pointer replacement" {
+    let p = ContactPressure.new()
+    assert p.value() is .None
+    p.begin(0,0.25)
+    p.change(0,0.0)
+    assert p.value() is .Some(zero) && zero == 0.0
+    p.change(0,0.625)
+    p.change(0,-1.0)
+    assert p.value() is .Some(middle) && middle == 0.625
+    p.begin(4294967296,0.75)
+    p.end(0)
+    p.change(0,0.0)
+    assert p.value() is .Some(held) && held == 0.75
+    p.change(4294967296,1.25)
+    assert p.value() is .Some(full) && full == 1.0
+    p.end(4294967296)
+    p.change(4294967296,0.5)
+    assert p.value() is .None
+}

@@ -1,0 +1,42 @@
+namespace orng.sampler
+
+// Compare to the defining sum, with direct trig at every tap. The fast
+// path shares coefficients across channels and walks out from the centre.
+priv fn reference(v: Cursor, pcm: [f64], channel: u64) -> f64 {
+    let ratio = std.f64.max(1.0, v.speed)
+    let radius = std.f64.ceil(16.0 * ratio).to_u64()
+    let cutoff = (1.0 - 0.06 * std.f64.min(1.0, ratio - 1.0)) / ratio
+    let total = 0.0
+    let norm = 0.0
+    for j in 0u64..(radius * 2) {
+        let t = if v.whole + j < radius - 1 { 0u64 } else { v.whole + j + 1 - radius }
+        let d = (j.to_f64() + 1.0 - radius.to_f64() - v.fraction) * 3.141592653589793
+        let angle = d / (16.0 * ratio)
+        if std.f64.abs(angle) >= 3.141592653589793 { continue }
+        let window = 0.42 + 0.5 * std.f64.cos(angle) + 0.08 * std.f64.cos(angle * 2.0)
+        let kernel = if d == 0.0 { cutoff } else { std.f64.sin(d * cutoff) / d }
+        let weight = window * kernel
+        total += weight * tap(v, pcm, 0, t, channel)
+        norm += weight
+    }
+    total / norm
+}
+
+test "windowed sinc follows the direct sum across channels, retunes and short wraps" {
+    let input: Vec<f64> = [((i * 47243) % 50653).to_f64() / 25326.5 - 1.0 for i in 0u64..3072]
+    let clip = prepare(move input, 3, 48000)?
+    let span = orng.slices.Span { start: 5, end: 992 }
+    let cursor = clip.cursor(span, .Reverse, .Wrap { span, fade: 71 }, 48000, 0.0, .Sinc)?
+    let out: [f64; 3] = [0.0; 3]
+    for shift in [0.0f64, 0.000001, -11.0, 3.7, 12.0, 28.21, 48.0, 71.9, 72.0] {
+        cursor.tune(shift)?
+        for i in 0u64..23 {
+            let before = cursor.clone()
+            assert cursor.render(clip, mut out)? == 1
+            for channel in 0u64..3 {
+                let wanted = reference(before, clip.samples(), channel)
+                assert std.f64.abs(out[channel] - wanted) < 2e-12
+            }
+        }
+    }
+}

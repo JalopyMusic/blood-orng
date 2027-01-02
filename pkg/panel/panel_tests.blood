@@ -535,3 +535,57 @@ test "a thick pad stays grey and shows its lamp as a line at its edge, wider on 
         }
     }
 }
+
+test "unevenness stays inside its shape, is the same piece by piece, and is not one even tone" {
+    let v = view(200, 120, 8.0)
+    let shape = boxed(3.0, 2.0, 18.0, 10.0, 2.0)
+    let px = sheet(200, 120, 0x59636a)
+    uneven(mut px[..], v, v.whole(), shape, 0.6, 0.14)
+    let changed = 0u64
+    let least = 255u64
+    let most = 0u64
+    for row in 0..120u64 {
+        for col in 0..200u64 {
+            let p = px[row*200 + col]
+            let x = (col.to_f64() + 0.5)/8.0
+            let y = (row.to_f64() + 0.5)/8.0
+            if shape.distance(x, y) > 0.1 { assert p == 0x59636a } else if p != 0x59636a {
+                changed = changed + 1
+                if green(p) < least { least = green(p) }
+                if green(p) > most { most = green(p) }
+            }
+        }
+    }
+    assert changed > 5000 && most > least + 6 && most < least + 40
+    let again = sheet(200, 120, 0x59636a)
+    uneven(mut again[..], v, Rect { x0: 0, y0: 0, x1: 91, y1: 120 }, shape, 0.6, 0.14)
+    uneven(mut again[..], v, Rect { x0: 91, y0: 0, x1: 200, y1: 53 }, shape, 0.6, 0.14)
+    uneven(mut again[..], v, Rect { x0: 91, y0: 53, x1: 200, y1: 120 }, shape, 0.6, 0.14)
+    assert again == px
+    // Too small to see: left alone, not turned into noise.
+    let small = sheet(200, 120, 0x59636a)
+    uneven(mut small[..], view(200, 120, 1.0), v.whole(), boxed(3.0, 2.0, 180.0, 100.0, 2.0), 0.6, 0.14)
+    for i in 0..small.len() { assert small[i] == 0x59636a }
+}
+
+test "the mixer knob can cast a longer shadow without changing its turning area" {
+    let k = Knob { x: 12.0, y: 10.0, r: 5.0, top: 0.6, height: 8.0, body: plastic(0xe4e6e5), cap: orng.draw.ink(0x8fa3b5), bar: orng.draw.ink(0xffffff), ribs: 24, pointer: true, turn: 0.3 }
+    let before = k.bounds()
+    let turn = k.turning()
+    k.shadow = 6.0
+    assert k.bounds().0 < before.0 && k.bounds().2 > before.2 && k.bounds().3 > before.3
+    assert k.turning().0 == turn.0 && k.turning().2 == turn.2
+    k.shadow = -6.0
+    assert k.bounds().2 == before.2 && k.bounds().3 == before.3
+}
+
+test "a long shadow has room to fall left and up" {
+    let k = Knob { x: 12.0, y: 12.0, r: 5.0, top: 0.6, height: 8.0, body: plastic(0xe4e6e5), cap: orng.draw.ink(0x8fa3b5), bar: orng.draw.ink(0xffffff), ribs: 24, pointer: true, turn: 0.3, shadow: 6.0 }
+    let v = view(240,240,10.0)
+    let px = sheet(240,240,0x808080)
+    k.paint(mut px[..],v,v.whole(),Light.from(1.0,0.0,1.0,0.42))
+    assert px[120*240+25] != 0x808080
+    let py = sheet(240,240,0x808080)
+    k.paint(mut py[..],v,v.whole(),Light.from(0.0,1.0,1.0,0.42))
+    assert py[25*240+120] != 0x808080
+}

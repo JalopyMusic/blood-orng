@@ -1,0 +1,49 @@
+namespace orng.sampler
+
+/// Fractional clocks convert to the nearest integer rate without
+/// changing the pitch. For native frame offsets use Wave.page.
+/// Read a bounded clip in pages on the loader. Long recordings can be
+/// played directly with Wave.stream instead.
+pub fn Wave.clip(w: Wave) -> Clip needs { std.sys.Fs } fails { std.sys.IoError, WaveError, orng.slices.Error } {
+    let info = w.info()
+    if w.hz() != info.rate.to_f64() { return w.clip_at(info.rate)? }
+    if info.frames > 16777216 / info.channels { fail WaveError.Range }
+    let pcm: Vec<f64> = Vec.with_capacity(info.frames * info.channels)
+    let start = 0u64
+    while start < info.frames {
+        let chunk = w.page(start, 8192)?
+        for x in chunk { pcm.push(x) }
+        start += chunk.len() / info.channels
+    }
+    prepare(move pcm, info.channels, info.rate)?
+}
+
+/// Convert a complete file to a specified integral clock with the same
+/// sinc and fractional phase as a streaming voice. Bound the output clip.
+pub fn Wave.clip_at(w: Wave, rate: u32) -> Clip needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError, orng.slices.Error } {
+    if rate == 0 { fail orng.slices.Error.Settings }
+    if rate.to_f64() == w.hz() { return w.clip()? }
+    let info = w.info()
+    let ch = info.channels
+    let limit = 16777216 / ch
+    if info.frames.to_f64() * rate.to_f64() / w.hz() > limit.to_f64() { fail WaveError.Range }
+    let whole = orng.slices.Span { start: 0, end: info.frames }
+    let deck = w.deck(whole, .Forward, .Once, rate, 0.0, .Sinc, 8192)?
+    let pcm: Vec<f64> = []
+    let block: Vec<f64> = std.Vec.filled(ch * 4096, 0.0)
+    while true {
+        for i in 0u64..4 {
+            if deck.request(i) is .Some(job) {
+                let page = w.fetch(job)?
+                if !deck.supply_checked(w, page)? { fail WaveError.Changed }
+            }
+        }
+        let result = deck.pull(mut block[..])?
+        if pcm.len()/ch + result.frames > limit { fail WaveError.Range }
+        for i in 0..(result.frames*ch) { pcm.push(block[i]) }
+        if result.state == .End { break }
+        if result.frames == 0 { fail WaveError.Range }
+    }
+    prepare(move pcm, ch, rate)?
+}

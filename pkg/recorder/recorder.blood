@@ -1,0 +1,159 @@
+namespace orng.recorder
+
+// A single producer and one worker. Reserve a whole take in advance so
+// even a stalled disk never makes the producer wait or lose a suffix.
+const SEALED: u64 = 1u64 << 62
+
+struct Spool {
+    pcm: Vec<std.sync.Atomic<u64>>
+    extent: std.sync.Atomic<u64>
+    stopping: std.sync.Atomic<bool>
+    error: std.sync.Atomic<bool>
+}
+
+linear struct Writer {
+    spool: std.sync.Shared<Spool>
+    thread: std.sys.Thread<bool>
+}
+
+linear struct Job {
+    spool: std.sync.Shared<Spool>
+    prefix: str
+    rate: u32
+}
+
+fn store(s: Spool, first: u64, stereo: [f64]) -> bool {
+    if stereo.len()%2 != 0 || s.error.load(.Acquire) || first != s.extent.load(.Acquire) ||
+        first > s.pcm.len() || stereo.len()/2 > s.pcm.len()-first { return false }
+    for x in stereo { if !(x.abs() <= std.f32.MAX.to_f64()) { return false } }
+    for i in 0..stereo.len()/2 {
+        let l = stereo[2*i].to_f32().to_bits().to_u64()
+        let r = stereo[2*i+1].to_f32().to_bits().to_u64()
+        s.pcm[first+i].store(l | (r << 32), .Relaxed)
+    }
+    s.extent.store(first+stereo.len()/2, .Release)
+    true
+}
+
+/// Producer thread only, serialized with seal and state. On refusal
+/// no frame in this block was published. Keep the source available.
+pub fn append(id: u64, first: u64, stereo: [f64]) -> bool {
+    std.hot.try_with_box(id) { w: Writer => w.spool.with { s => store(s, first, stereo) } } ?? false
+}
+
+/// Producer thread only. The file is still pending until Ready.
+pub fn seal(id: u64, frames: u64) -> bool {
+    if frames == 0 || frames >= SEALED { return false }
+    std.hot.try_with_box(id) { w: Writer => w.spool.with { s =>
+        s.extent.compare_exchange(frames, frames+SEALED, .AcqRel, .Acquire).1
+    } } ?? false
+}
+
+@derive(Copy, Eq)
+pub enum State { Ready, Recording, Saving, Failed }
+
+/// Producer thread only, even for a status light. Publish a copy to
+/// other threads. A concurrent query can cause append to refuse audio.
+pub fn state(id: u64) -> State {
+    std.hot.try_with_box(id) { w: Writer => w.spool.with { s =>
+        let n = s.extent.load(.Acquire)
+        if s.error.load(.Acquire) { State.Failed } else if n == 0 { State.Ready }
+        else if n >= SEALED { State.Saving } else { State.Recording }
+    } } ?? State.Failed
+}
+
+fn save(j: Job, serial: u64) -> bool needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, orng.sampler.WaveError } {
+    let ready = {
+        let file = orng.sampler.begin_take("${j.prefix}-$serial.wav", j.rate, 2)?
+        errdefer file.leave()
+        let pcm: Vec<f64> = std.Vec.filled(16384, 0.0)
+        let at = 0u64
+        let next = j.rate.to_u64()
+        while true {
+            let stop = j.spool.with { s => s.stopping.load(.Acquire) }
+            let count = j.spool.with { s => s.extent.load(.Acquire) }
+            let end = count%SEALED
+            if end == at {
+                if stop || count >= SEALED { break }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+            let n = std.num.min(8192u64, end-at)
+            j.spool.with { s =>
+                for i in 0..n {
+                    let pair = s.pcm[at+i].load(.Relaxed)
+                    pcm[2*i] = std.f32.from_bits((pair & 0xffffffff).to_u32()).to_f64()
+                    pcm[2*i+1] = std.f32.from_bits((pair >> 32).to_u32()).to_f64()
+                }
+            }
+            file.append(pcm[..2*n])?
+            at += n
+            if at >= next { file.checkpoint()?; next = at+j.rate.to_u64() }
+        }
+        move file
+    }
+    ready.finish()? > 0
+}
+
+fn write_loop(move j: Job) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let result = run(j)
+    let Job { spool, .. } = move j
+    spool.release()
+    result
+}
+
+fn run(j: Job) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let serial = 1u64
+    loop {
+        let stop = j.spool.with { s => s.stopping.load(.Acquire) }
+        if (j.spool.with { s => s.extent.load(.Acquire) }) == 0 {
+            if stop { return true }
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let ok: Option<bool> = try save(j, serial)
+        if ok is .Some(true) {
+            j.spool.with { s => s.extent.store(0, .Release) }
+            serial += 1
+        } else {
+            j.spool.with { s => s.error.store(true, .Release) }
+            return false
+        }
+    }
+}
+
+fn finish(move w: Writer) -> bool {
+    let Writer { spool, thread } = move w
+    spool.with { s => s.stopping.store(true, .Release) }
+    let ok = thread.join()
+    spool.release()
+    ok
+}
+
+/// After callbacks stop, join on a control thread. Drain an unsealed
+/// prefix too. This consumes the handle, including on a write error.
+pub fn close(id: u64) -> bool {
+    let w = std.hot.try_box_into_inner<Writer>(id) ?? return false
+    finish(move w)
+}
+
+/// Allocate on a control thread. Pass the nonzero handle to just one
+/// producer for append, seal AND state. Never overlap any two calls.
+pub fn open(prefix: str, rate: u32, frames: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    if frames == 0 || frames > 16777216 || rate == 0 || rate > 768000 { return 0 }
+    let spool = std.sync.Shared.new(Spool {
+        pcm: [std.sync.Atomic.new(0u64) for _ in 0..frames],
+        extent: std.sync.Atomic.new(0u64), stopping: std.sync.Atomic.new(false), error: std.sync.Atomic.new(false)
+    })
+    let job = Job { spool: spool.share(), prefix: prefix.clone(), rate }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, write_loop) {
+        .Err(problem) => { let std.sys.Thread.SpawnError { arg, .. } = move problem; let Job { spool: other, .. } = move arg; other.release(); spool.release(); 0 },
+        .Ok(thread) => {
+            match std.hot.try_box_new_shared(Writer { spool: move spool, thread: move thread }) {
+                .Err(w) => { let _ = finish(move w); 0 },
+                .Ok(id) => id,
+            }
+        },
+    }
+}

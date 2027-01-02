@@ -251,7 +251,7 @@ if test "$bin" != MacOS; then
     # exit. Keep the code mapped until process exit, even after dlclose.
     # Take the atomics from the archive, so nobody has to install a library.
     echo '{ global: GetPluginFactory; ModuleEntry; ModuleExit; local: *; };' > "$stage/exports"
-    clang $clang_check -shared -Wl,-u,GetPluginFactory -Wl,-u,ModuleEntry -Wl,-u,ModuleExit "$stage/engine.a" \
+    "${BLOOD_CC:-clang}" $clang_check -shared -Wl,-u,GetPluginFactory -Wl,-u,ModuleEntry -Wl,-u,ModuleExit "$stage/engine.a" \
         -Wl,--exclude-libs,libatomic.a -Wl,-z,defs -Wl,-z,nodelete -Wl,--version-script="$stage/exports" \
         -Wl,--push-state,-Bstatic -latomic -Wl,--pop-state -pthread -ldl -lm -o "$root/$bin/$pkg.so"
     exit
@@ -260,7 +260,7 @@ engine="$root/MacOS/$pkg"
 if test -n "$blood_check"; then
     # Only for our tests, on this Mac. Clang brings the sanitizer.
     build "" staticlib "$stage/engine.a" "$stage/db-wrap"
-    clang $clang_check -bundle "$stage/engine.a" -framework AppKit -Wl,-dead_strip -Wl,-exported_symbol,_bundleEntry \
+    "${BLOOD_CC:-clang}" $clang_check -bundle "$stage/engine.a" -framework AppKit -Wl,-dead_strip -Wl,-exported_symbol,_bundleEntry \
         -Wl,-exported_symbol,_bundleExit -Wl,-exported_symbol,_GetPluginFactory \
         -Wl,-u,_GetPluginFactory -Wl,-u,_bundleEntry -Wl,-u,_bundleExit -o "$engine"
 else

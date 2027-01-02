@@ -23,7 +23,7 @@ cat > "$bundle/Info.plist" <<'P'
 P
 cp -R pkg/vst3/host "$work/kit/pkg/vst3/"
 cp -R tests/rude/driver "$work/kit/rude"
-echo 'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.28" }' > "$work/kit/workspace.blood"
+echo 'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.30" }' > "$work/kit/workspace.blood"
 (cd "$work/kit" && blood pkg lock --offline >/dev/null && blood --db "$work/db" build rude.main --offline --release -o "$work/rude") >"$work/build.txt" 2>&1 ||
     { cat "$work/build.txt" >&2; exit 3; }
 {

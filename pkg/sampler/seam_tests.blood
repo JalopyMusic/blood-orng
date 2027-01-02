@@ -1,0 +1,120 @@
+namespace orng.sampler
+
+test "exact square and alternating waves stay locked even at a natural step" {
+    for period in [2u64, 4, 16, 32] {
+        let source = [if (i % period)*2 < period { 0.5f64 } else { -0.5f64 } for i in 0u64..256]
+        let c = prepare(move source, 1, 48000)?
+        let span = orng.slices.Span { start: 64, end: 192 }
+        for lock in [LoopLock.Start, .End, .Length] {
+            let search = SeamSearch { lock, radius: 33, context: 32 }
+            assert c.tidy_loop(span, search)?.span == span
+        }
+    }
+}
+
+test "a silent loop does not drift with any lock or an overhanging radius" {
+    let c = prepare(std.Vec.filled(92, 0.0f64), 2, 48000)?
+    let cut = orng.slices.Span { start: 2, end: 45 }
+    for lock in [LoopLock.Start, .End, .Length] {
+        let s = SeamSearch { lock, radius: 300, context: 32 }
+        let result = c.tidy_loop(cut, s)?
+        assert result.error == 0.0 && result.span == cut
+        assert (try c.tidy_loop(orng.slices.Span { start: 45, end: 46 }, s)) is .Err(.Region)
+        assert (try c.tidy_loop(cut, SeamSearch { context: 0, ..s })) is .Err(.Settings)
+    }
+}
+
+test "locking duration cannot change the sample clock or pick outside the recording" {
+    let source = [((i % 37).to_f64() / 37.0) - 0.5 for i in 0u64..200]
+    let c = prepare(move source, 1, 44100)?
+    for from in 0u64..20 {
+        let cut = orng.slices.Span { start: from, end: 180 + from }
+        let s = SeamSearch { lock: .Length, radius: 21, context: 50 }
+        let a = c.tidy_loop(cut, s)?
+        assert a.span.end - a.span.start == 180 && a.span.end <= c.frames()
+        assert a.error <= a.original
+    }
+}
+
+test "a different note beyond the seam cannot drag a smooth joint off phase" {
+    let tau = 6.283185307179586f64
+    for reverse in [false, true] {
+        let data: Vec<f64> = Vec.with_capacity(49920)
+        for i in 0u64..24960 {
+            let t = if reverse { 24959 - i } else { i }
+            let period = if t < 24480 { 120u64 } else { 60u64 }
+            let x = 0.8 * std.f64.sin(tau * (t % period).to_f64() / period.to_f64())
+            data.push(0.0)
+            data.push(x)
+        }
+        let c = prepare(move data, 2, 48000)?
+        let perfect = orng.slices.Span { start: 480, end: 24480 }
+        let near = if reverse { orng.slices.Span { start: 481, end: 24480 } } else { orng.slices.Span { start: 480, end: 24479 } }
+        let lock = if reverse { LoopLock.End } else { LoopLock.Start }
+        let p = SeamSearch { lock, radius: 48, context: 48 }
+        for cut in [perfect, near] {
+            let r = c.tidy_loop(cut, p)?
+            assert r.span == perfect && r.jump < 0.042
+            let v = c.cursor(r.span, .Forward, .Wrap { span: r.span, fade: 0 }, 48000, 0.0, .Linear)?
+            let out: Vec<f64> = std.Vec.filled(96000, 0.0)
+            assert v.render(c, mut out[..])? == 48000
+            for i in 1u64..48000 {
+                assert std.f64.abs(out[2*i+1] - out[2*i-1]) < 0.042
+            }
+        }
+    }
+}
+
+test "locked beat length survives different notes on both sides of a stereo cut" {
+    let pcm: Vec<f64> = Vec.with_capacity(49920)
+    for i in 0u64..24960 {
+        let p = if i < 480 { 48u64 } else if i < 24480 { 120u64 } else { 480u64 }
+        let x = 0.8 * std.f64.sin(6.283185307179586 * (i % p).to_f64() / p.to_f64())
+        pcm.push(x)
+        pcm.push(-x)
+    }
+    let c = prepare(move pcm, 2, 48000)?
+    for offset in 0u64..2 {
+        let s = orng.slices.Span { start: 480 + offset, end: 24480 + offset }
+        let result = c.tidy_loop(s, SeamSearch { lock: .Length, radius: 48, context: 48 })?
+        assert result.jump < 0.042 && result.span.end - result.span.start == 24000
+        let repeat = Repeat.Wrap { span: result.span, fade: 0 }
+        let v = c.cursor(result.span, .Forward, repeat, 48000, 0.0, .Linear)?
+        let out: Vec<f64> = std.Vec.filled(96000, 0.0)
+        assert v.render(c, mut out[..])? == 48000
+        for i in 1u64..48000 {
+            assert out[2*i] == -out[2*i + 1]
+            assert std.f64.abs(out[2*i] - out[2*i-2]) < 0.042
+        }
+    }
+}
+
+test "a broad radius must not replace a short cycle with its flat peak" {
+    let pcm: Vec<f64> = Vec.with_capacity(288)
+    for i in 0u64..288 {
+        let x = 102.0 * std.f64.cos(6.283185307179586 * ((i % 96).to_f64() - 1.5) / 96.0)
+        pcm.push(std.f64.floor(x + 0.5) / 128.0)
+    }
+    let c = prepare(move pcm, 1, 48000)?
+    let s = orng.slices.Span { start: 0, end: 95 }
+    let p = SeamSearch { lock: .Start, radius: 96, context: 48 }
+    let r = c.tidy_loop(s, p)?
+    assert r.span.start == 0 && r.span.end == 96
+    let v = c.cursor(r.span, .Forward, .Wrap { span: r.span, fade: 0 }, 48000, 0.0, .Linear)?
+    let out: Vec<f64> = std.Vec.filled(4800, 0.0)
+    assert v.render(c, mut out[..])? == 4800
+    for i in 0u64..4800 { assert out[i] == c.samples()[i % 96] }
+}
+
+test "a loud lead-in on a channel silent inside the loop cannot hide the other side" {
+    let pcm: Vec<f64> = Vec.with_capacity(49920)
+    for i in 0u64..24960 {
+        let tau = 6.283185307179586f64
+        pcm.push(if i < 480 { 0.8 * std.f64.sin(tau * (i % 60).to_f64() / 60.0) } else { 0.0 })
+        pcm.push(0.3 * std.f64.sin(tau * (i % 120).to_f64() / 120.0))
+    }
+    let c = prepare(move pcm, 2, 48000)?
+    let s = orng.slices.Span { start: 480, end: 24451 }
+    let r = c.tidy_loop(s, SeamSearch { lock: .Start, radius: 48, context: 60 })?
+    assert r.span == orng.slices.Span { start: 480, end: 24480 } && r.jump < 0.01571
+}

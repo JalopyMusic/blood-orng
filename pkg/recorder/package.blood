@@ -1,0 +1,6 @@
+Package {
+    name: "orng.recorder"
+    version: "0.1.0"
+    caps: [.Fs, .Clock, .Scheduler, .Env]
+    deps: [Dep { name: "orng.sampler", caps: [.Fs] }]
+}

@@ -1,0 +1,60 @@
+namespace orng.notes
+
+/// A prepared detune curve and center balance. No oscillator state.
+@derive(Copy)
+pub struct Stack {
+    priv bank: Unison
+    priv curve: f64
+    priv center: f64
+    priv scatter: f64
+}
+
+/// Phase in turns, pitch in cents relative to the current voice pitch.
+@derive(Copy)
+pub struct Member {
+    pub phase: f64
+    pub cents: f64
+    pub left: f64
+    pub right: f64
+}
+
+/// At curve 1 detune is linear. Above 1 inner pairs move toward center.
+/// Center blends the full group toward the middle one or middle pair.
+/// Scatter 0 starts in phase. Scatter 1 occupies a full turn.
+pub fn Unison.shape(u: Unison, curve: f64, center: f64, scatter: f64) -> Option<Stack> {
+    if !inside(curve, 0.25, 4.0) || !inside(center, 0.0, 1.0) || !inside(scatter, 0.0, 1.0) {
+        return .None
+    }
+    .Some(Stack { bank: u, curve, center, scatter })
+}
+
+/// Random-access phase for a strike. Supply a stable strike seed, not a
+/// buffer counter. No generator state is shared between oscillators.
+priv fn turns(seed: u64, index: u32) -> f64 {
+    let x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    let y = index.to_u64().wrapping_mul(11400714819323198485)
+    let z = x.wrapping_add(y).rotate_left(27u64).wrapping_mul(2862933555777941757)
+    (z >> 40).to_f64() / 16777216.0
+}
+
+pub fn Stack.member(s: Stack, index: u32, seed: u64) -> Option<Member> {
+    let n = s.bank.count
+    if index >= n { return .None }
+    let count = n.to_f64()
+    let offset = if n == 1 { 0.0f64 } else {
+        (2.0 * index.to_f64() - (count - 1.0)) / (count - 1.0)
+    }
+    let sign = if offset < 0.0 { -1.0f64 } else { 1.0f64 }
+    let cents = sign * offset.abs().pow(s.curve) * s.bank.detune
+    let low = (n - 1) / 2
+    let high = n / 2
+    let center = if index == low || index == high {
+        s.center / (high - low + 1).to_f64()
+    } else { 0.0f64 }
+    let gain = (1.0 - s.center) / count + center
+    let pan = s.bank.spread * offset
+    .Some(Member {
+        phase: turns(seed, index) * s.scatter, cents,
+        left: gain * (1.0 - pan), right: gain * (1.0 + pan),
+    })
+}

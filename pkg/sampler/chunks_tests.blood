@@ -1,0 +1,146 @@
+namespace orng.sampler
+
+test "ds64 maps repeated IDs in order even when other IDs are interleaved" {
+    let c = Chunks {
+        end: 0, cursor: 0, long: true, data: 0x1_0000_0000, count: 0,
+        heads: std.Map.new(), rows: [],
+    }
+    let w = Vec.with_capacity<u8>(36)
+    w.push_bytes(b"axml")
+    w.push_u64_le(0x2_1234_5678)
+    w.push_bytes(b"JUNK")
+    w.push_u64_le(0x1_0000_1000)
+    w.push_bytes(b"axml")
+    w.push_u64_le(0x4_0000_0000)
+    load_sizes(mut c, w.view_of())
+    let a: [u8; 8] = [97, 120, 109, 108, 255, 255, 255, 255]
+    let b: [u8; 8] = [74, 85, 78, 75, 255, 255, 255, 255]
+    let d: [u8; 8] = [100, 97, 116, 97, 255, 255, 255, 255]
+    assert resolved_size(mut c, b)? == 0x1_0000_1000
+    assert resolved_size(mut c, [97,120,109,108,1,0,0,0])? == 1
+    assert resolved_size(mut c, a)? == 0x2_1234_5678
+    assert resolved_size(mut c, d)? == 0x1_0000_0000
+    assert resolved_size(mut c, a)? == 0x4_0000_0000
+    assert (try resolved_size(mut c, a)) is .Err(.Format)
+    assert (try resolved_size(mut c, b)) is .Err(.Format)
+}
+
+test "the ds64 table cannot consume metadata outside its chunk" {
+    let descriptor = [0u8; 28]
+    assert table_rows(28, descriptor)? == 0
+    descriptor[24] = 2
+    assert (try table_rows(51, descriptor)) is .Err(.Truncated)
+    assert table_rows(52, descriptor)? == 2
+    descriptor[27] = 1
+    assert (try table_rows(0xffff_ffff, descriptor)) is .Err(.TooManyChunks)
+    assert (try table_rows(27, descriptor)) is .Err(.Format)
+}
+
+test "nested LIST consumes its own ds64 size before the next JUNK" {
+    provide { std.sys.MemFs } {
+        let h: Vec<u8> = Vec.with_capacity(152)
+        h.push_bytes(b"RF64")
+        h.push_u32_le(0xffff_ffff)
+        h.push_bytes(b"WAVEds64")
+        h.push_u32_le(52)
+        h.push_u64_le(144)
+        h.push_u64_le(4)
+        h.push_u64_le(2)
+        h.push_u32_le(2)
+        for n in [2u64, 14] {
+            h.push_bytes(b"JUNK")
+            h.push_u64_le(n)
+        }
+        h.push_bytes(b"fmt ")
+        h.push_u32_le(16)
+        h.push_u16_le(1)
+        h.push_u16_le(1)
+        h.push_u32_le(48000)
+        h.push_u32_le(96000)
+        h.push_u16_le(2)
+        h.push_u16_le(16)
+        h.push_bytes(b"LIST")
+        h.push_u32_le(14)
+        h.push_bytes(b"TEST")
+        for i in 0u64..2 {
+            h.push_bytes(b"JUNK")
+            h.push_u32_le(0xffff_ffff)
+            h.push_u16_le(0)
+        }
+        for value in [49152u16, 16384] {
+            h.push_bytes(b"data")
+            h.push_u32_le(0xffff_ffff)
+            h.push_u16_le(0)
+            h.push_u16_le(value)
+        }
+        assert h.len() == 152
+        std.sys.Fs.write("/nested.wav", h)?
+        let f = open_audio("/nested.wav")?
+        defer f.close()
+        assert f.page(0, 2)? == [0.0, 0.5]
+    }
+}
+
+priv fn mono24(riff: u32, data: u32) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_bytes(b"RIFF")
+    b.push_u32_le(riff)
+    b.push_bytes(b"WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(1)
+    b.push_u32_le(48000)
+    b.push_u32_le(144000)
+    b.push_u16_le(3)
+    b.push_u16_le(24)
+    b.push_bytes(b"data")
+    b.push_u32_le(data)
+    b.push_bytes([0,0,64])
+    move b
+}
+
+test "odd WAV audio can run straight into metadata, even with a damaged tail" {
+    provide { std.sys.MemFs } {
+        for pad in [0u32, 1] {
+            let b = mono24(39+pad+612+pad*3, 3)
+            if pad != 0 { b.push(0) }
+            b.push_bytes(b"bext")
+            b.push_u32_le(603)
+            b.push_bytes([0u8; 604])
+            if pad != 0 { b.push_bytes(b"bad") }
+            std.sys.Fs.write("/odd", b)?
+            let a = open_audio("/odd")?
+            defer a.close()
+            assert a.info().frames == 1 && a.page(0, 2)? == [0.5]
+            let fd = std.sys.Fs.open("/odd", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let c = chunks(fd, b.len())?
+            let _ = next_chunk(mut c, fd)?
+            let _ = next_chunk(mut c, fd)?
+            let m = next_chunk(mut c, fd)? ?? fail WaveError.Missing
+            assert tag(m.id, b"bext") && m.size == 603
+        }
+    }
+}
+
+test "piped RIFF uses the file end only for open-ended data" {
+    provide { std.sys.MemFs } {
+        let b = mono24(0xffff_ffff, 0xffff_ffff)
+        std.sys.Fs.write("/pipe", b)?
+        let a = open_audio("/pipe")?
+        defer a.close()
+        assert a.info().frames == 1 && a.page(0, 2)? == [0.5]
+        for broken in [mono24(39, 6), mono24(39, 0xffff_ffff), mono24(0xffff_ffff, 6)] {
+            std.sys.Fs.write("/cut", broken)?
+            let rejected = try {
+                let f = open_audio("/cut")?
+                f.close()
+                false
+            } catch {
+                WaveError.Truncated => true,
+                e => fail e,
+            }
+            assert rejected
+        }
+    }
+}

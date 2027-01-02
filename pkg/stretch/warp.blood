@@ -1,0 +1,211 @@
+namespace orng.stretch
+
+// Offline tools. Keep the rendered clip and pitch pass below 128 MiB each.
+priv const VALUE_LIMIT: u64 = 16777216
+
+priv fn check_length(c: orng.sampler.Clip, target: u64) fails { orng.slices.Error } {
+    if target == 0 || target > VALUE_LIMIT / c.channels() { fail orng.slices.Error.Shape }
+}
+
+/// Move unpitched attacks to an arbitrary grid. Keep one-shot tails until
+/// the next attack, fade tails at new boundaries and lead into hits inside any new gap.
+/// The lead-in before the first source marker is deliberately excluded.
+pub fn beats(c: orng.sampler.Clip, starts: [u64], targets: [u64], length: u64, fade: u64) -> orng.sampler.Clip fails { orng.slices.Error } {
+    check_length(c, length)?
+    if starts.len() != targets.len()
+        || (try orng.slices.slice(starts, c.frames(), 0)) is .Err(_)
+        || (try orng.slices.slice(targets, length, 0)) is .Err(_) {
+        fail orng.slices.Error.Marker
+    }
+    let ch = c.channels()
+    let out: Vec<f64> = std.Vec.filled(length * ch, 0.0)
+    for i in 0..starts.len() {
+        let last = i + 1 == starts.len()
+        let available = (if last { c.frames() } else { starts[i + 1] }) - starts[i]
+        let room = (if last { length } else { targets[i + 1] }) - targets[i]
+        let count = if available < room { available } else { room }
+        let edge = if fade >= count { count - 1 } else { fade }
+        // Fade the end of the preceding region back in *before* the hit.
+        // Never repeat its first frame or overwrite an occupied target.
+        // Use the same gain on every channel, including a quiet pickup.
+        if i > 0 && fade > 0 {
+            let source_gap = starts[i] - starts[i-1]
+            let spacing = targets[i] - targets[i-1]
+            if spacing > source_gap && source_gap > 1 {
+                let lead = std.num.min(fade, std.num.min(spacing-source_gap, source_gap-1))
+                for back in 1..(lead+1) {
+                    let weight = (lead+1-back).to_f64() / (lead+1).to_f64()
+                    for k in 0..ch {
+                        out[(targets[i]-back)*ch+k] = c.samples()[(starts[i]-back)*ch+k] * weight
+                    }
+                }
+            }
+        }
+        for j in 0..count {
+            let gain = if room != available && j >= count - edge {
+                (count - j - 1).to_f64() / edge.to_f64()
+            } else { 1.0 }
+            for k in 0..ch {
+                out[(targets[i] + j) * ch + k] = c.samples()[(starts[i] + j) * ch + k] * gain
+            }
+        }
+    }
+    orng.sampler.prepare(move out, ch, c.rate())?
+}
+
+// Score one shared lag across channels. Compare the level as well as
+// phase. Decimate the comparison, never the samples we render.
+priv fn alignment(src: [f64], dst: [f64], ch: u64, at: u64, pos: u64, hop: u64) -> f64 {
+    let stride = 1 + hop / 96
+    let diff = 0.0
+    let power = 0.0
+    let j = 0u64
+    while j < hop {
+        for k in 0..ch {
+            let a = src[(at + j) * ch + k]
+            let b = dst[(pos + j) * ch + k]
+            diff += (a - b) * (a - b)
+            power += a * a + b * b
+        }
+        j += stride
+    }
+    if power == 0.0 { 0.0 } else { diff / power }
+}
+
+priv fn overlap(src: [f64], dst: [f64], ch: u64, pos: u64, hop: u64, size: u64, stop: (u64) -> bool) -> Option<u64> {
+    let n = src.len() / ch
+    let mid = (pos + hop) * n / (dst.len() / ch)
+    let ideal = if mid >= hop { mid - hop } else { 0u64 }
+    let center = if ideal > n - size { n - size } else { ideal }
+    let reach = 6 * hop
+    let lo = if center > reach { center - reach } else { 0u64 }
+    let hi = if center + reach < n - size { center + reach } else { n - size }
+    let best = center
+    let cost = alignment(src, dst, ch, center, pos, hop)
+    if cost == 0.0 { return .Some(best) }
+    for at in lo..(hi + 1) {
+        if (at-lo)%128 == 0 && stop(pos) { return .None }
+        let distance = (at.to_f64() - center.to_f64()) / reach.to_f64()
+        let next = alignment(src, dst, ch, at, pos, hop) + 0.00001 * distance * distance
+        if next < cost {
+            best = at
+            cost = next
+        }
+    }
+    .Some(best)
+}
+
+// Estimate a shared amplitude contour before matching cycles. Two sliding
+// maxima give a sharp leading edge in the forward direction and a sharp
+// release backward. Their minimum bounds every input channel. This stops a
+// good phase match from dragging a loud note or a release to the wrong time.
+priv fn contour(samples: [f64], ch: u64, hold: u64, stop: (u64) -> bool) -> Option<Vec<f64>> {
+    let n = samples.len() / ch
+    let levels: Vec<f64> = std.Vec.filled(n, 0.0)
+    let capacity = hold + 1
+    let positions: Vec<u64> = std.Vec.filled(capacity, 0u64)
+    let values: Vec<f64> = std.Vec.filled(capacity, 0.0)
+    for reverse in [false, true] {
+        let head = 0u64
+        let tail = 0u64
+        for i in 0..n {
+            if i%2048 == 0 && stop(0) { return .None }
+            let frame = if reverse { n - i - 1 } else { i }
+            let peak = 0.0
+            for k in 0..ch {
+                peak = std.f64.max(peak, std.f64.abs(samples[frame * ch + k]))
+            }
+            if head < tail && i - positions[head % capacity] >= hold { head += 1 }
+            while tail > head && values[(tail - 1) % capacity] <= peak { tail -= 1 }
+            values[tail % capacity] = peak
+            positions[tail % capacity] = i
+            tail += 1
+            let now = values[head % capacity]
+            levels[frame] = if reverse { std.f64.min(now, levels[frame]) } else { now }
+        }
+    }
+    .Some(move levels)
+}
+
+priv fn stretch_body(raw: [f64], ch: u64, rate: u32, target: u64, stop: (u64) -> bool) -> Option<orng.sampler.Clip> fails { orng.slices.Error } {
+    let n = raw.len() / ch
+    let shorter = if n < target { n } else { target }
+    let nominal = rate.to_u64() / 100
+    let hop = if shorter / 4 < nominal { shorter / 4 } else { nominal }
+    if hop < 16 { fail orng.slices.Error.Settings }
+    let levels = contour(raw, ch, nominal * 3, stop) ?? return .None
+    let src: Vec<f64> = std.Vec.filled(raw.len(), 0.0)
+    for i in 0..n {
+        if i%2048 == 0 && stop(0) { return .None }
+        if levels[i] > 0.0 {
+            for k in 0..ch { src[i * ch + k] = raw[i * ch + k] / levels[i] }
+        }
+    }
+    let dst: Vec<f64> = std.Vec.filled(target * ch, 0.0)
+    for i in 0..(2 * hop * ch) { dst[i] = src[i] }
+    let pos = hop
+    while pos + hop < target {
+        let size = if target - pos < 2 * hop { target - pos } else { 2 * hop }
+        if stop(pos) { return .None }
+        let at = overlap(src, dst, ch, pos, hop, size, stop) ?? return .None
+        for j in 0..size {
+            let gain = if j < hop {
+                0.5 - 0.5 * std.f64.cos(3.141592653589793 * j.to_f64() / hop.to_f64())
+            } else { 1.0 }
+            for k in 0..ch {
+                let i = (pos + j) * ch + k
+                let x = src[(at + j) * ch + k]
+                dst[i] = dst[i] * (1.0 - gain) + x * gain
+            }
+        }
+        pos += hop
+    }
+    for i in 0..target {
+        if i%2048 == 0 && stop(target) { return .None }
+        let at = i * (n - 1) / (target - 1)
+        for k in 0..ch { dst[i * ch + k] *= levels[at] }
+    }
+    if stop(target) { return .None }
+    .Some(orng.sampler.prepare(move dst, ch, rate)?)
+}
+
+priv fn always_finish(_frame: u64) -> bool { false }
+
+/// Change duration at the original pitch. A true answer from stop discards
+/// the entire render and returns None. The frame estimate may repeat.
+pub fn retime(c: orng.sampler.Clip, length: u64, stop: (u64) -> bool) -> Option<orng.sampler.Clip> fails { orng.slices.Error } {
+    check_length(c, length)?
+    let n = c.frames()
+    if n > VALUE_LIMIT / c.channels() || length * 4 < n || length > n * 4
+        || c.rate() < 8000 || c.rate() > 192000 { fail orng.slices.Error.Settings }
+    if stop(0) { return .None }
+    if length == n { return .Some(orng.sampler.prepare([x for x in c.samples()], c.channels(), c.rate())?) }
+    stretch_body(c.samples(), c.channels(), c.rate(), length, stop)?
+}
+
+/// Independent pitch and duration for sustained material. Resample with
+/// the same sinc path as the cursor, then waveform-similarity overlap-add.
+/// Use beats for isolated attacks. This offline pass does not preserve
+/// formants. Length is exact in source-rate frames, including a partial hop.
+pub fn stretch(c: orng.sampler.Clip, length: u64, semitones: f64) -> orng.sampler.Clip fails { orng.slices.Error } {
+    check_length(c, length)?
+    let n = c.frames()
+    let ch = c.channels()
+    if n > VALUE_LIMIT / ch || length * 4 < n || length > n * 4
+        || c.rate() < 8000 || c.rate() > 192000 || !std.f64.is_finite(semitones)
+        || std.f64.abs(semitones) > 24.0 { fail orng.slices.Error.Settings }
+    if semitones == 0.0 {
+        return retime(c, length, always_finish)? ?? fail orng.slices.Error.Settings
+    }
+    let span = orng.slices.Span { start: 0, end: n }
+    let voice = c.cursor(span, .Forward, .Once, c.rate(), semitones, .Sinc)?
+    let pitched = std.f64.ceil(n.to_f64() / std.f64.pow(2.0, semitones / 12.0)).to_u64()
+    check_length(c, pitched)?
+    let scratch: Vec<f64> = std.Vec.filled(pitched * ch, 0.0)
+    let count = voice.render(c, mut scratch[..])?
+    if count == length {
+        scratch.truncate(count * ch)
+        return orng.sampler.prepare(move scratch, ch, c.rate())?
+    }
+    stretch_body(scratch[..(count * ch)], ch, c.rate(), length, always_finish)? ?? fail orng.slices.Error.Settings
+}

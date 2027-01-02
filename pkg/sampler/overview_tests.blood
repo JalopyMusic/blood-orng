@@ -1,0 +1,108 @@
+namespace orng.sampler
+
+test "a hot right channel survives a column spanning two pages and the next note" {
+    let t = trace(orng.slices.Span { start: 917, end: 924 }, 2, 2)?
+    t.push(917, [0.0,1.2,0.0,-1.2])?
+    assert t.ready() == 0 && t.next_frame() == 919
+    t.push(919, [0.0,-0.9,0.0,0.25])?
+    assert t.ready() == 1 && t.next_frame() == 921
+    t.push(921, [0.0,-1.0,0.0,0.0,0.0,1.0])?
+    let o = t.finish()?
+    assert o.channels() == 2 && o.columns() == 2
+    assert o.peak(0,0) == .Some(Peak { frame: 917, value: 0.0 })
+    assert o.peak(0,1) == .Some(Peak { frame: 917, value: 1.2 })
+    assert o.peak(1,1) == .Some(Peak { frame: 921, value: -1.0 })
+    let first = o.get(0,1) ?? fail WaveError.Range
+    assert first.low.frame == 918 && first.high.frame == 917 && first.overloads == 2
+    assert std.f64.abs(first.rms-std.f64.sqrt(1.23)) < 1e-12
+    let second = o.get(1,1) ?? fail WaveError.Range
+    assert second.overloads == 0 && second.high.frame == 923
+    assert o.get(0,2) is .None && o.get(2,0) is .None
+}
+
+test "invalid or repeated input does not advance the incremental reader" {
+    let range = orng.slices.Span { start: 99, end: 109 }
+    let t = trace(range, 2, 5)?
+    t.push(99, [-1.0,0.0])?
+    assert (try t.push(100, [1.0,1.0,1.0,std.f64.NAN])) is .Err(.BadSample)
+    assert (try t.push(100, [1.0])) is .Err(.Range)
+    assert (try t.push(99, [1.0,0.0])) is .Err(.Range)
+    assert t.next_frame() == 100 && t.ready() == 0
+    assert (try t.finish()) is .Err(.Truncated)
+    assert (try trace(range, 0, 3)) is .Err(.Range)
+    assert (try trace(range, 1, 0)) is .Err(.Range)
+    assert (try trace(orng.slices.Span { start: 0, end: 4000000 }, 8, 131073)) is .Err(.Range)
+}
+
+test "column geometry is exact above 2^53 and RMS stays finite for very large peaks" {
+    let end = 0xffff_ffff_ffff_ffffu64
+    let t = trace(orng.slices.Span { start: end-7, end }, 1, 3)?
+    t.push(end-7, [std.f64.MAX, -std.f64.MAX, 1e-299,0.0,0.0,-0.5,0.0])?
+    let o = t.finish()?
+    assert o.span(0) == .Some(orng.slices.Span { start: end-7, end: end-5 })
+    assert o.column(end-4) == .Some(1) && o.column(end-3) == .Some(2)
+    assert o.column(end) is .None && o.column(end-8) is .None
+    assert (o.get(0,0) ?? fail WaveError.Range).rms == std.f64.MAX
+    assert (o.get(1,0) ?? fail WaveError.Range).rms > 7e-300
+    assert o.peak(2,0) == .Some(Peak { frame: end-2, value: -0.5 })
+}
+
+test "a waveform across recording parts agrees with the decoded clip at every scale" {
+    provide { std.sys.MemFs } {
+        test_pass("/full", true)?
+        let r = open_roll("/full")?
+        let c = prepare(r.page(0, 7)?, 1, r.rate())?
+        for columns in 1u64..10 {
+            let range = orng.slices.Span { start: 1, end: 7 }
+            let a = r.overview(range, columns)?
+            let b = c.overview(range, columns)?
+            assert a.columns() == std.num.min(6,columns)
+            for i in 0..a.columns() {
+                assert a.peak(i,0) == b.peak(i,0)
+                let span = a.span(i) ?? fail WaveError.Range
+                assert a.column(span.start) == .Some(i) && a.column(span.end-1) == .Some(i)
+            }
+        }
+    }
+}
+
+test "a 64 channel source fits a 5K view without downmixing" {
+    let t = trace(orng.slices.Span { start: 0, end: 10240 }, 64, 5120)?
+    let a = std.Vec.filled(64*10240, 0.0f64)
+    a[64*10240-1] = -0.375
+    t.push(0, a)?
+    let o = t.finish()?
+    assert o.peak(5119,63) == .Some(Peak { frame: 10239, value: -0.375 })
+    assert o.peak(5119,62) == .Some(Peak { frame: 10238, value: 0.0 })
+}
+
+test "the low tail after a full scale drum transient contributes to RMS" {
+    let t = trace(orng.slices.Span { start: 0, end: 1000001 }, 1, 1)?
+    t.push(0, [1.0])?
+    let block = std.Vec.filled(10000, 0.00000001f64)
+    for i in 0u64..100 { t.push(1+i*10000, block)? }
+    let o = t.finish()?
+    let expected = std.f64.sqrt(1.0000000001/1000001.0)
+    let got = (o.get(0,0) ?? fail WaveError.Range).rms
+    assert std.f64.abs(got-expected) < 1e-17
+}
+
+test "reuse a trace without leaking unfinished peaks or old overloads" {
+    let t = trace(orng.slices.Span { start: 0, end: 2 }, 2, 2)?
+    t.push(0, [4.0, -8.0, 3.0, 7.0])?
+    assert (try t.restart(orng.slices.Span { start: 0, end: 3 }, 3)) is .Err(.Range)
+    assert t.ready() == 2 && t.next_frame() == 2
+    t.restart(orng.slices.Span { start: 8, end: 11 }, 1)?
+    t.push(8, [0.5, -0.5])?
+    assert t.read(0, 0) is .None && t.read(1, 1) is .None
+    t.push(9, [0.25, -0.75, -0.25, 1.5])?
+    assert t.read(0, 2) is .None
+    if t.read(0, 0) is .Some(c) { assert c.low.value == -0.25 && c.high.frame == 8 && c.overloads == 0 } else { assert false }
+    if t.read(0, 1) is .Some(c) { assert c.low.frame == 9 && c.high.value == 1.5 && c.overloads == 1 } else { assert false }
+    t.restart(orng.slices.Span { start: 1, end: 3 }, 2)?
+    assert t.ready() == 0 && t.read(0, 0) is .None
+    t.push(1, [0.0, 0.0, 0.0, 0.0])?
+    let o = t.finish()?
+    assert o.columns() == 2
+    if o.get(1, 1) is .Some(c) { assert c.rms == 0.0 && c.overloads == 0 } else { assert false }
+}

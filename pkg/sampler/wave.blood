@@ -1,0 +1,298 @@
+namespace orng.sampler
+
+@derive(Copy, Eq, Show)
+pub enum WaveError {
+    Format, Unsupported, Truncated, TooManyChunks, BadSample, BadChecksum, Range,
+    Missing, Changed, LinkedFolder, Ambiguous, Empty, Full, ShortWrite, Poisoned,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Encoding { U8, I8, I16, I24, Aligned { bytes: u8, bits: u8 }, I32, F32, F64, Flac(u8) }
+
+@derive(Copy, Eq, Show)
+pub struct Info {
+    pub rate: u32
+    pub channels: u64
+    /// A partial FLAC mask labels the first channels. Extra tracks follow in file order.
+    pub mask: u32
+    pub frames: u64
+    pub encoding: Encoding
+    pub sustain: Option<orng.slices.Span>
+}
+
+priv fn le16(b: [u8], at: u64) -> u16 {
+    let r = std.bytes.Reader.new(b[at..])
+    r.u16_le() ?? 0
+}
+
+priv fn le32(b: [u8], at: u64) -> u32 {
+    let r = std.bytes.Reader.new(b[at..])
+    r.u32_le() ?? 0
+}
+
+priv fn tag(b: [u8], s: [u8]) -> bool {
+    b.len() >= s.len() && std.bytes.cmp(b[..s.len()], s) == .Equal
+}
+
+priv fn width(e: Encoding) -> u64 {
+    match e {
+        .U8 => 1, .I8 => 1, .I16 => 2, .I24 => 3, .Aligned { bytes, .. } => bytes.to_u64(), .I32 => 4, .F32 => 4, .F64 => 8, .Flac(_) => 0,
+    }
+}
+
+priv fn format_info(b: [u8], declared: u64) -> Info fails { WaveError } {
+    if b.len() < 16 { fail WaveError.Format }
+    let code = le16(b, 0)
+    let channels = le16(b, 2).to_u64()
+    let rate = le32(b, 4)
+    let bits = le16(b, 14)
+    let mask = 0u32
+    if code == 65534 {
+        if b.len() < 40 || le16(b, 16) < 22 || le16(b, 16).to_u64() + 18 > declared {
+            fail WaveError.Format
+        }
+        if le16(b, 18) != bits { fail WaveError.Unsupported }
+        mask = le32(b, 20)
+        if mask != 0 {
+            let count = 0u64
+            for i in 0u64..32 { count += ((mask >> i.to_u8()) & 1).to_u64() }
+            if count != channels { fail WaveError.Format }
+        }
+        code = le16(b, 24)
+        if !tag(b[26..], [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]) {
+            fail WaveError.Unsupported
+        }
+    }
+    let encoding = if code == 1 {
+        match bits {
+            8 => Encoding.U8, 16 => Encoding.I16, 24 => Encoding.I24,
+            32 => Encoding.I32, _ => { fail WaveError.Unsupported },
+        }
+    } else if code == 3 && bits == 32 { Encoding.F32 }
+    else if code == 3 && bits == 64 { Encoding.F64 }
+    else { fail WaveError.Unsupported }
+    if channels > 64 { fail WaveError.Unsupported }
+    let stride = channels * width(encoding)
+    if rate == 0 || channels == 0 || le16(b, 12).to_u64() != stride
+        || le32(b, 8).to_u64() != rate.to_u64() * stride { fail WaveError.Format }
+    Info { rate, channels, mask, encoding, frames: 0, sustain: .None }
+}
+
+/// Only the first integral forward loop is a sustain hint. WAV stores
+/// an inclusive end. A broken optional hint never invalidates good audio.
+priv fn hint(b: [u8], declared: u64) -> Option<orng.slices.Span> {
+    if b.len() < 60 || le32(b, 28) == 0
+        || 36 + 24 * le32(b, 28).to_u64() + le32(b, 32).to_u64() > declared
+        || le32(b, 40) != 0 || le32(b, 52) != 0 || le32(b, 56) != 0 { return .None }
+    let start = le32(b, 44).to_u64()
+    let end = le32(b, 48).to_u64() + 1
+    if start >= end { return .None }
+    .Some(orng.slices.Span { start, end })
+}
+
+priv struct Layout {
+    info: Info
+    offset: u64
+    kind: Container
+    big_endian: bool
+    exact: f64 = 0.0
+    reorder: bool = false
+    source: [u8; 18] = [0; 18]
+    marks: MarkerData = MarkerData {}
+    lists: Vec<MarkerChunk> = []
+    blocks: Vec<FlacBlock> = []
+}
+
+priv fn inspect_wave(fd: std.os.Fd, length: u64) -> Layout
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let list = chunks(fd, length)?
+    let offset = 0u64
+    let size = 0u64
+    let fmt: Option<Info> = .None
+    let marks = MarkerData {}
+    let lists: Vec<MarkerChunk> = []
+    while true {
+        let optional = offset != 0 && fmt is .Some(_)
+        let next = try {
+            next_chunk(mut list, fd)?
+        } catch {
+            WaveError.Truncated => {
+                if !optional { fail WaveError.Truncated }
+                .None
+            },
+            e => fail e,
+        }
+        let chunk = next ?? break
+        let pos = chunk.at
+        let n = chunk.size
+        let desc = move chunk.id
+        if tag(desc, b"fmt ") {
+            if fmt is .Some(_) { fail WaveError.Format }
+            let count = if n < 40 { n } else { 40 }
+            fmt = .Some(format_info(std.sys.Fs.read_exact_at(fd, pos, count)?, n)?)
+        } else if tag(desc, b"data") {
+            if offset != 0 { fail WaveError.Format }
+            offset = pos
+            size = n
+        } else if tag(desc,b"LIST") { lists.push(MarkerChunk { at: pos,size: n }) }
+        else { remember_markers(mut marks, desc, pos, n) }
+    }
+    if offset == 0 { fail WaveError.Format }
+    if size == 0 { fail WaveError.Empty }
+    if fmt is .Some(info) {
+        let step = info.channels * width(info.encoding)
+        if size % step != 0 { fail WaveError.Format }
+        let result = info
+        result.frames = size / step
+        result.sustain = sustain_hint(fd, marks, result.frames)?
+        return Layout { info: result, offset, marks: move marks, lists: move lists, kind: .Wave, big_endian: false }
+    }
+    fail WaveError.Format
+}
+
+priv fn unpack(bytes: [u8], enc: Encoding) -> Vec<f64> fails { WaveError } {
+    let w = width(enc)
+    if w == 0 || bytes.len() % w != 0 { fail WaveError.Format }
+    let out: Vec<f64> = Vec.with_capacity(bytes.len() / w)
+    let r = std.bytes.Reader.new(bytes)
+    for i in 0..(bytes.len() / w) {
+        let x = match enc {
+            .U8 => (bytes[i].to_f64() - 128.0) / 128.0,
+            .I8 => if bytes[i] < 128 { bytes[i].to_f64() / 128.0 } else { (bytes[i].to_f64() - 256.0) / 128.0 },
+            .I16 => (r.i16_le() ?? 0).to_f64() / 32768.0,
+            .I24 => {
+                let k = i * 3
+                let hi = bytes[k + 2].to_f64()
+                let sign = if hi >= 128.0 { hi - 256.0 } else { hi }
+                (bytes[k].to_f64() + 256.0 * bytes[k + 1].to_f64() + 65536.0 * sign) / 8388608.0
+            },
+            .Aligned { bits, .. } => {
+                let word = 0u64
+                for j in 0..w { word |= bytes[i*w+j].to_u64() << (8*j).to_u8() }
+                let signed = word >> (w.to_u8()*8 - bits)
+                let top = 1u64 << (bits-1)
+                let v = signed.to_f64() / top.to_f64()
+                if signed >= top { v - 2.0 } else { v }
+            },
+            .I32 => (r.i32_le() ?? 0).to_f64() / 2147483648.0,
+            .F32 => std.f32.from_bits(r.u32_le() ?? 0).to_f64(),
+            .F64 => std.f64.from_bits(r.u64_le() ?? 0),
+            .Flac(_) => { fail WaveError.Unsupported },
+        }
+        if !std.f64.is_finite(x) { fail WaveError.BadSample }
+        out.push(x)
+    }
+    out
+}
+
+/// Owning descriptor. Keep one on the loader thread and defer close().
+pub struct Wave {
+    priv fd: std.os.Fd
+    priv layout: Layout
+    priv stamp: std.sys.Stat
+}
+
+pub fn open_wave(path: str) -> Wave needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    open_file(path, false)?
+}
+
+/// Sniff the container by bytes, independent of filename or extension.
+pub fn open_audio(path: str) -> Wave needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    open_file(path, true)?
+}
+
+priv fn open_file(path: str, auto: bool) -> Wave needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let fd = try {
+        std.sys.Fs.open(path, .ReadNonBlock)?
+    } catch {
+        e => {
+            if e.kind is .NotFound { fail WaveError.Missing }
+            fail e
+        }
+    }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let stamp = std.sys.Fs.stat_fd(fd)?
+    if stamp.kind != .File { fail WaveError.Unsupported }
+    let layout = if auto && stamp.len >= 4 {
+        let head = std.sys.Fs.read_exact_at(fd, 0, 4)?
+        if tag(head, b"FORM") { inspect_aiff(fd, stamp.len)? }
+        else if tag(head, b"caff") { inspect_caf(fd, stamp.len)? }
+        else if tag(head, b"fLaC") { inspect_flac(fd, stamp.len)? }
+        else { inspect_wave(fd, stamp.len)? }
+    } else { inspect_wave(fd, stamp.len)? }
+    Wave { fd: move fd, layout: move layout, stamp }
+}
+
+pub fn Wave.info(w: Wave) -> Info { w.layout.info }
+/// Exact source clock. Info.rate is the nearest integral rate for a clip.
+pub fn Wave.hz(w: Wave) -> f64 {
+    if w.layout.exact > 0.0 { w.layout.exact } else { w.layout.info.rate.to_f64() }
+}
+
+pub fn Wave.container(w: Wave) -> Container { w.layout.kind }
+pub fn Wave.close(move w: Wave) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move w.fd) }
+
+priv fn unchanged(w: Wave) needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let now = std.sys.Fs.stat_fd(w.fd)?
+    if now.len != w.stamp.len || now.modified.ns != w.stamp.modified.ns
+        || now.changed.ns != w.stamp.changed.ns { fail WaveError.Changed }
+}
+
+/// Recognized speaker labels are returned in ascending mask order.
+/// A zero mask denotes file order with no assumed speaker positions.
+/// Positional I/O, never on the audio thread. Return a short last page
+/// or empty at exact EOF. At most 1,048,576 sample values per request.
+pub fn Wave.page(w: Wave, start: u64, maximum: u64) -> Vec<f64>
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let info = w.info()
+    if start > info.frames || maximum == 0 || maximum > 1048576 / info.channels {
+        fail WaveError.Range
+    }
+    unchanged(w)?
+    let left = info.frames - start
+    let count = if maximum < left { maximum } else { left }
+    if count == 0 { return [] }
+    if info.encoding is .Flac(depth) {
+        let decoded = flac_page(w, start, count, depth.to_u64())?
+        unchanged(w)?
+        return move decoded
+    }
+    let stride = width(info.encoding) * info.channels
+    let bytes = std.sys.Fs.read_exact_at(w.fd, w.layout.offset + start * stride, count * stride)?
+    unchanged(w)?
+    if w.layout.big_endian { reverse_words(mut bytes, width(info.encoding)) }
+    let pcm = unpack(bytes, info.encoding)?
+    if w.layout.reorder {
+        let temp: [f64; 18] = [0.0; 18]
+        for j in 0..count {
+            let base = j*info.channels
+            for k in 0..info.channels { temp[k] = pcm[base + w.layout.source[k].to_u64()] }
+            for k in 0..info.channels { pcm[base+k] = temp[k] }
+        }
+    }
+    move pcm
+}
+
+/// Hash exact file bytes in bounded reads. Call when saving a reference
+/// or relinking, never as part of a page request.
+pub fn Wave.identity(w: Wave) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    unchanged(w)?
+    let h = std.hash.Blake3.new()
+    let at = 0u64
+    while at < w.stamp.len {
+        let remaining = w.stamp.len - at
+        let n = if remaining > 65536 { 65536 } else { remaining }
+        h.update(std.sys.Fs.read_exact_at(w.fd, at, n)?)
+        at += n
+    }
+    unchanged(w)?
+    h.finish()
+}
+
+pub fn reopen(path: str, expected: [u8; 32]) -> Wave
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let w = open_audio(path)?
+    errdefer w.close()
+    if w.identity()? != expected { fail WaveError.Changed }
+    move w
+}

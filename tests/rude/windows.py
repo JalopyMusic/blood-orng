@@ -18,7 +18,7 @@ module.parent.mkdir(parents=True)
 shutil.copytree(root / "pkg/vst3/host", kit / "pkg/vst3/host")
 shutil.copytree(here / "driver", kit / "rude")
 (kit / "workspace.blood").write_text(
-    'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.28" }\n', encoding="ascii")
+    'Workspace { members: ["pkg/vst3/host", "rude"], toolchain: "0.0.30" }\n', encoding="ascii")
 subprocess.run(["clang.exe", "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-shared",
                 "-D_CRT_SECURE_NO_WARNINGS", "-I", root / "tests", here / "guest.c",
                 "-o", module], check=True, cwd=work)

@@ -1,0 +1,26 @@
+namespace orng.sampler
+
+test "resolve the recorded bytes, never the filename, and preserve caller indices" {
+    let a: [u8; 32] = [1; 32]
+    let b: [u8; 32] = [2; 32]
+    let x: [u8; 32] = [3; 32]
+    let c = Catalog { entries: [
+        Entry { path: "a/hit.wav", observation: .Found(a) },
+        Entry { path: "b/hit.wav", observation: .Found(b) },
+        Entry { path: "b/hit.wav", observation: .Duplicate(1) },
+        Entry { path: "c/moved.aif", observation: .Found(a) },
+        Entry { path: "d/missing.wav", observation: .Missing },
+        Entry { path: "e/short.wav", observation: .Rejected(.Truncated) },
+        Entry { path: "f/private.wav", observation: .Unreadable },
+    ] }
+    assert c.resolve("a/hit.wav", a) == .Original(0)
+    assert c.resolve("a/hit.wav", b) == .Moved(1)
+    assert c.resolve("b/hit.wav", a) == .Ambiguous(2)
+    assert c.resolve("b/hit.wav", x) == .Changed
+    assert c.resolve("d/missing.wav", x) == .Missing
+    assert c.resolve("elsewhere", x) == .NotScanned
+    assert c.resolve("e/short.wav", x) == .Rejected(.Truncated)
+    assert c.resolve("f/private.wav", x) == .Unreadable
+    assert c.observation(2) == .Some(.Duplicate(1))
+    assert c.observation(7) is .None
+}

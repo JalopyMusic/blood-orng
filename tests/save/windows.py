@@ -14,7 +14,7 @@ kit = work / "kit"
 shutil.copytree(root / "pkg/vst3/host", kit / "pkg/vst3/host")
 shutil.copytree(here / "driver", kit / "saves")
 (kit / "workspace.blood").write_text(
-    'Workspace { members: ["pkg/vst3/host", "saves"], toolchain: "0.0.28" }\n', encoding="ascii")
+    'Workspace { members: ["pkg/vst3/host", "saves"], toolchain: "0.0.30" }\n', encoding="ascii")
 subprocess.run(["blood.exe", "pkg", "lock", "--offline"], cwd=kit, check=True)
 for name in ("saves", "songs"):
     subprocess.run(["blood.exe", "build", name + ".main", "--offline", "--release", "--frozen",

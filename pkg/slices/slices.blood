@@ -1,0 +1,63 @@
+namespace orng.slices
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Sample, Settings, Region, Marker }
+
+/// Half-open source frames. A frame includes every channel.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64 }
+
+/// Check interleaving and return the number of complete frames.
+pub fn frame_count(pcm: [f64], channels: u64) -> u64 fails { Error } {
+    if channels == 0 || channels > 64 || pcm.len() == 0 || pcm.len() % channels != 0 {
+        fail Error.Shape
+    }
+    pcm.len() / channels
+}
+
+/// Validate the whole map, including hand edits, before assigning any pad.
+/// A leading gap is intentional. Pass 0 as the first marker to play it.
+pub fn slice(starts: [u64], length: u64, pad: u64) -> Span fails { Error } {
+    if pad >= starts.len() { fail Error.Marker }
+    for i in 0..starts.len() {
+        if starts[i] >= length || (i > 0 && starts[i] <= starts[i - 1]) {
+            fail Error.Marker
+        }
+    }
+    let end = if pad + 1 == starts.len() { length } else { starts[pad + 1] }
+    Span { start: starts[pad], end }
+}
+
+/// Equal divisions with boundaries at floor(i * length / count).
+pub fn divide(length: u64, count: u64) -> Vec<u64> fails { Error } {
+    if count == 0 || count > 65536 || count > length { fail Error.Settings }
+    let q = length / count
+    let r = length % count
+    [i * q + i * r / count for i in 0..count]
+}
+
+/// Gap in frames, amplitude floor in linear units, rise relative to the
+/// recent background. A large rise demands a sharper layered attack.
+@derive(Copy)
+pub struct Detection { pub gap: u64, pub limit: u64, pub floor: f64, pub rise: f64 }
+
+pub struct Cuts { pub starts: Vec<u64>, pub omitted: u64 }
+
+@derive(Copy)
+priv struct Hit { at: u64, score: f64 }
+
+
+/// Peak-normalize linked channels. Validate first, including the last
+/// sample. Divide first so even subnormal input cannot overflow the gain.
+pub fn normalize(mut pcm: [f64], target: f64) -> f64 fails { Error } {
+    if !std.f64.is_finite(target) || target <= 0.0 || target > 1.0 { fail Error.Settings }
+    let peak = 0.0
+    for x in pcm {
+        if !std.f64.is_finite(x) { fail Error.Sample }
+        peak = std.f64.max(peak, std.f64.abs(x))
+    }
+    if peak > 0.0 {
+        for i in 0..pcm.len() { pcm[i] = pcm[i] / peak * target }
+    }
+    peak
+}

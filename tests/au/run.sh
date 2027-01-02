@@ -57,7 +57,7 @@ mkdir "$out/broken" "$out/broken/au"
 cp pkg/au/package.blood pkg/au/exports.blood pkg/au/lanes_tests.blood "$out/broken/au/"
 sed 's/if at > pos + 1.0 {/if false {/' pkg/au/lanes.blood >"$out/broken/au/lanes.blood"
 if cmp -s pkg/au/lanes.blood "$out/broken/au/lanes.blood"; then say "FAIL could not plant the fault in lanes.blood"; status=1; fi
-printf 'Workspace { members: ["au"], toolchain: "0.0.28" }\n' >"$out/broken/workspace.blood"
+printf 'Workspace { members: ["au"], toolchain: "0.0.30" }\n' >"$out/broken/workspace.blood"
 if (cd "$out/broken" && blood test orng.au --engine native --offline --db "$out/broken/db" >"$out/broken/log" 2>&1); then
     say "FAIL the Blood tests passed with the hold before a step removed"; status=1
 elif ! grep -q 'fail cases' "$out/broken/log"; then

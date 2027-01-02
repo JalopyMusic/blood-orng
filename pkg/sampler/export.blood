@@ -1,0 +1,224 @@
+namespace orng.sampler
+
+@derive(Copy, Eq, Show)
+pub enum Depth { Pcm16, Pcm24, Pcm32, Float32, Float64 }
+
+/// Interleaved PCM. WAV accepts up to 64 channels, FLAC up to two. Integer overloads fail before creation
+/// unless saturate is set. A dither seed requests repeatable TPDF.
+@derive(Copy)
+pub struct Export {
+    pub depth: Depth
+    pub root: Option<u8> = .None
+    /// Unsigned 32-bit fraction of a semitone above the explicit root.
+    pub fraction: u32 = 0
+    pub instrument: Option<InstrumentHint> = .None
+    pub sustain: Option<orng.slices.Span> = .None
+    pub dither: Option<u64> = .None
+    pub saturate: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Exported {
+    pub frames: u64
+    pub bytes: u64
+    pub overloads: u64
+}
+
+priv fn depth_bytes(depth: Depth) -> u64 {
+    match depth { .Pcm16 => 2, .Pcm24 => 3, .Float64 => 8, _ => 4 }
+}
+
+priv fn floating(depth: Depth) -> bool { depth == .Float32 || depth == .Float64 }
+
+priv fn write_sampler(mut h: Vec<u8>, settings: Export, rate: u32) {
+    if settings.root is .None && settings.sustain is .None { return }
+    let looped = settings.sustain is .Some(_)
+    h.push_bytes(b"smpl")
+    h.push_u32_le(if looped { 60 } else { 36 })
+    h.push_u32_le(0)
+    h.push_u32_le(0)
+    h.push_u32_le((1000000000.0 / rate.to_f64()).round().to_u32())
+    h.push_u32_le((settings.root ?? 60).to_u32())
+    h.push_u32_le(settings.fraction)
+    h.push_u32_le(0)
+    h.push_u32_le(0)
+    h.push_u32_le(if looped { 1 } else { 0 })
+    h.push_u32_le(0)
+    if settings.sustain is .Some(loop_span) {
+        h.push_u32_le(0)
+        h.push_u32_le(0)
+        h.push_u32_le(loop_span.start.to_u32())
+        h.push_u32_le((loop_span.end - 1).to_u32())
+        h.push_u32_le(0)
+        h.push_u32_le(0)
+    }
+}
+
+priv fn write_cues(mut h: Vec<u8>, starts: [u64]) {
+    write_cue_ids(mut h,starts,[])
+}
+
+priv fn write_cue_ids(mut h: Vec<u8>, starts: [u64], ids: [u32]) {
+    if starts.len() == 0 { return }
+    h.push_bytes(b"cue ")
+    h.push_u32_le((4 + 24 * starts.len()).to_u32())
+    h.push_u32_le(starts.len().to_u32())
+    for i in 0..starts.len() {
+        h.push_u32_le(if ids.len() == 0 { (i + 1).to_u32() } else { ids[i] })
+        h.push_u32_le(starts[i].to_u32())
+        h.push_bytes(b"data")
+        h.push_u32_le(0)
+        h.push_u32_le(0)
+        h.push_u32_le(starts[i].to_u32())
+    }
+}
+
+priv fn export_header(c: Clip, settings: Export, starts: [u64]) -> Vec<u8> fails { WaveError } {
+    tagged_header(c,settings,starts,[],[])?
+}
+
+priv fn tagged_header(c: Clip, settings: Export, starts: [u64], ids: [u32],names: [u8]) -> Vec<u8> fails { WaveError } {
+    if ids.len() != 0 && starts.len() != ids.len() { fail WaveError.Range }
+    let size = depth_bytes(settings.depth)
+    let stride = c.channels * size
+    let float = floating(settings.depth)
+    if c.channels > 64 || c.rate.to_u64() * stride > 0xffff_ffff
+        || (float && (settings.dither is .Some(_) || settings.saturate)) { fail WaveError.Range }
+    if (settings.root ?? 0) > 127 || (settings.fraction != 0 && settings.root is .None) { fail WaveError.Range }
+    if settings.sustain is .Some(s) {
+        if s.start >= s.end || s.end > c.frames() { fail WaveError.Range }
+    }
+    if starts.len() > 65536 || (starts.len() != 0 && (try orng.slices.slice(starts, c.frames(), 0)) is .Err(_)) {
+        fail WaveError.Range
+    }
+    let payload = c.frames() * stride
+    if payload > 0xffff_ffff { fail WaveError.Full }
+    let extra: Vec<u8> = Vec.with_capacity(80 + starts.len() * 24)
+    let tagged = instrument_header(mut extra, settings)?
+    write_sampler(mut extra, tagged, c.rate)
+    write_cue_ids(mut extra, starts, ids)
+    if names.len() != 0 {
+        extra.push_bytes(b"LIST")
+        extra.push_u32_le(names.len().to_u32())
+        extra.push_bytes(names)
+    }
+    let header = 28 + format_size(c.channels,float) + (if float { 12u64 } else { 0u64 }) + extra.len()
+    let declared = header - 8 + payload + payload % 2
+    if declared > 0xffff_ffff { fail WaveError.Full }
+    let h: Vec<u8> = Vec.with_capacity(header)
+    h.push_bytes(b"RIFF")
+    h.push_u32_le(declared.to_u32())
+    wave_format(mut h,c.rate,c.channels,size,float)
+    if float {
+        h.push_bytes(b"fact")
+        h.push_u32_le(4)
+        h.push_u32_le(c.frames().to_u32())
+    }
+    h.push_bytes(extra)
+    h.push_bytes(b"data")
+    h.push_u32_le(payload.to_u32())
+    move h
+}
+
+priv fn quantized(x: f64, scale: f64, noise: f64) -> u32 {
+    // A true overload hits the rail even when the dither points inward.
+    // Still draw the noise so later samples keep their seeded sequence.
+    if x < -1.0 { return scale.to_u32() }
+    if x > 1.0 { return (scale - 1.0).to_u32() }
+    let signed = std.f64.round_ties_even(x * scale + noise)
+    let y = std.f64.min(scale - 1.0, std.f64.max(-scale, signed))
+    if y < 0.0 { (y + 2.0 * scale).to_u32() } else { y.to_u32() }
+}
+
+priv fn encoded(pcm: [f64], settings: Export, mut rng: std.rand.Rng) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(pcm.len() * depth_bytes(settings.depth))
+    for x in pcm {
+        let noise = if settings.dither is .Some(_) { rng.unit() - rng.unit() } else { 0.0 }
+        match settings.depth {
+            .Pcm16 => { bytes.push_u16_le(quantized(x, 32768.0, noise).to_u16()) },
+            .Pcm24 => { bytes.push_u24_le(quantized(x, 8388608.0, noise)) },
+            .Pcm32 => { bytes.push_u32_le(quantized(x, 2147483648.0, noise)) },
+            .Float32 => { bytes.push_u32_le(std.f32.to_bits(x.to_f32())) },
+            .Float64 => { bytes.push_u64_le(std.f64.to_bits(x)) },
+        }
+    }
+    move bytes
+}
+
+priv fn export_levels(c: Clip, settings: Export) -> u64 fails { WaveError } {
+    let overloads = 0u64
+    for x in c.pcm {
+        if std.f64.abs(x) > 1.0 { overloads += 1 }
+        if settings.depth == .Float32 && std.f64.abs(x) > std.f32.MAX.to_f64() {
+            fail WaveError.BadSample
+        }
+    }
+    if overloads > 0 && !floating(settings.depth) && !settings.saturate { fail WaveError.BadSample }
+    overloads
+}
+
+/// Export to a fresh file. Starts are strictly increasing source frames.
+/// A loop with no explicit root uses MIDI note 60. Overloads count input
+/// values beyond +/-1, including values retained by floating formats.
+/// On IO failure keep the source, treat the destination as incomplete.
+pub fn Clip.export_wave(c: Clip, path: str, settings: Export, starts: [u64]) -> Exported
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    save_wave(c,path,settings,starts,[],[])?
+}
+
+priv fn save_wave(c: Clip,path: str,settings: Export,starts: [u64],ids: [u32],names: [u8]) -> Exported
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let h = tagged_header(c,settings,starts,ids,names)?
+    let overloads = export_levels(c, settings)?
+    let offset = h.len()
+    let done = {
+        let fd = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        put(fd, 0, h)?
+        let rng = std.rand.seeded(settings.dither ?? 0)
+        let first = 0u64
+        while first < c.pcm.len() {
+            let end = if c.pcm.len() - first < 16384 { c.pcm.len() } else { first + 16384 }
+            let data = encoded(c.pcm[first..end], settings, mut rng)
+            put(fd, offset, data)?
+            offset += data.len()
+            first = end
+        }
+        if offset % 2 != 0 {
+            put(fd, offset, [0])?
+            offset += 1
+        }
+        std.sys.Fs.sync(fd, .Stable)?
+        move fd
+    }
+    std.sys.Fs.close(move done)?
+    Exported { frames: c.frames(), bytes: offset, overloads }
+}
+
+priv fn inst_byte(x: i64) -> u8 {
+    if x < 0 { (x+256).to_u8() } else { x.to_u8() }
+}
+
+priv fn instrument_header(mut h: Vec<u8>, settings: Export) -> Export fails { WaveError } {
+    let inst = settings.instrument ?? return settings
+    if !valid_inst(inst) { fail WaveError.Range }
+    let tagged = settings
+    if settings.root is .Some(note) {
+        let r = SampleRoot { note, fraction: settings.fraction }
+        if !consistent_pitch(r, inst) { fail WaveError.Ambiguous }
+    } else if settings.sustain is .Some(_) {
+        // A loop requires smpl. Use the pitch from inst instead of the
+        // default middle C that a loop without any tuning would carry.
+        let root = match try root_word(inst.note.to_u64(), -inst.correction.to_f64()/100.0) {
+            .Ok(r) => r,
+            .Err(_) => { fail WaveError.Range },
+        }
+        tagged.root = .Some(root.note)
+        tagged.fraction = root.fraction
+    }
+    h.push_bytes(b"inst")
+    h.push_u32_le(7)
+    h.push_bytes([inst.note,inst_byte(inst.correction),inst_byte(inst.gain_db),
+        inst.low,inst.high,inst.soft,inst.hard,0])
+    tagged
+}

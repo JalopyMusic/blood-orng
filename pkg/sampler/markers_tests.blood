@@ -1,0 +1,97 @@
+namespace orng.sampler
+
+priv fn make_hints(fraction: u32, correction: u8, duplicate: bool) -> Vec<u8> fails { orng.slices.Error, WaveError } {
+    let c = prepare([0.125,0.25,0.5,0.75], 1, 44100)?
+    let config = Export { depth: .Pcm16, root: .Some(69), fraction,
+        sustain: .Some(orng.slices.Span { start: 1, end: 4 }) }
+    let base = export_header(c, config, [0,2])?
+    let bytes: Vec<u8> = Vec.with_capacity(286)
+    bytes.push_bytes(b"RIFF")
+    bytes.push_u32_le(le32(base,4) + 16 + (if duplicate { 68u32 } else { 0u32 }))
+    bytes.push_bytes(base[8..(base.len()-8)])
+    bytes.push_bytes(b"inst")
+    bytes.push_u32_le(7)
+    bytes.push_bytes([69,correction,250,12,96,1,127,0])
+    if duplicate {
+        write_sampler(mut bytes, Export { sustain: .Some(orng.slices.Span { start: 0, end: 2 }), ..config }, c.rate())
+    }
+    bytes.push_bytes(base[(base.len()-8)..])
+    bytes.push_bytes([0; 8])
+    bytes
+}
+
+test "instrument correction uses the opposite sign to the original pitch" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/pitch", make_hints(0x4000_0000,231,false)?)?
+        let f = open_wave("/pitch")?
+        defer f.close()
+        let h = f.instrument_hint()? ?? fail WaveError.Empty
+        assert h.correction == -25 && h.gain_db == -6 && h.note == 69
+        assert h.low == 12 && h.high == 96 && h.soft == 1 && h.hard == 127
+        let pitch = f.unity()? ?? fail WaveError.Empty
+        assert pitch.fraction == 0x4000_0000 && pitch.semitones_to(69)? == -0.25
+        assert f.markers()?.starts == [0,2]
+    }
+}
+
+test "a contradictory pitch does not hide the good slices and two sampler chunks cannot choose the loop" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/conflict", make_hints(0,231,false)?)?
+        std.sys.Fs.write("/dupe", make_hints(0,0,true)?)?
+        for path in ["/conflict","/dupe"] {
+            let f = open_audio(path)?
+            defer f.close()
+            assert f.cues()? == [0,2]
+            assert f.page(0, 4)?.len() == 4
+            if path == "/dupe" { assert f.info().sustain is .None }
+            else { assert f.info().sustain == .Some(orng.slices.Span { start: 1, end: 4 }) }
+            let saw_ambiguous = try {
+                let _ = f.markers()?
+                false
+            } catch {
+                WaveError.Ambiguous => true,
+                e => fail e,
+            }
+            assert saw_ambiguous
+        }
+    }
+}
+
+test "negative cents borrow from the previous MIDI note and fine tuning retains 32 bits" {
+    let t = Tuning { hz: 0.0, note: 60, cents: -12.5, clarity: 1.0 }
+    assert t.sample_root()? == SampleRoot { note: 59, fraction: 0xe000_0000 }
+    assert t.sample_root()?.semitones_to(60)? == 0.125
+    for i in 0u64..10001 {
+        let cents = i.to_f64()/100.0-50.0
+        let measured = Tuning { cents, ..t }
+        let r = measured.sample_root()?
+        assert std.f64.abs(r.semitones_to(60)? + cents/100.0) <= 0.500001/4294967296.0
+    }
+    let flat = Tuning { note: 0, ..t }
+    assert (try flat.sample_root()) is .Err(.Settings)
+}
+
+test "equal acoustic pitches retain distinct assigned keys in the exported instrument" {
+    provide { std.sys.MemFs } {
+        let c = prepare([0.25,-0.5,0.75], 1, 48000)?
+        for key in [69u8,68,0] {
+            let correction = if key == 69 { 50i64 } else if key == 68 { -50i64 } else { 25i64 }
+            let hint = InstrumentHint { note: key, correction, gain_db: -6, low: 0, high: 127, soft: 3, hard: 110 }
+            let path = if key == 69 { "/a" } else if key == 68 { "/b" } else { "/low" }
+            let _ = c.export_wave(path, Export { depth: .Pcm16, instrument: .Some(hint) }, [0,2])?
+            let f = open_wave(path)?
+            defer f.close()
+            let m = f.markers()?
+            let config = m.export_settings(.Pcm16)?
+            let copy = if key == 69 { "/aa" } else if key == 68 { "/bb" } else { "/ll" }
+            let _ = c.export_flac(copy, config, m.starts)?
+            let g = open_audio(copy)?
+            defer g.close()
+            assert g.instrument_hint()? == .Some(hint) && g.markers()?.assigned_note() == .Some(key)
+            let r = g.unity()? ?? fail WaveError.Empty
+            assert r.semitones_to(key.to_u64())? == hint.semitones_to(key.to_u64())?
+            if key == 0 { assert r.below_zero }
+            else { assert r.note == 68 && r.fraction == 0x8000_0000 }
+        }
+    }
+}

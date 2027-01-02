@@ -1,0 +1,154 @@
+namespace orng.sampler
+
+// The roll ledger starts with a 24-byte plan and its digest. Open a
+// numbered ticket after exclusive creation, before any PCM. Keep a running
+// count and digest. Mark the part done only after a stable checkpoint.
+priv const PLAN: u64 = 56
+priv const ENTRY: u64 = 56
+priv const PARTS: u64 = 65536
+
+priv fn part_path(folder: str, n: u64) -> str { std.path.join(folder, "part-$n.wav") }
+priv fn log_path(folder: str) -> str { std.path.join(folder, "index.roll") }
+
+priv fn plan(rate: u32, ch: u64, limit: u64) -> Vec<u8> fails { WaveError } {
+    if limit == 0 { fail WaveError.Range }
+    let _ = take_header(rate, ch, limit)?
+    let bytes: Vec<u8> = Vec.with_capacity(PLAN)
+    bytes.push_bytes(b"ORNGSEQ1")
+    bytes.push_u32_le(rate)
+    bytes.push_u32_le(ch.to_u32())
+    bytes.push_u64_le(limit)
+    let digest = std.hash.Blake3.new()
+    digest.update(bytes)
+    bytes.push_bytes(digest.finish())
+    move bytes
+}
+
+pub struct Roll {
+    priv folder: str
+    priv ledger: std.os.Fd
+    priv current: Take
+    priv limit: u64
+    priv number: u64
+    priv digest: std.hash.Blake3
+    priv poisoned: bool
+}
+
+priv fn ticket(ledger: std.os.Fd, number: u64) needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    let header: Vec<u8> = []
+    header.push_u64_le(number)
+    put(ledger, PLAN + number * ENTRY, header)?
+    std.sys.Fs.sync(ledger, .Stable)?
+}
+
+/// Reserve a new directory. Record consecutive, independently playable
+/// float WAVs. A failed create may leave a partial directory. Never reuse it.
+pub fn begin_roll(folder: str, rate: u32, channels: u64, part_frames: u64) -> Roll
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let header = plan(rate, channels, part_frames)?
+    std.sys.Fs.create_dir(folder)?
+    let ledger = std.sys.Fs.open(log_path(folder), .ReadWriteCreateNew)?
+    errdefer std.sys.Fs.close_quiet(move ledger)
+    put(ledger, 0, header)?
+    let first = begin_take(part_path(folder, 0), rate, channels)?
+    errdefer first.leave()
+    ticket(ledger, 0)?
+    Roll {
+        folder: folder.clone(), ledger: move ledger, current: move first, limit: part_frames,
+        number: 0, digest: std.hash.Blake3.new(), poisoned: false,
+    }
+}
+
+pub fn Roll.frames(r: Roll) -> u64 { r.number * r.limit + r.current.written }
+
+priv fn progress(r: Roll) needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(r.current.written)
+    bytes.push_bytes(r.digest.finish())
+    put(r.ledger, PLAN + ENTRY * r.number + 8, bytes)?
+}
+
+priv fn log_part(mut r: Roll) needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    r.current.checkpoint()?
+    put(r.ledger, PLAN + ENTRY * r.number + 48, b"PARTDONE")?
+    std.sys.Fs.sync(r.ledger, .Stable)?
+}
+
+priv fn rotate(mut r: Roll) needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    log_part(mut r)?
+    let n = r.number + 1
+    let next = {
+        let opened = begin_take(part_path(r.folder, n), r.current.rate, r.current.channels)?
+        errdefer opened.leave()
+        ticket(r.ledger, n)?
+        move opened
+    }
+    let old = std.mem.replace(mut r.current, move next)
+    r.number = n
+    r.digest.reset()
+    std.sys.Fs.close(move old.fd)?
+}
+
+/// A bad block is rejected in full before rotation. On I/O error stop
+/// feeding, read frames() for the last complete write, leave and recover.
+/// The physical tail of a short write can contain more complete frames.
+pub fn Roll.append(mut r: Roll, pcm: [f64]) needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    if r.poisoned { fail WaveError.Poisoned }
+    let ch = r.current.channels
+    if pcm.len() == 0 || pcm.len() % ch != 0 || pcm.len() > 1048576 { fail WaveError.Range }
+    let n = pcm.len() / ch
+    if n > PARTS * r.limit - r.frames() { fail WaveError.Full }
+    let data = take_samples(pcm)?
+    let at = 0u64
+    r.poisoned = true
+    while at < n {
+        if r.current.written == r.limit { rotate(mut r)? }
+        let room = r.limit - r.current.written
+        let count = if n - at > room { room } else { n - at }
+        let chunk = data[(at * ch * 4)..((at + count) * ch * 4)]
+        let after = r.current.written + count
+        write_samples(mut r.current, chunk, after)?
+        r.digest.update(chunk)
+        progress(r)?
+        at += count
+    }
+    r.poisoned = false
+}
+
+pub fn Roll.checkpoint(mut r: Roll) needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if r.poisoned { fail WaveError.Poisoned }
+    if r.frames() == 0 { fail WaveError.Empty }
+    r.poisoned = true
+    r.current.checkpoint()?
+    std.sys.Fs.sync(r.ledger, .Stable)?
+    r.poisoned = false
+}
+
+pub fn Roll.leave(move r: Roll) needs { std.sys.Fs } {
+    r.current.leave()
+    std.sys.Fs.close_quiet(move r.ledger)
+}
+
+pub fn Roll.finish(move r: Roll) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let total = r.frames()
+    try {
+        if r.poisoned { fail WaveError.Poisoned }
+        log_part(mut r)?
+        put(r.ledger, PLAN + ENTRY * (r.number + 1), b"ENDROLL!")?
+        std.sys.Fs.sync(r.ledger, .Stable)?
+    } catch {
+        e => {
+            r.leave()
+            fail e
+        },
+    }
+    let ledger = {
+        errdefer std.sys.Fs.close_quiet(move r.ledger)
+        std.sys.Fs.close(move r.current.fd)?
+        move r.ledger
+    }
+    std.sys.Fs.close(move ledger)?
+    total
+}

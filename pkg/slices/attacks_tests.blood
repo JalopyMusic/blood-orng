@@ -1,0 +1,228 @@
+namespace orng.slices
+
+priv fn drums() -> Detection {
+    Detection { gap: 1680, limit: 64, floor: 0.02, rise: 1.9 }
+}
+
+test "negative right-hand attacks over a flat left channel stay on their exact frames" {
+    let pcm: Vec<f64> = std.Vec.filled(40000, 0.0)
+    for i in 0u64..20000 { pcm[2*i] = 0.35 }
+    for p in [3371u64, 8300, 18033] { pcm[p*2+1] = -0.8 }
+    let result = detect(pcm, 2, 48000, drums())?
+    assert result.starts == [0, 3371, 8300, 18033]
+}
+
+test "leading silence and a hard stop are not new pads" {
+    let samples: Vec<f64> = std.Vec.filled(10000, 0.0)
+    assert detect(samples, 1, 48000, drums())?.starts.len() == 0
+    for end in [4656u64, 4705, 4766, 4800] {
+        for i in 0..samples.len() {
+            samples[i] = if i >= 125 && i < end { -0.375 } else { 0.0 }
+        }
+        let result = detect(samples, 1, 48000, drums())?
+        assert result.starts == [125]
+    }
+}
+
+test "last negative strike survives ranking without hiding an invalid suffix" {
+    let x: Vec<f64> = std.Vec.filled(14000, 0.0)
+    x[100] = 0.2
+    x[6200] = 0.7
+    x[13999] = -0.9
+    let d = Detection { limit: 2, ..drums() }
+    let r = detect(x, 1, 44100, d)?
+    assert r.starts == [6200, 13999] && r.omitted == 1
+    x[13999] = std.f64.NAN
+    assert (try detect(x, 1, 44100, d)) is .Err(.Sample)
+}
+
+test "short final bins and a weak bridge cannot displace stronger neighbours" {
+    let opts = Detection { gap: 3360, limit: 2, floor: 0.012, rise: 1.9 }
+    let x: Vec<f64> = std.Vec.filled(18000, 0.0)
+    x[2400] = -0.9
+    x[8200] = 0.65
+    x[14400] = -0.15
+    for n in [14401u64, 14448, 18000] {
+        let result = detect(x[..n], 1, 48000, opts)?
+        assert result.starts == [2400, 8200] && result.omitted == 1
+    }
+    x[14400] = 0.0
+    x[8200] = 0.0
+    x[2400] = 0.032
+    x[4800] = 0.45
+    x[7200] = 0.89
+    assert detect(x, 1, 48000, opts)?.starts == [2400, 7200]
+}
+
+test "a softer restart after a gate opens on the new note" {
+    let opts = Detection { gap: 3360, limit: 2, floor: 0.012, rise: 1.9 }
+    let x: Vec<f64> = std.Vec.filled(18000, 0.0)
+    for pause in [144u64, 480] {
+        for j in 0u64..4800 {
+            let s = std.f64.sin(6.283185307179586 * j.to_f64() / 48.0)
+            x[960+j] = 0.8 * s
+            x[5760+pause+j] = 0.06 * s
+        }
+        assert detect(x, 1, 48000, opts)?.starts == [961, 5762 + pause]
+        for j in 5760..x.len() { x[j] = 0.0 }
+    }
+}
+
+test "hard stops and shallow releases are not hits" {
+    for ramp in [0u64, 4, 96] {
+        let x: Vec<f64> = std.Vec.filled(24000, 0.0)
+        for j in 1440u64..15483 {
+            let scale = std.f64.min(1.0, (15483-j).to_f64() / (ramp+1).to_f64())
+            x[j] = scale * 0.6 * std.f64.sin(0.05759586531581288 * (j-1440).to_f64())
+        }
+        assert detect(x, 1, 48000, drums())?.starts == [1441]
+    }
+}
+
+test "soft right strikes over left bass keep exact gap and pad priority" {
+    let x: Vec<f64> = std.Vec.filled(36000, 0.0)
+    for i in 0u64..18000 { x[2*i] = 0.3 * std.f64.sin(0.011780972450961724 * i.to_f64()) }
+    x[12047*2+1] = -0.7
+    x[15407*2+1] = 0.045
+    let opts = Detection { gap: 3360, limit: 2, floor: 0.012, rise: 1.9 }
+    let result = detect(x, 2, 48000, opts)?
+    assert result.starts == [12047, 15407] && result.omitted == 1
+}
+
+test "a lower floor reveals soft kicks embedded in the same channel ring" {
+    let x: Vec<f64> = std.Vec.filled(48000, 0.0)
+    let strikes = [743u64, 6231, 14121, 21998, 27942, 35211, 42116]
+    for i in 0..strikes.len() {
+        let gain = if i % 2 == 0 { 0.7 } else { 0.032 }
+        for j in strikes[i]..48000 {
+            let t = (j - strikes[i]).to_f64()
+            let phase = 75.0 * t / 48000.0 + 1.3 * (1.0 - std.f64.exp(-t/480.0))
+            x[j] += gain * std.f64.exp(-t/5500.0) * std.f64.sin(6.283185307179586 * phase)
+        }
+    }
+    let opts = Detection { gap: 3360, limit: 16, floor: 0.012, rise: 1.9 }
+    let result = detect(x, 1, 48000, opts)?
+    // The four strong attacks remain visible at a normal floor. The
+    // others are buried under the tail in this single-channel signal.
+    assert result.starts.len() == 4
+    for i in 0u64..4 {
+        assert result.starts[i] <= strikes[i*2] + 1 && result.starts[i] + 240 >= strikes[i*2]
+    }
+    let quiet = detect(x, 1, 48000, Detection { floor: 0.00001, ..opts })?
+    assert quiet.starts.len() == strikes.len()
+    for i in 0..strikes.len() {
+        assert quiet.starts[i] <= strikes[i] + 1 && quiet.starts[i] + 240 >= strikes[i]
+    }
+}
+
+test "louder delayed mic does not trim off the first eight milliseconds" {
+    let pcm: Vec<f64> = std.Vec.filled(36000, 0.0)
+    for i in [1193u64, 5539, 10013] {
+        for j in 0u64..512 {
+            let strike = 1.0 - j.to_f64() / 512.0
+            pcm[(i+j)*2] = 0.36 * strike
+            pcm[(i+j+384)*2+1] = strike
+        }
+    }
+    assert detect(pcm, 2, 48000, drums())?.starts == [1193, 5539, 10013]
+}
+
+test "beating tom partials do not occupy extra pads" {
+    let pcm: Vec<f64> = std.Vec.filled(48000, 0.0)
+    for j in 0u64..18000 {
+        let t = j.to_f64() / 48000.0
+        let v = std.f64.sin(992.7432785343747*t) + 0.95 * std.f64.sin(1043.0087609918113*t)
+        pcm[j+2701] = 0.4 * v * std.f64.exp(-t/0.153)
+        pcm[j+25011] = 0.04 * v * std.f64.exp(-t/0.153)
+    }
+    let opts = Detection { gap: 3360, limit: 2, floor: 0.012, rise: 1.9 }
+    let cuts = detect(pcm, 1, 48000, opts)?
+    assert cuts.starts.len() == 2 && cuts.omitted == 0
+    assert cuts.starts[0] >= 2701 && cuts.starts[0] < 2751
+    assert cuts.starts[1] >= 25011 && cuts.starts[1] < 25061
+}
+
+priv fn held(hz: u64, square: bool, noise: f64) -> Vec<f64> {
+    let pcm: Vec<f64> = Vec.with_capacity(96000)
+    for i in 0u64..96000 {
+        let phase = (i * hz % 48000).to_f64() / 48000.0
+        let v = if square { if phase < 0.5 { -0.45 } else { 0.45 } } else { 0.9 * phase - 0.45 }
+        pcm.push(v + noise * (if i % 7 < 3 { 1.0 } else { -1.0 }))
+    }
+    move pcm
+}
+
+test "one held saw or square bass has one start at several pitches and levels" {
+    for hz in [30u64, 41, 55, 73, 110, 220] {
+        for square in [false, true] {
+            for noise in [0.0f64, 0.0002] {
+                let pcm = held(hz, square, noise)
+                for rise in [2.0f64, 3.0, 8.0] {
+                    let hits = detect(pcm, 1, 48000, Detection { gap: 1440, limit: 64, floor: 0.01, rise })?
+                    assert hits.starts == [0] && hits.omitted == 0
+                }
+            }
+        }
+    }
+}
+
+test "ordinary noise before a delayed louder channel keeps the first arrival" {
+    for level in [0.00018f64, 0.00056, 0.00178] {
+        let pcm: Vec<f64> = [level * (if (i * 79) % 101 < 50 { 1.0 } else { -1.0 }) for i in 0u64..36000]
+        for i in [1193u64, 5539, 10013] {
+            for j in 0u64..512 {
+                let strike = 1.0 - j.to_f64() / 512.0
+                pcm[(i+j)*2] += 0.36 * strike
+                pcm[(i+j+384)*2+1] += strike
+            }
+        }
+        assert detect(pcm, 2, 48000, drums())?.starts == [1193, 5539, 10013]
+    }
+}
+
+test "noisy hits on a held saw keep their slots" {
+    let bass = held(55, false, 0.0002)
+    let pcm = [x * 0.3 for x in bass]
+    for i in 0u64..16 {
+        let start = 3323 + i * 4880
+        for j in 0u64..768 {
+            let v = ((j * 7237 + 931) % 1669).to_f64() / 834.0 - 1.0
+            pcm[start+j] += 0.7 * v * (1.0 - j.to_f64() / 768.0)
+        }
+    }
+    let cuts = detect(pcm, 1, 48000, Detection { gap: 1440, limit: 16, floor: 0.01, rise: 2.0 })?
+    assert cuts.starts.len() == 16 && cuts.omitted == 1
+    for i in 0u64..16 {
+        let start = 3323 + i * 4880
+        assert cuts.starts[i] + 240 >= start && cuts.starts[i] <= start + 240
+    }
+}
+
+test "filtered and driven bass stays one region through quantization" {
+    for hz in [41u64, 55, 73, 110, 147, 220] {
+        for drive in [false,true] {
+            let x = held(hz, false, 0.0)
+            let poles: [f64; 4] = [0.0; 4]
+            for i in 0..x.len() {
+                let v = x[i]
+                for j in 0..poles.len() {
+                    poles[j] += 0.23 * (v - poles[j])
+                    v = poles[j]
+                }
+                let phase = 6.283185307179586 * hz.to_f64() * i.to_f64() / 48000.0
+                x[i] = if drive { 0.45 * std.f64.tanh(6.0 * std.f64.sin(phase)) } else { v }
+            }
+            let d = Detection { gap: 1440, limit: 256, floor: 0.01, rise: 3.0 }
+            for rounded in [false,true] {
+                if rounded {
+                    for i in 0..x.len() {
+                        let noise = ((i*41 % 97).to_f64()/97.0 + (i*61 % 103).to_f64()/103.0) - 1.0
+                        x[i] = std.f64.floor(x[i] * 32768.0 + noise + 0.5) / 32768.0
+                    }
+                }
+                let hits = detect(x, 1, 48000, d)?
+                assert hits.starts.len() == 1 && hits.starts[0] < 48 && hits.omitted == 0
+            }
+        }
+    }
+}

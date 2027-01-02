@@ -1,0 +1,18 @@
+namespace pedalloop
+
+test "a held piano key survives one block and stops on a hard loop cut" {
+    let clock = orng.instrument.Playhead.new()
+    assert orng.instrument.transport(5.0,0.0,0.0,0.0,0.0,0.0) is .Some(_)
+    assert orng.instrument.transport(5.0,512.0,0.0,0.0,0.0,0.0) is .Some(_)
+    let start = orng.instrument.transport(5.0,0.0,0.0,0.0,0.0,0.0) ?? return
+    let next = orng.instrument.transport(5.0,512.0,0.0,0.0,0.0,0.0) ?? return
+    assert clock.follow(start,512).jumped
+    let keys = orng.notes.prepare(4,8,2)
+    let hand = orng.notes.Owner { source: 1, channel: 0 }
+    assert keys.press(hand,1,60,0.8) == .Started(0)
+    assert keys.pedal(hand,.Sustain,true)
+    assert keys.release(hand,1) == .Held
+    assert !clock.follow(next,512).jumped && keys.voice(0) is .Some(_)
+    if clock.follow(start,512).jumped { keys.reset() }
+    assert keys.voice(0) is .None
+}

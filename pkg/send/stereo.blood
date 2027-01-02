@@ -1,0 +1,40 @@
+namespace orng.send
+
+// A return owns both sides of the line. Keep stepping with zero input
+// when a source leaves the send. Restart only on a transport discontinuity.
+pub struct Stereo {
+    priv left: orng.sound.Echo
+    priv right: orng.sound.Echo
+    priv limit: f64
+    priv time: f64
+}
+
+pub fn stereo(rate: orng.sound.Rate, maximum_ms: f64, initial_ms: f64) -> Stereo {
+    let limit = if maximum_ms.is_finite() { maximum_ms.max(1.0).min(8000.0) } else { 1000.0 }
+    let time = if initial_ms.is_finite() { initial_ms.max(1.0).min(limit) } else { limit }
+    Stereo { left: orng.sound.Echo.new(rate,limit,time), right: orng.sound.Echo.new(rate,limit,time),
+        limit, time }
+}
+
+// Echo masks each stale interpolation point, including during feedback.
+pub fn Stereo.restart(mut bus: Stereo) {
+    bus.left.restart()
+    bus.right.restart()
+}
+
+pub fn Stereo.time(mut bus: Stereo, ms: f64) {
+    if !ms.is_finite() { return }
+    let next = ms.max(1.0).min(bus.limit)
+    if next == bus.time { return }
+    bus.time = next
+    bus.left.time(next,8.0)
+    bus.right.time(next,8.0)
+}
+
+/// Step once per frame. Gain and input are bounded by orng.sound.Echo.
+/// The result is wet only, so the caller adds dry audio exactly once.
+pub fn Stereo.step(mut bus: Stereo, l: f64, r: f64, feedback: f64) -> (f64,f64) {
+    let a = bus.left.step(l,feedback)
+    let b = bus.right.step(r,feedback)
+    (a,b)
+}

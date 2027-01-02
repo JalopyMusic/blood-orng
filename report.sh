@@ -31,8 +31,8 @@ case "$(uname -s)" in
     *) system="another system" ;;
 esac
 case "$(uname -m)" in arm64|aarch64) chip="ARM, 64 bit" ;; x86_64) chip="Intel or AMD, 64 bit" ;; *) chip="another processor" ;; esac
-blood=$(PATH="$PATH:$HOME/blood-0.0.28" blood --version 2>/dev/null | awk 'NR == 1 && $1 == "blood" { print $2 }' || true)
-clang=$(clang -dumpversion 2>/dev/null || true)
+blood=$(PATH="$PATH:$HOME/blood-0.0.30" blood --version 2>/dev/null | awk 'NR == 1 && $1 == "blood" { print $2 }' || true)
+clang=$("${BLOOD_CC:-clang}" -dumpversion 2>/dev/null || true)
 
 {
     echo "**What I wanted and what happened:** (one sentence of your own)"
@@ -62,8 +62,8 @@ clang=$(clang -dumpversion 2>/dev/null || true)
     while IFS= read -r line; do
         if whole "$line"; then echo "- The kit said: $line"; fi
     done <<'END'
-Blood 0.0.28 is missing. Run sh get.sh here. It needs no password. Or put its unpacked folder on PATH.
-clang and lld are missing. Run sh get.sh here. It needs no password.
+Blood 0.0.30 is missing. Run sh get.sh here. It needs no password. Or put its unpacked folder on PATH.
+"${BLOOD_CC:-clang}" and lld are missing. Run sh get.sh here. It needs no password.
 Use Apple silicon on macOS 15 or later, or Linux on x86_64 or arm64.
 Use a local build directory, not a symbolic link.
 Missing Mac wait functions. Check allow_ffi on orng.vst3.

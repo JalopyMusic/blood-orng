@@ -12,10 +12,10 @@ cases="events wheel keys two refused during ended values news frames damage size
 faults="direction notch swallow leave again twice nested open end refused finite switch own hand repeat clip resized close rest lost unused edits stale mixed gone dumb unended cut last deaf eaten owed since grown"
 for name in good $faults; do
     mkdir -p "$work/$name/examples"
-    cp -R LICENSE STEINBERG-LICENSE.txt tools.sh pkg "$work/$name/"
+    cp -R LICENSE STEINBERG-LICENSE.txt tools.sh compiler.sh pkg "$work/$name/"
     cp -R examples/plane "$work/$name/examples/"
     cp tests/window/own/window.blood "$work/$name/examples/plane/window.blood"
-    echo 'Workspace { members: ["pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge", "examples/plane"], toolchain: "0.0.28" }' >"$work/$name/workspace.blood"
+    echo 'Workspace { members: ["pkg/native", "pkg/web", "pkg/vst3/exporter", "pkg/vst3/edge", "examples/plane"], toolchain: "0.0.30" }' >"$work/$name/workspace.blood"
 done
 python3 -EsB - "$work" <<'P'
 import re, sys

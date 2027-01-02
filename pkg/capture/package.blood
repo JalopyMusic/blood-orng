@@ -1,0 +1,5 @@
+Package {
+    name: "orng.capture"
+    version: "0.1.0"
+    caps: []
+}

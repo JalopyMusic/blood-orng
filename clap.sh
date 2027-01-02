@@ -28,7 +28,7 @@ else
     libs="-D_GNU_SOURCE -ldl -lm -pthread"
 fi
 # shellcheck disable=SC2086
-clang -std=c11 -O1 -Wall -Wextra -Werror -Itests -Itests/au tests/clap/host.c tests/au/vst3.c $libs -o "$stage/host"
+"${BLOOD_CC:-clang}" -std=c11 -O1 -Wall -Wextra -Werror -Itests -Itests/au tests/clap/host.c tests/au/vst3.c $libs -o "$stage/host"
 answer=0
 "$stage/host" "$clap" "$vst3" "$bundle_id" >"$stage/host.log" 2>&1 || answer=$?
 if test "$answer" -ne 0; then

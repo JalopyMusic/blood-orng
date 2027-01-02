@@ -1,0 +1,81 @@
+namespace orng.slices
+
+priv fn drum() -> Detection {
+    Detection { gap: 960, limit: 64, floor: 0.01, rise: 2.2 }
+}
+
+test "equal and edited starts do not lose a remainder or accept a broken map" {
+    let starts = divide(17, 4)?
+    assert slice(starts, 17, 3)? == Span { start: 12, end: 17 }
+    let big = divide(0xffff_ffff_ffff_ffff, 2)?
+    assert big[1] == 0x7fff_ffff_ffff_ffff
+    assert (try divide(5, 6)) is .Err(.Settings)
+    assert (try slice([1, 4, 4], 8, 0)) is .Err(.Marker)
+    assert (try slice([0, 4, 8], 8, 0)) is .Err(.Marker)
+    assert (try slice([0], 8, 1)) is .Err(.Marker)
+}
+
+test "no cut for silence, no lost last frame or right-only hits" {
+    let pcm: Vec<f64> = std.Vec.filled(9602, 0.0)
+    assert detect(pcm, 2, 48000, drum())?.starts.len() == 0
+    pcm[1] = 0.3
+    pcm[9601] = -0.25
+    let hits = detect(pcm, 2, 48000, drum())?
+    assert hits.starts.len() == 2 && hits.starts[0] == 0 && hits.starts[1] == 4800
+    pcm[9601] = std.f64.NAN
+    assert (try detect(pcm, 2, 48000, drum())) is .Err(.Sample)
+    assert (try detect(pcm, 3, 48000, drum())) is .Err(.Shape)
+}
+
+test "quiet normalize and silence stay linked, damage cannot change the prefix" {
+    let pcm: [f64; 4] = [0.0; 4]
+    assert normalize(mut pcm, 0.8)? == 0.0 && pcm[0] == 0.0
+    pcm[1] = 1e-90
+    pcm[2] = -2e-90
+    assert normalize(mut pcm, 0.8)? == 2e-90
+    assert pcm[1] == 0.4 && pcm[2] == -0.8
+    pcm[3] = std.f64.INFINITY
+    assert (try normalize(mut pcm, 0.1)) is .Err(.Sample)
+    assert pcm[1] == 0.4 && pcm[2] == -0.8
+}
+
+test "a bright late attack over a held low note survives 64 slots" {
+    let pcm: Vec<f64> = std.Vec.filled(300000, 0.0)
+    for i in 0..pcm.len() {
+        pcm[i] = 0.4 * std.f64.sin(0.006 * i.to_f64())
+    }
+    for i in 1u64..71 { pcm[i * 4000] += 0.1 }
+    pcm[298839] -= 0.75
+    let hits = detect(pcm, 1, 48000, drum())?
+    assert hits.starts.len() == 64 && hits.omitted > 0
+    assert hits.starts[63] == 298839
+}
+
+test "rearm between strokes, ignore the gate falling and a subfloor precursor" {
+    let pcm: Vec<f64> = std.Vec.filled(12000, 0.0)
+    for i in 480u64..5304 {
+        pcm[i] = std.f64.sin((i - 480).to_f64() * 0.06544984694978735) * 0.8
+    }
+    pcm[10560] = 0.049
+    pcm[10607] = 0.5
+    pcm[11199] = 0.5
+    let d = Detection { gap: 384, limit: 3, floor: 0.05, rise: 2.0 }
+    let c = detect(pcm, 1, 48000, d)?
+    assert c.starts.len() == 3 && c.omitted == 0
+    assert c.starts[0] == 481 && c.starts[1] == 10607 && c.starts[2] == 11199
+}
+
+test "a softer burst after 25 ms silence starts at the first in-floor sample" {
+    let pcm: Vec<f64> = std.Vec.filled(12000, 0.0)
+    for start in [480u64, 1920, 6000] {
+        let amplitude = if start == 1920 { 0.2 } else { 0.8 }
+        for i in start..(start + 240) {
+            pcm[i] = std.f64.sin(i.to_f64() * 0.1308996938995747) * amplitude
+        }
+    }
+    let d = Detection { gap: 384, limit: 16, floor: 0.05, rise: 1.000001 }
+    let c = detect(pcm, 1, 48000, d)?
+    assert c.starts.len() == 3 && c.omitted == 0
+    assert std.f64.abs(pcm[1921]) < d.floor && std.f64.abs(pcm[1922]) >= d.floor
+    assert c.starts[0] == 481 && c.starts[1] == 1922 && c.starts[2] == 6001
+}

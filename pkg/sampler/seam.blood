@@ -1,0 +1,103 @@
+namespace orng.sampler
+
+@derive(Copy, Eq, Show)
+pub enum LoopLock { Start, End, Length }
+
+/// Offline search in source frames. Start fixes the first marker, End
+/// fixes the exclusive last marker. Length slides the pair as a unit.
+@derive(Copy)
+pub struct SeamSearch {
+    pub lock: LoopLock
+    pub radius: u64
+    pub context: u64
+}
+
+@derive(Copy)
+pub struct Seam {
+    pub span: orng.slices.Span
+    pub original: f64
+    pub error: f64
+    pub jump: f64
+}
+
+// Compare the wave just inside each boundary to the recording at the
+// opposite boundary. Also score the change in slope at the actual wrap.
+// The larger channel error wins, even for a perfectly anti-phase pair.
+priv fn mismatch(c: Clip, s: orng.slices.Span, context: u64) -> (f64, f64) {
+    let width = s.end - s.start
+    let window = if context < width { context } else { width }
+    let before = if s.start < window { s.start } else { window }
+    let spare = c.frames() - s.end
+    let after = if spare < window { spare } else { window }
+    let worst = 0.0
+    let peak = 0.0
+    let ch = c.channels
+    for k in 0..ch {
+        let a = s.start * ch + k
+        let b = s.end * ch + k
+        let delta = c.pcm[a] - c.pcm[b - ch]
+        peak = std.f64.max(peak, std.f64.abs(delta))
+        let left = delta - (c.pcm[b - ch] - c.pcm[b - 2 * ch])
+        let right = delta - (c.pcm[a + ch] - c.pcm[a])
+        let sum = 0.0
+        for i in 0..before {
+            let d = (i + 1) * ch
+            let difference = c.pcm[a - d] - c.pcm[b - d]
+            sum += difference * difference
+        }
+        for i in 0..after {
+            let d = i * ch
+            let difference = c.pcm[a + d] - c.pcm[b + d]
+            sum += difference * difference
+        }
+        let n = before + after
+        let error = if n == 0 { 0.0 } else { sum / n.to_f64() }
+        // A step may itself belong to the waveform. A matching phase
+        // neighbourhood bounds the penalty for natural square-wave edges.
+        let slope = (left * left + right * right) * 0.25
+        let penalty = if n >= 2 { std.f64.min(slope, 16.0 * error) } else { slope }
+        // A note outside the loop may have changed. Bound that external
+        // evidence by the extrapolation residual at the *audible* joint.
+        let phase = std.f64.min(error, slope * 2.0 + delta * delta / 256.0)
+        worst = std.f64.max(worst, phase + penalty)
+    }
+    (std.f64.sqrt(worst), peak)
+}
+
+/// Keep the best local join without changing any PCM. Ties prefer less
+/// movement, then the earlier marker. Error is a mismatch in sample units,
+/// not a perceptual threshold. Jump is the actual largest wrap step.
+/// A local edit always retains at least half the original selection.
+pub fn Clip.tidy_loop(c: Clip, rough: orng.slices.Span, settings: SeamSearch) -> Seam fails { orng.slices.Error } {
+    if rough.start >= rough.end || rough.end > c.frames() || rough.end - rough.start < 2 {
+        fail orng.slices.Error.Region
+    }
+    if settings.radius > 65536 || settings.context == 0 || settings.context > 4096
+        || settings.context * c.channels * (1 + 2 * settings.radius) > 33554432 {
+        fail orng.slices.Error.Settings
+    }
+    let (original, jump) = mismatch(c, rough, settings.context)
+    let best = Seam { span: rough, original, error: original, jump }
+    let half = (rough.end - rough.start) / 2
+    let radius = if settings.radius < half { settings.radius } else { half }
+    for n in 0..radius {
+        let shift = n + 1
+        for later in [false, true] {
+            let candidate = rough
+            if settings.lock != .Start {
+                if !later && shift > rough.start { continue }
+                candidate.start = if later { rough.start + shift } else { rough.start - shift }
+            }
+            if settings.lock != .End {
+                if !later && shift > rough.end { continue }
+                candidate.end = if later { rough.end + shift } else { rough.end - shift }
+            }
+            if candidate.end > c.frames() || candidate.start + 2 > candidate.end { continue }
+            let (error, step) = mismatch(c, candidate, settings.context)
+            if error < best.error {
+                best = Seam { span: candidate, original, error, jump: step }
+            }
+        }
+    }
+    best
+}

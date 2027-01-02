@@ -1,0 +1,145 @@
+namespace orng.notes
+
+test "damper endpoints arrive exactly for coprime release lengths" {
+    for fall in [1u32, 2u32, 7u32, 47u32] {
+        for ring in [47u32, 113u32, 4801u32] {
+            for position in [0.0f64, 1.0] {
+                let e = envelope(1, 0, 0.75, fall) ?? return std.test.fail_msg("shape")
+                assert e.damper(ring)
+                e.attack()
+                assert e.step_damped(position) == 0.75
+                e.release()
+                let n = if position == 0.0 { fall } else { ring }
+                let previous = 0.75f64
+                for i in 1u32..n {
+                    let value = e.step_damped(position)
+                    assert value > 0.0 && value < previous && !e.idle()
+                    let want = 0.75 * (n - i).to_f64() / n.to_f64()
+                    assert (value - want).abs() < 0.000000000001
+                    previous = value
+                }
+                assert e.step_damped(position) == 0.0 && e.idle()
+                assert e.step_damped(1.0) == 0.0
+            }
+        }
+    }
+}
+
+test "a partial pedal slows a release without increasing its level" {
+    let e = envelope(2, 0, 1.0, 3) ?? return std.test.fail_msg("shape")
+    assert !e.damper(2) && e.damper(9)
+    e.attack()
+    assert e.step() == 0.5 && !e.damper(17)
+    e.release()
+    let before = e.step_damped(0.5)
+    assert (before - 0.5 * 7.0 / 9.0).abs() < 0.00000001
+    e.release()
+    let caught = e.step_damped(1.0)
+    assert caught < before && !e.damper(3)
+    e.attack()
+    assert e.step() == (caught + 1.0) / 2.0 && e.step() == 1.0
+    e.release()
+    for depth in [1.1f64, -0.1, 9.0] { let _ = e.step_damped(depth) }
+    assert e.idle()
+}
+
+test "even maximum times are bounded and a catch cannot freeze the envelope" {
+    let e = envelope(1, 0, 1.0, std.u32.MAX) ?? return std.test.fail_msg("shape")
+    assert e.damper(std.u32.MAX)
+    e.attack()
+    assert e.step() == 1.0
+    e.release()
+    let first = e.step_damped(1.0)
+    assert first < 1.0 && first > 0.99
+    assert e.step() < first
+    let f = envelope(1, 0, 1.0, 1) ?? return std.test.fail_msg("shape")
+    assert f.damper(std.u32.MAX)
+    f.attack()
+    assert f.step() == 1.0
+    f.release()
+    assert f.step_damped(1.0) < 1.0 && !f.idle()
+    assert f.step() == 0.0 && f.idle()
+}
+
+test "eighty percent damper frees the next attack on the promised frame" {
+    for closed in [4u32, 484u32, 48000u32] {
+        let e = envelope(1, 0, 1.0, closed) ?? return std.test.fail_msg("shape")
+        assert e.damper(4 * closed)
+        e.attack()
+        assert e.step() == 1.0
+        e.release()
+        let frames = closed * 5 / 2
+        for _ in 1u32..frames { assert e.step_damped(0.8) > 0.0 }
+        assert e.step_damped(0.8) == 0.0 && e.idle()
+    }
+}
+
+test "decimal damper deadlines match integer rational arithmetic" {
+    for closed in [1u32, 3u32, 7u32, 23u32] {
+        for open in [24u32, 30u32, 65u32] {
+            for depth in 0u32..101u32 {
+                let e = envelope(1, 0, 1.0, closed) ?? return std.test.fail_msg("shape")
+                assert e.damper(open)
+                e.attack()
+                assert e.step() == 1.0
+                e.release()
+                let rate = (100 - depth) * open + depth * closed
+                let end = (100 * open * closed + rate - 1) / rate
+                let d = depth.to_f64() / 100.0
+                for _ in 1u32..end { assert e.step_damped(d) > 0.0 }
+                assert e.step_damped(d) == 0.0 && e.idle()
+            }
+        }
+    }
+}
+
+test "a 126 out of 127 pedal releases at exactly one second" {
+    let e = envelope(1, 0, 1.0, 480) ?? return std.test.fail_msg("shape")
+    assert e.damper(224000)
+    e.attack()
+    assert e.step() == 1.0
+    e.release()
+    for _ in 1..48000 { let _ = e.step_damped(126.0 / 127.0) }
+    assert !e.idle()
+    assert e.step_damped(126.0 / 127.0) == 0.0 && e.idle()
+}
+
+test "all seven-bit pedal depths preserve exact integer or fractional deadlines" {
+    for depth in 0u32..128u32 {
+        let e = envelope(1, 0, 1.0, 127) ?? return std.test.fail_msg("shape")
+        assert e.damper(508)
+        e.attack()
+        assert e.step() == 1.0
+        e.release()
+        let rate = (127 - depth) * 508 + depth * 127
+        let end = (127 * 508 * 127 + rate - 1) / rate
+        let d = depth.to_f64() / 127.0
+        for _ in 1u32..end { let _ = e.step_damped(d) }
+        assert !e.idle() && e.step_damped(d) == 0.0 && e.idle()
+    }
+}
+
+test "last fractional 14-bit pedal step frees an oscillator on time" {
+    let e = envelope(1, 0, 1.0, 1) ?? return std.test.fail_msg("shape")
+    assert e.damper(16384)
+    e.attack()
+    assert e.step() == 1.0
+    e.release()
+    for _ in 1..8192 { let _ = e.step_damped(16382.0 / 16383.0) }
+    assert !e.idle() && e.step_damped(16382.0 / 16383.0) == 0.0 && e.idle()
+}
+
+test "every 14-bit position ends on the rational deadline" {
+    for d in 0u32..16384u32 {
+        let e = envelope(1, 0, 1.0, 1) ?? return std.test.fail_msg("shape")
+        assert e.damper(16384)
+        e.attack()
+        assert e.step() == 1.0
+        e.release()
+        let rate = 16384 - d
+        let n = (16384 + rate - 1) / rate
+        let depth = d.to_f64() / 16383.0
+        for _ in 1u32..n { let _ = e.step_damped(depth) }
+        assert !e.idle() && e.step_damped(depth) == 0.0 && e.idle()
+    }
+}

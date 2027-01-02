@@ -1,0 +1,156 @@
+namespace orng.notes
+
+/// One oscillator or an entire unison group consumes one control frame.
+@derive(Copy)
+pub struct Frame {
+    pub token: u64
+    pub start: bool
+    pub gate: bool
+    pub pitch: f64
+    pub pressure: f64
+    pub timbre: f64
+    pub pan: f64
+    pub gain: f64
+    pub release_velocity: f64
+}
+
+@derive(Copy)
+priv struct Axis {
+    value: f64
+    target: f64
+    left: u32
+}
+
+priv fn fixed(value: f64) -> Axis { Axis { value, target: value, left: 0 } }
+
+priv fn slew(mut a: Axis, value: f64, duration: u32) -> f64 {
+    if a.target != value {
+        a.target = value
+        a.left = duration
+    }
+    if a.left > 1 {
+        a.value += (a.target - a.value) / a.left.to_f64()
+        a.left -= 1
+    } else {
+        a.value = value
+        a.left = 0
+    }
+    a.value
+}
+
+pub struct Strip {
+    priv slot: u32
+    priv shape: Envelope
+    priv amp: Envelope
+    priv join: Bridge
+    priv smoothing: u32
+    priv pitch: Axis
+    priv pressure: Axis
+    priv timbre: Axis
+    priv pan: Axis
+    priv current: Frame
+    priv pending: bool
+}
+
+priv fn idle_frame() -> Frame {
+    Frame {
+        token: 0, start: false, gate: false, pitch: 0.0, pressure: 0.0,
+        timbre: 0.5, pan: 0.0, gain: 0.0, release_velocity: 0.0,
+    }
+}
+
+/// Attach one strip to each pool slot for that pool's entire lifetime.
+/// Times in frames. The envelope supplies settings, never running state.
+pub fn strip(slot: u32, shape: Envelope, replacement: u32, smoothing: u32) -> Strip {
+    let clean = Envelope { stage: .Idle, level: 0.0, from: 0.0, elapsed: 0, ..shape }
+    Strip {
+        slot, shape: clean, amp: clean, join: bridge(replacement), smoothing,
+        pitch: fixed(0.0), pressure: fixed(0.0), timbre: fixed(0.5), pan: fixed(0.0),
+        current: idle_frame(), pending: false,
+    }
+}
+
+/// At a stopped boundary, reset strips as well as the pool.
+pub fn Strip.reset(mut s: Strip) {
+    s.amp = s.shape
+    s.join.last = Stereo { left: 0.0, right: 0.0 }
+    s.join.remaining = 0
+    s.current = idle_frame()
+    s.pending = false
+}
+
+/// Call after dispatch and before rendering the oscillator. Repeated reads
+/// return the same control frame until finish consumes it.
+pub fn Strip.begin(mut s: Strip, p: Pool) -> Frame {
+    read_frame(mut s, p, .None, 0.0)
+}
+
+/// Continuous pedal for one input lane. A different owner's tail closes
+/// normally. Choose either begin or begin_damped once for this sample.
+pub fn Strip.begin_damped(mut s: Strip, p: Pool, owner: Owner, depth: f64) -> Frame {
+    read_frame(mut s, p, .Some(owner), depth)
+}
+
+priv fn read_frame(mut s: Strip, p: Pool, owner: Option<Owner>, depth: f64) -> Frame {
+    if s.pending { return s.current }
+    s.pending = true
+    if p.voice(s.slot) is .Some(v) {
+        let changed = v.token != s.current.token
+        let pitch = v.key.to_f64() + v.bend
+        if changed {
+            if s.current.token != 0 {
+                // A one-shot may end before a conventional crossfade opens.
+                if s.shape.sustain == 0.0 && s.shape.decay > 0 { s.join.tail() }
+                else { s.join.cut() }
+            }
+            s.amp = s.shape
+            if v.gate { s.amp.attack() }
+            s.pitch = fixed(pitch)
+            s.pressure = fixed(v.pressure)
+            s.timbre = fixed(v.timbre)
+            s.pan = fixed(v.pan)
+        }
+        if !v.gate { s.amp.release() }
+        let n = s.smoothing
+        let position = if owner == .Some(v.owner) { depth } else { 0.0f64 }
+        s.current = Frame {
+            token: v.token, start: changed && v.gate, gate: v.gate,
+            pitch: slew(mut s.pitch, pitch, n),
+            pressure: slew(mut s.pressure, v.pressure, n),
+            timbre: slew(mut s.timbre, v.timbre, n),
+            pan: slew(mut s.pan, v.pan, n),
+            gain: s.amp.step_damped(position) * v.velocity,
+            release_velocity: v.release_velocity,
+        }
+    } else {
+        if s.current.token != 0 { s.join.cut() }
+        s.current = idle_frame()
+        s.amp = s.shape
+    }
+    s.current
+}
+
+/// Pass unscaled, unpanned stereo. The caller applies pressure and timbre.
+/// Complete before dispatching any more events. Empty slots need zero input
+/// until their bridge drains. A second finish returns silence without advancing.
+pub fn Strip.finish(mut s: Strip, mut p: Pool, raw: Stereo) -> Stereo {
+    let zero = Stereo { left: 0.0, right: 0.0 }
+    if !s.pending { return zero }
+    s.pending = false
+    let x = s.current
+    let left = if x.pan > 0.0 { 1.0 - x.pan } else { 1.0f64 }
+    let right = if x.pan < 0.0 { 1.0 + x.pan } else { 1.0f64 }
+    let shaped = if x.gain == 0.0 { zero } else {
+        Stereo { left: raw.left * x.gain * left, right: raw.right * x.gain * right }
+    }
+    let output = s.join.step(shaped)
+    if x.token != 0 {
+        if !x.gate && s.amp.idle() && !s.join.busy() {
+            let _ = p.retire(s.slot, x.token)
+            s.current = idle_frame()
+        } else {
+            let _ = p.level(s.slot, x.token, x.gain)
+        }
+    }
+    output
+}

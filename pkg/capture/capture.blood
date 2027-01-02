@@ -1,0 +1,174 @@
+namespace orng.capture
+
+@derive(Copy, Eq, Show)
+pub enum CaptureError { Shape, Level, Order, Closed, Empty, Stale }
+
+/// Copy to the writer with the PCM. Return this token only when the
+/// corresponding frames have been accepted. IDs must be unique per take.
+@derive(Copy, Eq, Show)
+pub struct Receipt {
+    priv id: u64
+    priv first: u64
+    priv count: u64
+    priv channels: u64
+}
+
+pub fn Receipt.frames(r: Receipt) -> u64 { r.count }
+pub fn Receipt.start(r: Receipt) -> u64 { r.first }
+pub fn Receipt.take(r: Receipt) -> u64 { r.id }
+
+/// Single owner. Only a caller-managed copy and receipt travel to the
+/// writer. Holding the receipt through a stall retains the original PCM.
+pub struct Capture {
+    priv id: u64
+    priv channels: u64
+    priv pre: u64
+    priv capacity: u64
+    priv next: u64
+    priv offered: u64
+    priv level: Option<f64>
+    priv start: Option<u64>
+    priv ended: bool
+    priv head: u64
+    priv count: u64
+    priv data: Vec<f64>
+}
+
+/// Arm a bounded multichannel buffer. None means a manual punch.
+/// Count everything in absolute source frames, even before triggering.
+pub fn capture(id: u64, channels: u64, pre: u64, capacity: u64, first: u64,
+    threshold: Option<f64>) -> Capture fails { CaptureError } {
+    if id == 0 || channels == 0 || channels > 64 || capacity <= pre
+        || capacity > 16777216 / channels { fail CaptureError.Shape }
+    if threshold is .Some(t) {
+        if !std.f64.is_finite(t) || t <= 0.0 || t > std.f32.MAX.to_f64() { fail CaptureError.Level }
+    }
+    Capture {
+        id, channels, pre, capacity, next: first, offered: first, level: threshold,
+        start: .None, ended: false, head: 0, count: 0,
+        data: std.Vec.filled(capacity * channels, 0.0),
+    }
+}
+
+pub fn Capture.trigger(c: Capture) -> Option<u64> { c.start }
+pub fn Capture.cursor(c: Capture) -> u64 { c.next }
+pub fn Capture.pending(c: Capture) -> u64 {
+    if c.ended || (c.start is .Some(_) && c.start != .Some(c.next)) { c.count } else { 0 }
+}
+pub fn Capture.drained(c: Capture) -> bool { c.ended && c.count == 0 }
+
+/// Capture the next input frame and the available pre-roll. Split the
+/// input at the intended punch frame before calling this.
+pub fn Capture.punch(mut c: Capture) fails { CaptureError } {
+    if c.ended || c.start is .Some(_) { fail CaptureError.Closed }
+    if c.next == 0xffff_ffff_ffff_ffff { fail CaptureError.Order }
+    c.start = .Some(c.next)
+}
+
+/// Return frames accepted. While armed, keep only the rolling history.
+/// Once punched, never overwrite unacknowledged data. A short result
+/// requires retrying exactly the suffix at cursor() after draining.
+/// A live device that cannot retry must report the overrun to the maker.
+pub fn Capture.feed(mut c: Capture, first: u64, input: [f64]) -> u64 fails { CaptureError } {
+    if c.ended { fail CaptureError.Closed }
+    let ch = c.channels
+    if input.len() % ch != 0 { fail CaptureError.Shape }
+    let n = input.len() / ch
+    if first != c.next || n > 0xffff_ffff_ffff_ffff - first { fail CaptureError.Order }
+    for x in input {
+        if !std.f64.is_finite(x) || std.f64.abs(x) > std.f32.MAX.to_f64() {
+            fail CaptureError.Level
+        }
+    }
+    if first + n > c.offered { c.offered = first + n }
+    let done = 0u64
+    while done < n {
+        if c.count == c.capacity { break }
+        if c.start is .None {
+            if c.level is .Some(t) {
+                for k in 0..ch {
+                    if std.f64.abs(input[done * ch + k]) >= t { c.start = .Some(c.next) }
+                }
+            }
+        }
+        let at = ((c.head + c.count) % c.capacity) * ch
+        for k in 0..ch { c.data[at + k] = input[done * ch + k] }
+        c.count += 1
+        if c.start is .None && c.count > c.pre {
+            c.count -= 1
+            c.head = (c.head + 1) % c.capacity
+        }
+        done += 1
+        c.next += 1
+    }
+    done
+}
+
+/// Finish input, retaining all queued frames. Cannot seal an untriggered
+/// take, or a manual punch that has not received a single new frame.
+pub fn Capture.seal(mut c: Capture) fails { CaptureError } {
+    if c.ended { fail CaptureError.Closed }
+    if c.start is .None || c.start == .Some(c.next) { fail CaptureError.Empty }
+    if c.next != c.offered { fail CaptureError.Order }
+    c.ended = true
+}
+
+/// Borrow by copying to a caller-owned transfer block. Only the returned
+/// prefix is audio. The suffix is zeroed. One outstanding receipt per take.
+pub fn Capture.peek(c: Capture, mut out: [f64]) -> Receipt fails { CaptureError } {
+    if out.len() == 0 || out.len() % c.channels != 0 { fail CaptureError.Shape }
+    if c.pending() == 0 { fail CaptureError.Empty }
+    let space = out.len() / c.channels
+    let n = if space < c.count { space } else { c.count }
+    for j in 0..n {
+        let at = (c.head + j) % c.capacity
+        for k in 0..c.channels { out[j * c.channels + k] = c.data[at * c.channels + k] }
+    }
+    for i in (n * c.channels)..out.len() { out[i] = 0.0 }
+    Receipt { id: c.id, first: c.next - c.count, count: n, channels: c.channels }
+}
+
+/// Advance only by the acknowledged prefix. A delayed duplicate or an
+/// acknowledgement belonging to a different take cannot drop new frames.
+pub fn Capture.ack(mut c: Capture, receipt: Receipt) fails { CaptureError } {
+    if receipt.id != c.id || receipt.channels != c.channels || receipt.count == 0
+        || receipt.count > c.pending() || receipt.first != c.next - c.count {
+        fail CaptureError.Stale
+    }
+    c.head = (c.head + receipt.count) % c.capacity
+    c.count -= receipt.count
+}
+
+/// Freeze the rolling history without a punch or a further frame.
+/// The trigger remains None. Drain and acknowledge as for a sealed take.
+pub fn Capture.recover(mut c: Capture) fails { CaptureError } {
+    if c.ended || c.start is .Some(_) { fail CaptureError.Closed }
+    if c.count == 0 { fail CaptureError.Empty }
+    c.ended = true
+}
+
+/// End a triggered take at cursor() when live input cannot retry. Return
+/// the number of frames still missing from valid contiguous offers. Blocks
+/// rejected with an error never count as offered. Keep every pending frame
+/// and outstanding receipt. Drain in order before finishing the file.
+pub fn Capture.seal_prefix(mut c: Capture) -> u64 fails { CaptureError } {
+    if c.ended { fail CaptureError.Closed }
+    if c.start is .None || c.start == .Some(c.next) { fail CaptureError.Empty }
+    c.ended = true
+    c.offered - c.next
+}
+
+/// Reuse drained storage at a new position with a strictly larger take
+/// number. Give each buffer its own sequence of unique numbers. Preserve
+/// the channel count, pre-roll and threshold. No sample is cleared or
+/// exposed until it is overwritten. Refusal changes nothing.
+pub fn Capture.rearm(mut c: Capture, id: u64, first: u64) fails { CaptureError } {
+    if !c.drained() { fail CaptureError.Closed }
+    if id <= c.id || first == 0xffff_ffff_ffff_ffff { fail CaptureError.Order }
+    c.id = id
+    c.next = first
+    c.offered = first
+    c.start = .None
+    c.ended = false
+    c.head = 0
+}

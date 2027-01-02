@@ -1,0 +1,60 @@
+namespace orng.sampler
+
+test "short FLAC exports retain the odd last sample and explicit frame clocks" {
+    provide { std.sys.MemFs } {
+        let c = prepare([-0.25,0.125,0.5], 1, 44100)?
+        let settings = Export { depth: .Pcm24, root: .Some(64), sustain: .Some(orng.slices.Span { start: 1, end: 3 }) }
+        let result = c.export_flac("/sample", settings, [0,2])?
+        let w = open_audio("/sample")?
+        defer w.close()
+        assert w.stamp.len == result.bytes && result.frames == 3
+        let header = std.sys.Fs.read_exact_at(w.fd, w.layout.offset, 4)?
+        assert header[2] == 0x69 && header[3] == 12
+        assert w.page(0, 4)? == c.samples() && w.info().sustain == settings.sustain
+        let markers = w.markers()?
+        assert markers.root == settings.root && markers.starts == [0,2]
+        let rng = std.rand.seeded(0)
+        let md = std.crypto.md5(encoded(c.samples(), settings, mut rng))
+        assert std.sys.Fs.read_exact_at(w.fd, 26, 16)? == md
+        try { let _ = c.export_flac("/sample", settings, [])?; assert false } catch {
+            std.sys.IoError { kind, .. } => { assert kind == .Exists },
+            e => fail e,
+        }
+    }
+}
+
+test "signed extremes, long ramps and stereo transitions survive every FLAC block boundary" {
+    let pcm: Vec<f64> = Vec.with_capacity(16386)
+    for i in 0u64..8193 {
+        let ramp = (i%1024).to_f64()/512.0-1.0
+        pcm.push(ramp)
+        pcm.push(if i >= 4096 { -ramp } else { ramp })
+    }
+    let c = prepare(move pcm, 2, 48000)?
+    for depth in [Depth.Pcm16, Depth.Pcm24, Depth.Pcm32] {
+        provide { std.sys.MemFs } {
+            let config = Export { depth, dither: .Some(77) }
+            let packed = c.export_flac("/out", config, [])?
+            let plain = c.export_wave("/pcm", config, [])?
+            assert packed.bytes < plain.bytes
+            let a = open_audio("/out")?
+            defer a.close()
+            let b = open_audio("/pcm")?
+            defer b.close()
+            assert a.layout.blocks.len() == 3 && a.page(0, 8193)? == b.page(0, 8193)?
+        }
+    }
+}
+
+test "FLAC header numbers, fixed and explicit rates round trip at byte boundaries" {
+    for i in [0u64,127,128,2047,2048,65535,65536,524287] {
+        for rate in [44100u32,192000,11025,32000,120000,97530] {
+            let b: Vec<u8> = Vec.with_capacity(20)
+            write_flac_header(mut b, 4096, rate, 16, 9, i)
+            assert b[2] % 16 != 0 && b[3] == 0x98
+            let info = Info { rate, channels: 2, frames: 0, encoding: .Flac(16), mask: 3, sustain: .None }
+            let h = flac_header(b, info, 16)?
+            assert h.number == i && h.count == 4096 && h.mode == 9 && h.bytes == b.len()
+        }
+    }
+}

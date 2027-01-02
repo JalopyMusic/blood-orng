@@ -59,3 +59,18 @@ Some programs write tempo in a later track of a format 1 file, or a SMPTE offset
 ## What it has not been tried with
 
 No real MIDI device, cable or Bluetooth link. The checks replay bytes, delays and lost connections in memory.
+
+## Editable step timing
+
+`StepGrid.new(steps, ticks_per_step)` accepts positive dimensions up to
+1,048,576 each. Store each event as a fraction of the unswung loop in
+[0, 1). Find its closest step with `index(position)`. Move it relative to
+where it was recorded with `nudge(position, signed_ticks)`. For a new
+event, `position(index)` gives an exact place on the grid. Edits stop at
+the ends of the loop.
+
+For playback only, compute `grid.swing(position, 0.60)` and multiply
+by the loop length before rounding to frames. The second step of each
+pair lands 60% through that pair. Half preserves timing exactly. With
+an odd step count the last step plays straight. The [blink example](../../examples/blinkclock/blink.blood)
+uses the same timing for a light.

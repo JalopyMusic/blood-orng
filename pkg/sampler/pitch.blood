@@ -1,0 +1,257 @@
+namespace orng.sampler
+
+@derive(Copy)
+pub struct PitchRange {
+    pub low: f64 = 25.0
+    pub high: f64 = 4500.0
+    pub a4: f64 = 440.0
+    pub minimum: f64 = 0.60
+    pub rms: f64 = 0.00001
+}
+
+/// Positive cents mean sharp. Clarity is a period correlation, not a probability.
+@derive(Copy)
+pub struct Tuning {
+    pub hz: f64
+    pub note: u64
+    pub cents: f64
+    pub clarity: f64
+}
+
+/// Offset for a voice. For a key-mapped variant set root to note and set
+/// the pad semitone offset to semitones_to(note).
+pub fn Tuning.semitones_to(t: Tuning, key: u64) -> f64 fails { orng.slices.Error } {
+    if key >= 128 || t.note >= 128 || !std.f64.is_finite(t.cents)
+        || std.f64.abs(t.cents) > 50.01 { fail orng.slices.Error.Settings }
+    key.to_f64() - t.note.to_f64() - t.cents / 100.0
+}
+
+@derive(Copy)
+priv struct ToneFrame { start: u64, channel: u64, power: f64 }
+
+// Choose the most active channel and time together without summing
+// opposing channels or tuning a DC offset.
+priv fn loud_frames(c: Clip, span: orng.slices.Span, step: u64) -> Vec<ToneFrame> {
+    let best = [ToneFrame { start: span.start, channel: k, power: 0.0 } for k in 0..c.channels()]
+    let start = span.start
+    while start < span.end {
+        let end = std.num.min(start + step, span.end)
+        if end - start < step / 2 && start != span.start { break }
+        for k in 0..c.channels() {
+            let sum = 0.0
+            let sq = 0.0
+            for j in start..end {
+                let x = c.samples()[j*c.channels()+k]
+                sum += x
+                sq += x*x
+            }
+            let n = (end-start).to_f64()
+            let power = (sq - sum * sum / n) / n
+            if power > best[k].power { best[k] = ToneFrame { start, channel: k, power } }
+        }
+        start = end
+    }
+    best.sort_by(|a, b| {
+        if a.power > b.power { return .Less }
+        if a.power < b.power { return .Greater }
+        .Equal
+    })
+    move best
+}
+
+priv fn correlation(x: [f64], lag: u64, n: u64) -> f64 {
+    let both = 0.0
+    let left = 0.0
+    let right = 0.0
+    for j in 0..n {
+        let a = x[j]
+        let b = x[j+lag]
+        both += a * b
+        left += a * a
+        right += b * b
+    }
+    if left <= 0.0 || right <= 0.0 { return 0.0 }
+    both / (std.f64.sqrt(left) * std.f64.sqrt(right))
+}
+
+// Fit the local curvature as a cosine. A parabola underestimates short
+// periods when the peak lies between samples, particularly on 8 kHz PCM.
+priv fn summit(curve: [f64], i: u64) -> (f64, f64) {
+    let y = curve[i]
+    let middle = i.to_f64()
+    if y < 0.20 { return (middle, y) }
+    let cosine = (curve[i-1] + curve[i+1]) / (2.0*y)
+    if cosine <= -1.0 || cosine >= 1.0 { return (middle, y) }
+    let angle = std.f64.acos(cosine)
+    let delta = std.f64.atan((curve[i+1] - curve[i-1]) / (2.0*y*std.f64.sin(angle))) / angle
+    let offset = std.f64.clamp(delta, -0.5, 0.5)
+    (middle + offset, std.f64.min(1.0, y / std.f64.cos(offset * angle)))
+}
+
+priv fn tuning(hz: f64, strength: f64, limits: PitchRange) -> Option<Tuning> {
+    if !std.f64.is_finite(hz) || hz < limits.low * (1.0-1e-9) || hz > limits.high * (1.0+1e-9) {
+        return .None
+    }
+    let measured = std.f64.clamp(hz, limits.low, limits.high)
+    let midi = 69.0 + 12.0 * std.f64.log2(measured / limits.a4)
+    if midi < -0.5 || midi >= 127.5 { return .None }
+    let note = std.f64.floor(midi + 0.5).to_u64()
+    .Some(Tuning {
+        hz: measured, note, cents: (midi - note.to_f64()) * 100.0,
+        clarity: std.f64.min(1.0, strength),
+    })
+}
+
+// Close to Nyquist there can be fewer than three samples per cycle.
+// For a single sinusoidal line fit x[t-1]+x[t+1] = a*x[t]+b. The
+// intercept absorbs DC. A second partial must fall through to correlation.
+priv fn single_line(x: [f64]) -> Option<f64> {
+    let n = (x.len()-2).to_f64()
+    let sx = 0.0
+    let sy = 0.0
+    let xx = 0.0
+    let xy = 0.0
+    for i in 1..(x.len()-1) {
+        let y = x[i-1] + x[i+1]
+        sx += x[i]
+        sy += y
+        xx += x[i]*x[i]
+        xy += x[i]*y
+    }
+    let power = xx - sx*sx/n
+    if power <= 0.0 { return .None }
+    let a = (xy-sx*sy/n)/power
+    if std.f64.abs(a) >= 2.0 { return .None }
+    let b = (sy-a*sx)/n
+    let limit = (2.0-std.f64.abs(a))*1e-4
+    let energy = 0.0
+    for j in 1..(x.len()-1) {
+        let error = x[j-1]+x[j+1] - a*x[j] - b
+        energy += error*error
+        if energy > power * limit * limit { return .None }
+    }
+    .Some(std.f64.acos(a*0.5) / 6.283185307179586)
+}
+
+// Three points exactly describe the peak of a single sinusoid. With
+// several harmonics the same interpolation can underrate a fractional
+// period and favor an integer multiple. Measure how poorly one cosine
+// predicts the neighbors, normalized by signal energy. This leaves a
+// narrow tie for a dominant octave with a faint fundamental.
+priv fn peak_margin(x: [f64], highest: f64) -> f64 {
+    let power = 0.0
+    let cross = 0.0
+    let neighbors = 0.0
+    for i in 1..(x.len()-1) {
+        let pair = x[i-1] + x[i+1]
+        power += x[i]*x[i]
+        cross += pair*x[i]
+        neighbors += pair*pair
+    }
+    if power <= 0.0 { return 0.0 }
+    let residual = (neighbors - cross*cross/power) / power
+    return std.f64.clamp(residual*0.10 + 2.0*(1.0-highest), 0.0001, 0.10)
+}
+
+priv fn period(x: [f64], rate: f64, limits: PitchRange) -> Option<Tuning> {
+    if single_line(x) is .Some(relative) {
+        if x.len().to_f64() * relative < 3.0 - 1e-8 { return .None }
+        return tuning(rate * relative, 1.0, limits)
+    }
+    let lag = std.num.min(std.f64.ceil(rate / limits.low).to_u64() + 2, x.len() / 3)
+    if lag < 4 { return .None }
+    let curve: Vec<f64> = std.Vec.filled(lag+1, 0.0)
+    let highest = 0.0
+    for i in 0..(lag+1) {
+        curve[i] = correlation(x, i, x.len() - lag)
+        if i >= 2 && curve[i-1] > curve[i] && curve[i-1] >= curve[i-2] {
+            let (_, height) = summit(curve, i-1)
+            highest = std.f64.max(highest, height)
+        }
+    }
+    let threshold = std.f64.max(limits.minimum, highest * (1.0 - peak_margin(x, highest)))
+    for i in 2..lag {
+        let y = curve[i]
+        if y <= 0.0 || y < curve[i-1] || y <= curve[i+1] { continue }
+        let (size, strength) = summit(curve, i)
+        if strength < threshold { continue }
+        // Measure several repetitions to reduce sub-sample lag error.
+        let m = std.num.min(12u64, std.f64.floor((lag-1).to_f64() / size).to_u64())
+        if m > 1 && size >= 4.0 {
+            let target = size * m.to_f64()
+            let reach = std.f64.max(1.5, size * 0.08)
+            let a = std.f64.floor(target - reach).to_u64()
+            let b = std.num.min(lag, std.f64.ceil(target + reach).to_u64())
+            let best = a
+            for j in a..b { if curve[j] > curve[best] { best = j } }
+            if best > 0 && curve[best] >= strength * 0.9 && curve[best] >= curve[best-1]
+                && curve[best] > curve[best+1] {
+                let (refined, _) = summit(curve, best)
+                size = refined / m.to_f64()
+            }
+        }
+        if size < 2.0 { return .None }
+        let hz = rate / size
+        return tuning(hz, strength, limits)
+    }
+    .None
+}
+
+/// Estimate one held monophonic note offline. Limit the span to the
+/// pitched part of one recording, at least 25 ms and three cycles.
+/// Try channels in descending order of their peak window power.
+/// Return None on weak, short, unvoiced or out-of-range material.
+pub fn Clip.fundamental(c: Clip, span: orng.slices.Span, p: PitchRange) -> Option<Tuning> fails { orng.slices.Error } {
+    if span.start >= span.end || span.end > c.frames() { fail orng.slices.Error.Region }
+    let rate = c.rate().to_u64()
+    if rate < 8000 || rate > 384000 || !std.f64.is_finite(p.low) || !std.f64.is_finite(p.high)
+        || p.low < 12.0 || p.high <= p.low || p.high > 10000.0 || !std.f64.is_finite(p.a4)
+        || p.a4 < 300.0 || p.a4 > 600.0 || !std.f64.is_finite(p.minimum)
+        || p.minimum < 0.3 || p.minimum > 1.0 || !std.f64.is_finite(p.rms)
+        || p.rms < 1e-12 || p.rms > 1e100 { fail orng.slices.Error.Settings }
+    let length = span.end - span.start
+    if length < rate / 40 { return .None }
+    for loud in loud_frames(c, span, rate / 20) {
+        if loud.power < p.rms*p.rms { break }
+        if pitched_channel(c, span, p, loud) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+priv fn pitched_channel(c: Clip, span: orng.slices.Span, p: PitchRange, loud: ToneFrame) -> Option<Tuning> {
+    let rate = c.rate().to_u64()
+    let length = span.end - span.start
+    let stride = std.num.max(1u64, std.f64.floor(rate.to_f64() / std.f64.max(21000.0, 5.0*p.high)).to_u64())
+    let size = std.num.min(length, std.num.max(rate / 6, std.f64.ceil(4.0 * rate.to_f64() / p.low).to_u64()))
+    let start = std.num.min(loud.start + rate/10, span.end-size)
+    if start > loud.start {
+        let activity = 0.0
+        let n = rate / 40
+        for j in start..(start+n) {
+            let sample = c.samples()[j*c.channels()+loud.channel]
+            activity += sample * sample
+        }
+        if activity < loud.power * n.to_f64() * 0.01 { start = std.num.min(loud.start, span.end-size) }
+    }
+    let x: Vec<f64> = std.Vec.filled(size/stride, 0.0)
+    let sum = 0.0
+    let raw = 0.0
+    for i in 0..x.len() {
+        let v = 0.0
+        for j in 0..stride {
+            let sample = c.samples()[(start + i*stride+j)*c.channels()+loud.channel]
+            v += sample
+            raw += sample * sample
+        }
+        x[i] = v / stride.to_f64()
+        sum += x[i]
+    }
+    let dc = sum / x.len().to_f64()
+    let power = 0.0
+    for i in 0..x.len() { x[i] -= dc; power += x[i]*x[i] }
+    // Reject apparent low notes whose energy disappears under decimation.
+    if power < p.rms*p.rms*x.len().to_f64() || power < (raw / stride.to_f64() - dc * sum) * 0.25 {
+        return .None
+    }
+    period(x, rate.to_f64() / stride.to_f64(), p)
+}

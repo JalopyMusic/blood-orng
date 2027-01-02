@@ -1,0 +1,50 @@
+namespace orng.notes
+
+test "protect bent high voice and choose by measured level within its class" {
+    let a = hand(0)
+    let p = prepare(3, 8, 0)
+    p.stealing(.KeepHigh)
+    assert p.press(a, 1, 60, 0.4) == .Started(0)
+    assert p.press(a, 2, 62, 0.4) == .Started(1)
+    assert p.press(a, 3, 64, 0.9) == .Started(2)
+    assert p.express(a, 1, .Bend(5.0))
+    assert p.level(0, 1, 0.0)
+    assert !p.level(1, 2, -0.1)
+    assert p.level(2, 3, 0.1)
+    assert p.press(a, 4, 68, 0.9) == .Stolen(2)
+    assert !p.level(2, 3, 0.0)
+    assert p.release(a, 4) == .Ended(2)
+    assert p.press(a, 5, 70, 0.1) == .Stolen(2)
+    assert p.slots[0].id == 1 && p.slots[1].id == 2
+}
+
+test "refusal never steals a tail, slot reuse gets a fresh measurement" {
+    let a = hand(3)
+    let p = prepare(2, 4, 0)
+    assert p.press(a, 1, 61, 0.2) == .Started(0)
+    assert p.press(a, 2, 67, 0.1) == .Started(1)
+    assert p.level(1, 2, 0.0)
+    assert p.release(a, 2) == .Ended(1)
+    p.stealing(.Refuse)
+    assert p.press(a, 3, 67, 1.0) == .Full
+    assert p.retire(1, 2)
+    assert p.press(a, 3, 67, 1.0) == .Started(1)
+    p.stealing(.Quietest)
+    assert p.press(a, 4, 72, 1.0) == .Stolen(0)
+}
+
+test "an unheard extreme cannot take protection away from a sustained melody" {
+    for high in [true, false] {
+        let p = prepare(2, 4, 0)
+        let extreme = if high { 84u8 } else { 48u8 }
+        let keep = if high { 72u8 } else { 60u8 }
+        p.stealing(if high { Stealing.KeepHigh } else { Stealing.KeepLow })
+        assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+        assert p.press(hand(1), 2, 72, 1.0) == .Started(1)
+        let group = [tap_action(.On(3, extreme, 1.0)), tap_action(.On(4, 64, 1.0)), tap_action(.Off(3, 0.25))]
+        let s = p.span(group, 0, 7, 8) ?? return std.test.fail_msg("span")
+        assert s.rejected == 0
+        assert p.slots[0].gate && p.slots[1].gate
+        assert (p.slots[0].key == keep && p.slots[1].key == 64) || (p.slots[1].key == keep && p.slots[0].key == 64)
+    }
+}

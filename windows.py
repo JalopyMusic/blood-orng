@@ -33,8 +33,8 @@ def setup():
                BLOOD_TEST_TIMEOUT_MS="120000",
                NoDefaultCurrentDirectoryInExePath="1")
     exe = shutil.which("blood.exe")
-    if not exe or not subprocess.check_output([exe, "--version"]).startswith(b"blood 0.0.28 "):
-        sys.exit("Extract Blood 0.0.28 for Windows x86_64 and put its bin folder first on PATH. "
+    if not exe or not subprocess.check_output([exe, "--version"]).startswith(b"blood 0.0.30 "):
+        sys.exit("Extract Blood 0.0.30 for Windows x86_64 and put its bin folder first on PATH. "
                  "See https://github.com/JalopyMusic/blood-orng/blob/main/WINDOWS.md")
     git = shutil.which("git.exe")  # Blood hands git its settings file as NUL. Tried, not judged by the version: 2.55 takes it on x64 and not on ARM.
     if git and subprocess.run([git, "config", "--global", "--list"], env=ENV | {"GIT_CONFIG_GLOBAL": "NUL"}, capture_output=True).returncode:
@@ -64,11 +64,20 @@ def setup():
                 ENV[key] = value
     if not ENV.get("WindowsSdkDir") or not shutil.which("cl.exe"):
         sys.exit("Add the Windows SDK and MSVC x64 tools in Visual Studio Installer.")
-    if not shutil.which("clang.exe"):
+    def compiler_ready():
+        if not shutil.which("clang.exe") or not shutil.which("lld-link.exe"):
+            return False
+        try:
+            major = subprocess.check_output(["clang.exe", "-dumpversion"], text=True).split(".")[0].strip()
+        except (OSError, subprocess.CalledProcessError):
+            return False
+        return major.isdecimal() and int(major) >= 16
+
+    if not compiler_ready() and ENV.get("VSINSTALLDIR"):
         bundled = Path(ENV["VSINSTALLDIR"]) / "VC/Tools/Llvm/x64/bin"
         ENV["PATH"] = str(bundled) + os.pathsep + ENV["PATH"]
-    if not shutil.which("clang.exe") or not shutil.which("lld-link.exe"):
-        sys.exit("Install LLVM x64 with Clang and LLD and put its bin directory on PATH.")
+    if not compiler_ready():
+        sys.exit("Install LLVM x64 with Clang 16 or later and LLD and put its bin directory on PATH.")
     run("blood.exe", "--version")
     run("clang.exe", "--version")
     return dist
@@ -527,7 +536,7 @@ def life(stage, dist):
     shutil.copytree(ROOT / "tests/life/teller", project / "teller")
     names = ", ".join(f'"{name}"' for name in (*members, "teller"))
     (project / "workspace.blood").write_text(
-        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+        f'Workspace {{ members: [{names}], toolchain: "0.0.30" }}\n', encoding="ascii")
     run("blood.exe", "pkg", "lock", "--offline", cwd=project)
     plugin = bundle(stage, dist, "teller", project)
     driver = stage / "life.exe"
@@ -545,7 +554,7 @@ def doc(stage, dist):
     shutil.copytree(ROOT / "tests/doc/tape", project / "tape")
     names = ", ".join(f'"{name}"' for name in (*members, "tape"))
     (project / "workspace.blood").write_text(
-        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+        f'Workspace {{ members: [{names}], toolchain: "0.0.30" }}\n', encoding="ascii")
     run("blood.exe", "pkg", "lock", "--offline", cwd=project)
     plugin = bundle(stage, dist, "tape", project) / "Contents/x86_64-win/tape.vst3"
     driver = stage / "doc.exe"
@@ -578,7 +587,7 @@ def inst(stage, dist):
     shutil.copytree(ROOT / "tests/inst/witness", project / "witness")
     names = ", ".join(f'"{name}"' for name in (*members, "witness"))
     (project / "workspace.blood").write_text(
-        f'Workspace {{ members: [{names}], toolchain: "0.0.28" }}\n', encoding="ascii")
+        f'Workspace {{ members: [{names}], toolchain: "0.0.30" }}\n', encoding="ascii")
     run("blood.exe", "pkg", "lock", "--offline", cwd=project)
     plugin = bundle(stage, dist, "witness", project) / "Contents/x86_64-win/witness.vst3"
     driver = stage / "inst.exe"

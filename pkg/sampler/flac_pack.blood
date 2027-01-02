@@ -1,0 +1,125 @@
+namespace orng.sampler
+
+// Subframe selection for a fixed block. Compare exact bit costs including
+// warmup samples. Fall back to verbatim if differences would exceed the
+// representable residual range or a noisy block would grow.
+@derive(Copy)
+priv struct Packing {
+    kind: u64
+    cost: u64
+    zeros: u64
+    width: u64
+    rice: u64 = 0
+}
+
+priv fn difference(src: [i64], i: u64, order: u64) -> i64 {
+    let x = src[i]
+    if order == 0 { return x }
+    let a = src[i-1]
+    if order == 1 { return x-a }
+    let b = src[i-2]
+    if order == 2 { return x-2*a+b }
+    let c = src[i-3]
+    if order == 3 { return x-3*a+3*b-c }
+    x - 4*(a+c) + 6*b + src[i-4]
+}
+
+priv fn fold_diff(x: i64) -> u64 {
+    if x < 0 { (-2*x-1).to_u64() } else { (2*x).to_u64() }
+}
+
+priv fn pack_cost(src: [i64], depth: u64) -> Packing {
+    let n = src.len()
+    let first = src[0]
+    let uniform = true
+    let all = 0u64
+    for x in src {
+        if x != first { uniform = false }
+        all |= if x < 0 { (-x).to_u64() } else { x.to_u64() }
+    }
+    if uniform { return Packing { kind: 0, cost: 8+depth, zeros: 0, width: depth } }
+    let zeros = std.num.min(depth-1, std.u64.trailing_zeros(all))
+    let width = depth-zeros
+    let best = Packing { kind: 1, cost: 8+zeros+width*n, zeros, width }
+    for order in 0..std.num.min(n, 5) {
+        let total = 0u64
+        let supported = true
+        for i in order..n {
+            let d = difference(src, i, order) >> zeros.to_i64()
+            if d > 2147483647 || d < -2147483647 {
+                supported = false
+                break
+            }
+            total += fold_diff(d)
+        }
+        if !supported { continue }
+        // Estimate the Rice parameter from mean folded error, then
+        // count the actual unary prefix lengths for this candidate.
+        let mean = total/(n-order)
+        let k = if mean <= 1 { 0u64 } else { std.num.min(30, 63-std.u64.leading_zeros(mean)) }
+        let overhead = if k <= 14 { 10u64 } else { 11u64 }
+        let bits = 8+zeros + width*order + overhead + (n-order)*(1+k)
+        if bits >= best.cost { continue }
+        for i in order..n {
+            bits += fold_diff(difference(src, i, order) >> zeros.to_i64()) >> k.to_u8()
+            if bits >= best.cost { break }
+        }
+        if bits < best.cost {
+            best = Packing { kind: 8+order, cost: bits, zeros, width, rice: k }
+        }
+    }
+    best
+}
+
+priv struct BitOutput {
+    bytes: Vec<u8>
+    part: u64 = 0
+    bits: u64 = 0
+}
+
+// Write at most 33 bits, leaving zero to seven high bits for the next field.
+priv fn emit(mut out: BitOutput, value: u64, width: u64) {
+    out.part = (out.part << width.to_u8()) | (value & ((1u64 << width.to_u8())-1))
+    out.bits += width
+    while out.bits >= 8 {
+        out.bits -= 8
+        out.bytes.push(((out.part >> out.bits.to_u8()) & 255).to_u8())
+    }
+    out.part &= (1u64 << out.bits.to_u8())-1
+}
+
+priv fn emit_signed(mut out: BitOutput, x: i64, width: u64) {
+    let value = if x < 0 { x + (1i64 << width.to_i64()) } else { x }
+    emit(mut out, value.to_u64(), width)
+}
+
+priv fn emit_unary(mut out: BitOutput, zeros: u64) {
+    let left = zeros
+    while left >= 32 {
+        emit(mut out, 0, 32)
+        left -= 32
+    }
+    emit(mut out, 1, left+1)
+}
+
+priv fn pack_subframe(mut out: BitOutput, x: [i64], p: Packing) {
+    emit(mut out, p.kind, 7)
+    if p.zeros == 0 { emit(mut out, 0, 1) }
+    else {
+        emit(mut out, 1, 1)
+        emit_unary(mut out, p.zeros-1)
+    }
+    let warm = if p.kind == 0 { 1u64 } else if p.kind == 1 { x.len() } else { p.kind-8 }
+    for i in 0..warm { emit_signed(mut out, x[i] >> p.zeros.to_i64(), p.width) }
+    if p.kind < 8 { return }
+    // One partition. Method 1 extends the parameter width from 4 to 5.
+    let wide = p.rice > 14
+    emit(mut out, if wide { 1 } else { 0 }, 2)
+    emit(mut out, 0, 4)
+    emit(mut out, p.rice, if wide { 5 } else { 4 })
+    for i in warm..x.len() {
+        let folded = fold_diff(difference(x, i, warm) >> p.zeros.to_i64())
+        emit_unary(mut out, folded >> p.rice.to_u8())
+        emit(mut out, folded, p.rice)
+    }
+}

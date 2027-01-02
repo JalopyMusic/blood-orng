@@ -1,0 +1,60 @@
+namespace orng.send
+
+test "stereo send releases independently and preserves feedback with no new input" {
+    let d = stereo(orng.sound.Rate.new(8000)?,4.0,1.0)
+    for i in 0..33u64 {
+        let y = d.step(if i == 0 { 1.0 } else { 0.0 }, if i == 2 { -0.5 } else { 0.0 },0.5)
+        if i == 8 { assert y.0 == 1.0 && y.1 == 0.0 }
+        else if i == 10 { assert y.0 == 0.0 && y.1 == -0.5 }
+        else if i == 16 { assert y.0 == 0.5 && y.1 == 0.0 }
+        else if i == 18 { assert y.0 == 0.0 && y.1 == -0.25 }
+        else if i < 8 { assert y.0 == 0.0 && y.1 == 0.0 }
+    }
+}
+
+test "stereo send restart never feeds stale samples back after retiming" {
+    let d = stereo(orng.sound.Rate.new(44100)?,10.0,5.0)
+    for _ in 0..500 { let _ = d.step(0.5,-0.25,0.9) }
+    d.time(8.0)
+    d.restart()
+    for i in 0..1000 {
+        if i == 100 { d.time(9.0) }
+        if i == 225 { d.time(2.0) }
+        let y = d.step(0.0,0.0,0.8)
+        assert y.0 == 0.0 && y.1 == 0.0
+    }
+    d.time(10.0)
+    d.restart()
+    for i in 0..442 {
+        let y = d.step(if i == 0 { 1.0 } else { 0.0 },0.0,0.25)
+        assert y.0 == (if i == 441 { 1.0 } else { 0.0 })
+    }
+}
+
+test "stereo send preserves the fresh fraction at a restart" {
+    let rate = orng.sound.Rate.new(44100)?
+    let fresh = stereo(rate,2.0,1.0)
+    let reused = stereo(rate,2.0,1.0)
+    for _ in 0..100 { let _ = reused.step(-0.5,0.25,0.9) }
+    reused.restart()
+    for i in 0..300 {
+        let x = if i == 0 { 0.5f64 } else { 0.0f64 }
+        let a = fresh.step(x,-x,0.4)
+        let b = reused.step(x,-x,0.4)
+        assert (a.0-b.0).abs() < 1.0e-12 && (a.1-b.1).abs() < 1.0e-12
+    }
+}
+
+test "stereo send restart bounds input before adding fractional feedback" {
+    let rate = orng.sound.Rate.new(44100)?
+    let fresh = stereo(rate,2.0,1.0)
+    let reused = stereo(rate,2.0,1.0)
+    for _ in 0..100 { let _ = reused.step(-0.5,0.25,0.9) }
+    reused.restart()
+    for i in 0..300 {
+        let x = if i == 0 { 1.0f64 } else if i == 44 { 32.0f64 } else { 0.0f64 }
+        let a = fresh.step(x,-x,0.5)
+        let b = reused.step(x,-x,0.5)
+        assert (a.0-b.0).abs() < 1.0e-12 && (a.1-b.1).abs() < 1.0e-12
+    }
+}

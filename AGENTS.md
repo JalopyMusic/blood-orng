@@ -14,7 +14,7 @@ cd ../mycomp && sh build.sh
 
 The folder's name is the package's name: 2 to 31 lowercase letters and digits, a letter first. Add to the `new.py` line what fits: `--from pads` for an instrument with eight pads, `--from keys` for a synth to play with keys (a VST3 only for now), `--from stairwell` for a sound with delays or a room, `--from patchbay` for boxes and cables, `--from one-knob`. `--look enamel`, `cream`, `print`, `poster` or `device` gives a finished window, alone as a compressor, or with `--from pads` or `--from keys`. [pkg/looks](pkg/looks/README.md) has the steps.
 
-`get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that Blood takes about 250 MB in their home folder, that Linux may also download compiler packages, and that deleting `~/blood-0.0.28`, `~/.local/share/orng/clang` and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
+`get.sh` belongs to what they asked for: run it without a question, unless they or your own rules want one. Tell them afterwards that Blood takes about 250 MB in their home folder, that Linux may also download compiler packages, and that deleting `~/blood-0.0.30`, `~/.local/share/orng/clang-16` (arm64 uses `clang-18`) and `~/.orng-part` undoes it. On Windows read [WINDOWS.md](WINDOWS.md) first, and ask your person before its setup: it installs Git, Python and Microsoft's compiler. To change the kit itself read [KIT.md](KIT.md).
 
 The new project has the rest of this page as its own AGENTS.md. You need not read it twice, except after `--from` or `--look`: there "The sound" names another function and which of its numbers are taken.
 
@@ -30,7 +30,7 @@ It is `stereo` in `starter/main.blood`, called once for each sample.
 - No memory requests, no locks, no files in here. Start with knobs that do something good at once.
 - Never change the two class IDs, the control IDs or the bundle identifier: saved songs find the plug-in by them.
 
-Blood in short, `blood guide style` has more (`export PATH="$HOME/blood-0.0.28:$PATH"`):
+Blood in short, `blood guide style` has more (`export PATH="$HOME/blood-0.0.30:$PATH"`):
 
 ```blood
 fn soft(x: f64, mut last: [f64]) -> f64 {        // there is no `use` and no import: write orng.vst3.Stereo in full

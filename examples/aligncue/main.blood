@@ -1,0 +1,72 @@
+namespace aligncue
+
+// Put two synthetic stereo sync pulses at the picture editor's marks.
+// On a worker, recover four frames of history. Drop the earlier noise.
+test "stereo alignment moves both channels together and reopens the exact pulses" {
+    let input = orng.capture.capture(1, 2, 4, 8, 0, .None)?
+    assert input.feed(0, [0.8, 0.8, 0.25, -0.5, 0.0, 0.0])? == 3
+    assert input.feed(3, [0.125, 0.25, 0.0, 0.0])? == 2
+    input.recover()?
+    let pcm: Vec<f64> = Vec.filled(8, 0.0)
+    let receipt = input.peek(mut pcm)?
+    assert receipt.start() == 1 && receipt.frames() == 4
+    input.ack(receipt)?
+    assert input.drained()
+
+    // Keep the level ratio and polarity between channels. Positions count frames.
+    assert orng.slices.normalize(mut pcm, 1.0)? == 0.5
+    let clip = orng.sampler.prepare(move pcm, 2, 48000)?
+    let aligned = orng.stretch.beats(clip, [0, 2], [1, 4], 6, 0)?
+    let wanted = [0.0f64, 0.0, 0.5, -1.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.0, 0.0]
+    assert aligned.samples() == wanted
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.with_prefix("alignment")?
+        let prefix = std.path.join(dir.path(), "marks")
+        let id = orng.recorder.open(prefix, 48000, aligned.frames())
+        assert id != 0
+        let accepted = orng.recorder.append(id, 0, aligned.samples())
+        // close waits for the writer, so never call it on an audio thread.
+        assert orng.recorder.close(id) && accepted
+        let matched: Option<bool> = try read_back(prefix, wanted)
+        dir.close()?
+        assert matched == .Some(true)
+    }
+}
+
+priv fn read_back(prefix: str, wanted: [f64]) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, orng.sampler.WaveError } {
+    let file = orng.sampler.open_audio("$prefix-1.wav")?
+    defer file.close()
+    file.info().frames == 6 && file.page(0, 6)? == wanted
+}
+
+// A picture editor has moved the out-point while a preview was rendering.
+test "stereo alignment can discard a superseded picture cue" {
+    let cue = orng.sampler.prepare(Vec.filled(9600,0.25f64),2,48000)?
+    let revision = std.sync.Atomic.new(7u64)
+    let wanted = 6u64
+    let preview = orng.stretch.retime(cue,6000) { _frame =>
+        revision.load(.Acquire) != wanted
+    }?
+    assert preview is .None
+}
+
+// A film editor trims two frames of preroll while a dialogue cue plays.
+// Keep the next syllable in place, then swap in a quieter dialogue print.
+test "stereo alignment keeps dialogue running when preroll is trimmed" {
+    let before = orng.sampler.prepare([0.0,0.0, 0.0,0.0, 0.1,-0.1, 0.2,-0.2, 0.3,-0.3],2,48000)?
+    let cut = orng.sampler.prepare([0.1,-0.1, 0.2,-0.2, 0.3,-0.3],2,48000)?
+    let quiet = orng.sampler.prepare([0.05,-0.05, 0.1,-0.1, 0.15,-0.15],2,48000)?
+    let cue = orng.slices.Span { start: 2, end: 5 }
+    let play = before.cursor(cue,.Forward,.Once,48000,0.0,.Linear)?
+    let pair = [0.0f64; 2]
+    let _ = play.render(before,mut pair[..])?
+    assert pair == [0.1,-0.1] && play.position() == .Some(3)
+    assert play.relocate(cut,0)
+    assert play.position() == .Some(1)
+    let _ = play.render(cut,mut pair[..])?
+    assert pair == [0.2,-0.2] && play.rebind(quiet)
+    let _ = play.render(quiet,mut pair[..])?
+    assert pair == [0.15,-0.15] && play.finished()
+}

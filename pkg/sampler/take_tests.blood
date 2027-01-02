@@ -1,0 +1,130 @@
+namespace orng.sampler
+
+test "last complete frame is recovered through all seven stereo tail lengths" {
+    let header = take_header(48000, 2, 12)?
+    assert header.len() == HEADER
+    assert le32(header, 4) == (HEADER + 12 * 8 - 8).to_u32()
+    assert le32(header, 46) == 12 && le32(header, 70) == 96
+    // The next block was announced but its final stereo frame was torn.
+    header[62] = 56
+    header[4] = 1
+    header[46] = 0
+    header[71] = 7
+    for extra in 0u64..8 {
+        let r = recover_shape(header, HEADER + 55 * 8 + extra)?
+        assert r.frames == 55 && r.trailing_bytes == extra
+    }
+    header[58] = 0
+    assert (try recover_shape(header, HEADER + 96)) is .Err(.Format)
+}
+
+test "never wrap a RIFF byte size or infer audio from a short take" {
+    let max = (0xffff_ffffu64 - HEADER + 8) / 8
+    let header = take_header(96000, 2, max)?
+    assert recover_shape(header, HEADER + max * 8)?.frames == max
+    assert (try take_header(96000, 2, max + 1)) is .Err(.Full)
+    assert (try take_header(0, 1, 1)) is .Err(.Range)
+    assert (try take_header(48000, 65, 1)) is .Err(.Range)
+    assert (try recover_shape(header, HEADER + 7)) is .Err(.Empty)
+    for i in 0..HEADER {
+        assert (try recover_shape(header[..i], i)) is .Err(.Truncated)
+    }
+}
+
+test "a declared trailing chunk must never be recovered as float samples" {
+    let h = take_header(44100, 2, 5)?
+    h[4] += 16
+    assert (try recover_shape(h, HEADER + 40 + 16)) is .Err(.Ambiguous)
+}
+
+test "printable float and silent partner are stereo PCM, trailing tags are not" {
+    assert !possible_metadata([64, 64, 64, 63, 0, 0, 0, 0], 16)
+    assert possible_metadata([76, 73, 83, 84, 32, 0, 0, 0], 16)
+    assert possible_metadata([115, 109, 112, 108, 0, 0, 0, 0], 0)
+    assert possible_metadata([65, 98, 67, 100, 4, 0, 0, 0], 16)
+}
+
+test "take intent bounds the PCM even when only a four byte tag is appended" {
+    let h = take_header(44100, 1, 2)?
+    assert recover_shape(h, HEADER + 8)?.frames == 2
+    for extra in 1u64..15 {
+        let r = recover_shape(h, HEADER + 8 + extra)?
+        assert r.frames == 2 && r.checkpointed == 2 && r.trailing_bytes == extra
+    }
+    assert possible_metadata(b"LIST", 4)
+    for i in 0u64..8 { h[58 + i] = b"TAKE0001"[i] }
+    assert recover_shape(h, HEADER + 12)?.frames == 3
+}
+
+test "all microphone counts, every partial frame and the final legal RIFF boundary" {
+    for ch in 1u64..65 {
+        let size = if ch <= 2 { 74u64 } else { 96u64 }
+        let stride = ch*4
+        let max = (0xffff_ffffu64-size+8)/stride
+        let h = take_header(192000,ch,max)?
+        assert h.len() == size
+        assert le16(h,22).to_u64() == ch && le16(h,32).to_u64() == stride
+        assert le32(h,size-28).to_u64() == max && le32(h,size-4).to_u64() == max*stride
+        assert tag(h[(size-16)..],b"TK02") && le32(h,size-12).to_u64() == max
+        if ch > 2 {
+            assert le16(h,20) == 65534 && le16(h,36) == 22 && le32(h,40) == 0
+            assert le32(h,44) == 3 && le32(h,16) == 40
+        }
+        assert (try take_header(192000,ch,max+1)) is .Err(.Full)
+        for tail in 0..stride {
+            let r = recover_shape(h,size+stride*(max-1)+tail)?
+            assert r.frames == max-1 && r.trailing_bytes == tail
+        }
+    }
+}
+
+test "all WAV depths carry independent 64 channel microphone data and no assumed speaker map" {
+    let data: Vec<f64> = []
+    for k in 0u64..192 { data.push(k.to_f64()/128.0-1.0) }
+    let c = prepare(move data,64,96000)?
+    for depth in [Depth.Pcm16,.Pcm24,.Pcm32,.Float32,.Float64] {
+        provide { std.sys.MemFs } {
+            let config = Export { depth,root: .Some(36) }
+            let saved = c.export_wave("/multi",config,[0,1])?
+            let w = open_wave("/multi")?
+            defer w.close()
+            assert saved.frames == 3 && w.info().mask == 0 && w.info().channels == 64
+            assert w.page(0,3)? == c.samples() && w.cues()? == [0,1]
+            let saw_unsupported = try {
+                let _ = c.export_flac("/bad",config,[])?
+                false
+            } catch {
+                WaveError.Unsupported => true,
+                e => fail e,
+            }
+            assert saw_unsupported
+            assert !std.sys.Fs.exists("/bad")?
+        }
+    }
+}
+
+test "a stale intent cannot hide a checkpoint and an unsynced silent page is provisional" {
+    provide { std.sys.MemFs } {
+        let stopped = {
+            let take = begin_take("/src",48000,1)?
+            errdefer take.leave()
+            take.append([0.25,0.5])?
+            take.checkpoint()?
+            take.append([0.75,1.0])?
+            move take
+        }
+        stopped.leave()
+        let b = std.sys.Fs.read("/src")?
+        for i in (HEADER+8)..b.len() { b[i] = 0 }
+        std.sys.Fs.write("/hole", b)?
+        let r = recover_take("/hole","/whole")?
+        assert r.frames == 4 && r.checkpointed == 2
+        b[62] = 2
+        std.sys.Fs.write("/stale", b)?
+        let safe = recover_take("/stale", "/copy")?
+        assert safe.frames == 2 && safe.checkpointed == 2 && safe.trailing_bytes == 8
+        let f = open_wave("/copy")?
+        defer f.close()
+        assert f.page(0, 4)? == [0.25,0.5]
+    }
+}

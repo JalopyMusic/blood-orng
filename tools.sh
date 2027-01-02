@@ -10,23 +10,15 @@ if test -L "$link"; then PATH="$(dirname "$(readlink -f "$link")"):$PATH"; expor
 # A whole release on PATH comes first. If one of its files is missing there, the one from get.sh counts.
 parts="std-store LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt"
 whole=yes
-blood --version 2>/dev/null | grep -q '^blood 0\.0\.28 ' || whole=
+blood --version 2>/dev/null | grep -q '^blood 0\.0\.30 ' || whole=
 for part in $parts; do test -r "$(dirname "$(command -v blood || echo ./none)")/$part" || whole=; done
-if test -z "$whole" && test -x "$HOME/blood-0.0.28/blood"; then
-    export PATH="$HOME/blood-0.0.28:$PATH"
+if test -z "$whole" && test -x "$HOME/blood-0.0.30/blood"; then
+    export PATH="$HOME/blood-0.0.30:$PATH"
 fi
-if test "$(uname -s)" = Linux && ! { command -v clang && command -v ld.lld && { command -v llvm-ar || command -v ar; }; } >/dev/null; then
-    for clang_bin in "$HOME"/.local/share/orng/clang/usr/lib/llvm-*/bin; do
-        if test -x "$clang_bin/clang"; then PATH="$clang_bin:$PATH"; export PATH; fi
-    done
-    if ! { command -v clang && command -v ld.lld; } >/dev/null; then
-        echo "clang and lld are missing. Run sh get.sh here. It needs no password." >&2
-        exit 2
-    fi
-fi
+. ./compiler.sh
 tool=$(command -v blood || true)
-if ! test -x "$tool" || ! "$tool" --version | grep '^blood 0\.0\.28 '; then
-    echo "Blood 0.0.28 is missing. Run sh get.sh here. It needs no password. Or put its unpacked folder on PATH." >&2
+if ! test -x "$tool" || ! "$tool" --version | grep '^blood 0\.0\.30 '; then
+    echo "Blood 0.0.30 is missing. Run sh get.sh here. It needs no password. Or put its unpacked folder on PATH." >&2
     exit 2
 fi
 for part in $parts; do
@@ -37,13 +29,13 @@ for part in $parts; do
 done
 if test "$(uname -s)" = Linux; then
     export BLOOD_CPU=generic  # The tests run the same code as the plug-in.
-    version=$(clang -dumpversion)
-    if test "${version%%.*}" -lt 16; then
-        echo "This is Clang $version. Blood needs 16 or newer, which Ubuntu has from 24.04 on." >&2
+    if ! orng_linux_compiler; then
+        echo "Need Clang $minimum or later with LLD and ar. Check BLOOD_CC or run sh get.sh here." >&2
         exit 2
     fi
 fi
 if test "$(uname -s)" = Darwin; then
+    orng_mac_compiler || exit 2
     export MACOSX_DEPLOYMENT_TARGET=15.0
     if test -z "${SDKROOT:-}"; then
         # Standalone tools can select an SDK newer than their linker.

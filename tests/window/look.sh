@@ -21,7 +21,7 @@ for name in good checked whole row stale kept time stretch slow fast; do
     mkdir -p "$work/$name/pkg"
     cp -R pkg/native "$work/$name/pkg/"
     cp -R tests/window/look "$work/$name/look"
-    echo 'Workspace { members: ["pkg/native", "look"], toolchain: "0.0.28" }' >"$work/$name/workspace.blood"
+    echo 'Workspace { members: ["pkg/native", "look"], toolchain: "0.0.30" }' >"$work/$name/workspace.blood"
 done
 python3 -EsB - "$work" <<'P'
 import sys

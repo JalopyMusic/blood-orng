@@ -1,0 +1,216 @@
+namespace orng.sampler
+
+/// Validated whole-pass index. No open handles or cached PCM. Access is
+/// offline, opening just the parts touched by a page.
+pub struct Recording {
+    priv folder: str
+    priv rate: u32
+    priv channels: u64
+    priv limit: u64
+    priv total: u64
+    priv trailing: u64
+    priv checkpointed: u64 = 0
+    priv files: Vec<FileStamp>
+}
+
+pub fn Recording.frames(r: Recording) -> u64 { r.total }
+pub fn Recording.parts(r: Recording) -> u64 { r.files.len() }
+pub fn Recording.rate(r: Recording) -> u32 { r.rate }
+pub fn Recording.channels(r: Recording) -> u64 { r.channels }
+
+priv fn roll_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail WaveError.Missing,
+        e => fail e,
+    }
+}
+
+priv fn same_file(fd: std.os.Fd, saved: FileStamp)
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if file_stamp(std.sys.Fs.stat_fd(fd)?) != saved { fail WaveError.Changed }
+}
+
+priv fn verify_pcm(fd: std.os.Fd, origin: u64, size: u64, expected: [u8])
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let hash = std.hash.Blake3.new()
+    let at = origin
+    while at < size {
+        let bytes = if size - at < 65536 { size - at } else { 65536u64 }
+        hash.update(std.sys.Fs.read_exact_at(fd, at, bytes)?)
+        at += bytes
+    }
+    if expected != hash.finish() { fail WaveError.Changed }
+}
+
+priv fn inspect_part(mut index: Recording, number: u64, entry: [u8], last: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if entry.len() < 8 || le64(entry, 0) != number { fail WaveError.Format }
+    let fd = roll_file(part_path(index.folder, number))?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    let origin = take_origin(index.channels)
+    if st.kind != .File || st.len < origin { fail WaveError.Truncated }
+    let stamp = file_stamp(st)
+    let h = std.sys.Fs.read_exact_at(fd, 0, origin)?
+    let stride = index.channels * 4
+    let frames = 0u64
+    if entry.len() == ENTRY {
+        if !tag(entry[48..], b"PARTDONE") { fail WaveError.Changed }
+        frames = le64(entry, 8)
+        if frames == 0 || frames > index.limit || (!last && frames != index.limit)
+            || st.len != origin + stride * frames
+            || h != take_header(index.rate, index.channels, frames)? { fail WaveError.Changed }
+        verify_pcm(fd, origin, st.len, entry[16..48])?
+        index.checkpointed += frames
+    } else {
+        if !last || !tag(h[(origin-16)..], b"TK02") || le16(h, 22).to_u64() != index.channels
+            || le32(h, 24) != index.rate || le32(h, origin-12).to_u64() > index.limit {
+            fail WaveError.Changed
+        }
+        if st.len < origin + stride {
+            if entry.len() >= 48 && index.total == 0 { fail WaveError.Truncated }
+            if h[..(origin-28)] != take_header(index.rate, index.channels, 0)?[..(origin-28)] { fail WaveError.Format }
+            index.trailing = st.len - origin
+        } else {
+            let tail = try { recover_shape(h, st.len)? } catch {
+                WaveError.Ambiguous => {
+                    // A stale append intent on a newly opened part cannot
+                    // invalidate the finished parts that precede it.
+                    if index.total == 0 { fail WaveError.Ambiguous }
+                    Recovery { frames: 0, checkpointed: 0, trailing_bytes: st.len-origin }
+                },
+                e => fail e,
+            }
+            frames = tail.frames
+            if frames > index.limit { fail WaveError.Changed }
+            if entry.len() >= 48 {
+                let covered = le64(entry, 8)
+                // Progress is overwritten after every append, independently
+                // of the WAV. It can describe audio that did not reach disk.
+                let valid = false
+                if covered > 0 && covered <= frames {
+                    valid = try {
+                        verify_pcm(fd, origin, origin + covered * stride, entry[16..48])?
+                        true
+                    } catch {
+                        WaveError.Changed => false,
+                        e => fail e,
+                    }
+                }
+                if !valid {
+                    // A mismatch *inside* a matching checkpoint still
+                    // rejects a switched or damaged file. A later unsealed
+                    // digest says nothing about the preceding checkpoint.
+                    if covered > 0 && covered <= tail.checkpointed { fail WaveError.Changed }
+                    frames = tail.checkpointed
+                }
+            }
+            index.checkpointed += tail.checkpointed
+            index.trailing = st.len - origin - frames*stride
+        }
+    }
+    same_file(fd, stamp)?
+    if frames != 0 { index.files.push(stamp) }
+    index.total += frames
+}
+
+priv fn scan_roll(folder: str, salvage: bool) -> Recording
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let fd = roll_file(log_path(folder))?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.kind != .File || stat.len > PLAN + ENTRY * PARTS + 8 { fail WaveError.Format }
+    if stat.len < PLAN + 8 { fail WaveError.Truncated }
+    let ledger = std.sys.Fs.read_exact_at(fd, 0, stat.len)?
+    let rate = le32(ledger, 8)
+    let channels = le32(ledger, 12).to_u64()
+    let limit = le64(ledger, 16)
+    if ledger[..PLAN] != plan(rate, channels, limit)? { fail WaveError.Changed }
+    let complete = (stat.len - PLAN) / ENTRY
+    let rest = (stat.len - PLAN) % ENTRY
+    let sealed = rest == 8 && tag(ledger[(stat.len - 8)..], b"ENDROLL!")
+    if !sealed && !salvage { fail WaveError.Truncated }
+    let partial = !sealed && rest >= 8
+    let count = if partial { complete + 1 } else { complete }
+    if count == 0 || count > PARTS { fail WaveError.Format }
+    let index = Recording {
+        folder: folder.clone(), rate, channels, limit, total: 0, trailing: 0,
+        files: Vec.with_capacity(count),
+    }
+    for i in 0..count {
+        let at = PLAN + i * ENTRY
+        let end = if i == complete { stat.len } else { at + ENTRY }
+        inspect_part(mut index, i, ledger[at..end], i + 1 == count)?
+    }
+    let on_disk = 0u64
+    for e in std.sys.Fs.list(folder)? {
+        if std.text.starts_with(e.name, "part-") { on_disk += 1 }
+    }
+    if on_disk != count {
+        // Rotation seals the previous part, creates the next WAV, then
+        // syncs its eight-byte ticket before writing any samples. A stop
+        // between those steps can leave a short header and a partial
+        // ticket. Never import the unlisted file, even if it looks valid.
+        if !salvage || sealed || partial || on_disk != count + 1
+            || index.total != count*limit { fail WaveError.Ambiguous }
+        let pending = roll_file(part_path(folder, count))?
+        defer std.sys.Fs.close_quiet(move pending)
+        let next = std.sys.Fs.stat_fd(pending)?
+        if next.kind != .File || next.len > take_origin(channels) { fail WaveError.Ambiguous }
+    }
+    same_file(fd, file_stamp(stat))?
+    if index.total == 0 { fail WaveError.Empty }
+    move index
+}
+
+/// Verify the ledger, WAV headers and committed PCM digests before use.
+pub fn open_roll(folder: str) -> Recording needs { std.sys.Fs }
+    fails { std.sys.IoError, WaveError } {
+    scan_roll(folder, false)?
+}
+
+/// Read across any number of part boundaries. Recheck each descriptor
+/// before and after reading. Never pad a missing part with silence.
+pub fn Recording.page(r: Recording, start: u64, maximum: u64) -> Vec<f64>
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if start > r.total || maximum == 0 || maximum > 1048576 / r.channels { fail WaveError.Range }
+    let end = if maximum > r.total - start { r.total } else { start + maximum }
+    let out: Vec<f64> = Vec.with_capacity((end - start) * r.channels)
+    let at = start
+    while at < end {
+        let i = at / r.limit
+        let offset = at % r.limit
+        let left = r.limit - offset
+        let n = if left < end - at { left } else { end - at }
+        let fd = roll_file(part_path(r.folder, i))?
+        defer std.sys.Fs.close_quiet(move fd)
+        same_file(fd, r.files[i])?
+        let stride = r.channels * 4
+        let raw = std.sys.Fs.read_exact_at(fd, take_origin(r.channels) + offset * stride, n * stride)?
+        same_file(fd, r.files[i])?
+        for sample in unpack(raw, .F32)? { out.push(sample) }
+        at += n
+    }
+    move out
+}
+
+/// For a stopped, untouched roll only. Validate every committed part.
+/// The open last part has no final digest, so use its recorded physical
+/// limit and progress digest. Save the usable prefix to a new directory.
+pub fn recover_roll(source: str, destination: str) -> Recovery
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let index = scan_roll(source, true)?
+    let ready = {
+        let out = begin_roll(destination, index.rate, index.channels, index.limit)?
+        errdefer out.leave()
+        let at = 0u64
+        while at < index.total {
+            let data = index.page(at, 16384)?
+            out.append(data)?
+            at += data.len() / index.channels
+        }
+        move out
+    }
+    let frames = ready.finish()?
+    Recovery { frames, checkpointed: index.checkpointed, trailing_bytes: index.trailing }
+}

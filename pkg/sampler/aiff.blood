@@ -1,0 +1,180 @@
+namespace orng.sampler
+
+@derive(Copy, Eq, Show)
+pub enum Container { Wave, Aiff, Aifc, Caf, Flac }
+
+priv fn be16(b: [u8], at: u64) -> u16 {
+    let r = std.bytes.Reader.new(b[at..])
+    r.u16_be() ?? 0
+}
+
+priv fn be32(b: [u8], at: u64) -> u32 {
+    let r = std.bytes.Reader.new(b[at..])
+    r.u32_be() ?? 0
+}
+
+priv fn reverse_words(mut bytes: Vec<u8>, w: u64) {
+    if w == 1 { return }
+    for i in 0..(bytes.len() / w) {
+        for j in 0..(w / 2) { bytes.swap(i * w + j, i * w + w - j - 1) }
+    }
+}
+
+// AIFF stores a positive extended float, including the leading bit.
+// Require an exact integer rate in the toolkit's u32 domain.
+priv fn aiff_rate(b: [u8]) -> u32 fails { WaveError } {
+    if b.len() < 10 { fail WaveError.Truncated }
+    let e = be16(b, 0).to_u64()
+    if e < 16383 || e > 16414 { fail WaveError.Unsupported }
+    let r = std.bytes.Reader.new(b[2..])
+    let m = r.u64_be() ?? 0
+    let shift = 63 - (e - 16383)
+    if m < 0x8000_0000_0000_0000 || std.u64.trailing_zeros(m) < shift {
+        fail WaveError.Unsupported
+    }
+    (m >> shift.to_u8()).to_u32()
+}
+
+priv fn common(b: [u8], kind: Container) -> Layout fails { WaveError } {
+    if b.len() < 18 || (kind == .Aifc && b.len() < 22) { fail WaveError.Format }
+    let channels = be16(b, 0).to_u64()
+    let n = be32(b, 2).to_u64()
+    let bits = be16(b, 6)
+    let rate = aiff_rate(b[8..18])?
+    if channels == 0 || channels > 64 { fail WaveError.Format }
+    if n == 0 { fail WaveError.Empty }
+    let code = b[18..]
+    // Measured little-endian 24- and 32-bit tags from sndfile-convert.
+    let little = kind == .Aifc && (tag(code, b"sowt") || (tag(code, b"42n1") && bits == 24)
+        || (tag(code, b"23ni") && bits == 32))
+    let enc = if kind == .Aiff || tag(code, b"NONE") || tag(code, b"twos") || little
+        || (tag(code, b"in24") && bits == 24) || (tag(code, b"in32") && bits == 32) {
+        match bits {
+            8 => Encoding.I8, 16 => Encoding.I16, 24 => Encoding.I24,
+            32 => Encoding.I32, _ => { fail WaveError.Unsupported },
+        }
+    } else if tag(code, b"raw ") && bits == 8 {
+        Encoding.U8
+    } else if (tag(code, b"fl32") || tag(code, b"FL32")) && bits == 32 {
+        Encoding.F32
+    } else if (tag(code, b"fl64") || tag(code, b"FL64")) && bits == 64 {
+        Encoding.F64
+    } else { fail WaveError.Unsupported }
+    let info = Info { rate, channels, encoding: enc, frames: n, mask: 0, sustain: .None }
+    Layout { info, offset: 0, kind, big_endian: !little }
+}
+
+// AIFF marker positions fall between frames. Unlike WAV smpl, the end
+// marker can equal the frame count. Non-forward modes are not simplified.
+priv fn aiff_hint(mark: [u8], inst: [u8], frames: u64) -> Option<orng.slices.Span> {
+    if mark.len() < 2 || inst.len() < 20 || be16(inst, 8) != 1 { return .None }
+    let first = be16(inst, 10)
+    let last = be16(inst, 12)
+    if first == 0 || last == 0 || first > 32767 || last > 32767 || first == last { return .None }
+    let pos = 2u64
+    let start = frames
+    let end = 0u64
+    for _ in 0..be16(mark, 0).to_u64() {
+        if pos + 7 > mark.len() { return .None }
+        let id = be16(mark, pos)
+        let frame = be32(mark, pos + 2).to_u64()
+        if id == first {
+            if start != frames || frame >= frames { return .None }
+            start = frame
+        }
+        if id == last {
+            if end != 0 || frame == 0 || frame > frames { return .None }
+            end = frame
+        }
+        let name = mark[pos + 6].to_u64() + 1
+        pos += 6 + name + name % 2
+        if pos > mark.len() { return .None }
+    }
+    if start < end { .Some(orng.slices.Span { start, end }) } else { .None }
+}
+
+priv fn inspect_aiff(fd: std.os.Fd, length: u64) -> Layout
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let head = std.sys.Fs.read_exact_at(fd, 0, 12)?
+    let end = 8 + be32(head, 4).to_u64()
+    if end > length { fail WaveError.Truncated }
+    let kind = if tag(head[8..], b"AIFF") { Container.Aiff }
+        else if tag(head[8..], b"AIFC") { Container.Aifc }
+        else { fail WaveError.Unsupported }
+    let layout: Option<Layout> = .None
+    let offset = 0u64
+    let size = 0u64
+    let block = 0u64
+    let pos = 12u64
+    let count = 0u64
+    let version = false
+    let mark: Vec<u8> = []
+    let inst: Vec<u8> = []
+    while pos < end {
+        if end - pos < 8 { fail WaveError.Truncated }
+        count += 1
+        if count > 65536 { fail WaveError.TooManyChunks }
+        let desc = std.sys.Fs.read_exact_at(fd, pos, 8)?
+        let n = be32(desc, 4).to_u64()
+        pos += 8
+        // Some writers omit the alignment byte at the very end of FORM.
+        if n > end - pos || (n == end - pos && n % 2 != 0 && !tag(desc, b"SSND") && !logic_chunk(desc)) {
+            fail WaveError.Truncated
+        }
+        if tag(desc, b"COMM") {
+            if layout is .Some(_) { fail WaveError.Format }
+            let len = if n < 22 { n } else { 22 }
+            layout = .Some(common(std.sys.Fs.read_exact_at(fd, pos, len)?, kind)?)
+        } else if tag(desc, b"SSND") {
+            if offset != 0 || n < 8 { fail WaveError.Format }
+            let data = std.sys.Fs.read_exact_at(fd, pos, 8)?
+            let skip = be32(data, 0).to_u64()
+            block = be32(data, 4).to_u64()
+            if skip > n - 8 { fail WaveError.Truncated }
+            offset = pos + 8 + skip
+            size = n - 8 - skip
+        } else if tag(desc, b"FVER") && kind == .Aifc {
+            if version || n != 4 { fail WaveError.Format }
+            if be32(std.sys.Fs.read_exact_at(fd, pos, 4)?, 0) != 0xa2805140 {
+                fail WaveError.Unsupported
+            }
+            version = true
+        } else if tag(desc, b"MARK") && n >= 2 && n <= 1048576 && mark.len() == 0 {
+            mark = std.sys.Fs.read_exact_at(fd, pos, n)?
+        } else if tag(desc, b"INST") && n == 20 && inst.len() == 0 {
+            inst = std.sys.Fs.read_exact_at(fd, pos, n)?
+        }
+        // Some Logic instruments put a final LGWV or LGBM directly
+        // after odd PCM. Accept only a complete, exactly bounded chunk.
+        let edge = pos + n
+        if tag(desc, b"SSND") && n % 2 == 1 && end - edge >= 8 {
+            let tail = std.sys.Fs.read_exact_at(fd, edge, 8)?
+            let payload = be32(tail, 4).to_u64()
+            let remaining = end - edge - 8
+            if logic_chunk(tail)
+                && (payload == remaining || payload + payload % 2 == remaining) {
+                pos = end
+                continue
+            }
+        }
+        pos += n + n % 2
+    }
+    if offset == 0 || (kind == .Aifc && !version) { fail WaveError.Format }
+    let result = layout ?? fail WaveError.Format
+    let info = result.info
+    let required = info.frames * info.channels * width(info.encoding)
+    if required > size { fail WaveError.Truncated }
+    if required != size && (block == 0 || size - required >= block) {
+        // Some writers count the final zero alignment byte inside SSND.
+        if required % 2 != 1 || size != required + 1 { fail WaveError.Format }
+        let pad = std.sys.Fs.read_exact_at(fd, offset + required, 1)?
+        if pad[0] != 0 { fail WaveError.Format }
+    }
+    result.offset = offset
+    result.info.sustain = aiff_hint(mark, inst, info.frames)
+    result
+}
+
+priv fn logic_chunk(header: [u8]) -> bool {
+    tag(header, b"LGBM") || tag(header, b"LGWV")
+}

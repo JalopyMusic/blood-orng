@@ -1,0 +1,61 @@
+namespace orng.send
+
+test "stereo send retiming continues a live short tap after restart" {
+    let rate = orng.sound.Rate.new(8000)?
+    let fresh = stereo(rate, 100.0, 1.0)
+    let reused = stereo(rate, 100.0, 1.0)
+    for _ in 0..850 { let _ = reused.step(0.75, -0.2, 0.87) }
+    reused.restart()
+    for i in 0..950u64 {
+        if i == 12 { fresh.time(80.0); reused.time(80.0) }
+        if i == 13 { fresh.time(2.125); reused.time(2.125) }
+        if i == 14 { fresh.time(9000.0); reused.time(9000.0) }
+        if i == 850 { fresh.time(-90.0); reused.time(-90.0) }
+        if i == 851 { fresh.time(std.f64.NAN); reused.time(std.f64.NAN) }
+        let left = if i == 4 { 1.0 } else if i%31 == 0 { 0.25 } else { 0.0 }
+        let right = if i == 4 { -0.5 } else if i%23 == 0 { 0.75 } else { 0.0 }
+        let a = fresh.step(left,right,-0.5)
+        let b = reused.step(left,right,-0.5)
+        if i == 12 {
+            let p = 1.0/64.0
+            let retained = 1.0-p*p*(3.0-2.0*p)
+            assert a.0 == retained && a.1 == -0.5*retained
+            assert b.0 == retained && b.1 == -0.5*retained
+        }
+        if i == 17 { assert a.0 == 0.0 && a.1 == 0.0 }
+        if i == 804 { assert a.0 == 1.0 && a.1 == -0.5 }
+        assert (a.0-b.0).abs() < 1.0e-12 && (a.1-b.1).abs() < 1.0e-12
+    }
+}
+
+test "stereo send clamps above the rail before fractional feedback" {
+    let rate = orng.sound.Rate.new(44100)?
+    let reused = stereo(rate, 2.0, 1.0)
+    for _ in 0..100 { let _ = reused.step(-0.5, 0.25, 0.9) }
+    reused.restart()
+    for i in 0..90 {
+        let x = if i == 0 { 1.0f64 } else if i == 44 { 123.0f64 } else { 0.0f64 }
+        let a = reused.step(x,-x,0.5)
+        if i == 44 { assert (a.0-0.9).abs() < 1.0e-12 && (a.1+0.9).abs() < 1.0e-12 }
+        if i == 88 { assert (a.0-29.205).abs() < 1.0e-12 && (a.1+29.205).abs() < 1.0e-12 }
+    }
+}
+
+test "stereo send clamps signed feedback and hardens each input" {
+    let rate = orng.sound.Rate.new(8000)?
+    let d = stereo(rate, -20.0, 9000.0)
+    let _ = d.step(100.0, std.f64.NAN, 0.0)
+    let _ = d.step(0.0, -100.0, 0.0)
+    for _ in 0..6 { let _ = d.step(0.0,0.0,0.0) }
+    let a = d.step(0.0,0.0,-20.0)
+    let b = d.step(0.0,0.0,20.0)
+    assert a.0 == 32.0 && a.1 == 0.0 && b.0 == 0.0 && b.1 == -32.0
+    for _ in 0..6 { let _ = d.step(0.0,0.0,0.0) }
+    let bad = 1.0f64/0.0
+    let c = d.step(bad,-bad,bad)
+    let e = d.step(0.0,0.0,std.f64.NAN)
+    assert c.0 == -32.0*0.995 && c.1 == 0.0 && e.0 == 0.0 && e.1 == -32.0*0.995
+    for _ in 0..6 { let _ = d.step(0.0,0.0,0.0) }
+    let z = d.step(0.0,0.0,0.0)
+    assert z.0 == 0.0 && z.1 == 0.0
+}

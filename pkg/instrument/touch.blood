@@ -1,0 +1,135 @@
+namespace orng.instrument
+
+// A contact on an instrument's own window: a pad pressed, pressed harder,
+// let go. It goes through the same note pool as the host's notes, so a pad
+// and a key share the voices and one stealing rule, but under its own
+// owner: a pad never ends a host note, and "cancel everything on the
+// window" leaves the host's notes sounding.
+//
+// The rows are the editor's (pkg/vst3/edge/device.h), eight words each:
+// kind, ID, contact, time in ns, modifiers, value bits, pressure bits,
+// revision. Only the sound side's kinds are read here: 4 down, 5 pressure,
+// 6 up, 7 cancel, 8 wheel, 9 cancel all.
+
+/// The owner of notes that come from the window. The host's are 1.
+pub const WINDOW: u64 = 2
+
+@derive(Copy)
+pub struct Action {
+    pub kind: u64
+    /// Which pad or button, as the instrument numbered it.
+    pub id: u64
+    /// Which finger or pointer: unique while it is down.
+    pub contact: u64
+    pub time_ns: u64
+    pub modifiers: u64
+    pub value: f64
+    /// 0 to 1, or below zero when the device does not measure it.
+    pub pressure: f64
+    pub revision: u64
+}
+
+/// The row at `index`, or none when it is past the end or not one of the
+/// sound side's kinds. A value that is no number reads as 0, a pressure
+/// that is none or out of range as not measured.
+pub fn action(rows: [u64], index: u64) -> Option<Action> {
+    let at = index * 8
+    if at + 8 > rows.len() { return .None }
+    let kind = rows[at]
+    if kind < 4 || kind > 9 { return .None }
+    let value = std.f64.from_bits(rows[at + 5])
+    let pressure = std.f64.from_bits(rows[at + 6])
+    .Some(Action {
+        kind, id: rows[at + 1], contact: rows[at + 2], time_ns: rows[at + 3], modifiers: rows[at + 4],
+        value: if value.is_finite() { value } else { 0.0 },
+        pressure: if pressure >= 0.0 && pressure <= 1.0 { pressure } else { -1.0 },
+        revision: rows[at + 7]
+    })
+}
+
+priv fn window() -> orng.notes.Owner { orng.notes.Owner { source: WINDOW, channel: 0 } }
+
+/// Which contacts are down. A contact is 64 bits and a note of the pool
+/// 32, so each contact that is down gets a place here and the place is
+/// its note: two contacts never share one, however their numbers look.
+pub struct Hands {
+    priv contact: Vec<u64>
+    priv down: Vec<bool>
+}
+
+/// Room for `fingers` contacts down at once. Allocate outside processing.
+pub fn Hands.new(fingers: u32) -> Hands {
+    Hands { contact: Vec.filled(fingers.to_u64(), 0u64), down: Vec.filled(fingers.to_u64(), false) }
+}
+
+@derive(Copy, std.Eq)
+pub enum Played {
+    /// A note began in this voice of the pool.
+    Began(u32)
+    /// A note began in this voice, which another note had until now.
+    Stole(u32)
+    Pressed
+    Ended
+    /// Every note of the window was ended.
+    Cleared
+    Refused
+}
+
+priv fn place(h: Hands, contact: u64) -> Option<u64> {
+    for i in 0..h.down.len() { if h.down[i] && h.contact[i] == contact { return .Some(i) } }
+    .None
+}
+
+/// Play one action into the pool. The instrument says which key the pad
+/// is and how hard a press counts; the contact is the note, so two
+/// fingers on one pad are two notes.
+///
+/// Call it before the host's events of the block, as the edge does. The
+/// actions of one block all arrive at its first sample, so a quick tap is
+/// down and up at once: it still begins its note, and the note is released
+/// at once. (A host note that begins and ends on one sample is silence;
+/// a pad hit is not, the finger was really there.)
+pub fn Hands.play(mut h: Hands, mut pool: orng.notes.Pool, a: Action, key: u8, velocity: f64) -> Played {
+    if a.kind == 9 {
+        h.forget()
+        pool.disconnect(window())
+        return .Cleared
+    }
+    if a.kind == 4 {
+        if key > 127 || place(h, a.contact) is .Some(_) { return .Refused }
+        let free: Option<u64> = .None
+        for i in 0..h.down.len() { if !h.down[i] && free is .None { free = .Some(i) } }
+        if free is .Some(i) {
+            let hit = if velocity > 0.0 && velocity <= 1.0 { velocity } else { 1.0 }
+            let result = pool.press(window(), i.to_u32(), key, hit)
+            let began: Option<u32> = match result {
+                .Started(slot) => .Some(slot)
+                .Stolen(slot) => .Some(slot)
+                _ => .None
+            }
+            if began is .Some(slot) {
+                h.contact[i] = a.contact
+                h.down[i] = true
+                if a.pressure >= 0.0 { let _ = pool.express(window(), i.to_u32(), .Pressure(a.pressure)) }
+                return if result is .Stolen(_) { .Stole(slot) } else { .Began(slot) }
+            }
+        }
+        return .Refused
+    }
+    if a.kind < 5 || a.kind > 7 { return .Refused }
+    if place(h, a.contact) is .Some(i) {
+        if a.kind == 5 {
+            if a.pressure < 0.0 { return .Refused }
+            return if pool.express(window(), i.to_u32(), .Pressure(a.pressure)) { .Pressed } else { .Refused }
+        }
+        h.down[i] = false
+        let lift = pool.off(window(), i.to_u32(), if a.kind == 6 { 0.5 } else { 0.0 })
+        return if lift is .Missing || lift is .Invalid { .Refused } else { .Ended }
+    }
+    .Refused
+}
+
+/// Forget every contact, for a reset of the pool. No note is ended here.
+pub fn Hands.forget(mut h: Hands) {
+    for i in 0..h.down.len() { h.down[i] = false }
+}

@@ -1,0 +1,22 @@
+namespace levelstrip
+
+fn light(mut pixels: [u32], w: u32, h: u32, l: u32, t: u32, r: u32, b: u32, time: u64) -> i32 {
+    if b > h { return -1 }
+    for row in t..b {
+        for col in l..r { pixels[(row*w+col).to_u64()] = if col.to_u64() < time { 0x20c060 } else { 0x172520 } }
+    }
+    1
+}
+
+fn display(pixels: [u32], stride: u32, area: orng.surface.Rect) -> bool {
+    stride == 8 && area.bottom <= 2 && pixels[0] == 0x20c060 && pixels[7] == 0x172520
+}
+
+test "an eight segment meter paints once and only repaints when its reading moves" {
+    let strip = orng.surface.surface()
+    assert orng.surface.resize(mut strip,8,2)
+    assert orng.surface.frame(mut strip,1,light,display) == 1
+    assert orng.surface.frame(mut strip,2,light,display) == 0
+    orng.surface.dirty(mut strip,orng.surface.rect(1,0,3,2))
+    assert orng.surface.frame(mut strip,3,light,display) == 1
+}

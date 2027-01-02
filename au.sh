@@ -23,7 +23,7 @@ ORNG_AU_MAKER="$maker" ENGINE_DB="$out/engine-db" \
     sh pkg/au/edge/component.sh "$pkg" "$bundle_id" "$stage/unit" "$mode"
 ENGINE_DB="$out/engine-db" sh pkg/vst3/edge/bundle.sh "$pkg" "$bundle_id" "$stage/bundle"
 # A small host calls the unit the way a DAW does, with the VST3 beside it.
-clang -std=c11 -O1 -Wall -Wextra -Werror -Itests/au -Itests tests/au/host.c tests/au/vst3.c \
+"${BLOOD_CC:-clang}" -std=c11 -O1 -Wall -Wextra -Werror -Itests/au -Itests tests/au/host.c tests/au/vst3.c \
     -framework AudioToolbox -framework CoreFoundation -o "$stage/host"
 answer=0
 "$stage/host" "$stage/unit/$pkg.component/Contents/MacOS/$pkg" "$stage/bundle/$pkg.vst3/Contents/MacOS/$pkg" >"$stage/host.log" 2>&1 || answer=$?

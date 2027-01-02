@@ -1,0 +1,106 @@
+namespace orng.sampler
+
+priv fn tuning_note(rate: u32, hz: f64, level: f64) -> Clip fails { orng.slices.Error } {
+    let samples: Vec<f64> = []
+    for i in 0..(rate.to_u64()/4) {
+        let x = level * std.f64.sin(6.283185307179586*hz*i.to_f64()/rate.to_f64()+0.4)
+        samples.push(x)
+        samples.push(-x)
+    }
+    prepare(move samples, 2, rate)?
+}
+
+test "a detuned stereo pair yields one correction with the right sign" {
+    for rate in [8000u32, 44100, 48000, 96000] {
+        let hz = if rate == 8000 { 2195.9198975221657 } else { 446.0 }
+        let c = tuning_note(rate, hz, 0.37)?
+        let settings = PitchRange {}
+        let f = c.fundamental(orng.slices.Span { start: 0, end: c.frames() }, settings)? ?? fail orng.slices.Error.Marker
+        assert std.f64.abs(1200.0*std.f64.log2(f.hz/hz)) < 0.25
+        if rate != 8000 {
+            assert f.note == 69 && f.cents > 23.4 && f.cents < 23.5
+            let shift = f.semitones_to(57)?
+            assert std.f64.abs(shift + 12.23448) < 0.0001
+        }
+        assert (try f.semitones_to(128)) is .Err(.Settings)
+    }
+}
+
+test "tuning range, channel choice and reference pitch" {
+    let pcm: Vec<f64> = std.Vec.filled(24000, 0.0)
+    for i in 0u64..12000 {
+        pcm[2*i] = 0.9
+        pcm[2*i+1] = 0.2*std.f64.sin(6.283185307179586*432.0*i.to_f64()/48000.0)
+    }
+    let c = prepare(move pcm, 2, 48000)?
+    let span = orng.slices.Span { start: 0, end: c.frames() }
+    let m = c.fundamental(span, PitchRange { a4: 432.0 })? ?? fail orng.slices.Error.Marker
+    assert m.note == 69 && std.f64.abs(m.cents) < 0.02 && m.clarity > 0.99
+    assert c.fundamental(span, PitchRange { high: 300.0 })? is .None
+    assert (try c.fundamental(span, PitchRange { a4: std.f64.NAN })) is .Err(.Settings)
+    assert (try c.fundamental(orng.slices.Span { start: 0, end: 12001 }, PitchRange {})) is .Err(.Region)
+}
+
+test "no pitch for silence, DC, a single click or a decimation image" {
+    let span = orng.slices.Span { start: 0, end: 12000 }
+    for bias in [0.0f64, 0.75] {
+        let c = prepare(std.Vec.filled(12000, bias), 1, 48000)?
+        assert c.fundamental(span, PitchRange {})? is .None
+    }
+    let pcm: Vec<f64> = std.Vec.filled(12000, 0.0)
+    pcm[365] = -1.0
+    let click = prepare(move pcm, 1, 48000)?
+    assert click.fundamental(span, PitchRange {})? is .None
+    let high = tuning_note(48000, 22400.0, 0.6)?
+    assert high.fundamental(span, PitchRange {})? is .None
+    let soft = tuning_note(48000, 1000.0, 1e-7)?
+    assert soft.fundamental(span, PitchRange {})? is .None
+}
+
+test "the upper octave of low rate PCM does not jump up a semitone" {
+    for f in [3049.5f64, 3396.0, 3520.0, 3673.2, 3960.0] {
+        let c = tuning_note(8000, f, 0.7)?
+        let t = c.fundamental(orng.slices.Span { start: 0, end: 2000 }, PitchRange {})? ?? fail orng.slices.Error.Marker
+        assert std.f64.abs(t.hz - f) < 0.01
+    }
+    let a = tuning_note(48000, 25.0, 0.8)?
+    let span = orng.slices.Span { start: 0, end: a.frames() }
+    let t = a.fundamental(span, PitchRange {})? ?? fail orng.slices.Error.Marker
+    assert std.f64.abs(t.hz - 25.0) < 0.0001
+    assert a.fundamental(span, PitchRange { low: 25.01 })? is .None
+}
+
+test "a weak fundamental survives a dominant octave and opposite-channel noise" {
+    let pcm: Vec<f64> = []
+    let seed = 12345u64
+    for i in 0u64..12000 {
+        let phase = 6.283185307179586 * 220.0 * i.to_f64() / 48000.0
+        seed = (seed*16807) % 2147483647
+        pcm.push(seed.to_f64()/1073741824.0-1.0)
+        pcm.push(0.01 * std.f64.sin(phase) + 0.7 * std.f64.sin(2.0*phase))
+    }
+    let c = prepare(move pcm, 2, 48000)?
+    let t = c.fundamental(orng.slices.Span { start: 0, end: 12000 }, PitchRange {})? ?? fail orng.slices.Error.Marker
+    assert t.note == 57 && std.f64.abs(t.cents) < 0.1
+}
+
+test "a clean harmonic tone keeps its first period across fractional sample offsets" {
+    for rate in [44100u32, 48000] {
+        for hz in [197.95f64, 395.9, 791.8, 1583.6] {
+            let pcm: Vec<f64> = []
+            for i in 0u64..(rate.to_u64()/5) {
+                let phase = 6.283185307179586 * hz * i.to_f64() / rate.to_f64()
+                let x = 0.0
+                for j in 1u64..21 {
+                    let k = j.to_f64()
+                    if hz*k < rate.to_f64()/2.2 { x += std.f64.sin(k*(phase+1.0)) / k }
+                }
+                pcm.push(x * 0.25)
+            }
+            let c = prepare(move pcm, 1, rate)?
+            let span = orng.slices.Span { start: 0, end: c.frames() }
+            let found = c.fundamental(span, PitchRange {})? ?? fail orng.slices.Error.Marker
+            assert std.f64.abs(found.hz / hz - 1.0) < 0.001
+        }
+    }
+}

@@ -1,0 +1,86 @@
+namespace orng.notes
+
+// Only three properties can change the order of existing victims. Record
+// them between attacks, not the stream of pressure, pan or timbre samples.
+@derive(Copy)
+priv struct Choice {
+    down: bool
+    gate: bool
+    bend: f64
+}
+
+@derive(Copy)
+priv struct Edit {
+    token: u64
+    after: u64
+    was: Choice
+    now: Choice
+}
+
+priv fn choice(v: Voice) -> Choice {
+    Choice { down: v.down, gate: v.gate, bend: v.bend }
+}
+
+priv fn blank_edit() -> Edit {
+    let idle = choice(empty())
+    Edit { token: 0, after: 0, was: idle, now: idle }
+}
+
+priv fn record_edit(mut p: Pool, before: Voice, next: Voice) {
+    if !p.snapshot || p.overflow || before.token == 0 { return }
+    if before.gate == next.gate && before.down == next.down && before.bend == next.bend { return }
+    if p.edits != 0 {
+        let last = p.history[p.edits - 1]
+        if last.token == before.token && last.after == p.serial {
+            p.history[p.edits - 1].now = choice(next)
+            return
+        }
+    }
+    if p.edits == p.history.len() {
+        p.overflow = true
+        return
+    }
+    p.history[p.edits] = Edit { token: before.token, after: p.serial, was: choice(before), now: choice(next) }
+    p.edits += 1
+}
+
+/// Inspect after dispatch. If false, the group exhausted its preallocated
+/// edit history. Recovery then chooses victims using the final control state.
+/// Releases and pedal changes still run. The next group starts fresh.
+pub fn Pool.history_complete(p: Pool) -> bool { !p.snapshot || !p.overflow }
+
+priv fn apply_choice(mut p: Pool, token: u64, state: Choice) {
+    for i in 0..p.slots.len() {
+        if p.slots[i].token != token { continue }
+        p.slots[i].gate = state.gate
+        p.slots[i].down = state.down
+        p.slots[i].bend = state.bend
+        return
+    }
+}
+
+priv fn rewind(mut p: Pool) -> u64 {
+    if p.overflow { return p.edits }
+    let cursor = p.edits
+    while cursor != 0 {
+        cursor -= 1
+        let edit = p.history[cursor]
+        if edit.token <= p.group_start { apply_choice(mut p, edit.token, edit.was) }
+    }
+    0
+}
+
+// Without the canceled notes, did the first surviving attack overlap
+// any member of the original phrase? Include displaced mono fingers.
+priv fn recover_phrase(mut p: Pool, first: u64) {
+    if p.overflow { return }
+    p.phrase = p.initial_phrase
+    for k in p.keys {
+        if k.gate && k.token <= p.group_start { return }
+    }
+    for i in 0..p.edits {
+        let edit = p.history[i]
+        if edit.token <= p.group_start && edit.after >= first && edit.was.gate { return }
+    }
+    p.phrase = first
+}

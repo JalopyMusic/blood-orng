@@ -1,0 +1,348 @@
+namespace orng.sampler
+
+/// Prepare once, outside playback. Many cursors may share this PCM.
+pub struct Clip {
+    priv pcm: Vec<f64>
+    priv channels: u64
+    priv rate: u32
+}
+
+pub fn prepare(move pcm: Vec<f64>, channels: u64, rate: u32) -> Clip fails { orng.slices.Error } {
+    let _ = orng.slices.frame_count(pcm, channels)?
+    if rate == 0 || pcm.len() > 0xffff_ffff_ffff { fail orng.slices.Error.Shape }
+    for x in pcm {
+        if !std.f64.is_finite(x) || std.f64.abs(x) > 1e100 { fail orng.slices.Error.Sample }
+    }
+    Clip { pcm: move pcm, channels, rate }
+}
+
+pub fn Clip.samples(c: Clip) -> [f64] { c.pcm[..] }
+pub fn Clip.frames(c: Clip) -> u64 { c.pcm.len() / c.channels }
+pub fn Clip.channels(c: Clip) -> u64 { c.channels }
+pub fn Clip.rate(c: Clip) -> u32 { c.rate }
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Forward, Reverse }
+
+@derive(Copy, Eq, Show)
+pub enum Repeat {
+    Once,
+    Wrap { span: orng.slices.Span, fade: u64 },
+    Bounce(orng.slices.Span),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Filter { Linear, Sinc }
+
+/// Integer time along the travel path and fractional phase are separate.
+/// Positions and spans are always source frames, even when playing backward.
+pub struct Cursor {
+    priv length: u64
+    priv channels: u64
+    priv source_rate: f64
+    priv output_rate: u32
+    priv trim: orng.slices.Span
+    priv direction: Direction
+    priv filter: Filter
+    priv bounce: bool
+    priv lo: u64
+    priv hi: u64
+    priv period: u64
+    priv fade: u64
+    priv whole: u64
+    priv fraction: f64
+    priv numerator: f64
+    priv tick: f64
+    priv residue: f64 = 0.0
+    priv kernel: Kernel
+    priv speed: f64
+    priv released: bool
+    priv exit_at: u64
+    priv reached: u64
+}
+
+priv fn step_for(source: f64, output: u32, transpose: f64) -> f64 fails { orng.slices.Error } {
+    if output == 0 || !std.f64.is_finite(transpose) || std.f64.abs(transpose) > 120.0 {
+        fail orng.slices.Error.Settings
+    }
+    let numerator = source * std.f64.pow(2.0, transpose / 12.0)
+    let step = numerator / output.to_f64()
+    if step < 1.0 / 1024.0 || step > 64.0 { fail orng.slices.Error.Settings }
+    numerator
+}
+
+/// Play a trimmed region at a fractional semitone offset. Sustain can
+/// have a lead-in and a release tail. Wrap overlaps the final fade frames
+/// with the first fade frames and shortens the repeating period by fade.
+pub fn Clip.cursor(c: Clip, trim: orng.slices.Span, direction: Direction, repeat: Repeat,
+    output_rate: u32, semitones: f64, filter: Filter) -> Cursor fails { orng.slices.Error } {
+    make_cursor(c.frames(), c.channels, c.rate.to_f64(), trim, direction, repeat, output_rate, semitones, filter)?
+}
+
+priv fn make_cursor(length: u64, channels: u64, rate: f64, trim: orng.slices.Span, direction: Direction,
+    repeat: Repeat, output_rate: u32, semitones: f64, filter: Filter) -> Cursor fails { orng.slices.Error } {
+    if trim.start >= trim.end || trim.end > length { fail orng.slices.Error.Region }
+    let numerator = step_for(rate, output_rate, semitones)?
+    let area = match repeat {
+        .Once => trim,
+        .Wrap { span, .. } => span,
+        .Bounce(span) => span,
+    }
+    if area.start < trim.start || area.end > trim.end || area.end <= area.start {
+        fail orng.slices.Error.Region
+    }
+    let size = area.end - area.start
+    let fade = match repeat { .Wrap { fade, .. } => fade, _ => 0u64 }
+    let bounce = repeat is .Bounce(_)
+    if fade > size / 2 || (bounce && size < 2) { fail orng.slices.Error.Region }
+    let lo = if direction == .Forward { area.start - trim.start } else { trim.end - area.end }
+    let period = if bounce { 2 * (size - 1) } else { size - fade }
+    Cursor {
+        length, channels, source_rate: rate, output_rate, trim,
+        direction, filter, bounce, lo, hi: lo + size, period, fade, whole: 0, fraction: 0.0,
+        kernel: kernel_for(numerator / output_rate.to_f64()),
+        speed: numerator / output_rate.to_f64(), numerator, tick: 0.0, released: repeat is .Once, exit_at: lo + size, reached: 0,
+    }
+}
+
+pub fn Cursor.tune(mut v: Cursor, semitones: f64) fails { orng.slices.Error } {
+    v.numerator = step_for(v.source_rate, v.output_rate, semitones)?
+    v.speed = v.numerator / v.output_rate.to_f64()
+    v.kernel = kernel_for(v.speed)
+}
+
+priv fn boundary(v: Cursor, t: u64) -> u64 {
+    if t < v.hi { return v.hi }
+    if !v.bounce && v.fade == 0 && v.fraction == 0.0 && (t - v.hi) % v.period == 0 { return t }
+    t + (v.period - (t - v.hi) % v.period)
+}
+
+/// Exit at the next outward boundary. Finish any overlap already in
+/// progress. Releasing mid-return finishes the return and last outward leg.
+pub fn Cursor.release(mut v: Cursor) {
+    if v.released { return }
+    let end = boundary(v, v.whole)
+    v.exit_at = end
+    // Preserve both neighbours bracketing a rendered fractional position.
+    if v.reached > end - v.fade {
+        let past = v.reached - (end - v.fade)
+        v.exit_at += (1 + (past - 1) / v.period) * v.period
+    }
+    v.released = true
+}
+
+pub fn Cursor.finished(v: Cursor) -> bool {
+    v.released && v.whole >= v.exit_at + (v.trim.end - v.trim.start - v.hi)
+}
+
+priv fn travel(v: Cursor, t: u64) -> u64 {
+    if v.released && t >= v.exit_at {
+        let tail = t - v.exit_at
+        let last = v.trim.end - v.trim.start - 1
+        return if tail + v.hi > last { last } else { v.hi + tail }
+    }
+    if t < v.hi { return t }
+    if !v.bounce { return v.lo + v.fade + (t - v.hi) % v.period }
+    let phase = (t - v.lo) % v.period
+    if phase < v.hi - v.lo { v.lo + phase } else { v.lo + v.period - phase }
+}
+
+priv fn physical(v: Cursor, relative: u64) -> u64 {
+    if v.direction == .Forward { v.trim.start + relative } else { v.trim.end - 1 - relative }
+}
+
+/// Primary source frame of the next output sample. During an overlap
+/// another frame contributes too. A completed voice has no playhead.
+pub fn Cursor.position(v: Cursor) -> Option<u64> {
+    if v.finished() { return .None }
+    .Some(physical(v, travel(v, v.whole)))
+}
+
+priv fn in_overlap(v: Cursor, t: u64, pos: u64) -> bool {
+    v.fade > 0 && pos >= v.hi - v.fade && (!v.released || t < v.exit_at - v.fade)
+}
+
+priv fn blend(v: Cursor, i: u64, a: f64, b: f64) -> f64 {
+    let mix = (i + 1).to_f64() / (v.fade + 1).to_f64()
+    a + (b - a) * mix
+}
+
+priv fn tap(v: Cursor, pcm: [f64], ring: u64, t: u64, channel: u64) -> f64 {
+    if ring != 0 { return pcm[(t % ring) * v.channels + channel] }
+    let pos = travel(v, t)
+    let a = pcm[physical(v, pos) * v.channels + channel]
+    if !in_overlap(v, t, pos) { return a }
+    let i = pos - (v.hi - v.fade)
+    let b = pcm[physical(v, v.lo + i) * v.channels + channel]
+    blend(v, i, a, b)
+}
+
+@derive(Copy)
+priv struct Rotation { s: f64, c: f64 }
+
+priv fn rotation(angle: f64) -> Rotation {
+    Rotation { s: std.f64.sin(angle), c: std.f64.cos(angle) }
+}
+
+priv fn rotate_phase(p: Rotation, step: Rotation) -> Rotation {
+    Rotation { s: p.s * step.c + p.c * step.s, c: p.c * step.c - p.s * step.s }
+}
+
+// Prepare angular increments only when the playback ratio changes.
+@derive(Copy)
+priv struct Kernel {
+    width: f64
+    cutoff: f64
+    band: Rotation
+    window: Rotation
+}
+
+priv fn kernel_for(speed: f64) -> Kernel {
+    let ratio = std.f64.max(1.0, speed)
+    let width = 16.0 * ratio
+    let cutoff = (1.0 - 0.06 * std.f64.min(1.0, ratio - 1.0)) / ratio
+    Kernel {
+        width, cutoff, band: rotation(3.141592653589793 * cutoff),
+        window: rotation(3.141592653589793 / width),
+    }
+}
+
+// Resolve a tap once for all channels, including any loop overlap.
+priv fn accumulate(v: Cursor, pcm: [f64], ring: u64, t: u64, weight: f64, mut out: [f64]) {
+    let base = 0u64
+    if ring == 0 {
+        let pos = travel(v, t)
+        base = physical(v, pos) * v.channels
+        if in_overlap(v, t, pos) {
+            let i = pos - (v.hi - v.fade)
+            let other = physical(v, v.lo + i) * v.channels
+            for k in 0..out.len() { out[k] += weight * blend(v, i, pcm[base+k], pcm[other+k]) }
+            return
+        }
+    } else {
+        base = (t % ring) * v.channels
+    }
+    for k in 0..out.len() { out[k] += weight * pcm[base+k] }
+}
+
+// Both wings start at the centre. This keeps the sine accurate near
+// zero even for a 1024-frame radius. The Blackman double angle uses
+// cos(2a) = 2 cos(a)^2 - 1. No trig or coefficient tables inside the loop.
+priv fn sample_frame(v: Cursor, pcm: [f64], ring: u64, mut out: [f64]) {
+    if v.filter == .Linear || (v.speed <= 1.0 && v.fraction == 0.0) {
+        for k in 0..out.len() {
+            let a = tap(v, pcm, ring, v.whole, k)
+            if v.fraction == 0.0 { out[k] = a }
+            else { out[k] = a + (tap(v, pcm, ring, v.whole+1, k) - a) * v.fraction }
+        }
+        return
+    }
+    for k in 0..out.len() { out[k] = 0.0 }
+    let h = v.kernel
+    let norm = 0.0
+    for side in 0u64..2 {
+        let phase = if side == 0 { v.fraction } else { 1.0 - v.fraction }
+        let band = rotation(phase * 3.141592653589793 * h.cutoff)
+        let window = rotation(phase * 3.141592653589793 / h.width)
+        let count = std.f64.ceil(h.width - phase).to_u64()
+        for i in 0..count {
+            let d = (phase + i.to_f64()) * 3.141592653589793
+            let taper = 0.34 + window.c * (0.5 + 0.16 * window.c)
+            let weight = taper * (if d == 0.0 { h.cutoff } else { band.s / d })
+            let t = if side == 1 { v.whole + 1 + i } else if i > v.whole { 0u64 } else { v.whole - i }
+            accumulate(v, pcm, ring, t, weight, mut out)
+            norm += weight
+            band = rotate_phase(band, h.band)
+            window = rotate_phase(window, h.window)
+        }
+    }
+    for k in 0..out.len() { out[k] /= norm }
+}
+
+// Keep the low part of sums as well as the rounded result. Otherwise
+// repeatedly adding a fractional source clock can invent a final frame.
+priv fn phase_sum(a: f64, b: f64) -> (f64, f64) {
+    let total = a + b
+    let included = total - a
+    (total, (a - (total - included)) + (b - included))
+}
+
+priv fn advance_clock(mut v: Cursor) {
+    // Only the audible cursor commits the direction or crossfade.
+    // The convolution taps extending beyond it are filter context,
+    // not playback time, even if a bend later changes their radius.
+    let support = if v.fraction != 0.0 { 2u64 } else { 1u64 }
+    if v.reached < v.whole + support { v.reached = v.whole + support }
+    let divisor = v.output_rate.to_f64()
+    let (sum, error) = phase_sum(v.tick, v.numerator)
+    let advance = std.f64.floor(sum / divisor)
+    let (rest, low) = phase_sum(sum - advance*divisor, error + v.residue)
+    if rest < 0.0 || (rest == 0.0 && low < 0.0) {
+        advance -= 1.0
+        let (corrected, extra) = phase_sum(rest, divisor)
+        rest = corrected
+        low += extra
+    } else if rest > divisor || (rest == divisor && low >= 0.0) {
+        advance += 1.0
+        rest -= divisor
+    }
+    let (hi, lo) = phase_sum(rest, low)
+    v.tick = hi
+    v.residue = lo
+    v.fraction = std.f64.min(hi / divisor, 0.9999999999999999)
+    v.whole += advance.to_u64()
+}
+
+/// Overwrite an interleaved block, zero the remainder and report sounded
+/// frames. A same-shape replacement clip is permitted. Keep identity checks
+/// and clip publication in the caller. No file access or buffer growth.
+pub fn Cursor.render(mut v: Cursor, c: Clip, mut output: [f64]) -> u64 fails { orng.slices.Error } {
+    if c.channels != v.channels || c.frames() != v.length || c.rate.to_f64() != v.source_rate
+        || output.len() % c.channels != 0 { fail orng.slices.Error.Shape }
+    let n = output.len() / c.channels
+    if v.whole > 0x7fff_ffff_ffff_ffff || n > 0x00ff_ffff_ffff_ffff { fail orng.slices.Error.Settings }
+    let done = 0u64
+    while done < n && !v.finished() {
+        sample_frame(v, c.pcm, 0, mut output[(done*c.channels)..((done+1)*c.channels)])
+        advance_clock(mut v)
+        done += 1
+    }
+    for i in (done * c.channels)..output.len() { output[i] = 0.0 }
+    done
+}
+
+/// Replace whole frames in reserved storage. The caller owns the clip
+/// exclusively during a write. Validate the entire block before changing
+/// any sample. The returned frame is where the next block can begin.
+pub fn Clip.write_frames(mut c: Clip, start: u64, input: [f64]) -> u64 fails { orng.slices.Error } {
+    if input.len() % c.channels != 0 { fail orng.slices.Error.Shape }
+    let count = input.len() / c.channels
+    if start > c.frames() || count > c.frames() - start { fail orng.slices.Error.Region }
+    for x in input {
+        if !x.is_finite() || x.abs() > 1e100 { fail orng.slices.Error.Sample }
+    }
+    let first = start * c.channels
+    for i in 0..input.len() { c.pcm[first+i] = input[i] }
+    start + count
+}
+
+/// Continue at the current position in a replacement recording. The new
+/// clip may use a different buffer length. It must cover the original trim
+/// at the same rate and channel count. Failure leaves the cursor unchanged.
+pub fn Cursor.rebind(mut v: Cursor, c: Clip) -> bool {
+    if c.channels != v.channels || c.rate.to_f64() != v.source_rate || c.frames() < v.trim.end { return false }
+    v.length = c.frames()
+    true
+}
+
+/// Keep playing a region that moved intact in a replacement recording.
+/// The loop and travel clock are relative to the start of the trim.
+/// Supply the first frame of the relocated trim even in reverse playback.
+pub fn Cursor.relocate(mut v: Cursor, c: Clip, first: u64) -> bool {
+    let count = v.trim.end-v.trim.start
+    if first > c.frames() || count > c.frames()-first ||
+        c.channels != v.channels || c.rate.to_f64() != v.source_rate { return false }
+    v.trim = orng.slices.Span { start: first, end: first+count }
+    v.length = c.frames()
+    true
+}

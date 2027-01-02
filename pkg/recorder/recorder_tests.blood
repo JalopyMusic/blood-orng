@@ -1,0 +1,50 @@
+namespace orng.recorder
+
+test "unsealed stereo survives close and previously sealed audio is never overwritten" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("take")?
+        let base = std.path.join(d.path(), "sound")
+        let result: Option<bool> = try verify(base)
+        d.close()?
+        assert result is .Some(true)
+    }
+}
+
+fn verify(base: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, orng.sampler.WaveError } {
+    let id = open(base, 8000, 16000)
+    assert id != 0
+    assert !append(id,1,[0.2,0.1])
+    assert append(id,0,[0.5,-0.25])
+    assert !append(id,0,[0.125,0.25])
+    assert !seal(id,2)
+    assert seal(id,1)
+    for _ in 0..2000u64 {
+        if state(id) != State.Saving { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    assert state(id) == State.Ready
+    let pcm: Vec<f64> = std.Vec.filled(32000, 0.125)
+    pcm[31999] = -0.5
+    assert append(id,0,pcm[..])
+    assert !append(id,16000,[0.0,0.0])
+    assert close(id)
+    {
+        let first = orng.sampler.open_audio("$base-1.wav")?
+        defer first.close()
+        assert first.info().frames == 1
+        let a = first.page(0,1)?
+        assert a[0] == 0.5 && a[1] == -0.25
+        let second = orng.sampler.open_audio("$base-2.wav")?
+        defer second.close()
+        assert second.info().frames == 16000 && second.page(0,16000)? == pcm
+    }
+    let again = open(base, 8000, 1)
+    assert append(again,0,[0.0,0.0])
+    assert !close(again)
+    {
+        let first = orng.sampler.open_audio("$base-1.wav")?
+        defer first.close()
+        assert first.page(0,1)?[1] == -0.25
+    }
+    true
+}

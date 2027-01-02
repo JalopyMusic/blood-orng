@@ -1,0 +1,65 @@
+namespace orng.sampler
+
+priv fn test_deck(repeat: Repeat) -> Deck fails { orng.slices.Error } {
+    let v = make_cursor(9000, 1, 48000.0, orng.slices.Span { start: 0, end: 9000 }, .Forward, repeat,
+        48000, 0.0, .Sinc)?
+    Deck {
+        voice: move v, block: 1024, valid: [.None; 4], data: std.Vec.filled(4096, 0.0),
+        source: FileStamp { dev: 1, low: 2, high: 0, modified: 0, changed: 0, bytes: 18044 },
+    }
+}
+
+priv fn fill_deck(d: Deck, i: u64, level: f64) -> Window fails { orng.slices.Error } {
+    Window { job: d.request(i) ?? fail orng.slices.Error.Settings, pcm: std.Vec.filled(1024, level) }
+}
+
+test "key up invalidates only windows that include a different sample" {
+    let d = test_deck(.Wrap { span: orng.slices.Span { start: 13, end: 2200 }, fade: 176 })?
+    let first = fill_deck(d, 0, 0.1)?
+    let second = fill_deck(d, 1, 0.2)?
+    let third = fill_deck(d, 2, 0.3)?
+    assert d.supply(third)
+    d.release()
+    assert d.supply(first) && !d.supply(second) && !d.supply(third)
+    assert d.request(0) is .None && d.request(1) is .Some(_) && d.request(2) is .Some(_)
+    let out = std.Vec.filled(1050, 0.5f64)
+    let status = d.pull(mut out[..])?
+    assert status.frames == 1024 && status.state == .Starved
+    assert out[1023] == 0.1 && out[1024] == 0.0 && d.position() == .Some(1024)
+    assert d.supply(fill_deck(d, 0, 0.4)?)
+    let next = d.pull(mut out[..5])?
+    assert next.frames == 5 && next.state == .Ready && out[0] == 0.4
+}
+
+test "retuning a running disk voice preserves already loaded unpitched pages" {
+    let d = test_deck(.Bounce(orng.slices.Span { start: 1023, end: 1025 }))?
+    let foreign = test_deck(.Once)?
+    assert !d.supply(fill_deck(foreign, 0, 0.75)?)
+    assert d.supply(fill_deck(d, 1, 0.125)?)
+    d.tune(72.0)?
+    assert d.supply(fill_deck(d, 0, 0.125)?)
+    let samples = [0.25f64; 20]
+    let status = d.pull(mut samples)?
+    assert status.frames == 16 && status.state == .Starved
+    for i in 0u64..16 { assert std.f64.abs(samples[i] - 0.125) < 1e-10 }
+    assert samples[16] == 0.0 && d.position() == .Some(1024)
+    assert d.supply(fill_deck(d, 1, 0.125)?)
+    assert d.pull(mut samples[..1])?.frames == 1
+}
+
+test "invalidation retires cached and already dispatched windows and pages" {
+    let d = test_deck(.Once)?
+    assert d.supply(fill_deck(d, 0, 0.25)?)
+    let late = fill_deck(d, 1, 0.5)?
+    let samples = [0.5f64; 3]
+    d.invalidate()
+    assert !d.supply(late) && d.position() is .None && d.request(0) is .None
+    assert (try d.pull(mut samples)) is .Err(.Changed) && samples == [0.0, 0.0, 0.0]
+    let s = stream_fixture(.Forward)
+    let pending = s.request(0) ?? fail orng.slices.Error.Settings
+    s.invalidate()
+    assert !s.supply(Page { job: move pending, pcm: std.Vec.filled(6, 0.5) })
+    assert s.position() is .None && s.request(0) is .None
+    assert (try s.seek(0)) is .Err(.Changed)
+    assert (try s.pull(mut samples)) is .Err(.Changed)
+}

@@ -1,0 +1,180 @@
+namespace orng.sampler
+
+// Store the same header records as the paired WAV. Each riff application
+// block carries one complete header or chunk. No samples are duplicated.
+priv fn flac_intro(c: Clip, wav: [u8], depth: u64) -> Vec<u8> {
+    let h: Vec<u8> = Vec.with_capacity(wav.len()+96)
+    h.push_bytes(b"fLaC")
+    h.push_u32_be(34)
+    h.push_u16_be(4096)
+    h.push_u16_be(4096)
+    h.push_bytes([0; 6])
+    h.push_u64_be((c.rate.to_u64() << 44) | ((c.channels-1) << 41) | ((depth-1) << 36) | c.frames())
+    // STREAMINFO permits an unset whole-recording digest. Every frame
+    // carries both checksums. Wave.identity covers the entire saved file.
+    h.push_bytes([0; 16])
+    let start = 0u64
+    while start < wav.len() {
+        let last = start == wav.len()-8
+        let raw = if start == 0 { 12u64 } else if last { 8u64 } else { 8+le32(wav, start+4).to_u64() }
+        let len = raw+raw%2
+        let code = if last { 0x8200_0000u32 } else { 0x0200_0000u32 }
+        h.push_u32_be(code + len.to_u32()+4)
+        h.push_bytes(b"riff")
+        h.push_bytes(wav[start..(start+len)])
+        start += len
+    }
+    h
+}
+
+priv fn emit_number(mut bytes: Vec<u8>, index: u64) {
+    // A paired RIFF export is below 2^32 bytes, hence fewer than
+    // 2^20 fixed blocks even at 16-bit mono.
+    if index < 128 {
+        bytes.push(index.to_u8())
+        return
+    }
+    let count = if index < 2048 { 2u64 } else if index < 65536 { 3u64 } else { 4u64 }
+    let head = 256 - (256u64 >> count.to_u8())
+    bytes.push((head | (index >> (6*(count-1)).to_u8())).to_u8())
+    for i in 1..count {
+        bytes.push((128 | ((index >> (6*(count-1-i)).to_u8()) & 63)).to_u8())
+    }
+}
+
+priv fn packed_sample(pcm: [u8], i: u64, depth: u64) -> i64 {
+    let limit = 1u64 << (depth-1).to_u8()
+    let at = i*(depth/8)
+    let v = if depth == 16 { le16(pcm, at).to_u64() }
+        else if depth == 24 { le16(pcm, at).to_u64() | (pcm[at+2].to_u64() << 16) }
+        else { le32(pcm, at).to_u64() }
+    if v >= limit { v.to_i64() - 2*limit.to_i64() } else { v.to_i64() }
+}
+
+priv fn flac_rate_code(rate: u32) -> u8 {
+    let rates = [0u32,88200,176400,192000,8000,16000,22050,24000,32000,44100,48000,96000]
+    for i in 1u64..12 { if rate == rates[i] { return i.to_u8() } }
+    if rate % 1000 == 0 && rate <= 255000 { return 12 }
+    if rate <= 65535 { return 13 }
+    if rate % 10 == 0 && rate <= 655350 { return 14 }
+    0
+}
+
+priv fn write_flac_header(mut data: Vec<u8>, n: u64, rate: u32, depth: u64, mode: u64, index: u64) {
+    let size = if n == 4096 { 0xc0u8 } else if n <= 256 { 0x60u8 } else { 0x70u8 }
+    let clock = flac_rate_code(rate)
+    let bits = if depth == 16 { 8u8 } else if depth == 24 { 12u8 } else { 14u8 }
+    data.push_bytes([255,248,size | clock,(mode*16).to_u8() | bits])
+    emit_number(mut data, index)
+    if size == 0x60 { data.push((n-1).to_u8()) }
+    if size == 0x70 { data.push_u16_be((n-1).to_u16()) }
+    if clock == 12 { data.push((rate/1000).to_u8()) }
+    if clock == 13 { data.push_u16_be(rate.to_u16()) }
+    if clock == 14 { data.push_u16_be((rate/10).to_u16()) }
+    let header = flac_crc(data, false)
+    data.push(header.to_u8())
+}
+
+priv fn pack_frame(pcm: [u8], channels: u64, depth: u64, rate: u32, index: u64) -> Vec<u8> {
+    let n = pcm.len()/(channels*(depth/8))
+    let a: Vec<i64> = Vec.with_capacity(n)
+    let b: Vec<i64> = Vec.with_capacity(n)
+    let mid: Vec<i64> = Vec.with_capacity(n)
+    let side: Vec<i64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let x = packed_sample(pcm, i*channels, depth)
+        a.push(x)
+        if channels == 2 {
+            let y = packed_sample(pcm, i*channels+1, depth)
+            b.push(y)
+            mid.push((x+y) >> 1)
+            side.push(x-y)
+        }
+    }
+    let left = pack_cost(a, depth)
+    let right = left
+    let mode = 0u64
+    if channels == 2 {
+        right = pack_cost(b, depth)
+        let extra = pack_cost(side, depth+1)
+        let common = pack_cost(mid, depth)
+        mode = 1
+        if extra.cost < right.cost && left.cost <= right.cost {
+            mode = 8
+            right = extra
+        } else if extra.cost < left.cost {
+            mode = 9
+            left = extra
+        }
+        if common.cost+extra.cost < left.cost+right.cost {
+            mode = 10
+            left = common
+            right = extra
+        }
+    }
+    let out = BitOutput { bytes: Vec.with_capacity(64+pcm.len()*4) }
+    write_flac_header(mut out.bytes, n, rate, depth, mode, index)
+    if mode == 9 { pack_subframe(mut out, side, left) }
+    else if mode == 10 { pack_subframe(mut out, mid, left) }
+    else { pack_subframe(mut out, a, left) }
+    if mode == 8 || mode == 10 { pack_subframe(mut out, side, right) }
+    else if channels == 2 { pack_subframe(mut out, b, right) }
+    let pad = (8-out.bits)%8
+    emit(mut out, 0, pad)
+    let check = flac_crc(out.bytes, true)
+    out.bytes.push_u16_be(check.to_u16())
+    move out.bytes
+}
+
+/// Offline native FLAC with RIFF sampler metadata. The same limits and
+/// quantization as export_wave apply. PCM16, PCM24 and PCM32 only.
+/// Require an explicit FLAC frame clock for readers that skip implicit rates.
+/// The stock whole-buffer MD5 is filled for up to 64 MiB of PCM.
+/// Larger clips omit that optional field to bound extra memory.
+/// Export to a fresh path and keep the source until verified.
+pub fn Clip.export_flac(c: Clip, path: str, settings: Export, starts: [u64]) -> Exported
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    save_flac(c,path,settings,starts,[],[])?
+}
+
+priv fn save_flac(c: Clip,path: str,settings: Export,starts: [u64],ids: [u32],names: [u8]) -> Exported
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if c.channels > 2 || floating(settings.depth) || flac_rate_code(c.rate) == 0 { fail WaveError.Unsupported }
+    let depth = 8*depth_bytes(settings.depth)
+    let wav = tagged_header(c,settings,starts,ids,names)?
+    let overloads = export_levels(c, settings)?
+    let h = flac_intro(c, wav, depth)
+    let offset = h.len()
+    let done = {
+        let fd = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        put(fd, 0, h)?
+        let rng = std.rand.seeded(settings.dither ?? 0)
+        let first = 0u64
+        let smallest = 0xffffffu64
+        let largest = 0u64
+        let bytes = c.pcm.len() * depth_bytes(settings.depth)
+        let digest = bytes <= 67108864
+        let raw: Vec<u8> = Vec.with_capacity(if digest { bytes } else { 0 })
+        while first < c.frames() {
+            let end = std.num.min(first+4096, c.frames())
+            let samples = encoded(c.pcm[(first*c.channels)..(end*c.channels)], settings, mut rng)
+            if digest { raw.push_bytes(samples) }
+            let data = pack_frame(samples, c.channels, depth, c.rate, first/4096)
+            smallest = std.num.min(smallest, data.len())
+            largest = std.num.max(largest, data.len())
+            put(fd, offset, data)?
+            offset += data.len()
+            first = end
+        }
+        let sizes: Vec<u8> = Vec.with_capacity(6)
+        sizes.push_u24_be(smallest.to_u32())
+        sizes.push_u24_be(largest.to_u32())
+        put(fd, 12, sizes)?
+        if digest { put(fd, 26, std.crypto.md5(raw))? }
+        std.sys.Fs.sync(fd, .Stable)?
+        move fd
+    }
+    std.sys.Fs.close(move done)?
+    Exported { frames: c.frames(), bytes: offset, overloads }
+}

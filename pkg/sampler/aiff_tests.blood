@@ -1,0 +1,67 @@
+namespace orng.sampler
+
+test "80-bit file rates must be positive exact integers" {
+    let rate: [u8; 10] = [64, 14, 172, 68, 0, 0, 0, 0, 0, 0]
+    assert aiff_rate(rate)? == 44100
+    rate[9] = 1
+    assert (try aiff_rate(rate)) is .Err(.Unsupported)
+    rate[9] = 0
+    rate[0] = 192
+    assert (try aiff_rate(rate)) is .Err(.Unsupported)
+    rate[0] = 64
+    rate[2] = 0
+    assert (try aiff_rate(rate)) is .Err(.Unsupported)
+}
+
+test "big-endian 24 bit words, signed 8 and unsigned raw stay distinct" {
+    let pcm: Vec<u8> = [128, 0, 0, 0, 0, 1, 127, 255, 255]
+    reverse_words(mut pcm, 3)
+    let x = unpack(pcm, .I24)?
+    assert x[0] == -1.0 && x[1] == 1.0 / 8388608.0 && x[2] == 8388607.0 / 8388608.0
+    let signed = unpack([0, 127, 128, 255], .I8)?
+    assert signed[0] == 0.0 && signed[1] == 127.0 / 128.0 && signed[2] == -1.0 && signed[3] == -1.0 / 128.0
+    let h: [u8; 22] = [0, 2, 0, 0, 0, 5, 0, 8, 64, 14, 172, 68, 0, 0, 0, 0, 0, 0, 114, 97, 119, 32]
+    assert common(h, .Aifc)?.info.encoding == .U8
+    assert common(h[..18], .Aiff)?.info.encoding == .I8
+}
+
+test "instrument marker names use Pascal padding and end may equal frame count" {
+    let inst: [u8; 20] = [0; 20]
+    inst[9] = 1
+    inst[11] = 2
+    inst[13] = 1
+    let mark: [u8; 20] = [0, 2, 0, 1, 0, 0, 0, 22, 2, 65, 66, 0, 0, 2, 0, 0, 0, 7, 1, 67]
+    assert aiff_hint(mark, inst, 22) == .Some(orng.slices.Span { start: 7, end: 22 })
+    for i in 0..mark.len() { assert aiff_hint(mark[..i], inst, 22) is .None }
+    assert aiff_hint(mark, inst, 21) is .None
+    inst[9] = 2
+    assert aiff_hint(mark, inst, 22) is .None
+}
+
+test "odd 24-bit sample before an unpadded final Logic metadata chunk" {
+    provide { std.sys.MemFs } {
+        for version in 0u64..2 {
+            let bytes: Vec<u8> = Vec.with_capacity(67)
+            bytes.push_bytes(b"FORM")
+            bytes.push_u32_be(59)
+            bytes.push_bytes(b"AIFFCOMM")
+            bytes.push_u32_be(18)
+            bytes.push_u16_be(1)
+            bytes.push_u32_be(1)
+            bytes.push_u16_be(24)
+            bytes.push_bytes([64, 14, 172, 68, 0, 0, 0, 0, 0, 0])
+            bytes.push_bytes(b"SSND")
+            bytes.push_u32_be(11)
+            bytes.push_u64_be(0)
+            bytes.push_bytes([192, 0, 0])
+            if version == 0 { bytes.push_bytes(b"LGBM") } else { bytes.push_bytes(b"LGWV") }
+            bytes.push_u32_be(2)
+            bytes.push_u16_be(15)
+            std.sys.Fs.write("/one.aif", bytes)?
+            let f = open_audio("/one.aif")?
+            defer f.close()
+            assert f.info().frames == 1
+            assert f.page(0, 1)? == [-0.5]
+        }
+    }
+}

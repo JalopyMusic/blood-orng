@@ -1,0 +1,103 @@
+namespace orng.notes
+
+/// Opaque contact, valid only for the pool that created it. Keep it in
+/// the input adapter even when an editor remaps the physical control.
+@derive(Copy, std.Eq)
+pub struct Contact {
+    priv owner: Owner
+    priv id: u32
+    priv token: u64
+}
+
+/// Loss-tolerant physical release. A bad velocity is reported and replaced
+/// with zero rather than leaving a valid contact pressed.
+@derive(Copy)
+pub struct Up {
+    pub result: Lift
+    pub substituted: bool
+}
+
+pub fn Pool.bind(p: Pool, owner: Owner, id: u32) -> Option<Contact> {
+    for v in p.keys {
+        if !v.keyed && v.down && v.gate && v.owner == owner && v.id == id {
+            return .Some(Contact { owner, id, token: v.token })
+        }
+    }
+    .None
+}
+
+priv fn bound(p: Pool, contact: Contact) -> Option<u64> {
+    for i in 0..p.keys.len() {
+        let k = p.keys[i]
+        if k.token == contact.token && k.owner == contact.owner && k.id == contact.id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// A lifted finger can no longer send pressure to a pedal-held note.
+pub fn Pool.touch(mut p: Pool, contact: Contact, change: Expression) -> bool {
+    if bound(p, contact) is .Some(index) {
+        if p.keys[index].down && p.keys[index].gate {
+            return p.express(contact.owner, contact.id, change)
+        }
+    }
+    false
+}
+
+pub fn Pool.up(mut p: Pool, contact: Contact, velocity: f64) -> Up {
+    let substituted = !inside(velocity, 0.0, 1.0)
+    if bound(p, contact) is .None { return Up { result: .Missing, substituted } }
+    let value = if substituted { 0.0f64 } else { velocity }
+    Up { result: p.off(contact.owner, contact.id, value), substituted }
+}
+
+/// Force the release stage without releasing any other note or pedal.
+/// An outstanding physical key-up still belongs to this contact. For a
+/// one-shot without physical key-up, consume up after choking the note.
+pub fn Pool.choke(mut p: Pool, contact: Contact) -> bool {
+    let index = bound(p, contact) ?? return false
+    let k = p.keys[index].clone()
+    if !k.gate { return false }
+    let i = k.slot.to_u64()
+    let tail = Voice { down: false, gate: false, captured: false, ..k }
+    record_edit(mut p, k, tail)
+    if p.slots[i].token == k.token { p.slots[i] = tail.clone() }
+    if p.snapshot && p.prior[i].token == k.token { p.prior[i] = tail.clone() }
+    p.keys[index] = if k.down { Voice { down: true, ..tail } } else { empty() }
+    true
+}
+
+/// Use with timestamped attacks. A lift at the same frame can give the
+/// oscillator back. A lift at any later frame must let the hit ring out.
+pub fn Pool.up_at(mut p: Pool, frame: u64, contact: Contact, velocity: f64) -> Up {
+    if p.group_frame != frame { p.snapshot = false }
+    let result = p.up(contact, velocity)
+    if p.snapshot && lifted(result.result) { recover_taps(mut p) }
+    result
+}
+
+/// Use the same monotonic sample clock as at and span. Follow with a
+/// physical up_at even if choking freed the sound immediately.
+pub fn Pool.choke_at(mut p: Pool, frame: u64, contact: Contact) -> bool {
+    if p.group_frame != frame { p.snapshot = false }
+    if !p.choke(contact) {
+        // A sustained oscillator can lend its record at capacity. Its
+        // original contact still controls the covered sound at this frame.
+        if !p.snapshot { return false }
+        for i in 0..p.prior.len() {
+            let old = p.prior[i].clone()
+            if old.token != contact.token || old.owner != contact.owner || old.id != contact.id ||
+                !old.gate || old.down { continue }
+            let tail = released(old)
+            record_edit(mut p, old, tail)
+            p.prior[i] = tail
+            recover_taps(mut p)
+            return true
+        }
+        return false
+    }
+    if p.snapshot { recover_taps(mut p) }
+    true
+}

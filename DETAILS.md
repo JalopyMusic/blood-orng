@@ -10,19 +10,19 @@ For Dual Gain or a project made with `new.py`, use `.\build.cmd` instead of `sh 
 
 ## Build and reopen the VST3 on Apple silicon
 
-Use an Apple silicon Mac with macOS 15 or later and Git. Install Apple’s Command Line Tools with `xcode-select --install` if needed. It returns at once and opens a window: click Install there and wait until it is done. Full Xcode also works.
+Use an Apple silicon Mac with macOS 15 or later and Git. Use Apple Clang 17 or later. Install Apple’s Command Line Tools with `xcode-select --install` if needed. It returns at once and opens a window: click Install there and wait until it is done. Full Xcode also works.
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) from Terminal. These commands download the Apple silicon release, check its SHA-256 and unpack it in a new directory. Keep the entire directory together so `blood` can find `std-store` and its license files.
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) from Terminal. These commands download the Apple silicon release, check its SHA-256 and unpack it in a new directory. Keep the entire directory together so `blood` can find `std-store` and its license files.
 
 ```sh
-kit="$HOME/blood-0.0.28"
+kit="$HOME/blood-0.0.30"
 mkdir "$kit" &&
-curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz -o "$kit/blood.tar.gz" &&
-(cd "$kit" && echo '67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  blood.tar.gz' | shasum -a 256 -c - && tar xzf blood.tar.gz) &&
+curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz -o "$kit/blood.tar.gz" &&
+(cd "$kit" && echo '302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed  blood.tar.gz' | shasum -a 256 -c - && tar xzf blood.tar.gz) &&
 export PATH="$kit:$PATH" && blood --version
 ```
 
-In a new terminal, run `export PATH="$HOME/blood-0.0.28:$PATH"` again. If you already have the full release, put its directory first on PATH and check that `blood --version` starts with `blood 0.0.28`.
+In a new terminal, run `export PATH="$HOME/blood-0.0.30:$PATH"` again. If you already have the full release, put its directory first on PATH and check that `blood --version` starts with `blood 0.0.30`.
 
 Run this command in an empty directory.
 
@@ -54,7 +54,7 @@ sh build.sh --universal --test
 sh examples/listen.sh --universal
 ```
 
-Each VST3 contains both architectures in one file. Copy the entire bundle. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.28 has no native Intel Mac compiler. If you sign for other people, sign the bundle.
+Each VST3 contains both architectures in one file. Copy the entire bundle. The plain build makes an Apple silicon plug-in. An Intel Mac can run the universal plug-in, but Blood 0.0.30 has no native Intel Mac compiler. If you sign for other people, sign the bundle.
 
 The Mac plug-ins target macOS 13. We tested Dual Gain, Glint and Stairwell on Intel macOS 26.6.2 and on Apple silicon macOS 13.7.4, 14.8.7 and 26.6.2, the first two in virtual Macs. The two architectures exchanged saved state and produced identical audio. In the virtual Mac with macOS 14.8.7, small test programs also opened the compressor, drum and patch page VST3 plug-ins that `new.py` makes with 0.3.0, turned every knob and pressed every drum pad in their windows, played them, saved them and opened the saved state again. Sound and saved bytes were the same as on 26.6.2. The boxes and cables of the patch page were not moved, and no DAW ran there. We checked system imports against the 13.1 SDK. **We have not run them on an Intel Mac with macOS 13.** The [private wait functions](pkg/vst3/exporter/wait.c) use pthreads where the system lacks the macOS 14.4 calls Blood uses. Keep `allow_ffi: true` on the exporter dependency.
 
@@ -64,16 +64,16 @@ On Apple silicon, `sh check.sh` builds universal plug-ins and prints a transfer 
 
 ## Build and reopen the VST3 on Linux
 
-Use Git, Clang 16 or newer, LLD and the standard C development files. On Ubuntu 24.04 or newer that is `sudo apt install git curl clang lld libc6-dev`. These commands download Blood 0.0.28 for x86_64 or arm64, check its SHA-256 and unpack it in a new directory.
+Use Git, Clang 16 or newer on x86_64 or Clang 18 or newer on arm64, LLD and the standard C development files. On Ubuntu 24.04 or newer that is `sudo apt install git curl clang lld libc6-dev`. These commands download Blood 0.0.30 for x86_64 or arm64, check its SHA-256 and unpack it in a new directory.
 
 ```sh
-kit="$HOME/blood-0.0.28"
+kit="$HOME/blood-0.0.30"
 case "$(uname -m)" in
-    x86_64) file=blood-0.0.28-linux-x86_64.tar.gz sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
-    aarch64) file=blood-0.0.28-linux-arm64.tar.gz sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+    x86_64) file=blood-0.0.30-linux-x86_64.tar.gz sum=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+    aarch64) file=blood-0.0.30-linux-arm64.tar.gz sum=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
 esac
 mkdir "$kit" &&
-curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.28/$file" -o "$kit/blood.tar.gz" &&
+curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/$file" -o "$kit/blood.tar.gz" &&
 (cd "$kit" && echo "$sum  blood.tar.gz" | sha256sum -c - && tar xzf blood.tar.gz) &&
 export PATH="$kit:$PATH" && blood --version
 ```
@@ -377,7 +377,8 @@ Such an instrument opens its window with the `orng_window` functions, and `orng_
 | [`orng.referee`](pkg/referee) | Uses your window like a hand and says in sentences what does not work |
 | [`orng.panel`](pkg/panel) | Moulded plastic, rubber, metal and glass under one lamp: pads, knobs, faders and displays like a hardware box |
 | [Five looks](pkg/looks) | Complete sets of controls with finished windows, to copy and change |
-| [`orng.midi`](pkg/midi) | MIDI files, cables, clocks, MPE and MIDI 2.0 packets, as bytes |
+| [`orng.midi`](pkg/midi) | MIDI files, step timing and swing, cables, clocks, MPE and MIDI 2.0 packets |
+| [`orng.recall`](pkg/recall) | Keep recent input and read the part before a trigger while fresh samples arrive |
 | [`orng.synth`](pkg/synth) | The voices of a synth that is played with keys: pedal, wheel, each finger's own bend, the song's tempo. You write one sample of one voice |
 | [`orng.fm`](pkg/fm) | A six-operator FM voice, and a bank of 32 |
 | [`orng.judge`](pkg/judge) | Compares two renders and says where they part |
@@ -421,10 +422,10 @@ A handle writes its two numbers by itself. Fingers, wheel, arrows and Escape com
 Run this in the folder of your `package.blood`. It fetches the library from GitHub once.
 
 ```sh
-blood pkg add github:JalopyMusic/blood-orng@v0.5.0 --name orng.sound --path pkg/sound
+blood pkg add github:JalopyMusic/blood-orng@v0.6.0 --name orng.sound --path pkg/sound
 ```
 
-It works the same way for `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
+It works the same way for `orng.recall`, `orng.midi`, `orng.fm`, `orng.judge`, `orng.hosting` and `orng.state`, each with its own folder under `pkg`. For a plug-in start with `new.py`, because `orng.vst3` needs the build scripts around it. `orng.draw` needs `orng.hands`, so add both. On Windows this needs Git for Windows 2.56.0(2) or newer.
 
 ## Draw your own window on Mac or Windows
 
@@ -483,7 +484,7 @@ VoiceOver finds nothing in such a window until you export two more. `orng_window
 
 ## Check the workspace
 
-Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and Git. For Linux native library tests use Clang 16 or newer and LLD. Run these in order at the workspace root.
+Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and Git. For Linux native library tests use Clang 16 or newer on x86_64 or Clang 18 or newer on arm64 and LLD. Run these in order at the workspace root.
 
 ```sh
 blood check --offline --frozen
@@ -501,7 +502,7 @@ If the Mac linker reports `unknown architecture` for `arm64e.x1` with standalone
 
 ### Use the package
 
-Blood requires local dependencies to share a workspace. For an app in `app/`, copy `pkg/state` into your workspace at `pkg/state` and keep the MIT license with it. Include both paths in `workspace.blood`, for example `Workspace { members: ["app", "pkg/state"], toolchain: "0.0.28" }`. From `app/`, run `blood pkg add ../pkg/state --offline`.
+Blood requires local dependencies to share a workspace. For an app in `app/`, copy `pkg/state` into your workspace at `pkg/state` and keep the MIT license with it. Include both paths in `workspace.blood`, for example `Workspace { members: ["app", "pkg/state"], toolchain: "0.0.30" }`. From `app/`, run `blood pkg add ../pkg/state --offline`.
 
 Use a nonzero schema and sample rate, and assign 32 revision bytes that identify your engine. The all-zero revision is invalid.
 

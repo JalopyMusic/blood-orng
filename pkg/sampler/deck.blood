@@ -1,0 +1,200 @@
+namespace orng.sampler
+
+/// Four fixed pages follow the unpitched path through a loop. A worker
+/// decodes, reverses and overlaps. The consumer owns the fractional clock
+/// and can retune without waiting for the loader to rebuild the cache.
+pub struct Deck {
+    priv invalid: bool = false
+    priv voice: Cursor
+    priv source: FileStamp
+    priv block: u64
+    priv valid: [Option<u64>; 4]
+    priv data: Vec<f64>
+}
+
+pub struct ReadAhead {
+    priv voice: Cursor
+    priv source: FileStamp
+    priv block: u64
+    priv number: u64
+}
+
+pub struct Window { priv job: ReadAhead, priv pcm: Vec<f64> }
+
+/// Reserve 4 * block * channels samples. A block covers at least the
+/// widest possible sinc radius. File length never sizes the allocation.
+pub fn Wave.deck(w: Wave, trim: orng.slices.Span, direction: Direction, repeat: Repeat,
+    output_rate: u32, semitones: f64, filter: Filter, block: u64) -> Deck fails { orng.slices.Error } {
+    let info = w.info()
+    if block < 1024 || block > 1048576 / info.channels { fail orng.slices.Error.Settings }
+    let v = make_cursor(info.frames, info.channels, w.hz(), trim, direction, repeat,
+        output_rate, semitones, filter)?
+    Deck {
+        voice: move v, source: stamp_of(w), block, valid: [.None; 4],
+        data: std.Vec.filled(block * 4 * info.channels, 0.0),
+    }
+}
+
+pub fn Deck.position(d: Deck) -> Option<u64> { if d.invalid { .None } else { d.voice.position() } }
+pub fn Deck.tune(mut d: Deck, semitones: f64) fails { orng.slices.Error } { d.voice.tune(semitones)? }
+
+/// Only pages reaching the changed part of the travel path expire. Jobs
+/// issued before release remain usable if all of their samples agree.
+pub fn Deck.release(mut d: Deck) {
+    if d.voice.released { return }
+    d.voice.release()
+    let start = d.voice.exit_at - d.voice.fade
+    for i in 0u64..4 {
+        if d.valid[i] is .Some(n) {
+            if (n + 1) * d.block > start { d.valid[i] = .None }
+        }
+    }
+}
+
+priv fn relevant(d: Deck, n: u64) -> bool {
+    if d.invalid || d.voice.finished() { return false }
+    let here = d.voice.whole / d.block
+    if n + 1 < here || n > here + 2 { return false }
+    if d.voice.released {
+        let end = d.voice.exit_at + (d.voice.trim.end - d.voice.trim.start - d.voice.hi)
+        if n * d.block >= end + 1024 { return false }
+    }
+    true
+}
+
+/// Poll slots 0..4, covering current, following, look-ahead and history.
+/// Until supplied, a slot can return the same job on every poll.
+pub fn Deck.request(d: Deck, slot: u64) -> Option<ReadAhead> {
+    let here = d.voice.whole / d.block
+    if slot >= 4 || (slot == 3 && here == 0) { return .None }
+    let n = if slot == 3 { here - 1 } else { here + slot }
+    if !relevant(d, n) || d.valid[n % 4] == .Some(n) { return .None }
+    .Some(ReadAhead { voice: d.voice.clone(), source: d.source, block: d.block, number: n })
+}
+
+priv fn same_travel(a: Cursor, b: Cursor, end: u64) -> bool {
+    if a.trim != b.trim || a.direction != b.direction || a.lo != b.lo || a.hi != b.hi
+        || a.bounce != b.bounce || a.fade != b.fade { return false }
+    if a.released == b.released && a.exit_at == b.exit_at { return true }
+    (!a.released || end <= a.exit_at - a.fade) && (!b.released || end <= b.exit_at - b.fade)
+}
+
+/// The disk thread reads at most two alternating physical blocks for each
+/// side of a crossfade at a time. Cache adjacent blocks across short wraps.
+priv struct Side {
+    numbers: [Option<u64>; 2]
+    pcm: [Vec<f64>; 2]
+}
+
+priv fn resident(mut side: Side, w: Wave, frame: u64, block: u64) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    let n = frame / block
+    let i = n % 2
+    if side.numbers[i] != .Some(n) {
+        side.pcm[i] = w.page(n * block, block)?
+        for x in side.pcm[i] { if std.f64.abs(x) > 1e100 { fail WaveError.BadSample } }
+        side.numbers[i] = .Some(n)
+    }
+    i
+}
+
+/// Allocate and decode only on the loader. The last sample supplies the
+/// right-hand filter extension after the end of a one-shot.
+pub fn Wave.fetch(w: Wave, job: ReadAhead) -> Window
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if stamp_of(w) != job.source { fail WaveError.Changed }
+    let v = job.voice.clone()
+    let block = job.block
+    let ch = v.channels
+    let data = Vec.with_capacity(block * ch)
+    let main = Side { numbers: [.None; 2], pcm: [[], []] }
+    let other = Side { numbers: [.None; 2], pcm: [[], []] }
+    for j in 0..block {
+        let t = job.number * block + j
+        let pos = travel(v, t)
+        let frame = physical(v, pos)
+        let left = resident(mut main, w, frame, block)?
+        let a = (frame % block) * ch
+        if in_overlap(v, t, pos) {
+            let i = pos - (v.hi - v.fade)
+            let second = physical(v, v.lo + i)
+            let right = resident(mut other, w, second, block)?
+            let b = (second % block) * ch
+            for k in 0..ch { data.push(blend(v, i, main.pcm[left][a + k], other.pcm[right][b + k])) }
+        } else {
+            for k in 0..ch { data.push(main.pcm[left][a + k]) }
+        }
+    }
+    unchanged(w)?
+    Window { job: job.clone(), pcm: move data }
+}
+
+/// Copy the page once and return it to the loader for retirement.
+pub fn Deck.supply(mut d: Deck, page: Window) -> bool {
+    let n = page.job.number
+    if page.job.source != d.source || page.job.block != d.block || !relevant(d, n)
+        || d.valid[n % 4] == .Some(n) || !same_travel(d.voice, page.job.voice, (n + 1) * d.block)
+        || page.pcm.len() != d.block * d.voice.channels { return false }
+    let base = (n % 4) * page.pcm.len()
+    for i in 0..page.pcm.len() { d.data[base + i] = page.pcm[i] }
+    d.valid[n % 4] = .Some(n)
+    true
+}
+
+priv fn ready(d: Deck) -> bool {
+    let t = d.voice.whole
+    let filtered = d.voice.filter == .Sinc && (d.voice.speed > 1.0 || d.voice.fraction != 0.0)
+    let radius = if filtered { std.f64.ceil(16.0 * std.f64.max(1.0, d.voice.speed)).to_u64() }
+        else if d.voice.fraction != 0.0 { 1u64 } else { 0u64 }
+    let first = if radius > t { 0u64 } else { (t - radius) / d.block }
+    let last = (t + radius) / d.block
+    for n in first..(last + 1) {
+        if d.valid[n % 4] != .Some(n) { return false }
+    }
+    true
+}
+
+/// Deliver only fully supported frames. Silence the remaining suffix on
+/// starvation, retain the exact source phase and retry after supply.
+pub fn Deck.pull(mut d: Deck, mut output: [f64]) -> Pulled fails { WaveError } {
+    if d.invalid {
+        for i in 0..output.len() { output[i] = 0.0 }
+        fail WaveError.Changed
+    }
+    let ch = d.voice.channels
+    if output.len() % ch != 0 || d.voice.whole > 0x7fff_ffff_ffff_ffff
+        || output.len() / ch > 0x00ff_ffff_ffff_ffff { fail WaveError.Range }
+    let count = output.len() / ch
+    let done = 0u64
+    while done < count && !d.voice.finished() && ready(d) {
+        sample_frame(d.voice, d.data, 4*d.block, mut output[(done*ch)..((done+1)*ch)])
+        advance_clock(mut d.voice)
+        done += 1
+    }
+    for i in (done * ch)..output.len() { output[i] = 0.0 }
+    let state = if d.voice.finished() { Delivery.End }
+        else if done < count { Delivery.Starved } else { Delivery.Ready }
+    Pulled { frames: done, state }
+}
+
+/// A worker seeing Changed must notify the owner. Invalidate on that
+/// notification before accepting any more deliveries. Plain supply and
+/// pull use a snapshot and cannot observe external filesystem changes.
+pub fn Deck.invalidate(mut d: Deck) {
+    d.invalid = true
+    d.valid = [.None; 4]
+}
+
+/// For offline consumers that can check the open file during publication.
+/// A failed metadata check retires the entire deck, including queued work.
+pub fn Deck.supply_checked(mut d: Deck, w: Wave, page: Window) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if stamp_of(w) != d.source { return false }
+    try { unchanged(w)? } catch {
+        e => {
+            d.invalidate()
+            fail e
+        },
+    }
+    d.supply(page)
+}

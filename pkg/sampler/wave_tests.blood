@@ -1,0 +1,55 @@
+namespace orng.sampler
+
+test "PCM negative full scale and positive endpoint use the right sign" {
+    let a = unpack([0, 128, 255], .U8)?
+    let b = unpack([0, 128, 255, 127], .I16)?
+    let c = unpack([0, 0, 128, 255, 255, 127, 255, 255, 255], .I24)?
+    let d = unpack([0, 0, 0, 128, 255, 255, 255, 127], .I32)?
+    assert a[0] == -1.0 && a[1] == 0.0 && a[2] == 127.0 / 128.0
+    assert b[0] == -1.0 && b[1] == 32767.0 / 32768.0
+    assert c[0] == -1.0 && c[1] == 8388607.0 / 8388608.0
+    assert c[2] == -1.0 / 8388608.0
+    assert d[0] == -1.0 && d[1] == 2147483647.0 / 2147483648.0
+    assert (try unpack([1, 2], .I24)) is .Err(.Format)
+}
+
+test "floating pages preserve headroom but reject NaN and infinity" {
+    let a = unpack([0, 0, 0, 64], .F32)?
+    let b = unpack([0, 0, 0, 0, 0, 0, 0, 192], .F64)?
+    assert a[0] == 2.0 && b[0] == -2.0
+    assert (try unpack([0, 0, 192, 127], .F32)) is .Err(.BadSample)
+    assert (try unpack([0, 0, 0, 0, 0, 0, 240, 127], .F64)) is .Err(.BadSample)
+}
+
+test "extensible fmt checks block align, mask and the entire GUID" {
+    let fmt: [u8; 40] = [
+        254,255,2,0,128,187,0,0,0,238,2,0,4,0,16,0,22,0,16,0,3,0,0,0,
+        1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113,
+    ]
+    let info = format_info(fmt, 40)?
+    assert info.rate == 48000 && info.channels == 2 && info.mask == 3 && info.encoding == .I16
+    fmt[12] = 2
+    assert (try format_info(fmt, 40)) is .Err(.Format)
+    fmt[12] = 4
+    fmt[20] = 1
+    assert (try format_info(fmt, 40)) is .Err(.Format)
+    fmt[20] = 3
+    fmt[39] = 0
+    assert (try format_info(fmt, 40)) is .Err(.Unsupported)
+}
+
+test "optional smpl loops include the last frame and never invent a loop" {
+    let b: [u8; 60] = [0u8; 60]
+    b[28] = 1
+    b[44] = 10
+    b[48] = 15
+    assert hint(b, 60) == .Some(orng.slices.Span { start: 10, end: 16 })
+    b[56] = 2
+    assert hint(b, 60) is .None
+    b[56] = 0
+    b[28] = 2
+    assert hint(b, 60) is .None
+    b[28] = 1
+    b[48] = 1
+    assert hint(b, 60) is .None
+}

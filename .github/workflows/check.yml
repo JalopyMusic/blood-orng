@@ -18,14 +18,14 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            file: blood-0.0.28-linux-x86_64.tar.gz
-            sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+            file: blood-0.0.30-linux-x86_64.tar.gz
+            sha: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
           - os: ubuntu-24.04-arm
-            file: blood-0.0.28-linux-arm64.tar.gz
-            sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+            file: blood-0.0.30-linux-arm64.tar.gz
+            sha: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
           - os: macos-15
-            file: blood-0.0.28-macos-arm64.tar.gz
-            sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+            file: blood-0.0.30-macos-arm64.tar.gz
+            sha: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60  # Usually under 20. Some of these machines are several times slower, and a check cut off says nothing.
     steps:
@@ -33,13 +33,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # The earlier releases too: tests/new moves a project of the last one to this kit.
-      - name: Blood 0.0.28
+      - name: Blood 0.0.30
         env:
           FILE: ${{ matrix.file }}
           SHA: ${{ matrix.sha }}
         run: |
           mkdir "$RUNNER_TEMP/blood"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.28/$FILE" -o "$RUNNER_TEMP/$FILE"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/$FILE" -o "$RUNNER_TEMP/$FILE"
           echo "$SHA  $RUNNER_TEMP/$FILE" | shasum -a 256 -c -
           tar xzf "$RUNNER_TEMP/$FILE" -C "$RUNNER_TEMP/blood"
           chmod -R go-w "$RUNNER_TEMP/blood"
@@ -56,12 +56,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # The earlier releases too: tests/new moves a project of the last one to this kit.
-      - name: Blood 0.0.28
+      - name: Blood 0.0.30
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\blood.zip"
-          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') { throw 'wrong sum' }
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'wrong sum' }
           Expand-Archive $zip "$env:RUNNER_TEMP\blood"
           $bin = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
           $bin.DirectoryName >> $env:GITHUB_PATH

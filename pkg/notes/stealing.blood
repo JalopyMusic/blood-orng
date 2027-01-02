@@ -1,0 +1,46 @@
+namespace orng.notes
+
+/// All stealing policies exhaust unused slots, then tails, then pedal-only
+/// notes before taking held keys. Refuse requires an unused slot.
+@derive(Copy)
+pub enum Stealing { Oldest, Quietest, KeepLow, KeepHigh, Refuse }
+
+/// Takes effect on the next press. Existing notes are undisturbed.
+pub fn Pool.stealing(mut p: Pool, policy: Stealing) { p.policy = policy }
+
+/// Update a slot from its current envelope or a measured nonnegative level.
+/// Until the first measurement a new slot uses its strike velocity.
+pub fn Pool.level(mut p: Pool, slot: u32, token: u64, level: f64) -> bool {
+    let i = slot.to_u64()
+    if !level.is_finite() || level < 0.0 || token == 0 { return false }
+    if i >= p.slots.len() || p.slots[i].token != token { return false }
+    p.levels[i] = level
+    true
+}
+
+/// Protect one sounding extreme among physical keys. A newest tie wins.
+/// Mono can remember other physical keys that no longer own a poly slot.
+priv fn protect(p: Pool, policy: Stealing) -> u64 {
+    let priority: Priority = match policy {
+        .KeepLow => .Low
+        .KeepHigh => .High
+        _ => return 0
+    }
+    let best = empty()
+    for v in p.slots {
+        if v.down && better(v, best, priority) { best = v.clone() }
+    }
+    best.token
+}
+
+priv fn prefer(p: Pool, i: u64, j: u64, protected: u64, policy: Stealing) -> bool {
+    let v = p.slots[i]
+    let b = p.slots[j]
+    if rank(v) != rank(b) { return rank(v) < rank(b) }
+    if v.token == protected { return false }
+    if b.token == protected { return true }
+    if !(policy is .Oldest) && p.levels[i] != p.levels[j] {
+        return p.levels[i] < p.levels[j]
+    }
+    v.token < b.token
+}

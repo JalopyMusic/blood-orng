@@ -14,7 +14,7 @@ SECRETS = [
     WIN, "REAPER", "Bitwig", "Ableton", "tester-laptop", "s3cr3t", "555-0100", "my_private_name", "Lied für",
 ]
 LOG = r"""
-blood 0.0.28 (someone@example.invalid)
+blood 0.0.30 (someone@example.invalid)
 [check] rejected s3cr3t: no method (my_private_name) at %USER%/Fake Tester/starter/main.blood:42:26 (expr 1)
 [check] rejected type_mismatch: found my_private_name at %USER%/x.blood:1:1
   --> %HOME%/kit | three/starter/main.blood:42:26
@@ -32,7 +32,7 @@ What is here now:
 TOOLS = {
     "uname": 'case "$1" in -s) echo Darwin ;; -m) echo "arm64" ;; *) echo tester-laptop ;; esac',
     "sw_vers": "echo '15.1 someone@example.invalid'",
-    "blood": f"echo 'blood 0.0.28-s3cr3t {USER}'",
+    "blood": f"echo 'blood 0.0.30-s3cr3t {USER}'",
     "clang": f"echo '18.1.3 (Fake Tester@tester-laptop) {HOME}'",
 }
 # Every line a report may hold. N stands for a number.

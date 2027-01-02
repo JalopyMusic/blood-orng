@@ -1,0 +1,451 @@
+namespace orng.notes
+
+/// Assign a fresh source for each connection lifetime. Channels are opaque.
+@derive(Copy, std.Eq)
+pub struct Owner {
+    pub source: u64
+    pub channel: u16
+}
+
+@derive(Copy)
+pub enum Pedal { Sustain, Sostenuto }
+
+@derive(Copy, std.Eq)
+pub enum Admission {
+    Started(u32)
+    Stolen(u32)
+    Duplicate
+    Full
+    Invalid
+    Exhausted
+}
+
+@derive(Copy, std.Eq)
+pub enum Lift { Invalid, Missing, Silent, Held, Ended(u32) }
+
+/// The token changes even when a new attack recycles the same ID and slot.
+pub struct Voice {
+    pub owner: Owner
+    /// True for pitch-only strikes. The ID field is unused in this case.
+    pub keyed: bool
+    pub id: u32
+    pub token: u64
+    pub key: u8
+    pub velocity: f64
+    pub release_velocity: f64
+    pub bend: f64
+    priv bent: bool
+    pub pressure: f64
+    pub timbre: f64
+    pub pan: f64
+    pub gate: bool
+    pub down: bool
+    pub captured: bool
+    priv slot: u32
+    priv policy: Stealing
+}
+
+@derive(Copy)
+priv struct Pedals {
+    owner: Owner
+    sustain: bool
+    sost: bool
+}
+
+pub struct Pool {
+    priv policy: Stealing
+    priv budget: u64
+    priv levels: Vec<f64>
+    priv slots: Vec<Voice>
+    priv keys: Vec<Voice>
+    priv pedals: Vec<Pedals>
+    priv skipped: Vec<u64>
+    priv phrase: u64
+    priv group_frame: u64
+    priv group_start: u64
+    priv initial_phrase: u64
+    priv history: Vec<Edit>
+    priv edits: u64
+    priv overflow: bool
+    priv removed: u64
+    priv deferred: bool
+    priv snapshot: bool
+    priv prior: Vec<Voice>
+    priv prior_levels: Vec<f64>
+    priv serial: u64
+}
+
+priv fn empty() -> Voice {
+    Voice {
+        owner: Owner { source: 0, channel: 0 }, keyed: false, id: 0, token: 0, key: 0,
+        release_velocity: 0.0, bend: 0.0, bent: false, pressure: 0.0, timbre: 0.5, pan: 0.0,
+        slot: 0, policy: .Oldest, velocity: 0.0, gate: false, down: false, captured: false,
+    }
+}
+
+/// Allocate outside processing. The key budget includes stolen physical keys.
+/// Each pedal pair needs one slot only while either switch is down.
+pub fn prepare(voices: u32, presses: u32, pairs: u32) -> Pool {
+    let off = Pedals { owner: empty().owner, sustain: false, sost: false }
+    // A canceled chord can temporarily cover the entire pedal stack,
+    // including displaced mono fingers. Admission still obeys the budget.
+    let records = 2 * presses.to_u64()
+    Pool {
+        policy: .Oldest, budget: presses.to_u64(), levels: Vec.filled(voices.to_u64(), 0.0f64),
+        slots: Vec.filled(voices.to_u64(), empty()),
+        keys: Vec.filled(records, empty()),
+        pedals: Vec.filled(pairs.to_u64(), off),
+        skipped: Vec.filled(records, 0u64),
+        phrase: 0, serial: 0,
+        initial_phrase: 0, history: Vec.filled(4 * (records + voices.to_u64()) + 16, blank_edit()),
+        edits: 0, overflow: false,
+        group_frame: 0, group_start: 0, removed: 0, deferred: false, snapshot: false,
+        prior: Vec.filled(voices.to_u64(), empty()),
+        prior_levels: Vec.filled(voices.to_u64(), 0.0f64),
+    }
+}
+
+pub fn Pool.capacity(p: Pool) -> u32 { p.slots.len().to_u32() }
+
+pub fn Pool.voice(p: Pool, slot: u32) -> Option<Voice> {
+    let i = slot.to_u64()
+    if i >= p.slots.len() || p.slots[i].token == 0 { return .None }
+    .Some(p.slots[i].clone())
+}
+
+/// A delayed envelope completion cannot retire a new note.
+pub fn Pool.retire(mut p: Pool, slot: u32, token: u64) -> bool {
+    if p.voice(slot) is .Some(v) {
+        if !v.gate && token == v.token {
+            p.slots[slot.to_u64()] = empty()
+            return true
+        }
+    }
+    false
+}
+
+priv fn rank(v: Voice) -> u8 {
+    if v.token == 0 { return 0 }
+    if !v.gate { return 1 }
+    if !v.down { return 2 }
+    3
+}
+
+priv fn choose(p: Pool, need_record: bool, policy: Stealing) -> u64 {
+    let best = p.slots.len()
+    let protected = protect(p, policy)
+    for i in 0..p.slots.len() {
+        let v = p.slots[i]
+        if need_record && (!v.gate || v.down) { continue }
+        if v.token == 0 { return i }
+        if policy is .Refuse { continue }
+        if best == p.slots.len() {
+            best = i
+            continue
+        }
+        if prefer(p, i, best, protected, policy) {
+            best = i
+        }
+    }
+    best
+}
+
+/// ID must be unique among gated notes and unreleased presses for this owner.
+pub fn Pool.press(mut p: Pool, owner: Owner, id: u32, key: u8, velocity: f64) -> Admission {
+    admit(mut p, owner, false, id, key, velocity)
+}
+
+/// Pitch-only input shares pedals with addressed notes, never their IDs.
+/// Pair every strike, including Full, with key_up. Repeats lift newest first.
+pub fn Pool.strike(mut p: Pool, owner: Owner, key: u8, velocity: f64) -> Admission {
+    admit(mut p, owner, true, 0, key, velocity)
+}
+
+priv fn admit(mut p: Pool, owner: Owner, keyed: bool, id: u32, key: u8, velocity: f64) -> Admission {
+    if key > 127 || !velocity.is_finite() || velocity <= 0.0 || velocity > 1.0 {
+        return .Invalid
+    }
+    if p.serial == std.u64.MAX { return .Exhausted }
+    let overlap = false
+    let used = 0u64
+    let free = p.keys.len()
+    for i in 0..p.keys.len() {
+        let k = p.keys[i]
+        if k.gate { overlap = true }
+        if k.token == 0 {
+            free = i
+            continue
+        }
+        used += 1
+        if !keyed && !k.keyed && k.owner == owner && k.id == id { return .Duplicate }
+    }
+    let reserve = free
+    let committed = used
+    // A pedal-only mono memory with no sounding slot is reclaimable.
+    if used >= p.budget {
+        free = p.keys.len()
+        let oldest = std.u64.MAX
+        for i in 0..p.keys.len() {
+            let k = p.keys[i]
+            if k.token == 0 || k.down || p.slots[k.slot.to_u64()].token == k.token { continue }
+            committed -= 1
+            if k.token < oldest {
+                free = i
+                oldest = k.token
+            }
+        }
+        if committed >= p.budget { free = p.keys.len() }
+        else if p.snapshot && reserve < p.keys.len() { free = reserve }
+    }
+    let slot = if committed > p.budget {
+        p.slots.len()
+    } else { choose(p, free == p.keys.len(), p.policy) }
+    if slot == p.slots.len() {
+        if physical(p, owner, key, keyed) is .Some(i) {
+            if p.skipped[i] == std.u64.MAX { return .Exhausted }
+            p.skipped[i] += 1
+        }
+        return .Full
+    }
+    let old = p.slots[slot]
+    // Keep a stolen key's place in the physical stack until its own key-up.
+    if free == p.keys.len() && old.gate && !old.down {
+        // A strike captured in this very group has no earlier snapshot.
+        // Keep it recoverable until the next admission needs its record.
+        if p.snapshot && old.token > p.group_start && reserve < p.keys.len() {
+            free = reserve
+        } else {
+            for i in 0..p.keys.len() {
+                if p.keys[i].token == old.token { free = i }
+            }
+        }
+    }
+    p.serial += 1
+    if !overlap { p.phrase = p.serial }
+    let v = Voice {
+        owner, keyed, id, token: p.serial, key, velocity, slot: slot.to_u32(), policy: p.policy,
+        release_velocity: 0.0, bend: 0.0, bent: false, pressure: 0.0, timbre: 0.5, pan: 0.0,
+        gate: true, down: true, captured: false,
+    }
+    p.skipped[free] = 0
+    p.keys[free] = v.clone()
+    p.slots[slot] = v
+    p.levels[slot] = velocity
+    if old.token == 0 { .Started(slot.to_u32()) } else { .Stolen(slot.to_u32()) }
+}
+
+priv fn sustained(p: Pool, owner: Owner) -> bool {
+    for s in p.pedals {
+        if s.owner == owner && s.sustain { return true }
+    }
+    false
+}
+
+priv fn update_key(mut p: Pool, index: u64, v: Voice, keep: bool) -> Lift {
+    if !v.gate {
+        if !v.down { p.keys[index] = empty() }
+        return .Silent
+    }
+    let i = v.slot.to_u64()
+    if p.snapshot {
+        let before = p.keys[index].clone()
+        record_edit(mut p, before, Voice { gate: keep, ..v })
+    }
+    if p.snapshot && p.prior[i].token == v.token {
+        p.prior[i] = Voice { gate: keep, ..v }
+    }
+    if p.slots[i].token == v.token {
+        let current = Voice { gate: keep, ..v }
+        p.slots[i] = current.clone()
+        p.keys[index] = if keep { current } else { empty() }
+        if keep { return .Held }
+        return .Ended(v.slot)
+    }
+    if keep {
+        p.keys[index] = v.clone()
+        return .Held
+    }
+    p.keys[index] = empty()
+    .Silent
+}
+
+pub fn Pool.release(mut p: Pool, owner: Owner, id: u32) -> Lift {
+    p.off(owner, id, 0.0)
+}
+
+/// Save release velocity on physical key-up, before any pedal extension.
+pub fn Pool.off(mut p: Pool, owner: Owner, id: u32, velocity: f64) -> Lift {
+    if !inside(velocity, 0.0, 1.0) { return .Invalid }
+    for i in 0..p.keys.len() {
+        let k = p.keys[i]
+        if !k.keyed && k.down && k.owner == owner && k.id == id {
+            let keep = k.captured || sustained(p, owner)
+            return update_key(mut p, i, Voice { down: false, release_velocity: velocity, ..k }, keep)
+        }
+    }
+    .Missing
+}
+
+priv fn physical(p: Pool, owner: Owner, key: u8, keyed: bool) -> Option<u64> {
+    let newest = 0u64
+    let found: Option<u64> = .None
+    for i in 0..p.keys.len() {
+        let k = p.keys[i]
+        if k.down && k.keyed == keyed && k.owner == owner && k.key == key && k.token > newest {
+            newest = k.token
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// Fallback for a press with a synthetic ID. Lift even refused Full presses.
+/// For mixed inputs use strike and key_up alongside press and off instead.
+pub fn Pool.lift(mut p: Pool, owner: Owner, key: u8) -> Lift {
+    lift_key(mut p, owner, key, false, 0.0)
+}
+
+pub fn Pool.key_up(mut p: Pool, owner: Owner, key: u8, velocity: f64) -> Lift {
+    lift_key(mut p, owner, key, true, velocity)
+}
+
+priv fn lift_key(mut p: Pool, owner: Owner, key: u8, keyed: bool, velocity: f64) -> Lift {
+    if key > 127 || !inside(velocity, 0.0, 1.0) { return .Invalid }
+    if physical(p, owner, key, keyed) is .Some(i) {
+        if p.skipped[i] != 0 {
+            p.skipped[i] -= 1
+            return .Silent
+        }
+        let k = p.keys[i].clone()
+        let keep = k.captured || sustained(p, owner)
+        return update_key(mut p, i, Voice { down: false, release_velocity: velocity, ..k }, keep)
+    }
+    .Missing
+}
+
+pub fn Pool.pedal(mut p: Pool, owner: Owner, which: Pedal, down: bool) -> bool {
+    let index = p.pedals.len()
+    for i in 0..p.pedals.len() {
+        let pair = p.pedals[i]
+        if !pair.sustain && !pair.sost { index = i }
+        else if pair.owner == owner {
+            index = i
+            break
+        }
+    }
+    if index == p.pedals.len() { return !down }
+    let pair = p.pedals[index]
+    let before = if which is .Sustain { pair.sustain } else { pair.sost }
+    if down == before { return true }
+    pair.owner = owner
+    match which {
+        .Sustain => pair.sustain = down
+        .Sostenuto => pair.sost = down
+    }
+    p.pedals[index] = pair
+    if p.snapshot {
+        for i in 0..p.prior.len() {
+            let old = p.prior[i].clone()
+            if old.owner == owner && old.gate && !old.down {
+                if which is .Sostenuto { old.captured = false }
+                old.gate = old.captured || pair.sustain
+                let initial = p.prior[i].clone()
+                record_edit(mut p, initial, old)
+                p.prior[i] = old
+            }
+        }
+    }
+    for i in 0..p.keys.len() {
+        let k = p.keys[i].clone()
+        if k.gate && k.owner == owner {
+            if which is .Sostenuto { k.captured = down && k.down }
+            let _ = update_key(mut p, i, k, k.down || pair.sustain || k.captured)
+        }
+    }
+    true
+}
+
+/// Disconnect one input lane, dropping physical keys and pedals. Let tails run.
+pub fn Pool.disconnect(mut p: Pool, owner: Owner) {
+    drop_inputs(mut p, .Lane(owner))
+}
+
+@derive(Copy)
+priv enum Scope { Lane(Owner), Source(u64), All }
+
+priv fn includes(scope: Scope, owner: Owner) -> bool {
+    match scope {
+        .Lane(a) => owner == a
+        .Source(source) => owner.source == source
+        .All => true
+    }
+}
+
+priv fn released(v: Voice) -> Voice {
+    Voice { gate: false, down: false, captured: false, ..v }
+}
+
+priv fn drop_inputs(mut p: Pool, scope: Scope) {
+    for i in 0..p.keys.len() {
+        if includes(scope, p.keys[i].owner) {
+            let before = p.keys[i].clone()
+            if before.gate { record_edit(mut p, before, released(before)) }
+            p.keys[i] = empty()
+            p.skipped[i] = 0
+        }
+    }
+    for i in 0..p.slots.len() {
+        if p.snapshot && includes(scope, p.prior[i].owner) {
+            let prior = p.prior[i].clone()
+            let tail = released(prior)
+            record_edit(mut p, prior, tail)
+            p.prior[i] = tail
+        }
+        let v = p.slots[i]
+        if includes(scope, v.owner) { p.slots[i] = released(v.clone()) }
+    }
+    for i in 0..p.pedals.len() {
+        let owner = p.pedals[i].owner
+        if includes(scope, owner) {
+            p.pedals[i] = Pedals { owner, sustain: false, sost: false }
+        }
+    }
+}
+
+/// Release a device lifetime across every channel before rendering frame.
+/// New connections should use a fresh source. Leave other sources untouched.
+pub fn Pool.unplug_at(mut p: Pool, frame: u64, source: u64) {
+    if frame != p.group_frame { p.snapshot = false }
+    drop_inputs(mut p, .Source(source))
+    if p.snapshot { recover_taps(mut p) }
+}
+
+/// A seek or loop jump while audio is running. Drop all input state and
+/// continue rendering the release stages. Discard old queued events upstream.
+pub fn Pool.flush_at(mut p: Pool, frame: u64) {
+    if frame != p.group_frame { p.snapshot = false }
+    drop_inputs(mut p, .All)
+    if p.snapshot {
+        // Only the original oscillators ever sounded. No new attack
+        // survives, including one which borrowed a displaced note's ID.
+        for i in 0..p.slots.len() {
+            p.slots[i] = p.prior[i].clone()
+            p.levels[i] = p.prior_levels[i]
+        }
+    }
+    p.snapshot = false
+}
+
+/// Hard reset at a stopped boundary. Preserve token history. To clear while
+/// playing, disconnect each owner and finish the release tails instead.
+pub fn Pool.reset(mut p: Pool) {
+    p.snapshot = false
+    for i in 0..p.slots.len() { p.slots[i] = empty() }
+    for i in 0..p.keys.len() {
+        p.keys[i] = empty()
+        p.skipped[i] = 0
+    }
+    for i in 0..p.pedals.len() {
+        p.pedals[i] = Pedals { owner: empty().owner, sustain: false, sost: false }
+    }
+}

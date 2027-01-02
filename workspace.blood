@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/state", "pkg/sound", "pkg/draw", "pkg/hands", "pkg/field", "pkg/song", "pkg/page", "pkg/referee", "pkg/window", "pkg/pane", "pkg/panel", "pkg/looks/*", "pkg/midi", "pkg/synth", "pkg/fm", "pkg/judge", "pkg/hosting", "pkg/files", "pkg/native", "pkg/web", "pkg/nativetests", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/vst3/edge", "pkg/au", "pkg/au/edge", "pkg/clap/edge", "starter", "check", "hear", "examples/*", "checks/*"]
-    toolchain: "0.0.28"
+    members: ["pkg/state", "pkg/sound", "pkg/send", "pkg/draw", "pkg/hands", "pkg/field", "pkg/song", "pkg/page", "pkg/referee", "pkg/window", "pkg/pane", "pkg/panel", "pkg/looks/*", "pkg/midi", "pkg/recall", "pkg/slices", "pkg/capture", "pkg/sampler", "pkg/recorder", "pkg/stretch", "pkg/notes", "pkg/instrument", "pkg/surface", "pkg/synth", "pkg/fm", "pkg/judge", "pkg/hosting", "pkg/files", "pkg/native", "pkg/web", "pkg/nativetests", "pkg/vst3/exporter", "pkg/vst3/host", "pkg/vst3/edge", "pkg/au", "pkg/au/edge", "pkg/clap/edge", "starter", "check", "hear", "examples/*", "checks/*"]
+    toolchain: "0.0.30"
 }

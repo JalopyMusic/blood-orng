@@ -63,3 +63,18 @@ choices may select one parameter, and a meter has no parameter at all.
 For accessibility, identify the element by ID and option and read
 `name`, `words`, `area`, `role`, `enabled`, `value` and `step` from
 the current list. The focus query remains separate from activation.
+
+## Pressure while held
+
+Use one `ContactPressure.new()` per destination if the newest finger takes
+over. Call `begin(pointer, initial)` on Down, `change(pointer, pressure)`
+on Pressure and `end(pointer)` on Up or Cancel. On CancelAll replace the
+whole value with `ContactPressure.new()`. Use a suitable initial force when
+the input device cannot measure one. Later negative readings leave the
+last measurement alone.
+
+`value()` gives `.Some(0.0)` for a resting finger and `.None` after
+release. A resting finger may press again without another Down. When a
+second finger takes over, lifting the first cannot release the second.
+To track simultaneous fingers on one surface use one value per contact
+instead. See [a stylus light](../../examples/pressurelight/light.blood).

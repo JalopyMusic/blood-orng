@@ -1,0 +1,310 @@
+namespace orng.slices
+
+// Offline attack picker for layered percussion. One millisecond energy
+// bins in the original and four difference bands. Separate channel passes
+// let a hat on the far side win even when a close kick covers it.
+@derive(Copy)
+priv struct Energy {
+    band: [f64; 5]
+    peak: f64
+    jump: f64 = 0.0
+    repeated: bool = false
+}
+
+priv fn spectrum(pcm: [f64], ch: u64, side: u64, rate: u32, hop: u64) -> Vec<Energy> fails { Error } {
+    let n = pcm.len() / ch
+    let bins: Vec<Energy> = Vec.with_capacity(1 + n / hop)
+    let a = 1.0 - std.f64.exp(-6.283185307179586 * 190.0 / rate.to_f64())
+    let b = 1.0 - std.f64.exp(-6.283185307179586 * 1150.0 / rate.to_f64())
+    let d = 1.0 - std.f64.exp(-6.283185307179586 * 5700.0 / rate.to_f64())
+    let low = 0.0
+    let mid = 0.0
+    let top = 0.0
+    let bass = 0.0
+    let presence = 0.0
+    let treble = 0.0
+    let last = 0.0
+    let old = 0.0
+    let start = 0u64
+    while start < n {
+        let end = if n - start < hop { n } else { start + hop }
+        let bin = Energy { band: [0.0; 5], peak: 0.0 }
+        let variation = 0.0
+        for j in start..end {
+            let x = pcm[j * ch + side]
+            if !std.f64.is_finite(x) || std.f64.abs(x) > 1e100 { fail Error.Sample }
+            low += a * (x - low)
+            mid += b * (x - mid)
+            top += d * (x - top)
+            let band = mid - low
+            bass += a * (band - bass)
+            presence += a * (band - bass - presence)
+            treble += b * (top - mid - treble)
+            let v = [x, low, band - bass - presence, top - mid - treble, x - last - last + old]
+            let step = x - last
+            variation += std.f64.abs(step)
+            if j > 0 && std.f64.abs(step) > std.f64.abs(bin.jump) { bin.jump = step }
+            old = last
+            last = x
+            for k in 0u64..5 { bin.band[k] += v[k] * v[k] }
+            bin.peak = std.f64.max(bin.peak, std.f64.abs(x))
+        }
+        for k in 0u64..5 { bin.band[k] /= hop.to_f64() }
+        let size = std.f64.abs(bin.jump)
+        if size < bin.peak * 1.2 || size < variation * 0.60 { bin.jump = 0.0 }
+        bins.push(move bin)
+        start = end
+    }
+    move bins
+}
+
+// A held wave can make the same abrupt step every cycle. Look in both
+// directions so the first wrap and the last one get the same treatment.
+// A signed step large enough to cross most of the waveform must recur
+// within 40 ms with similar size. Require the jump to account for most
+// of the local variation so noisy attacks remain eligible.
+priv fn repeated_edges(mut bins: [Energy], floor: f64) {
+    for i in 0..bins.len() {
+        let jump = bins[i].jump
+        let size = std.f64.abs(jump)
+        if size < floor { continue }
+        let lo = if i < 40 { 0u64 } else { i - 40 }
+        let hi = if i + 41 < bins.len() { i + 41 } else { bins.len() }
+        for j in lo..hi {
+            if i + 1 >= j && j + 1 >= i { continue }
+            if std.f64.abs(bins[j].jump - jump) > size * 0.12 { continue }
+            bins[i].repeated = true
+            break
+        }
+    }
+}
+
+priv fn plan_attacks(bins: [Energy], d: Detection, side: u64, mut scores: [f64], mut winners: [u64]) {
+    for i in 0..bins.len() {
+        let end = if bins.len() - i < 5 { bins.len() } else { i + 5 }
+        let start = if i < 18 { 0u64 } else { i - 18 }
+        let edge = for j in (if i == 0 { 0u64 } else { i-1 })..end {
+            if bins[j].repeated { break true }
+        } else { false }
+        if edge && i > 0 { continue }
+        let peak = 0.0f64
+        for t in i..end { peak = std.f64.max(peak, bins[t].peak) }
+        if peak < d.floor { continue }
+        // A tail being gated shut can make a large difference signal.
+        // Suppress it if no follow-through remains in the raw waveform.
+        if i > 0 && i + 5 < bins.len() {
+            let past = 0.0
+            for j in start..i { past = std.f64.max(past, bins[j].peak) }
+            let ending = false
+            for j in (i+1)..(i+7) {
+                if j < bins.len() && bins[j].peak == 0.0 && bins[j-1].peak == 0.0 { ending = true }
+            }
+            let future = 0.0
+            for j in (i+5)..(i+9) {
+                if j < bins.len() { future = std.f64.max(future, bins[j].peak) }
+            }
+            if past > d.floor && (ending || future < past * 0.14) && peak <= past * 1.25 { continue }
+        }
+        let score = 0.0
+        for k in 0u64..5 {
+            let before = 0.0
+            let after = 0.0
+            for j in start..i { before += bins[j].band[k] }
+            for j in i..end { after += bins[j].band[k] }
+            before = std.f64.sqrt(before / 18.0)
+            after = std.f64.sqrt(after / 5.0)
+            if i >= 36 {
+                let distant = 0.0
+                for j in (i-36)..start { distant += bins[j].band[k] }
+                let history = std.f64.sqrt(distant / 18.0)
+                if k == 4 && before > d.floor * 2.0 && history > before && history < before * 1.5 {
+                    // Test the high-frequency rise against a decaying noise
+                    // floor. Keep this out of the low, beating partials.
+                    let moving = 0.0
+                    for p in 0u64..3 {
+                        let sum = 0.0
+                        for j in (start+p*6)..(start+p*6+6) { sum += bins[j].band[k] }
+                        moving = std.f64.max(moving, std.f64.abs(std.f64.sqrt(sum / 6.0) / before - 1.0))
+                    }
+                    let expected = before * std.f64.sqrt(before / history)
+                    let bright = after / expected
+                    if moving < 0.21 && bright > 1.0 { score = std.f64.max(score, 1.0 + (bright - 1.0) * 3.0) }
+                }
+                before = std.f64.max(before, history)
+            }
+            let ratio = after / (before + d.floor * 0.24)
+            score = std.f64.max(score, ratio)
+        }
+        if score >= d.rise && score > scores[i] { scores[i] = score; winners[i] = side }
+    }
+}
+
+// First choose the strongest emergence within a gap. Then award the
+// available pads by peak level, so a bright hat in a quiet channel
+// cannot monopolize the bank. Preserve the earlier stereo arrival.
+priv fn compete(pool: [Hit], levels: [f64], hop: u64, d: Detection) -> Cuts {
+    let hits: Vec<Hit> = []
+    let lead = 0u64
+    let quiet = 2u64
+    let ready = false
+    for i in 0..pool.len() {
+        if levels[i] < d.floor { quiet += 1; continue }
+        if quiet >= 2 { ready = true }
+        quiet = 0
+        let hit = pool[i]
+        if hit.score == 0.0 { continue }
+        if ready { lead = i; ready = false }
+        let near = i - lead <= 10 && pool[lead].score > 0.0 && hit.at - pool[lead].at < d.gap
+        let at = if near { pool[lead].at } else { hit.at }
+        hits.push(Hit { at, score: hit.score })
+    }
+    prioritize(mut hits)
+    let cells: Map<u64, u64> = std.Map.new()
+    let chosen: Vec<Hit> = []
+    for hit in hits {
+        let bucket = hit.at / d.gap
+        if cells.get_cloned(bucket) is .Some(_) { continue }
+        if bucket > 0 {
+            if cells.get_cloned(bucket-1) is .Some(prev) && hit.at - prev < d.gap { continue }
+        }
+        if cells.get_cloned(bucket+1) is .Some(next) && next - hit.at < d.gap { continue }
+        cells.insert(bucket, hit.at)
+        let i = hit.at / hop
+        let peak = levels[i]
+        for j in (i+1)..(i+16) {
+            if j >= levels.len() || j * hop - hit.at >= d.gap { break }
+            peak = std.f64.max(peak, levels[j])
+        }
+        chosen.push(Hit { at: hit.at, score: if hit.score < 1.0 { 0.0 } else { peak } })
+    }
+    let keep = if chosen.len() < d.limit { chosen.len() } else { d.limit }
+    if keep < chosen.len() { prioritize(mut chosen) }
+    let starts = [chosen[i].at for i in 0..keep]
+    starts.sort()
+    Cuts { starts, omitted: chosen.len() - keep }
+}
+
+priv fn prioritize(mut hits: Vec<Hit>) {
+    hits.sort_by(|a, b| {
+        if a.score > b.score { return .Less }
+        if a.score < b.score { return .Greater }
+        if a.at < b.at { return .Less }
+        if a.at > b.at { return .Greater }
+        .Equal
+    })
+}
+
+priv fn offer(mut pool: [Hit], at: u64, hop: u64, score: f64) {
+    let index = at / hop
+    let old = pool[index]
+    if score > old.score || (score == old.score && at < old.at) {
+        pool[index] = Hit { at, score }
+    }
+}
+
+// A sustained carrier already playing at the left edge is useful as
+// a start marker. Give it the last free pad behind later transients.
+priv fn carrier(pcm: [f64], ch: u64, side: u64, hop: u64, floor: f64) -> bool {
+    let stop = hop * 40
+    if pcm.len() / ch < stop { return false }
+    let cross = 0.0
+    let energy = 0.0
+    for j in 2..stop {
+        let i = j * ch + side
+        let y = pcm[i-ch]
+        cross += y * (pcm[i] + pcm[i-2*ch])
+        energy += y * y
+    }
+    if energy < floor * floor * hop.to_f64() { return false }
+    let coeff = std.f64.clamp(cross / energy, -2.0, 2.0)
+    for j in 2..stop {
+        let i = j * ch + side
+        let delta = pcm[i] + pcm[i-2*ch] - coeff * pcm[i-ch]
+        if std.f64.abs(delta) > floor * 0.01 { return false }
+    }
+    true
+}
+
+// Detect fresh starts after two quiet bins even if a louder note
+// still dominates the decay history. Include single-sample hits.
+priv fn restarts(bins: [Energy], pcm: [f64], ch: u64, side: u64, hop: u64,
+    d: Detection, mut pool: [Hit]) {
+    let quiet = 2u64
+    for i in 0..bins.len() {
+        if bins[i].peak < d.floor * 0.01 { quiet += 1; continue }
+        if bins[i].peak < d.floor { continue }
+        if quiet >= 2 {
+            let at = i * hop
+            while std.f64.abs(pcm[at * ch + side]) < d.floor { at += 1 }
+            let peak = bins[i].peak
+            for j in (i+1)..(i+5) {
+                if j < bins.len() { peak = std.f64.max(peak, bins[j].peak) }
+            }
+            offer(mut pool, at, hop, peak / d.floor)
+        }
+        quiet = 0
+    }
+}
+
+// The spectral score looks five bins ahead. On a sustained background
+// the first sample can already be above the floor. Align an isolated
+// impulse within that window without introducing another candidate.
+priv fn align(pcm: [f64], ch: u64, side: u64, start: u64, hop: u64, floor: f64) -> u64 {
+    if start == 0 || std.f64.abs(pcm[(start-1)*ch+side]) < floor { return start }
+    let stop = if pcm.len()/ch < start+5*hop { pcm.len()/ch } else { start+5*hop }
+    let peak = 0.0
+    let energy = 0.0
+    for j in start..stop {
+        let step = std.f64.abs(pcm[j*ch+side] - pcm[(j-1)*ch+side])
+        peak = std.f64.max(peak, step)
+        energy += step * step
+    }
+    if peak < floor || 3.0 * peak * peak < energy { return start }
+    for j in start..stop {
+        if std.f64.abs(pcm[j*ch+side] - pcm[(j-1)*ch+side]) >= peak * 0.9 { return j }
+    }
+    start
+}
+
+/// Detect layered hits in a prepared mono or multichannel excerpt. Floor
+/// and rise use linear amplitude. Keep local maxima then rank competing
+/// cuts inside the requested minimum gap by their relative emergence.
+/// Use up to 1,048,576 bins per excerpt. Resolve one candidate per
+/// millisecond bin. A fresh start after silence can clear the floor
+/// without meeting the rise test used for layered hits.
+pub fn detect(pcm: [f64], channels: u64, rate: u32, d: Detection) -> Cuts fails { Error } {
+    let n = frame_count(pcm, channels)?
+    if rate < 1000 || rate > 768000 || d.gap == 0 || d.limit == 0 || d.limit > 65536
+        || !std.f64.is_finite(d.floor) || d.floor < 1e-12 || d.floor > 1e100
+        || !std.f64.is_finite(d.rise) || d.rise <= 1.0 || d.rise > 100.0 {
+        fail Error.Settings
+    }
+    let hop = rate.to_u64() / 1000
+    let count = 1 + (n - 1) / hop
+    if count > 1048576 { fail Error.Shape }
+    let scores: Vec<f64> = std.Vec.filled(count, 0.0)
+    let winners: Vec<u64> = std.Vec.filled(count, 0)
+    let pool: Vec<Hit> = std.Vec.filled(count, Hit { at: 0, score: 0.0 })
+    let carrier_only = true
+    let levels: Vec<f64> = std.Vec.filled(count, 0.0)
+    for side in 0..channels {
+        let bins = spectrum(pcm, channels, side, rate, hop)?
+        for i in 0..count { levels[i] = std.f64.max(levels[i], bins[i].peak) }
+        if bins[0].peak >= d.floor && !carrier(pcm, channels, side, hop, d.floor) { carrier_only = false }
+        repeated_edges(mut bins[..], d.floor)
+        plan_attacks(bins, d, side, mut scores[..], mut winners[..])
+        restarts(bins, pcm, channels, side, hop, d, mut pool[..])
+    }
+    for i in 0..count {
+        let score = scores[i]
+        if score == 0.0 || (i > 0 && scores[i-1] > score)
+            || (i+1 < count && scores[i+1] >= score) { continue }
+        let at = i * hop
+        while at < n && std.f64.abs(pcm[at * channels + winners[i]]) < d.floor { at += 1 }
+        if at == n { continue }
+        if at == i * hop { at = align(pcm, channels, winners[i], at, hop, d.floor) }
+        offer(mut pool[..], at, hop, score)
+    }
+    if carrier_only && pool[0].score > 0.0 { pool[0].score = 0.5 }
+    compete(pool, levels, hop, d)
+}

@@ -1,0 +1,36 @@
+namespace orng.notes
+
+/// Configure while idle. With the pedal up the original release time
+/// applies. Fully down it takes open_frames to complete the same fade.
+/// Partial depth interpolates the rate, never the current amplitude.
+pub fn Envelope.damper(mut e: Envelope, open_frames: u32) -> bool {
+    if !e.idle() || open_frames < e.fall { return false }
+    e.ring = open_frames
+    true
+}
+
+// Sum the unrounded travel in a common timebase. Compensate for the low
+// bits lost on each addition. Allow roundoff at an exact endpoint without
+// ever treating a full remaining sample as silence.
+priv fn damp(mut e: Envelope, depth: f64) {
+    let amount = if inside(depth, 0.0, 1.0) { depth } else { 0.0f64 }
+    let total = e.fall.to_f64() * e.ring.to_f64()
+    // Scale first. Subtracting a high-resolution pedal from one before
+    // multiplying would magnify the input's rounding near full travel.
+    let relief = (e.ring - e.fall).to_f64() * amount
+    let rate = e.ring.to_f64() - relief
+    let step = rate - e.correction
+    let next = e.travel + step
+    e.correction = (next - e.travel) - step
+    e.travel = next
+    let left = total - next
+    // Close enough to absorb the uncertainty in 1 - 126/127. Even for
+    // the longest allowed ring this is under 0.00009 of one open frame.
+    if left <= total * 0.00000000000002 {
+        e.stage = .Idle
+        e.level = 0.0
+        e.from = 0.0
+        return
+    }
+    e.level = e.from * (left / total)
+}

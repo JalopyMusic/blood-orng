@@ -1,0 +1,62 @@
+namespace orng.recall
+
+// One owner. Only prepare allocates. All public counts are whole frames.
+pub enum Error { Shape }
+pub struct History {
+    priv channels: u64
+    priv capacity: u64
+    priv live: Vec<f64>
+    priv held: Vec<f64>
+    priv next: u64 = 0
+    priv count: u64 = 0
+    priv first: u64 = 0
+    priv left: u64 = 0
+}
+
+pub fn prepare(channels: u64, frames: u64) -> History fails { Error } {
+    if channels == 0 || channels > 64 || frames == 0 || frames > 16777216/channels { fail Error.Shape }
+    History { channels, capacity: frames, live: std.Vec.filled(channels*frames,0.0),
+        held: std.Vec.filled(channels*frames,0.0) }
+}
+
+pub fn History.available(h: History) -> u64 { h.count }
+pub fn History.pending(h: History) -> u64 { h.left }
+pub fn History.forget(mut h: History) { h.next = 0; h.count = 0 }
+pub fn History.discard(mut h: History) { h.left = 0 }
+
+// An incomplete frame rejects the whole block. Oversized blocks need only
+// their newest tail. Copy at most two spans even across a ring boundary.
+pub fn History.listen(mut h: History, input: [f64]) -> bool {
+    if input.len()%h.channels != 0 { return false }
+    let n = std.num.min(input.len()/h.channels,h.capacity)
+    let start = input.len()-n*h.channels
+    let at = h.next*h.channels
+    let split = std.num.min(h.capacity-h.next,n)*h.channels
+    for i in 0..split { h.live[at+i] = input[start+i] }
+    for i in split..n*h.channels { h.live[i-split] = input[start+i] }
+    h.next = (h.next+n)%h.capacity
+    h.count = std.num.min(h.capacity,h.count+n)
+    true
+}
+
+// A busy reader retains its interval. Neither rejection consumes input.
+pub fn History.freeze(mut h: History) -> bool {
+    if h.count == 0 || h.left != 0 { return false }
+    std.mem.swap(mut h.live,mut h.held)
+    h.first = (h.next+h.capacity-h.count)%h.capacity
+    h.left = h.count
+    h.forget()
+    true
+}
+
+// Fill the whole-frame prefix only. The caller owns this scratch buffer.
+pub fn History.read(mut h: History, mut output: [f64]) -> u64 {
+    let n = std.num.min(output.len()/h.channels,h.left)
+    let at = h.first*h.channels
+    let split = std.num.min(h.capacity-h.first,n)*h.channels
+    for i in 0..split { output[i] = h.held[at+i] }
+    for i in split..n*h.channels { output[i] = h.held[i-split] }
+    h.first = (h.first+n)%h.capacity
+    h.left -= n
+    n
+}

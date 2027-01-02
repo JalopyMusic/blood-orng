@@ -1,0 +1,257 @@
+namespace orng.notes
+
+/// Bend is in semitones. Pressure and timbre are unipolar, pan is bipolar.
+@derive(Copy)
+pub enum Expression { Bend(f64), Pressure(f64), Timbre(f64), Pan(f64) }
+
+priv fn inside(x: f64, low: f64, high: f64) -> bool {
+    x.is_finite() && x >= low && x <= high
+}
+
+priv fn changed(v: Voice, change: Expression) -> Option<Voice> {
+    match change {
+        .Bend(x) => if inside(x, -120.0, 120.0) { return .Some(Voice { bend: x, bent: true, ..v }) }
+        .Pressure(x) => if inside(x, 0.0, 1.0) { return .Some(Voice { pressure: x, ..v }) }
+        .Timbre(x) => if inside(x, 0.0, 1.0) { return .Some(Voice { timbre: x, ..v }) }
+        .Pan(x) => if inside(x, -1.0, 1.0) { return .Some(Voice { pan: x, ..v }) }
+    }
+    .None
+}
+
+// A same-frame device loss can uncover the edited voice during release.
+priv fn express_key(mut p: Pool, i: u64, next: Voice) {
+    let slot = next.slot.to_u64()
+    let before = p.keys[i].clone()
+    record_edit(mut p, before, next)
+    if p.slots[slot].token == next.token { p.slots[slot] = next.clone() }
+    if p.snapshot && p.prior[slot].token == next.token { p.prior[slot] = next.clone() }
+    p.keys[i] = next.clone()
+}
+
+/// Delayed work should carry the token as well as the slot.
+pub fn Pool.express_token(mut p: Pool, slot: u32, token: u64, change: Expression) -> bool {
+    if p.voice(slot) is .Some(v) {
+        if !v.gate || v.token != token { return false }
+        if changed(v, change) is .Some(next) {
+            for i in 0..p.keys.len() {
+                if p.keys[i].token == token {
+                    express_key(mut p, i, next)
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn Pool.express(mut p: Pool, owner: Owner, id: u32, change: Expression) -> bool {
+    for i in 0..p.keys.len() {
+        let v = p.keys[i]
+        if !v.keyed && v.gate && v.owner == owner && v.id == id {
+            if changed(v, change) is .Some(next) {
+                express_key(mut p, i, next)
+                return true
+            }
+            return false
+        }
+    }
+    false
+}
+
+/// Pitch-only pressure cannot distinguish unisons. Affect every matching
+/// physical strike, including displaced keys remembered by the mono line.
+pub fn Pool.key_pressure(mut p: Pool, owner: Owner, key: u8, pressure: f64) -> u32 {
+    if !inside(pressure, 0.0, 1.0) { return 0 }
+    let count = 0u32
+    for i in 0..p.keys.len() {
+        let k = p.keys[i].clone()
+        if k.keyed && k.down && k.gate && k.owner == owner && k.key == key {
+            k.pressure = pressure
+            express_key(mut p, i, k)
+            count += 1
+        }
+    }
+    count
+}
+
+@derive(Copy)
+pub enum Priority { Last, High, Low }
+
+@derive(Copy)
+pub enum Articulation { Legato, Retrigger }
+
+/// Durations in frames. PerOctave scales travel by the remaining pitch
+/// distance, rounding up to a whole frame. Zero disables the next slide.
+@derive(Copy)
+pub enum Glide { Fixed(u32), PerOctave(u32) }
+
+@derive(Copy, std.Eq)
+pub enum Edge { Same, Attack, Join, Release }
+
+/// One mono sample. Pitch is a fractional key number, including bend.
+@derive(Copy)
+pub struct Position {
+    pub pitch: f64
+    pub gate: bool
+    pub velocity: f64
+    pub pressure: f64
+    pub timbre: f64
+    pub pan: f64
+    pub token: u64
+}
+
+pub struct Line {
+    priv priority: Priority
+    priv style: Articulation
+    priv travel: Glide
+    priv left: u32
+    priv current: f64
+    priv increment: f64
+    priv target: f64
+    priv previous: Position
+    priv phrase: u64
+    priv through: u64
+    priv seen: u64
+    priv heard: u64
+    priv wheel_delta: f64
+    priv heard_bend: f64
+    priv selected: Voice
+}
+
+/// Keep this object paired with one pool. Call follow once after all events for the sample.
+pub fn line(priority: Priority, style: Articulation, frames: u32) -> Line {
+    Line {
+        priority, style, travel: .Fixed(frames), left: 0, current: 0.0,
+        previous: Position { pitch: 0.0, gate: false, velocity: 0.0, pressure: 0.0, timbre: 0.5, pan: 0.0, token: 0 },
+        phrase: 0, through: 0, seen: 0, heard: 0, wheel_delta: 0.0, heard_bend: 0.0,
+        increment: 0.0, target: 0.0, selected: empty(),
+    }
+}
+
+/// Select the duration for future changes of finger. An ongoing slide
+/// keeps its deadline. The first note of a new phrase still starts in tune.
+pub fn Line.glide(mut l: Line, travel: Glide) { l.travel = travel }
+
+priv fn duration(travel: Glide, distance: f64) -> u32 {
+    match travel {
+        .Fixed(frames) => frames
+        .PerOctave(frames) => {
+            let n = distance.abs() * frames.to_f64() / 12.0
+            if n >= std.u32.MAX.to_f64() { return std.u32.MAX }
+            // Subtracting two absolute keys can put an integral duration
+            // a fraction of a floating-point step over the boundary.
+            let tolerance = frames.to_f64() * 0.00000000000001
+            if n >= 1.0 && n - n.floor() <= tolerance { return n.floor().to_u32() }
+            n.ceil().to_u32()
+        }
+    }
+}
+
+priv fn better(v: Voice, best: Voice, mode: Priority) -> bool {
+    if !best.gate { return true }
+    if v.down != best.down { return v.down }
+    let x = v.key.to_f64() + v.bend
+    let y = best.key.to_f64() + best.bend
+    if x == y { return v.token > best.token }
+    match mode {
+        .Last => v.token > best.token
+        .Low => x < y
+        .High => x > y
+    }
+}
+
+/// Prefer physical keys, then pedal-only voices. Equal pitches use newest.
+pub fn Pool.lead(p: Pool, priority: Priority) -> Option<Voice> {
+    let best = empty()
+    for v in p.keys {
+        if v.gate && better(v, best, priority) { best = v.clone() }
+    }
+    if best.gate { .Some(best) } else { .None }
+}
+
+/// A new phrase always attacks at its own pitch. An interruption starts
+/// from the last emitted value. Expression-only changes do not retrigger.
+pub fn Line.follow(mut l: Line, p: Pool) -> Edge {
+    l.seen = p.serial
+    let before = l.selected.clone()
+    let candidate = p.lead(l.priority)
+    if candidate is .Some(top) {
+        let v = top.clone()
+        // Keep the sounding pedal note after the last physical key lifts.
+        if !top.down && before.gate && top.token <= l.through {
+            for k in p.keys {
+                if k.gate && k.token == l.heard {
+                    v = k.clone()
+                    break
+                }
+                if k.gate && k.token == before.token { v = k.clone() }
+            }
+        }
+        l.selected = v.clone()
+        l.target = v.key.to_f64() + v.bend
+        l.wheel_delta = 0.0
+        if v.bent && l.heard != 0 && l.heard != v.token && l.heard_bend != v.bend {
+            // A common wheel moved both fingers together before emission.
+            // A bend on just one finger belongs to the interval instead.
+            for k in p.keys {
+                if k.token == l.heard && k.owner == v.owner && k.bend == v.bend && k.gate {
+                    l.wheel_delta = v.bend - l.heard_bend
+                    break
+                }
+            }
+        }
+        if !before.gate || l.phrase != p.phrase {
+            l.phrase = p.phrase
+            l.heard = 0
+            l.left = 0
+            return .Attack
+        }
+        if before.token == v.token { return .Same }
+        if v.token <= l.through {
+            if !v.down { return .Join }
+            // If both fingers remain down this is a change in pitch order,
+            // independent of the last controller event or its owner.
+            for k in p.keys {
+                if k.token == before.token && k.down && k.gate { return .Join }
+            }
+        }
+        if l.style is .Retrigger { return .Attack }
+        return .Join
+    }
+    if !before.gate { return .Same }
+    l.selected.gate = false
+    l.heard = 0
+    l.left = 0
+    .Release
+}
+
+/// Advance once per sample. Snap the final frame exactly to target.
+pub fn Line.step(mut l: Line) -> Position {
+    l.through = l.seen
+    // Make a single glide decision from the last sound and final event.
+    if l.selected.gate {
+        if l.heard == 0 {
+            l.left = 0
+        } else if l.heard != l.selected.token {
+            l.current += l.wheel_delta
+            let delta = l.target - l.current
+            l.left = duration(l.travel, delta)
+            if l.left > 0 { l.increment = delta / l.left.to_f64() }
+        }
+        l.heard = l.selected.token
+        l.heard_bend = l.selected.bend
+        if l.left == 0 { l.current = l.target }
+    }
+    if l.left != 0 {
+        l.left -= 1
+        if l.left == 0 { l.current = l.target }
+        else { l.current = l.target - l.increment * l.left.to_f64() }
+    }
+    if !l.selected.gate { return Position { gate: false, ..l.previous } }
+    let v = l.selected
+    l.previous = Position {
+        pitch: l.current, gate: v.gate, velocity: v.velocity,
+        pressure: v.pressure, timbre: v.timbre, pan: v.pan, token: v.token,
+    }
+    l.previous
+}

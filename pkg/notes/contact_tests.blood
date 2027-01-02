@@ -1,0 +1,111 @@
+namespace orng.notes
+
+test "a choked press still consumes its physical lift, even after retirement" {
+    let p = prepare(2, 3, 1)
+    let a = hand(1)
+    assert p.press(a, 2, 60, 1.0) == .Started(0)
+    assert p.press(a, 3, 60, 1.0) == .Started(1)
+    let c = p.bind(a, 3) ?? return std.test.fail_msg("bind")
+    assert p.choke(c)
+    assert !p.choke(c) && !p.touch(c, .Pressure(1.0))
+    assert p.retire(1, p.slots[1].token)
+    assert p.pedal(a, .Sostenuto, true)
+    assert p.lift(a, 60) == .Silent
+    assert p.slots[0].down && p.slots[0].gate
+    assert p.lift(a, 60) == .Held
+    assert p.pedal(a, .Sostenuto, false)
+    assert !p.slots[0].gate
+}
+
+test "captured contact is scoped to the first note through expression and reuse" {
+    let p = prepare(1, 2, 1)
+    let a = hand(2)
+    assert p.press(a, 0, 62, 0.8) == .Started(0)
+    let old = p.bind(a, 0) ?? return std.test.fail_msg("bind")
+    assert p.pedal(a, .Sustain, true)
+    assert p.up(old, 0.5).result == .Held
+    assert !p.touch(old, .Timbre(0.0))
+    assert p.choke(old)
+    assert p.press(a, 0, 62, 0.8) == .Stolen(0)
+    let next = p.bind(a, 0) ?? return std.test.fail_msg("bind")
+    assert next != old
+    assert !p.choke(old)
+    assert p.up(old, 0.2).result == .Missing
+    assert p.pedal(a, .Sustain, false)
+    let result = p.up(next, 4.0)
+    assert result.substituted && result.result == .Ended(0)
+    assert p.slots[0].release_velocity == 0.0
+}
+
+test "a stale contact cannot choke a stolen replacement or survive disconnect" {
+    let p = prepare(1, 3, 0)
+    let a = hand(1)
+    assert p.press(a, 1, 46, 0.8) == .Started(0)
+    let c = p.bind(a, 1) ?? return std.test.fail_msg("bind")
+    assert p.press(a, 2, 42, 0.8) == .Stolen(0)
+    assert p.choke(c)
+    assert p.slots[0].gate && p.slots[0].id == 2
+    p.disconnect(a)
+    assert p.up(c, 0.1).result == .Missing
+    assert !p.touch(c, .Pan(0.5))
+}
+
+test "a timed contact ending on its attack frame gives a ringing ride its oscillator back" {
+    for choke in [false, true] {
+        let p = prepare(1, 4, 1)
+        let s = strip(0, envelope(1, 0, 1.0, 4) ?? return std.test.fail_msg("env"), 2, 0)
+        let unit = Stereo { left: 1.0, right: 1.0 }
+        assert p.press(hand(2), 4, 51, 0.75) == .Started(0)
+        assert p.pedal(hand(2), .Sustain, true)
+        assert p.off(hand(2), 4, 0.375) == .Held
+        assert s.begin(p).pitch == 51.0 && s.finish(mut p, unit).left == 0.75
+        assert p.at(7, tap_action(.On(9, 38, 1.0))) == .Applied
+        let c = p.bind(hand(1), 9) ?? return std.test.fail_msg("bind")
+        if choke {
+            assert p.choke_at(7, c)
+            assert p.up_at(7, c, 0.0).result == .Silent
+        } else {
+            let lift = p.up_at(7, c, -1.0)
+            assert lift.substituted && lift.result == .Ended(0)
+        }
+        let f = s.begin(p)
+        assert !f.start && f.gate && f.pitch == 51.0 && f.release_velocity == 0.375
+        assert s.finish(mut p, unit).right == 0.75
+        assert p.pedal(hand(2), .Sustain, false)
+        assert !s.begin(p).gate
+    }
+}
+
+test "an immediate choke can owe a lift without spending a second admission" {
+    let p = prepare(1, 1, 1)
+    let a = hand(1)
+    assert p.strike(a, 60, 0.5) == .Started(0)
+    assert p.press(a, 5, 38, 1.0) == .Full
+    assert p.pedal(a, .Sustain, true)
+    assert p.key_up(a, 60, 0.25) == .Held
+    let token = p.slots[0].token
+    assert p.at(7, tap_action(.On(0, 38, 1.0))) == .Applied
+    let pad = p.bind(a, 0) ?? return std.test.fail_msg("pad")
+    assert p.choke_at(7, pad)
+    assert p.slots[0].token == token && p.slots[0].gate
+    assert p.press(a, 2, 62, 0.5) == .Full
+    assert p.up_at(8, pad, 0.75).result == .Silent
+    assert p.slots[0].token == token && p.slots[0].gate
+    assert p.pedal(a, .Sustain, false)
+    assert !p.slots[0].gate
+    assert p.press(a, 2, 62, 0.5) == .Stolen(0)
+}
+
+test "a pad in the middle of a chord leaves both new attacks audible" {
+    let p = prepare(2, 8, 1)
+    assert p.at(7, tap_action(.Strike(60, 0.5))) == .Applied
+    assert p.at(7, tap_action(.On(0, 38, 1.0))) == .Applied
+    assert p.at(7, tap_action(.On(1, 67, 0.25))) == .Applied
+    let pad = p.bind(hand(1), 0) ?? return std.test.fail_msg("pad")
+    assert p.up_at(7, pad, 0.75).result == .Ended(1)
+    assert p.key_pressure(hand(1), 60, 0.625) == 1
+    assert p.slots[0].key == 60 && p.slots[0].pressure == 0.625
+    assert p.slots[1].key == 67 && p.slots[1].gate
+    assert p.key_up(hand(1), 60, 0.0) == .Ended(0)
+    assert p.release(hand(1), 1) == .Ended(1)
+}

@@ -1,0 +1,172 @@
+namespace orng.sampler
+
+test "integer turns never duplicate endpoints, reverse trim reaches the head" {
+    let clip = prepare([9.0, 1.0, 2.0, 3.0, 4.0, 5.0, 9.0], 1, 48000)?
+    let v = clip.cursor(orng.slices.Span { start: 1, end: 6 }, .Reverse,
+        .Bounce(orng.slices.Span { start: 2, end: 5 }), 48000, 0.0, .Linear)?
+    let buf: [f64; 10] = [0.0; 10]
+    assert v.render(clip, mut buf[..5])? == 5
+    assert v.position() == .Some(4)
+    v.release()
+    v.release()
+    assert v.render(clip, mut buf[5..])? == 4
+    assert buf == [5.0, 4.0, 3.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0, 0.0]
+    assert v.finished() && v.position() is .None
+}
+
+test "rational source and output rates end on the exact second" {
+    let clip = prepare(std.Vec.filled(44100, 0.5), 1, 44100)?
+    for dir in [Direction.Forward, Direction.Reverse] {
+        for filter in [Filter.Linear, Filter.Sinc] {
+            let v = clip.cursor(orng.slices.Span { start: 0, end: 44100 }, dir, .Once, 48000, 0.0, filter)?
+            let out: Vec<f64> = std.Vec.filled(48002, 0.0)
+            assert v.render(clip, mut out[..])? == 48000
+            assert std.f64.abs(out[47999] - 0.5) < 1e-12 && out[48000] == 0.0
+            assert v.finished()
+        }
+    }
+}
+
+test "a stereo one-shot does not borrow a neighbor outside its trim" {
+    let c = prepare([5.0, 6.0, -1.0, 1.0, 1.0, -1.0, 7.0, 8.0], 2, 24000)?
+    let v = c.cursor(orng.slices.Span { start: 1, end: 3 }, .Forward, .Once, 48000, 0.0, .Linear)?
+    let buf: [f64; 10] = [1.0; 10]
+    assert (try v.render(c, mut buf[..9])) is .Err(.Shape)
+    assert (try v.tune(std.f64.NAN)) is .Err(.Settings)
+    assert v.render(c, mut buf)? == 4
+    assert buf == [-1.0, 1.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0]
+}
+
+test "overlap reduces a hard seam, release exits after the overlap" {
+    let c = prepare([-1.0, -1.0, -0.5, 0.0, 0.5, 1.0, 1.0, 0.25], 1, 44100)?
+    let v = c.cursor(orng.slices.Span { start: 0, end: 8 }, .Forward,
+        .Wrap { span: orng.slices.Span { start: 0, end: 7 }, fade: 2 }, 44100, 0.0, .Linear)?
+    let b: [f64; 15] = [0.0; 15]
+    assert v.render(c, mut b[..6])? == 6
+    v.release()
+    assert v.render(c, mut b[6..])? == 7
+    for i in 1u64..12 { assert std.f64.abs(b[i] - b[i - 1]) < 0.7 }
+    assert b[11] == 1.0 && b[12] == 0.25 && b[13] == 0.0
+}
+
+test "sinc suppresses an alternating signal when pitched up by an octave" {
+    let src: Vec<f64> = [if i % 2 == 0 { 1.0 } else { -1.0 } for i in 0u64..512]
+    let c = prepare(move src, 1, 48000)?
+    let v = c.cursor(orng.slices.Span { start: 0, end: 512 }, .Forward, .Once, 48000, 12.0, .Sinc)?
+    let b: [f64; 256] = [0.0; 256]
+    assert v.render(c, mut b)? == 256
+    for i in 16u64..240 { assert std.f64.abs(b[i]) < 0.001 }
+}
+
+test "fractional reverse playback is bit identical through caller splits" {
+    let c = prepare([0.3, -0.37, 0.9, 0.5, -0.52, -0.25], 1, 48000)?
+    let trim = orng.slices.Span { start: 1, end: 6 }
+    let mode = Repeat.Wrap { span: trim, fade: 2 }
+    let a = c.cursor(trim, .Reverse, mode, 44100, 3.75, .Sinc)?
+    let b = c.cursor(trim, .Reverse, mode, 44100, 3.75, .Sinc)?
+    let x: [f64; 513] = [0.0; 513]
+    let y: [f64; 513] = [0.0; 513]
+    assert a.render(c, mut x)? == 513
+    assert b.render(c, mut y[..255])? == 255
+    assert b.render(c, mut y[255..256])? == 1
+    assert b.render(c, mut y[256..])? == 257
+    assert x == y
+}
+
+test "a fractional return or overlap already audible cannot be cancelled by release" {
+    let span = orng.slices.Span { start: 0, end: 4800 }
+    let trim = orng.slices.Span { start: 0, end: 4802 }
+    let pcm: Vec<f64> = std.Vec.filled(4802, 0.0)
+    pcm[4798] = -1.0
+    pcm[4800] = 1.0
+    let c = prepare(move pcm, 1, 48000)?
+    let v = c.cursor(trim, .Forward, .Bounce(span), 48000, -24.0, .Linear)?
+    let buf: Vec<f64> = std.Vec.filled(38391, 0.0)
+    assert v.render(c, mut buf[..19199])? == 19199
+    assert buf[19198] == -0.5
+    v.release()
+    assert v.render(c, mut buf[..16])? == 16
+    assert buf[0] == -0.75 && buf[1] == -1.0
+
+    let src: Vec<f64> = std.Vec.filled(4802, 0.0)
+    src[0] = 1.0
+    let d = prepare(move src, 1, 48000)?
+    let w = d.cursor(trim, .Forward, .Wrap { span, fade: 1 }, 48000, -36.0, .Linear)?
+    assert w.render(d, mut buf[..])? == 38391
+    assert buf[38390] == 0.375
+    w.release()
+    assert w.render(d, mut buf[..40])? == 40
+    assert buf[0] == 0.4375 && buf[1] == 0.5
+}
+
+test "sinc stays continuous around unity and rejects 16x and 64x folding" {
+    let pcm: Vec<f64> = [std.f64.cos(i.to_f64() * 6.283185307179586 * 7500.0 / 16000.0) for i in 0u64..512]
+    let c = prepare(move pcm, 1, 16000)?
+    let v = c.cursor(orng.slices.Span { start: 0, end: 512 }, .Forward, .Once, 16000, 0.0, .Sinc)?
+    let block: [f64; 64] = [0.0; 64]
+    assert v.render(c, mut block)? == 64
+    v.tune(0.000001)?
+    assert v.render(c, mut block)? == 64
+    assert block[0] > 0.99999 && block[32] > 0.99999
+    for shift in [48.0f64, 72.0] {
+        let hz = if shift == 48.0 { 2500.0 } else { 875.0 }
+        let src: Vec<f64> = [std.f64.sin(i.to_f64() * 6.283185307179586 * hz / 48000.0) for i in 0u64..8192]
+        let rate = prepare(move src, 1, 48000)?
+        let up = rate.cursor(orng.slices.Span { start: 0, end: 8192 }, .Forward, .Once, 48000, shift, .Sinc)?
+        assert up.render(rate, mut block)? == 64
+        for i in 17u64..64 { assert std.f64.abs(block[i]) < 0.0001 }
+    }
+}
+
+test "the first bounce return after one second survives conversion to 48 kHz" {
+    let pcm: Vec<f64> = std.Vec.filled(44102, 0.0)
+    pcm[44098] = -0.75
+    pcm[44100] = 0.75
+    let c = prepare(move pcm, 1, 44100)?
+    for rate in [44100u32, 48000] {
+        let v = c.cursor(orng.slices.Span { start: 0, end: 44102 }, .Forward,
+            .Bounce(orng.slices.Span { start: 0, end: 44100 }), rate, 0.0, .Linear)?
+        let block: Vec<f64> = std.Vec.filled(rate.to_u64(), 0.0)
+        assert v.render(c, mut block)? == rate.to_u64()
+        assert v.position() == .Some(44098)
+        v.release()
+        let extra: Vec<f64> = std.Vec.filled(96001, 0.0)
+        assert v.render(c, mut extra)? == 2 * rate.to_u64()
+        assert extra[0] == -0.75 && v.finished()
+    }
+}
+
+test "unblended wrap exits directly on note off at the exact seam" {
+    let c = prepare([0.0, 0.25, 0.5, 0.75, -0.5, -0.25], 1, 48000)?
+    let trim = orng.slices.Span { start: 0, end: 6 }
+    let mode = Repeat.Wrap { span: orng.slices.Span { start: 1, end: 4 }, fade: 0 }
+    for n in [4u64, 7, 10] {
+        let v = c.cursor(trim, .Forward, mode, 48000, 0.0, .Linear)?
+        let x: [f64; 10] = [0.0; 10]
+        assert v.render(c, mut x[..n])? == n
+        v.release()
+        assert v.render(c, mut x)? == 2
+        assert x[0] == -0.5 && x[1] == -0.25
+    }
+}
+
+test "write reserved stereo frames and play only the new region" {
+    let c = prepare([9.0, 8.0, 0.0, 0.0, 0.0, 0.0], 2, 48000)?
+    let end = c.write_frames(1, [0.25, -0.5])?
+    assert c.write_frames(end, [1.0, -1.0])? == 3
+    assert c.write_frames(3, [])? == 3
+    let play = c.cursor(orng.slices.Span { start: 1, end: 3 }, .Forward, .Once, 48000, 0.0, .Linear)?
+    let out = [0.0f64; 4]
+    assert play.render(c, mut out[..])? == 2
+    assert out == [0.25, -0.5, 1.0, -1.0]
+    assert c.samples()[0] == 9.0 && c.samples()[1] == 8.0
+}
+
+test "rejected writes leave every channel intact" {
+    let c = prepare([0.0, 1.0, 2.0, 3.0], 2, 44100)?
+    assert (try c.write_frames(0, [9.0, 8.0, 7.0, std.f64.NAN])) is .Err(.Sample)
+    assert (try c.write_frames(0, [1.0])) is .Err(.Shape)
+    assert (try c.write_frames(2, [1.0, 2.0])) is .Err(.Region)
+    assert (try c.write_frames(0xffff_ffff_ffff_ffff, [])) is .Err(.Region)
+    for i in 0..4u64 { assert c.samples()[i] == i.to_f64() }
+}

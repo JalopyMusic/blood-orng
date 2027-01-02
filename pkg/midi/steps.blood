@@ -1,0 +1,55 @@
+namespace orng.midi
+
+/// One loop divided into equal steps, with a tick ruler inside each step.
+/// A position is a fraction of the unswung loop. The end is exclusive.
+@derive(Copy)
+pub struct StepGrid {
+    priv count: u64
+    priv ticks: u64
+}
+
+/// Both dimensions must be positive. The bounds also keep every tick
+/// exactly representable as an integer in a double.
+pub fn StepGrid.new(count: u64, ticks: u64) -> Option<StepGrid> {
+    if count == 0 || ticks == 0 || count > 1048576 || ticks > 1048576 { return .None }
+    .Some(StepGrid { count, ticks })
+}
+
+pub fn StepGrid.steps(g: StepGrid) -> u64 { g.count }
+
+/// Find the nearest step, keeping a late last hit inside this loop.
+pub fn StepGrid.index(g: StepGrid, position: f64) -> u64 {
+    if !position.is_finite() { return 0 }
+    std.num.min(g.count-1,(position.max(0.0).min(1.0)*g.count.to_f64()).round().to_u64())
+}
+
+pub fn StepGrid.position(g: StepGrid, index: u64) -> f64 {
+    std.num.min(index,g.count-1).to_f64()/g.count.to_f64()
+}
+
+// The greatest f64 below 1. Saturate to the edge of the loop, not
+// the beginning of its final tick. A hit can sit between ticks.
+const LAST_POSITION: f64 = 0.9999999999999999
+
+/// Move a hit by whole ticks without quantizing sub-tick timing.
+pub fn StepGrid.nudge(g: StepGrid, position: f64, ticks: i32) -> f64 {
+    if !position.is_finite() { return 0.0 }
+    let length = (g.count*g.ticks).to_f64()
+    (position+ticks.to_f64()/length).max(0.0).min(LAST_POSITION)
+}
+
+/// Change playback time only. For a 60 percent share, the second
+/// subdivision starts three fifths of the way through its pair. Preserve
+/// endpoints and leave the last subdivision of an odd loop untouched.
+pub fn StepGrid.swing(g: StepGrid, position: f64, share: f64) -> f64 {
+    if !position.is_finite() { return 0.0 }
+    let x = position.max(0.0).min(LAST_POSITION)
+    if !share.is_finite() || share == 0.5 { return x }
+    let n = g.count.to_f64()
+    let first = (x*n*0.5).floor()*2.0
+    if first+2.0 > n { return x }
+    let at = x*n-first
+    let pivot = share.max(0.0).min(1.0)*2.0
+    let shifted = if at < 1.0 { at*pivot } else { pivot+(at-1.0)*(2.0-pivot) }
+    ((first+shifted)/n).min(LAST_POSITION)
+}

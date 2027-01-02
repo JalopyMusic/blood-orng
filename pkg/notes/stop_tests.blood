@@ -1,0 +1,255 @@
+namespace orng.notes
+
+test "losing every channel of a source leaves a local sustained note alone" {
+    let p = prepare(2, 3, 2)
+    let a = hand(1)
+    let local = Owner { source: 0, channel: 1 }
+    assert p.strike(local, 50, 1.0) == .Started(0)
+    assert p.pedal(local, .Sustain, true)
+    assert p.key_up(local, 50, 0.75) == .Held
+    assert p.press(a, 1, 55, 0.8) == .Started(1)
+    assert p.pedal(a, .Sostenuto, true)
+    assert p.strike(hand(2), 62, 0.6) == .Stolen(0)
+    p.unplug_at(10, a.source)
+    assert p.key_up(hand(2), 62, 0.0) == .Missing
+    assert p.release(a, 1) == .Missing
+    let v = p.lead(.Last) ?? return std.test.fail_msg("lost local")
+    assert v.owner == local && !v.down && v.gate
+    assert p.pedal(local, .Sustain, false)
+    assert p.lead(.Last) is .None
+}
+
+test "unplug at the stolen frame restores the unrelated oscillator" {
+    let p = prepare(1, 3, 1)
+    let local = Owner { source: 5, channel: 0 }
+    assert p.press(local, 0, 50, 1.0) == .Started(0)
+    let token = p.slots[0].token
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    p.unplug_at(7, hand(1).source)
+    assert p.slots[0].gate && p.slots[0].token == token
+    assert p.release(local, 0) == .Ended(0)
+}
+
+test "flush on a tap frame preserves the old release and clears pedal and overflow memory" {
+    let p = prepare(1, 2, 1)
+    let a = hand(1)
+    assert p.press(a, 2, 62, 1.0) == .Started(0)
+    let token = p.slots[0].token
+    assert p.pedal(a, .Sustain, true)
+    assert p.off(a, 2, 0.75) == .Held
+    assert p.at(7, tap_action(.Strike(67, 0.8))) == .Applied
+    p.flush_at(7)
+    assert p.slots[0].token == token && !p.slots[0].gate
+    assert p.slots[0].release_velocity == 0.75
+    assert p.lead(.Last) is .None
+    assert p.strike(a, 67, 1.0) == .Stolen(0)
+    assert !p.retire(0, token)
+    assert p.key_up(a, 67, 1.0) == .Ended(0)
+    assert p.press(a, 1, 62, 1.0) == .Stolen(0)
+    assert p.press(a, 2, 62, 1.0) == .Stolen(0)
+    assert p.press(a, 3, 62, 1.0) == .Full
+    p.flush_at(9)
+    assert p.lift(a, 62) == .Missing
+    assert p.press(a, 1, 62, 1.0) == .Stolen(0)
+    assert p.lift(a, 62) == .Ended(0)
+}
+
+test "removing a device returns a sounding release to its original side" {
+    let p = prepare(2, 3, 0)
+    let local = Owner { source: 21, channel: 0 }
+    let shape = envelope(1, 0, 1.0, 4) ?? return std.test.fail_msg("env")
+    let s = [strip(0, shape, 2, 0), strip(1, shape, 2, 0)]
+    let x = Stereo { left: 1.0, right: 1.0 }
+    assert p.press(local, 1, 48, 1.0) == .Started(0)
+    assert p.express(local, 1, .Pan(-1.0))
+    assert s[0].begin(p).start && s[0].finish(mut p, x).left == 1.0
+    assert p.off(local, 1, 0.5) == .Ended(0)
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    assert p.at(7, Event { frame: 7, owner: local, action: .On(2, 55, 0.5) }) == .Applied
+    assert p.express(local, 2, .Pan(1.0))
+    p.unplug_at(7, hand(1).source)
+    for gain in [0.75f64, 0.5, 0.25, 0.0] {
+        let _ = s[0].begin(p)
+        let _ = s[1].begin(p)
+        let a = s[0].finish(mut p, x)
+        let b = s[1].finish(mut p, x)
+        assert a.left == gain && a.right == 0.0 && b.left == 0.0 && b.right == 0.5
+    }
+}
+
+test "expression reaches a hidden voice before a device loss or jump" {
+    for mode in 0..3 {
+        let p = prepare(1, 2, 0)
+        assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+        assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+        assert p.at(7, tap_action(.Express(1, .Pan(1.0)))) == .Applied
+        if mode == 0 { p.flush_at(7) }
+        if mode == 1 { p.unplug_at(7, hand(1).source) }
+        if mode == 2 { assert p.at(7, tap_action(.Disconnect)) == .Applied }
+        assert p.slots[0].key == 60 && !p.slots[0].gate && p.slots[0].pan == 1.0
+    }
+}
+
+test "refuse permits a loop restart after a silent tap" {
+    let p = prepare(1, 2, 0)
+    p.stealing(.Refuse)
+    assert p.at(7, tap_action(.On(0, 72, 1.0))) == .Applied
+    p.flush_at(7)
+    assert p.at(7, tap_action(.On(0, 48, 1.0))) == .Applied
+    assert p.slots[0].key == 48 && p.slots[0].gate
+}
+
+test "an unplugged pad between two local notes cannot thin the chord" {
+    let local = Owner { source: 21, channel: 0 }
+    for mode in 0..3 {
+        let budget = if mode == 0 { 3u32 } else { 2u32 }
+        let p = prepare(2, budget, 1)
+        if mode == 0 {
+            assert p.at(7, Event { frame: 7, owner: local, action: .Strike(48, 0.25) }) == .Applied
+        } else {
+            let which = if mode == 1 { Pedal.Sustain } else { Pedal.Sostenuto }
+            assert p.press(local, 0, 48, 0.25) == .Started(0)
+            assert p.pedal(local, which, true)
+            assert p.off(local, 0, 0.625) == .Held
+        }
+        assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+        assert p.at(7, Event { frame: 7, owner: local, action: .Strike(55, 0.5) }) == .Applied
+        p.unplug_at(7, hand(1).source)
+        assert p.slots[0].gate && p.slots[0].key == 48 && p.slots[0].velocity == 0.25
+        assert p.slots[1].gate && p.slots[1].key == 55 && p.slots[1].velocity == 0.5
+    }
+}
+
+test "two local strikes survive all 24 orders of a four-note group with device loss" {
+    let local = Owner { source: 28, channel: 0 }
+    let events = [
+        tap_action(.Strike(36, 1.0)), tap_action(.Strike(38, 1.0)),
+        Event { frame: 7, owner: local, action: .Strike(60, 0.25) },
+        Event { frame: 7, owner: local, action: .Strike(67, 0.5) },
+    ]
+    for mode in [Stealing.Oldest, Stealing.Quietest, Stealing.KeepLow, Stealing.KeepHigh] {
+        let count = 0u32
+        for i in 0..4 {
+            for j in 0..4 {
+                if i == j { continue }
+                for k in 0..4 {
+                    if k == i || k == j { continue }
+                    let p = prepare(2, 4, 0)
+                    p.stealing(mode)
+                    for n in [i, j, k, 6 - i - j - k] { assert p.at(7, events[n]) == .Applied }
+                    p.unplug_at(7, hand(1).source)
+                    assert p.slots[0].gate && p.slots[1].gate
+                    assert p.slots[0].velocity + p.slots[1].velocity == 0.75
+                    assert p.key_up(local, 60, 0.0) is .Ended(_)
+                    assert p.key_up(local, 67, 0.0) is .Ended(_)
+                    count += 1
+                }
+            }
+        }
+        assert count == 24
+    }
+}
+
+test "an unheard pad cannot push a loop restart onto a real release" {
+    let p = prepare(2, 3, 0)
+    assert p.press(hand(1), 1, 60, 1.0) == .Started(0)
+    assert p.express(hand(1), 1, .Pan(-1.0))
+    assert p.at(7, tap_action(.Strike(38, 1.0))) == .Applied
+    p.flush_at(7)
+    assert p.at(7, tap_action(.On(2, 67, 0.5))) == .Applied
+    assert !p.slots[0].gate && p.slots[0].key == 60 && p.slots[0].pan == -1.0
+    assert p.slots[1].gate && p.slots[1].key == 67
+}
+
+test "capture and short pad in one sample share one press record" {
+    let p = prepare(1, 1, 1)
+    let group = [
+        tap_action(.Strike(60, 0.5)), tap_action(.Pedal(.Sostenuto, true)),
+        tap_action(.KeyUp(60, 0.25)), tap_action(.On(1, 38, 1.0)), tap_action(.Off(1, 0.5)),
+    ]
+    let span = p.span(group, 0, 7, 8) ?? return std.test.fail_msg("span")
+    assert span.rejected == 0 && p.slots[0].gate && p.slots[0].captured
+    assert p.slots[0].key == 60 && p.slots[0].release_velocity == 0.25
+    assert p.pedal(hand(1), .Sostenuto, false) && !p.slots[0].gate
+}
+
+test "a choked pad does not count as a second live finger during retrigger" {
+    let p = prepare(2, 2, 0)
+    let l = line(.Last, .Retrigger, 0)
+    assert p.strike(hand(1), 60, 1.0) == .Started(0)
+    assert p.press(hand(1), 0, 67, 1.0) == .Started(1)
+    let c = p.bind(hand(1), 0) ?? return std.test.fail_msg("pad")
+    assert l.follow(p) == .Attack && l.step().pitch == 67.0
+    assert p.choke_at(7, c)
+    assert l.follow(p) == .Attack && l.step().pitch == 60.0
+    assert p.up_at(8, c, 0.0).result == .Silent && l.follow(p) == .Same
+}
+
+test "in-frame pedal memory cannot admit one extra physical key" {
+    let p = prepare(1, 1, 1)
+    let group = [
+        tap_action(.Strike(60, 0.5)), tap_action(.Pedal(.Sostenuto, true)),
+        tap_action(.KeyUp(60, 0.25)), tap_action(.On(1, 38, 1.0)),
+    ]
+    let span = p.span(group, 0, 7, 8) ?? return std.test.fail_msg("span")
+    assert span.rejected == 0
+    assert p.press(hand(1), 2, 42, 1.0) == .Full
+    assert p.at(7, tap_action(.Off(1, 0.5))) == .Applied
+    assert p.slots[0].key == 60 && p.slots[0].gate
+}
+
+test "later local release cannot rewrite a past decision to steal the oldest" {
+    let local = Owner { source: 21, channel: 0 }
+    for n in [2u32, 8u32, 32u32] {
+        for swap in [true, false] {
+            let p = prepare(n, n + 4, 0)
+            for i in 0u32..n { assert p.press(local, i, 60 + i.to_u8(), 1.0) == .Started(i) }
+            assert p.at(7, Event { frame: 7, owner: local, action: .On(40, 67, 0.5) }) == .Applied
+            assert p.at(7, Event { frame: 7, owner: local, action: .Off(1, 0.75) }) == .Applied
+            if swap { assert p.at(7, Event { frame: 7, owner: local, action: .On(41, 69, 0.25) }) == .Applied }
+            assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+            p.unplug_at(7, hand(1).source)
+            assert p.slots[0].key == 67 && p.slots[0].gate
+            assert p.slots[1].gate == swap
+            if swap { assert p.slots[1].key == 69 }
+            else { assert p.slots[1].key == 61 && p.slots[1].release_velocity == 0.75 }
+        }
+    }
+}
+
+test "a late bend cannot retrospectively protect the opposite note" {
+    let local = Owner { source: 21, channel: 0 }
+    let p = prepare(2, 4, 0)
+    p.stealing(.KeepLow)
+    assert p.press(local, 0, 60, 1.0) == .Started(0)
+    assert p.press(local, 1, 64, 1.0) == .Started(1)
+    assert p.at(7, Event { frame: 7, owner: local, action: .On(2, 67, 1.0) }) == .Applied
+    assert p.at(7, Event { frame: 7, owner: local, action: .Express(0, .Bend(12.0)) }) == .Applied
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    p.unplug_at(7, hand(1).source)
+    assert p.slots[0].key == 60 && p.slots[0].bend == 12.0 && p.slots[1].key == 67
+}
+
+test "a lost pad cannot bridge the gap between two phrases" {
+    let local = Owner { source: 21, channel: 0 }
+    let p = prepare(2, 4, 0)
+    let l = line(.Last, .Legato, 4)
+    assert p.press(local, 0, 60, 1.0) == .Started(0)
+    assert l.follow(p) == .Attack && l.step().pitch == 60.0
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    assert p.at(7, Event { frame: 7, owner: local, action: .Off(0, 0.25) }) == .Applied
+    assert p.at(7, Event { frame: 7, owner: local, action: .On(1, 67, 1.0) }) == .Applied
+    p.unplug_at(7, hand(1).source)
+    assert l.follow(p) == .Attack && l.step().pitch == 67.0
+}
+
+test "unplug followed by a new attack takes the unused slot before a release" {
+    let p = prepare(2, 4, 0)
+    let local = Owner { source: 21, channel: 0 }
+    assert p.press(local, 0, 60, 1.0) == .Started(0)
+    assert p.release(local, 0) == .Ended(0)
+    assert p.at(7, tap_action(.Strike(72, 1.0))) == .Applied
+    p.unplug_at(7, hand(1).source)
+    assert p.at(7, Event { frame: 7, owner: local, action: .On(1, 67, 1.0) }) == .Applied
+    assert p.slots[0].key == 60 && !p.slots[0].gate && p.slots[1].key == 67
+}

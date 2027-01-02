@@ -1,0 +1,13 @@
+namespace cue
+
+// A late monitor cue for a speaker, beside an undelayed talkback channel.
+test "speech cue leaves talkback alone" {
+    let bus = orng.send.stereo(orng.sound.Rate.new(48000)?,500.0,100.0)
+    for i in 0..4801 {
+        let speech = if i == 0 { 1.0 } else { 0.0 }
+        let talkback = if i == 5 { 0.75 } else { 0.0 }
+        let wet = bus.step(speech,0.0,0.0)
+        let monitor = talkback+0.25*wet.0
+        assert monitor == (if i == 5 { 0.75 } else if i == 4800 { 0.25 } else { 0.0 })
+    }
+}

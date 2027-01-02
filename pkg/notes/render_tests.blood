@@ -1,0 +1,185 @@
+namespace orng.notes
+
+test "unison pairs mirror, coherent channels sum to unity, singleton stays central" {
+    assert unison(0, 0.0, 0.0) is .None
+    assert unison(1, 1201.0, 0.0) is .None
+    assert unison(3, 10.0, -0.5) is .None
+    for count in 1u32..65u32 {
+        let bank = unison(count, 50.0, 1.0) ?? return std.test.fail_msg("valid unison rejected")
+        assert bank.layer(count) is .None
+        let left = 0.0f64
+        let right = 0.0f64
+        for i in 0u32..count {
+            let v = bank.layer(i) ?? return std.test.fail_msg("missing layer")
+            let mirror = bank.layer(count - i - 1) ?? return std.test.fail_msg("missing pair")
+            assert v.cents == -mirror.cents
+            assert v.left == mirror.right && v.right == mirror.left
+            assert v.left >= 0.0 && v.right >= 0.0
+            if count > 1 && i == 0 { assert v.cents == -50.0 && v.right == 0.0 }
+            left += v.left
+            right += v.right
+        }
+        assert (left - 1.0).abs() < 0.000000000001
+        assert (right - 1.0).abs() < 0.000000000001
+    }
+}
+
+test "release interruptions, retriggers and exact ADSR endpoints" {
+    assert envelope(0, 1, 0.8, 2) is .None
+    assert envelope(2, 1, 1.1, 2) is .None
+    assert envelope(2, 1, 0.5, 0) is .None
+    let e = envelope(4, 2, 0.5, 4) ?? return std.test.fail_msg("missing envelope")
+    assert e.idle() && e.step() == 0.0
+    e.attack()
+    assert e.step() == 0.25
+    assert e.step() == 0.5
+    e.release()
+    assert e.step() == 0.375
+    e.release()
+    assert e.step() == 0.25
+    e.attack()
+    for x in [0.4375f64, 0.625, 0.8125, 1.0, 0.75, 0.5, 0.5] {
+        assert e.step() == x
+    }
+    assert e.stage() is .Sustain
+    e.release()
+    for x in [0.375f64, 0.25, 0.125, 0.0] { assert e.step() == x }
+    assert e.idle() && e.value() == 0.0
+}
+
+test "cuts during cuts start at the previous stereo output then drain exactly" {
+    let positive = Stereo { left: 1.0, right: -0.8 }
+    let negative = Stereo { left: -1.0, right: 0.8 }
+    let zero = Stereo { left: 0.0, right: 0.0 }
+    for gap in 1..65 {
+        let b = bridge(64)
+        let last = b.step(positive)
+        b.cut()
+        for i in 0..gap {
+            let next = b.step(negative)
+            if i == 0 { assert next.left == last.left && next.right == last.right }
+            assert (next.left - last.left).abs() < 0.048
+            assert (next.right - last.right).abs() < 0.048
+            last = next
+        }
+        b.cut()
+        for i in 0..64 {
+            assert b.busy()
+            let next = b.step(zero)
+            if i == 0 { assert next.left == last.left && next.right == last.right }
+            assert (next.left - last.left).abs() < 0.024
+            assert (next.right - last.right).abs() < 0.024
+            last = next
+        }
+        assert !b.busy() && last.left == 0.0 && last.right == 0.0
+    }
+}
+
+test "release length and gate are independent of partition" {
+    for block in [1u32, 3u32, 31u32, 64u32, 257u32, 513u32] {
+        let amp = envelope(8, 0, 0.75, 32) ?? return std.test.fail_msg("missing envelope")
+        let t = 0u32
+        while t < 600 {
+            for _ in 0u32..block {
+                if t == 255 { amp.attack() }
+                if t == 514 { amp.release() }
+                let level = amp.step()
+                if t < 255 || t >= 545 { assert level == 0.0 }
+                else if t < 262 { assert level == (t - 254).to_f64() * 0.75 / 8.0 }
+                else if t < 514 { assert level == 0.75 }
+                else { assert level == (545 - t).to_f64() * 0.75 / 32.0 }
+                t += 1
+            }
+        }
+        assert amp.idle()
+    }
+}
+
+test "a stolen but already silent drum leaves a one-sample hit intact" {
+    let b = bridge(64)
+    let silent = Stereo { left: 0.0, right: 0.0 }
+    let hit = Stereo { left: 1.0, right: 0.5 }
+    let _ = b.step(hit)
+    let _ = b.step(silent)
+    b.cut()
+    let x = b.step(hit)
+    assert x.left == 1.0 && x.right == 0.5
+    assert !b.busy()
+}
+
+test "hard phase changes at zero and pre-shaped attacks have distinct paths" {
+    let b = bridge(3)
+    let x = Stereo { left: 0.5, right: -0.5 }
+    b.fade()
+    assert b.step(x).left == 0.0
+    assert b.step(x).left == 0.25
+    assert b.step(x).left == 0.5
+    b.tail()
+    assert b.step(x).right == -1.0
+    assert b.step(x).right == -0.75
+    assert b.step(x).right == -0.5
+    assert !b.busy()
+}
+
+test "repeated tail restarts never accumulate more than two inputs" {
+    let x = Stereo { left: 0.25, right: -0.25 }
+    let b = bridge(64)
+    let _ = b.step(x)
+    for _ in 0..200 {
+        b.tail()
+        let y = b.step(x)
+        assert y.left <= 0.5 && y.right >= -0.5
+    }
+}
+
+test "a left tail never mutes a new right attack during a second steal" {
+    let b = bridge(64)
+    let _ = b.step(Stereo { left: 0.25, right: 0.0 })
+    b.tail()
+    let _ = b.step(Stereo { left: 0.0, right: 0.0 })
+    b.tail()
+    let hit = b.step(Stereo { left: 0.0, right: 0.5 })
+    assert hit.left > 0.24 && hit.left <= 0.25 && hit.right == 0.5
+}
+
+test "a second steal preserves a new outgoing channel during a left tail" {
+    let b = bridge(64)
+    let _ = b.step(Stereo { left: 0.25, right: 0.0 })
+    b.tail()
+    for i in 0u32..17u32 {
+        let _ = b.step(Stereo { left: 0.0, right: i.to_f64() / 32.0 })
+    }
+    b.tail()
+    let first = b.step(Stereo { left: 0.0, right: 0.0 })
+    assert first.left > 0.2 && first.right == 0.5
+}
+
+test "alternating hard cuts and additive steals respect stereo headroom" {
+    let b = bridge(513)
+    let quiet = Stereo { left: 0.0, right: 0.0 }
+    let _ = b.step(Stereo { left: 0.25, right: 0.0 })
+    for _ in 0..32 {
+        b.tail()
+        for i in 0u32..65u32 {
+            let x = b.step(Stereo { left: i.to_f64() / 256.0, right: 0.0 })
+            assert x.left > 0.0 && x.left <= 0.5 && x.right == 0.0
+        }
+        b.cut()
+        for _ in 0..65 { let _ = b.step(quiet) }
+    }
+}
+
+test "restarting a shaped tail with silence preserves its exact level" {
+    let b = bridge(65)
+    let half = Stereo { left: 0.5, right: -0.5 }
+    let _ = b.step(half)
+    b.tail()
+    for i in 0u32..16u32 {
+        let _ = b.step(Stereo { left: i.to_f64() / 32.0, right: 0.0 })
+    }
+    let last = b.step(half)
+    assert last.left == 0.921875
+    b.tail()
+    let first = b.step(Stereo { left: 0.0, right: 0.0 })
+    assert first.left == last.left && first.right == last.right
+}

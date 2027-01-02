@@ -7,6 +7,7 @@ namespace orng.sound
 pub struct Echo {
     priv ring: Vec<f64>
     priv head: u64
+    priv valid: u64
     priv clock: Rate
     priv limit: f64
     priv current: f64
@@ -28,7 +29,7 @@ pub fn Echo.new(rate: Rate, maximum_ms: f64, initial_ms: f64) -> Echo {
     let limit = bounded(maximum_ms, 1.0, 8000.0, 1000.0)
     let t = bounded(initial_ms, 0.0, limit, 0.0)
     Echo {
-        ring: Vec.filled(capacity(rate, limit), 0.0), head: 0, clock: rate,
+        ring: Vec.filled(capacity(rate, limit), 0.0), head: 0, valid: 0, clock: rate,
         limit, current: t, next: t, wanted: t, fade: 0, length: 0, queued: 0, wait_frames: 0
     }
 }
@@ -37,14 +38,20 @@ pub fn Echo.new(rate: Rate, maximum_ms: f64, initial_ms: f64) -> Echo {
 pub fn Echo.prepare(mut d: Echo, rate: Rate) {
     d.ring = Vec.filled(capacity(rate, d.limit), 0.0)
     d.clock = rate
-    d.head = 0
-    d.jump(d.wanted)
+    d.restart()
 }
 
 /// Clear the entire line, including an in-flight crossfade. O(capacity).
 pub fn Echo.clear(mut d: Echo) {
     for i in 0..d.ring.len() { d.ring[i] = 0.0 }
+    d.restart()
+}
+
+/// Forget every tap in constant time. The next write is the first valid
+/// sample. Old storage is not wiped, and cannot feed a later crossfade.
+pub fn Echo.restart(mut d: Echo) {
     d.head = 0
+    d.valid = 0
     d.jump(d.wanted)
 }
 
@@ -124,7 +131,9 @@ pub fn Echo.tap(d: Echo, ms: f64) -> f64 {
     let n = age.to_u64()
     let cap = d.ring.len()
     let i = around(d.head + cap - n, cap)
-    blend(d.ring[i], d.ring[around(i + cap - 1, cap)], age - n.to_f64())
+    if d.valid < n { return 0.0 }
+    let older = if d.valid == n { 0.0 } else { d.ring[around(i + cap - 1, cap)] }
+    blend(d.ring[i], older, age - n.to_f64())
 }
 
 /// Return only the delayed signal. Bound input to +/-32 and loop gain to
@@ -154,6 +163,7 @@ fn echo_read(mut d: Echo) -> f64 {
 
 fn echo_write(mut d: Echo, sample: f64) {
     d.ring[d.head] = flush(sample)
+    if d.valid < d.ring.len() { d.valid += 1 }
     d.head = around(d.head + 1, d.ring.len())
     if d.wait_frames > 0 {
         d.wait_frames -= 1

@@ -1,0 +1,12 @@
+namespace blinkclock
+
+// A light blinks eight times per second, with alternating long and short gaps.
+test "StepGrid times a light without accumulating rounded intervals" {
+    assert orng.midi.StepGrid.new(8,24) is .Some(_)
+    let grid = orng.midi.StepGrid.new(8,24) ?? return
+    let expected = [0u64,150,250,400,500,650,750,900]
+    for i in 0..grid.steps() {
+        let t = grid.swing(grid.position(i),0.6)
+        assert (t*1000.0).round().to_u64() == expected[i]
+    }
+}

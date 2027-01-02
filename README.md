@@ -12,10 +12,10 @@ Build **Dual Gain**, a stereo VST3 effect in [Blood](https://github.com/anomalyc
 
 ## Make your own, alone or with a coding agent
 
-You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Command Line Tools or on x86_64 Linux:
+You need no experience and no password. Tell your agent what you want to hear, or type it yourself. On an Apple silicon Mac with Apple Clang 17 or newer, or on x86_64 or arm64 Linux, run these commands.
 
 ```sh
-git clone --branch v0.5.0 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
+git clone --branch v0.6.0 https://github.com/JalopyMusic/blood-orng.git && cd blood-orng
 sh get.sh
 python3 new.py ../mycomp "My Comp" "Your Name" com.yourname.mycomp
 cd ../mycomp && sh build.sh

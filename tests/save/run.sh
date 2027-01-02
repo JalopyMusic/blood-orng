@@ -13,7 +13,7 @@ work=$(cd "$1" && pwd)
 mkdir -p "$work/kit/pkg/vst3"
 cp -R pkg/vst3/host "$work/kit/pkg/vst3/"
 cp -R tests/save/driver "$work/kit/saves"
-echo 'Workspace { members: ["pkg/vst3/host", "saves"], toolchain: "0.0.28" }' > "$work/kit/workspace.blood"
+echo 'Workspace { members: ["pkg/vst3/host", "saves"], toolchain: "0.0.30" }' > "$work/kit/workspace.blood"
 (cd "$work/kit" && blood pkg lock --offline >/dev/null && blood --db "$work/db" build saves.main --offline --release -o "$work/saves") >"$work/build.txt" 2>&1 ||
     { cat "$work/build.txt" >&2; exit 3; }
 "$work/saves" "$plugin"

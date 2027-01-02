@@ -1,0 +1,139 @@
+namespace orng.sampler
+
+// Core Audio Format v1. Chunk headers are always network order, but
+// each sample may be little-endian. Writers disagree about odd-byte padding.
+priv fn be64(b: [u8], at: u64) -> u64 {
+    let r = std.bytes.Reader.new(b[at..])
+    r.u64_be() ?? 0
+}
+
+priv fn caf_layout(b: [u8]) -> Layout fails { WaveError } {
+    if b.len() != 32 || !tag(b[8..], b"lpcm") { fail WaveError.Unsupported }
+    let rate = std.f64.from_bits(be64(b, 0))
+    if !std.f64.is_finite(rate) || rate < 1.0 || rate > 4294967295.0 {
+        fail WaveError.Unsupported
+    }
+    let flags = be32(b, 12)
+    let packet = be32(b, 16).to_u64()
+    let ch = be32(b, 24).to_u64()
+    let bits = be32(b, 28)
+    if flags > 3 || be32(b, 20) != 1 || ch == 0 || ch > 64 { fail WaveError.Unsupported }
+    let encoding = if flags % 2 == 1 {
+        match bits {
+            32 => Encoding.F32, 64 => Encoding.F64, _ => { fail WaveError.Unsupported },
+        }
+    } else if packet % ch != 0 || packet / ch > 4 || bits == 0 || bits.to_u64() > 8 * (packet / ch) {
+        fail WaveError.Format
+    } else if bits.to_u64() != 8 * (packet / ch) {
+        Encoding.Aligned { bytes: (packet / ch).to_u8(), bits: bits.to_u8() }
+    } else {
+        match bits {
+            8 => Encoding.I8, 16 => Encoding.I16, 24 => Encoding.I24,
+            32 => Encoding.I32, _ => { fail WaveError.Unsupported },
+        }
+    }
+    if width(encoding) * ch != packet { fail WaveError.Format }
+    let info = Info { channels: ch, rate: std.f64.floor(rate+0.5).to_u32(), mask: 0, frames: 0, encoding, sustain: .None }
+    Layout { info, offset: 0, kind: .Caf, exact: rate, big_endian: flags < 2 }
+}
+
+priv fn inspect_caf(fd: std.os.Fd, length: u64) -> Layout
+    needs { std.sys.Fs } fails { std.sys.IoError, WaveError } {
+    if length < 52 { fail WaveError.Truncated }
+    let head = std.sys.Fs.read_exact_at(fd, 0, 52)?
+    if be16(head, 4) != 1 { fail WaveError.Unsupported }
+    if !tag(head[8..], b"desc") || be64(head, 12) != 32 { fail WaveError.Format }
+    let layout = caf_layout(head[20..])?
+    let step = layout.info.channels * width(layout.info.encoding)
+    let at = 52u64
+    let count = 0u64
+    while at < length {
+        if length - at < 12 {
+            if layout.offset != 0 { break }
+            fail WaveError.Truncated
+        }
+        count += 1
+        if count > 65536 { fail WaveError.TooManyChunks }
+        let chunk = std.sys.Fs.read_exact_at(fd, at, 12)?
+        let size = be64(chunk, 4)
+        at += 12
+        let data = tag(chunk, b"data")
+        if data && size == 0xffff_ffff_ffff_ffff { size = length - at }
+        // A damaged ancillary tail cannot change the validated audio range.
+        if layout.offset != 0 && !data && size > length - at { break }
+        if size > 0x7fff_ffff_ffff_ffff { fail WaveError.Format }
+        if size > length - at { fail WaveError.Truncated }
+        if tag(chunk, b"desc") { fail WaveError.Format }
+        if tag(chunk, b"chan") && size >= 12 && size <= 4096 {
+            let labels = std.sys.Fs.read_exact_at(fd, at, size)?
+            caf_order(mut layout, labels)
+        }
+        if data {
+            if layout.offset != 0 { fail WaveError.Ambiguous }
+            if size < 4 || (size - 4) % step != 0 { fail WaveError.Truncated }
+            if size == 4 { fail WaveError.Empty }
+            // Skip the edit count, including in open-ended audio data.
+            layout.offset = at + 4
+            layout.info.frames = (size - 4) / step
+        }
+        at += size
+        // A FourCC cannot start with a zero byte. Skip only a real pad.
+        if size % 2 != 0 && at < length {
+            let first = std.sys.Fs.read_exact_at(fd, at, 1)?
+            if first[0] == 0 { at += 1 }
+        }
+    }
+    if layout.offset == 0 { fail WaveError.Format }
+    layout
+}
+
+// Speaker labels 1..18 correspond to WAVE mask bits 0..17. Never
+// infer a stereo pair from an unknown, incomplete or duplicate layout.
+priv fn caf_order(mut l: Layout, data: [u8]) {
+    let ch = l.info.channels
+    if ch > 18 || data.len() < 12 { return }
+    l.info.mask = 0
+    l.reorder = false
+    let tag_number = be32(data, 0)
+    let labels: Vec<u32> = []
+    if tag_number == 0 {
+        if be32(data, 8).to_u64() != ch || data.len() < 12 + 20*ch { return }
+        for j in 0..ch { labels.push(be32(data, 12+20*j)) }
+    } else if tag_number == 65536 {
+        let bitmap = be32(data, 4)
+        if bitmap >= 262144 { return }
+        for j in 0u32..18 {
+            if (bitmap & (1u32 << j.to_u8())) != 0 { labels.push(j+1) }
+        }
+    } else {
+        if (tag_number & 65535).to_u64() != ch { return }
+        labels = match tag_number >> 16 {
+            100 => [3], 101 => [1,2], 108 => [1,2,5,6],
+            113 => [1,2,3], 114 => [3,1,2],
+            115 => [1,2,3,9], 116 => [3,1,2,9],
+            117 => [1,2,3,5,6], 118 => [1,2,5,6,3],
+            119 => [1,3,2,5,6], 120 => [3,1,2,5,6],
+            121 => [1,2,3,4,5,6], 122 => [1,2,5,6,3,4],
+            123 => [1,3,2,5,6,4], 124 => [3,1,2,5,6,4],
+            125 => [1,2,3,4,5,6,9], 126 => [1,2,3,4,5,6,7,8],
+            127 => [3,7,8,1,2,5,6,4],
+            _ => { return },
+        }
+    }
+    if labels.len() != ch { return }
+    let mask = 0u32
+    let reorder = false
+    for i in 0..ch {
+        let role = labels[i]
+        if role == 0 || role > 18 { return }
+        let bit = 1u32 << (role-1).to_u8()
+        if (mask & bit) != 0 { return }
+        mask |= bit
+        let slot = 0u64
+        for other in labels { if other < role { slot += 1 } }
+        l.source[slot] = i.to_u8()
+        if slot != i { reorder = true }
+    }
+    l.info.mask = mask
+    l.reorder = reorder
+}

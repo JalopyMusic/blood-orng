@@ -1,0 +1,143 @@
+namespace orng.notes
+
+priv fn hand(n: u16) -> Owner { Owner { source: 91, channel: n } }
+
+test "identical keys match newest physical press, even under pedal" {
+    let a = hand(1)
+    let b = hand(2)
+    let p = prepare(3, 4, 1)
+    assert p.press(a, 1, 60, 0.5) == .Started(0)
+    assert p.press(a, 2, 60, 0.5) == .Started(1)
+    assert p.press(b, 2, 60, 0.5) == .Started(2)
+    assert p.pedal(a, .Sustain, true)
+    assert !p.pedal(b, .Sostenuto, true)
+    assert p.lift(a, 60) == .Held
+    assert p.release(a, 2) == .Missing
+    assert p.release(b, 2) == .Ended(2)
+    assert p.lift(a, 60) == .Held
+    assert p.lift(a, 60) == .Missing
+    assert p.pedal(a, .Sustain, false)
+    assert !p.slots[0].gate && !p.slots[1].gate
+    assert p.pedal(b, .Sostenuto, true)
+}
+
+test "sostenuto captures only down keys on a rising edge" {
+    let a = hand(0)
+    let p = prepare(4, 5, 1)
+    assert p.pedal(a, .Sustain, true)
+    assert p.press(a, 1, 48, 0.7) == .Started(0)
+    assert p.release(a, 1) == .Held
+    assert p.press(a, 2, 48, 0.7) == .Started(1)
+    assert p.pedal(a, .Sostenuto, true)
+    assert p.press(a, 3, 48, 0.7) == .Started(2)
+    assert p.pedal(a, .Sostenuto, true)
+    assert p.pedal(a, .Sustain, false)
+    assert !p.slots[0].gate && p.slots[1].captured && !p.slots[2].captured
+    assert p.release(a, 3) == .Ended(2)
+    assert p.release(a, 2) == .Held
+    assert p.pedal(a, .Sustain, true)
+    assert p.pedal(a, .Sostenuto, false)
+    assert p.slots[1].gate && !p.slots[1].captured
+    assert p.pedal(a, .Sustain, false)
+    assert !p.slots[1].gate
+}
+
+test "steal tails before pedal before held, then ignore obsolete completions" {
+    let a = hand(0)
+    let p = prepare(3, 6, 1)
+    assert p.press(a, 1, 60, 0.7) == .Started(0)
+    assert p.press(a, 2, 60, 0.7) == .Started(1)
+    assert p.press(a, 3, 60, 0.7) == .Started(2)
+    let first = p.slots[2].token
+    assert p.release(a, 3) == .Ended(2)
+    assert p.pedal(a, .Sustain, true)
+    assert p.release(a, 2) == .Held
+    assert p.press(a, 3, 74, 0.7) == .Stolen(2)
+    assert p.press(a, 4, 76, 0.7) == .Stolen(1)
+    assert p.press(a, 5, 77, 0.7) == .Stolen(0)
+    assert p.lift(a, 60) == .Held
+    assert p.pedal(a, .Sustain, false)
+    assert !p.retire(2, p.slots[2].token)
+    assert p.release(a, 3) == .Ended(2)
+    assert !p.retire(2, first)
+    assert p.retire(2, p.slots[2].token)
+    assert p.voice(2) is .None
+    assert !p.retire(2, 0)
+    assert p.press(a, 7, 67, 1.0) == .Started(2)
+}
+
+test "saturation and invalid attacks do not consume releases" {
+    let a = hand(0)
+    let p = prepare(1, 2, 0)
+    assert p.press(a, 0, 0, 0.0) == .Invalid
+    assert p.press(a, 0, 128, 1.0) == .Invalid
+    assert p.press(a, 0, 127, 1.0) == .Started(0)
+    assert p.press(a, 0, 0, 1.0) == .Duplicate
+    assert p.press(a, 1, 127, 1.0) == .Stolen(0)
+    assert p.press(a, 2, 0, 1.0) == .Full
+    assert !p.pedal(a, .Sustain, true)
+    assert p.release(a, 0) == .Silent
+    assert p.release(a, 1) == .Ended(0)
+    p.serial = std.u64.MAX
+    assert p.press(a, 2, 1, 1.0) == .Exhausted
+    assert p.voice(std.u32.MAX) is .None
+    let none = prepare(0, 0, 0)
+    assert none.press(a, 0, 0, 1.0) == .Full
+    assert none.pedal(a, .Sustain, false)
+}
+
+test "losing a keyboard clears only its pedals and physical stack" {
+    let a = hand(1)
+    let b = hand(2)
+    let p = prepare(2, 4, 1)
+    assert p.press(a, 1, 60, 1.0) == .Started(0)
+    assert p.press(b, 1, 60, 1.0) == .Started(1)
+    assert p.pedal(a, .Sustain, true)
+    p.disconnect(a)
+    assert !p.slots[0].gate && p.slots[1].down
+    assert p.lift(a, 60) == .Missing
+    assert p.pedal(b, .Sustain, true)
+    assert p.release(b, 1) == .Held
+}
+
+test "a pedal-held victim lends its press record even at capacity" {
+    let a = hand(0)
+    for kind in [Pedal.Sustain, Pedal.Sostenuto] {
+        let p = prepare(1, 1, 1)
+        assert p.press(a, 7, 60, 0.8) == .Started(0)
+        assert p.pedal(a, kind, true)
+        assert p.release(a, 7) == .Held
+        assert p.press(a, 8, 64, 0.8) == .Stolen(0)
+        assert p.pedal(a, kind, false)
+        assert p.slots[0].gate && p.slots[0].key == 64
+        assert p.release(a, 8) == .Ended(0)
+    }
+}
+
+test "an unmatched key-up for a refused repeat never cuts the older key" {
+    let a = hand(1)
+    let p = prepare(2, 2, 1)
+    assert p.press(a, 1, 48, 0.5) == .Started(0)
+    assert p.press(a, 2, 60, 0.4) == .Started(1)
+    assert p.press(a, 3, 48, 0.3) == .Full
+    assert p.press(a, 4, 48, 0.3) == .Full
+    assert p.lift(a, 60) == .Ended(1)
+    assert p.press(a, 5, 48, 0.2) == .Stolen(1)
+    assert p.lift(a, 48) == .Ended(1)
+    assert p.lift(a, 48) == .Silent
+    assert p.lift(a, 48) == .Silent
+    assert p.slots[0].gate
+    assert p.lift(a, 48) == .Ended(0)
+}
+
+test "reset at stop keeps old release completions from retiring new tails" {
+    let a = hand(0)
+    let p = prepare(1, 1, 1)
+    assert p.press(a, 4, 50, 0.75) == .Started(0)
+    let token = p.slots[0].token
+    assert p.pedal(a, .Sustain, true)
+    p.reset()
+    assert p.press(a, 4, 50, 0.75) == .Started(0)
+    assert p.release(a, 4) == .Ended(0)
+    assert !p.retire(0, token)
+}

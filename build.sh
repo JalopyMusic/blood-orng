@@ -20,7 +20,7 @@ bundle="$stage/bundle/$pkg.vst3"
 # Whole lines that say nothing but yes, for each tool its own. Every other line is shown.
 checked='^ok: check$'
 built='^ok: built [a-z0-9_.]+ -> /[^:]*$|^/[^:]*[.]vst3: (replacing existing signature|valid on disk|satisfies its Designated Requirement)$'
-looked='^blood 0[.]0[.]28 [(]#[0-9a-f]+, store vintage #[0-9a-f]+[)]$|^ok: built pictures[.]main -> /[^:]*$|^Look at them yourself: /[^:]*$|^picture /[^:]*[.]png$'
+looked='^blood 0[.]0[.]30 [(]#[0-9a-f]+, store vintage #[0-9a-f]+[)]$|^ok: built pictures[.]main -> /[^:]*$|^Look at them yourself: /[^:]*$|^picture /[^:]*[.]png$'
 looked="$looked|^window [0-9]+ x [0-9]+\$|^No parameter of the host: .*[.]\$|^tone 440 Hz: peak in [0-9.]+, out [0-9.]+ left, [0-9.]+ right, the meter moves\$"
 looked="$looked|^.+ parameter [0-9]+: drag [0-9.]+ to [0-9.]+, wheel, VoiceOver: begin change end, seen[.] Automation seen[.] Says \".*\"[.]\$"
 looked="$looked|^.+ a press plays it, peak [0-9.]+\$|^note [0-9]+: peak [0-9.]+, the window shows it\$"

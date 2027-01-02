@@ -1,0 +1,118 @@
+namespace orng.instrument
+
+// What the host says about itself once a block, beside the notes: where
+// its playhead stands, and whether audio comes in. Two more kinds on the
+// wire, both at the block's first sample and ahead of everything else:
+//
+//   5 transport  given, sample position, quarters a minute, position in
+//                quarters, last bar line in quarters, meter
+//   7 input      1 when the host feeds the audio input, 0 when it does not
+//
+// `given` says which of the rest the host really told: 1 running,
+// 2 recording, 4 sample position, 8 tempo, 16 position in quarters,
+// 32 bar line, 64 meter. `meter` is beats in a bar times 1024 plus the
+// note value of one beat. The numbering is ours, the same from any edge.
+// An edge that was told nothing sends no transport at all.
+
+@derive(Copy)
+pub struct Meter {
+    /// Beats in a bar and the note value of one: 6 and 8 for six-eight.
+    pub beats: u32
+    pub unit: u32
+}
+
+/// The playhead at a block's first sample. What the host did not say is
+/// none: no tempo is invented and no position made up.
+@derive(Copy)
+pub struct Transport {
+    pub running: bool
+    pub recording: bool
+    /// Samples from the start of the project, below zero in a count-in.
+    pub frame: Option<i64>
+    /// Quarter notes a minute.
+    pub tempo: Option<f64>
+    /// Position in quarter notes.
+    pub quarter: Option<f64>
+    /// The bar line before the position, in quarter notes.
+    pub bar: Option<f64>
+    pub meter: Option<Meter>
+    /// This block does not follow the one before: the host started, was
+    /// moved, or went round a loop. `Playhead.follow` fills it in.
+    pub jumped: bool
+}
+
+/// Read a transport record's six fields. A field that is no number, or
+/// not a possible one, is taken as not said; the rest still counts.
+pub fn transport(given: f64, frame: f64, tempo: f64, quarter: f64, bar: f64, meter: f64) -> Option<Transport> {
+    if !(given >= 0.0 && given <= 127.0 && given == std.f64.floor(given)) { return .None }
+    let bits = given.to_u32()
+    let whole = frame == std.f64.floor(frame) && frame >= -9007199254740992.0 && frame <= 9007199254740992.0
+    let beats = std.f64.floor(meter / 1024.0)
+    let unit = meter - 1024.0 * beats
+    let metered = (bits & 64) != 0 && meter >= 1025.0 && meter <= 261248.0 && meter == std.f64.floor(meter) &&
+        (unit == 1.0 || unit == 2.0 || unit == 4.0 || unit == 8.0 || unit == 16.0 || unit == 32.0 || unit == 64.0 || unit == 128.0)
+    .Some(Transport {
+        running: (bits & 1) != 0,
+        recording: (bits & 2) != 0,
+        frame: if (bits & 4) != 0 && whole { .Some(frame.to_i64()) } else { .None },
+        // A quarter shorter than a sample cannot be placed.
+        tempo: if (bits & 8) != 0 && tempo > 0.0 && tempo <= 1.0e6 { .Some(tempo) } else { .None },
+        quarter: if (bits & 16) != 0 && quarter.is_finite() { .Some(quarter) } else { .None },
+        bar: if (bits & 32) != 0 && bar.is_finite() { .Some(bar) } else { .None },
+        meter: if metered { .Some(Meter { beats: beats.to_u32(), unit: unit.to_u32() }) } else { .None },
+        jumped: false
+    })
+}
+
+/// Follows the host's position from block to block, to say when it broke.
+/// One rule for every edge: an instrument keeps one of these and passes
+/// each transport through it with the block's length.
+@derive(Copy)
+pub struct Playhead {
+    priv known: bool
+    priv running: bool
+    priv placed: bool
+    priv next: i64
+}
+
+pub fn Playhead.new() -> Playhead { Playhead { known: false, running: false, placed: false, next: 0 } }
+
+/// After a reset nothing is known, so the next block counts as a jump.
+pub fn Playhead.forget(mut p: Playhead) { p.known = false }
+
+/// The transport with `jumped` filled in. A jump is the first block, a
+/// start from rest, or a position that is not where the last block ended
+/// (while stopped: not where it stood). Stopping is no jump. A host that
+/// gives no position can only show a start.
+pub fn Playhead.follow(mut p: Playhead, t: Transport, frames: u64) -> Transport {
+    let out = t
+    out.jumped = !p.known || (t.running && !p.running)
+    if t.frame is .Some(at) {
+        if p.known && p.placed && at != p.next { out.jumped = true }
+        p.next = if t.running { at + frames.to_i64() } else { at }
+        p.placed = true
+    } else {
+        p.placed = false
+    }
+    p.known = true
+    p.running = t.running
+    out
+}
+
+/// Samples from the block's first to the next place where the position in
+/// quarters is a whole multiple of `step` quarters, or none when the host
+/// gave no tempo or position, it stands still, or the place is further
+/// than `frames`. A place exactly at the first sample counts.
+pub fn Transport.grid(t: Transport, step: f64, rate: f64, frames: u64) -> Option<u64> {
+    if !t.running || !(step > 0.0) || !(rate > 0.0) { return .None }
+    if t.tempo is .Some(tempo) {
+        if t.quarter is .Some(quarter) {
+            let per = tempo / (60.0 * rate)
+            let lines = std.f64.ceil(quarter / step - 1.0e-9)
+            let away = (lines * step - quarter) / per
+            let at = if away > 0.0 { std.f64.ceil(away - 1.0e-6) } else { 0.0 }
+            if at < frames.to_f64() { return .Some(at.to_u64()) }
+        }
+    }
+    .None
+}
