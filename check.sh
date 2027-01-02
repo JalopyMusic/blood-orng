@@ -92,7 +92,11 @@ bad=0
 for result in "$logs"/*.result; do
     name=$(basename "$result" .result)
     echo "$name: $(cat "$result")"
-    if test "$(cat "$result")" != ok; then bad=1; tail -n 5 "$logs/$name.log"; fi
+    if test "$(cat "$result")" != ok; then
+        bad=1
+        # sounds runs every program, so later successes can bury the failure.
+        if test "$name" = sounds; then cat "$logs/$name.log"; else tail -n 5 "$logs/$name.log"; fi
+    fi
 done
 grep 'percent Blood' "$logs/native.log" || true
 # A part can be ok and still have left something out. Say so here, its log is not shown.

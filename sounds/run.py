@@ -29,7 +29,7 @@ def build(name, to=None):
     exe = out / (to + (".exe" if sys.platform == "win32" else ""))
     done = subprocess.run(["blood", "build", name + ".main", "--release", "--offline", "--frozen", "--db", out / "db" / to, "-o", exe],
                           cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return exe, "" if done.returncode == 0 else done.stdout + done.stderr
+    return exe, "" if done.returncode == 0 else f"build {name} exited {done.returncode}\n{done.stdout}{done.stderr}"
 
 def run(name):
     exe, trouble = build(name)

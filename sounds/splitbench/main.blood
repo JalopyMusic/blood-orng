@@ -2,7 +2,7 @@ namespace splitbench
 
 fn compare(rate: orng.sound.Rate, cutoff: f64) -> (f64, f64) {
     let fs = rate.hz().to_f64()
-    let a = audio.CytomicSvf.new_at_sr(cutoff.to_f32(), 0.70710677, fs.to_f32())
+    let a = audio.CytomicSvf.new(cutoff.to_f32(), 0.70710677, fs.to_f32())
     let b = orng.sound.Split.new()
     let old = 0.0
     let new = 0.0

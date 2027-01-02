@@ -30,7 +30,8 @@ done
 if test "$(uname -s)" = Linux; then
     export BLOOD_CPU=generic  # The tests run the same code as the plug-in.
     if ! orng_linux_compiler; then
-        echo "Need Clang $minimum or later with LLD and ar. Check BLOOD_CC or run sh get.sh here." >&2
+        echo "Need Clang $minimum or later on this processor." >&2
+        echo "For a working Clang, LLD and ar, check BLOOD_CC or run sh get.sh here." >&2
         exit 2
     fi
 fi

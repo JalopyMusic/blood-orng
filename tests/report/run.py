@@ -23,6 +23,8 @@ at %WIN%\pkg\vst3\edge\controller.blood:17 on tester-laptop 192.0.2.11 2001:db8:
 %USER%/hear/main.blood:99999999 starter/main.blood:7someone@example.invalid
 The class IDs differ between the starter and check/main.blood.
 The class IDs differ between the starter and check/main.blood. s3cr3t
+For a working Clang, LLD and ar, check BLOOD_CC or run sh get.sh here.
+For a working Clang, LLD and ar, check BLOOD_CC or run sh get.sh here. s3cr3t
 LOOK: turned alone, from one end to the other, nothing changes here with: my_private_name, s3cr3t. A person
   my_private_name: s3cr3t (from REAPER to Bitwig)
 Offline save failed (exit s3cr3t).
@@ -92,7 +94,7 @@ with tempfile.TemporaryDirectory() as folder:
             if wrong:
                 sys.exit(f"The report of a {name} build is not safe to post: {wrong}")
     # What it is for: the known sentence, the known file and the known sound have to come through.
-    for want in ("- The kit said: The class IDs differ between", "- It points at starter/main.blood, line 42.", "- Listening found: a knob does nothing", "refused 2 places", "gave: type_mismatch."):
+    for want in ("- The kit said: For a working Clang, LLD and ar,", "- The kit said: The class IDs differ between", "- It points at starter/main.blood, line 42.", "- Listening found: a knob does nothing", "refused 2 places", "gave: type_mismatch."):
         if want not in text:
             sys.exit(f"The report lost something useful: {want}")
     # Break it on purpose, five ways. Each has to be noticed.
